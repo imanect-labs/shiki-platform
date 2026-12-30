@@ -11,8 +11,8 @@ use std::fmt;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 
-/// 時刻の下限に取る余裕（[`CommitPoint::floor`]）。下限は実行中の Tx の開始時刻から決めるので、これは開始時刻が
-/// 見えない別のロールのセッションと、DB の時計の戻りに備える分。
+/// 時刻の下限に取る余裕（[`CommitPoint::floor`]）。下限は実行中の Tx の開始時刻から決めるので、これは DB の時計の
+/// 戻りに備える分。
 const FLOOR_MARGIN_MINUTES: i64 = 60;
 
 /// `pg_snapshot`（実行中の最小の xid・次に払い出す xid・実行中の xid の昇順）。
@@ -81,7 +81,8 @@ pub struct CommitPoint {
     pub snapshot: TxSnapshot,
     pub at: DateTime<Utc>,
     /// この時点より後に確定する行の時刻（`now()` = Tx の開始）の下限。このとき実行中だった Tx のうち、いちばん
-    /// 先に始まったものの開始時刻まで下げてあるので、どれだけ長い Tx の行も索引の範囲から外れない。
+    /// 先に始まったものの開始時刻まで下げてあるので、どれだけ長い Tx の行も索引の範囲から外れない。別のロールの
+    /// Tx は開始時刻を読めないので、1 つでも動いていれば下限を置かない（1970 年）。
     pub floor: DateTime<Utc>,
 }
 
@@ -94,10 +95,23 @@ impl CommitPoint {
     async fn read(db: &PgPool, margin: Duration) -> Result<Self, sqlx::Error> {
         // 順番が要る: 先に実行中の Tx の開始時刻、後からスナップショット。スナップショットで実行中の Tx は、先の文の
         // ときに始まっていれば開始時刻に入り、まだなら先の文の時刻より後に始まっている。
+        //
+        // 別のロールのセッションは、権限が無ければ `xact_start` が NULL になる。Tx の中かは、誰でも読める pg_locks で
+        // 分かる（Tx は必ず自分の virtualxid のロックを持つ）。pg_locks は重いので、そういうセッションがあるときだけ見る。
         let oldest: DateTime<Utc> = sqlx::query_scalar(
-            "SELECT least(clock_timestamp(), min(xact_start)) FROM pg_stat_activity \
-             WHERE datname = current_database()",
+            "SELECT CASE WHEN EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity h \
+                 WHERE h.datname = current_database() AND h.usesysid IS NOT NULL \
+                   AND NOT pg_has_role(h.usesysid, 'USAGE') \
+                   AND NOT pg_has_role('pg_read_all_stats', 'USAGE') \
+                   AND EXISTS (SELECT 1 FROM pg_locks l \
+                               WHERE l.pid = h.pid AND l.locktype = 'virtualxid' \
+                                 AND l.granted AND l.mode = 'ExclusiveLock')) \
+             THEN to_timestamp(0) + $1 \
+             ELSE (SELECT least(clock_timestamp(), min(xact_start)) FROM pg_stat_activity \
+                   WHERE datname = current_database()) END",
         )
+        .bind(margin)
         .fetch_one(db)
         .await?;
         let (text, at): (String, DateTime<Utc>) =
@@ -199,6 +213,43 @@ mod tests {
         let window = CommitWindow::between(&point, &point);
         assert_eq!(window.since, point.floor);
         tx.rollback().await.unwrap();
+    }
+
+    /// 別のロールの Tx は開始時刻が読めない。動いている間は下限を置かず、終われば戻る。
+    #[tokio::test]
+    async fn an_unreadable_transaction_removes_the_floor() {
+        let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return;
+        };
+        let admin = PgPool::connect(&url).await.unwrap();
+        let role = format!("floor_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE ROLE {role} LOGIN PASSWORD '{role}'"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let reader = PgPool::connect_with(options.username(&role).password(&role))
+            .await
+            .unwrap();
+        // 読むだけの Tx でも、後から書いて確定し得る。
+        let mut tx = admin.begin().await.unwrap();
+        sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
+        let hidden: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT max(xact_start) FROM pg_stat_activity WHERE usename <> current_user",
+        )
+        .fetch_one(&reader)
+        .await
+        .unwrap();
+        assert_eq!(hidden, None, "読み手からは開始時刻が見えない");
+        let point = CommitPoint::now(&reader).await.unwrap();
+        assert_eq!(point.floor, DateTime::UNIX_EPOCH);
+        tx.rollback().await.unwrap();
+        reader.close().await;
+        sqlx::query(&format!("DROP ROLE {role}"))
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 
     #[test]

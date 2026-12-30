@@ -79,9 +79,10 @@ pub struct NotificationTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationCount {
     pub kind: NotificationKind,
-    /// 99 で打ち切り。
+    /// 少なくともこの数がある（99 で打ち切り）。業務の承認は、受信箱（`/approvals/count`）と同じく新しい側から
+    /// 決まった量だけを調べるので、古いものを数えていないことがある。0 を「未処理なし」と断定しないこと。
     pub count: u32,
-    /// 数えきれなかった（`count` より多いかもしれない）。
+    /// 99 件を超えている。
     pub more: bool,
 }
 
@@ -94,7 +95,7 @@ pub struct NotificationEvent {
     pub target: Option<NotificationTarget>,
     /// まとめた件数（`app_notification` は届いた数。ほかは 1）。
     pub count: u32,
-    /// 起きた日時。承認が再実行で待ち直したときは、その承認が最初に始まった日時のまま。
+    /// 起きた日時（業務の承認は、その回の待ち始め）。
     pub at: DateTime<Utc>,
 }
 

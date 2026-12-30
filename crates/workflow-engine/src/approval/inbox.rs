@@ -269,7 +269,8 @@ impl ApprovalStore {
     /// 範囲の中で本人か所属ロール宛てに始まった、いま判断できる承認（古い順・`after` より後・自分あての通知）。
     ///
     /// 台帳の行は待っている間も書き換わる（突合の印など）ので、担当者の行で見分ける。担当者の行は承認の停止と同じ
-    /// Tx で入れ直され、その後は書き換わらない（再実行で待ち直した承認は、新しい承認として載る）。
+    /// Tx で入れ直され、その後は書き換わらない（再実行で待ち直した承認は、新しい承認として載る）。返す `created_at` も
+    /// 担当者の行のもの（その回の待ち始め。台帳の `created_at` は最初の回のまま）。
     pub async fn arrived_keys(
         &self,
         ctx: &authz::AuthContext,
@@ -279,12 +280,16 @@ impl ApprovalStore {
         limit: i64,
     ) -> Result<Vec<ApprovalKey>, RunStoreError> {
         let sql = format!(
-            "SELECT a.approval_id, a.table_id, a.record_id, a.from_state, a.created_at {} \
-               AND EXISTS (SELECT 1 FROM workflow_approval_assignee n \
-                           WHERE n.tenant_id = a.tenant_id AND n.approval_id = a.approval_id \
-                             AND shiki_committed_between(n.xmin, $5::pg_snapshot, $6::pg_snapshot)) \
-               AND ($7::timestamptz IS NULL OR (a.created_at, a.approval_id) > ($7, $8)) \
-             ORDER BY a.created_at, a.approval_id LIMIT $9",
+            "SELECT w.approval_id, w.table_id, w.record_id, w.from_state, w.created_at FROM ( \
+                 SELECT a.approval_id, a.table_id, a.record_id, a.from_state, \
+                        (SELECT max(n.created_at) FROM workflow_approval_assignee n \
+                         WHERE n.tenant_id = a.tenant_id AND n.approval_id = a.approval_id \
+                           AND shiki_committed_between( \
+                                   n.xmin, $5::pg_snapshot, $6::pg_snapshot)) AS created_at \
+                 {}) w \
+             WHERE w.created_at IS NOT NULL \
+               AND ($7::timestamptz IS NULL OR (w.created_at, w.approval_id) > ($7, $8)) \
+             ORDER BY w.created_at, w.approval_id LIMIT $9",
             waiting_from()
         );
         // querylint: allow(injection/format-sql) 差し込むのは定数の FROM と WHERE（waiting_from）だけ

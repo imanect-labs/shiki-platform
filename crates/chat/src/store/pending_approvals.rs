@@ -21,10 +21,8 @@ const MAX_PENDING: i64 = 20;
 /// editor の確認にかける候補の数。確認で落ちた分だけ古い承認待ちが繰り上がるよう、`limit` より
 /// 多めに引く（1 ユーザーの承認待ちは保留の上限で数件に収まる・batch_check 1 往復の 50 件）。
 const CANDIDATES: i64 = 50;
-/// 件数を数えるときに見る候補の上限（1 人の保留は上限で数件に収まるので、ふつうは届かない）。
-const COUNT_SCAN: i64 = 500;
 
-/// 承認待ちとみなす条件と並び（一覧と件数で同じ）。$1 = テナント・$2 = 組織・$3 = 本人・$4 = 件数。
+/// 承認待ちとみなす条件と並び（件数の [`ChatStore::count_pending_approvals`] も同じ条件にする）。$1 = テナント・$2 = 組織・$3 = 本人・$4 = 件数。
 ///
 /// pending_approval は status を waiting_approval にする直前に書かれる（sink → approver）。両方そろった run だけを
 /// 「承認待ち」とみなす。並びは承認を求めた時刻（run の updated_at は待機中もハートビートで進むので使わない）。
@@ -101,18 +99,32 @@ impl ChatStore {
             .collect())
     }
 
-    /// 本人がいま承認できる承認待ちの数（[`Self::list_pending_approvals`] と同じ条件と確認）。id だけを引く。
-    pub async fn count_pending_approvals(&self, ctx: &AuthContext) -> Result<usize, ChatError> {
-        let rows: Vec<(Uuid, DateTime<Utc>)> = self
-            .pending_candidates(ctx, "r.thread_id", COUNT_SCAN)
-            .await?;
-        if rows.len() >= usize::try_from(COUNT_SCAN).unwrap_or(usize::MAX) {
-            tracing::warn!(tenant_id = %ctx.tenant_id(), limit = COUNT_SCAN,
-                "承認待ちの候補が数える上限に届いた（古いものは数えない）");
-        }
-        let threads: Vec<Uuid> = rows.into_iter().map(|r| r.0).collect();
+    /// 本人がいま承認できる承認待ちの数（[`Self::list_pending_approvals`] と同じ条件と確認）。会話ごとにまとめて全部を
+    /// 数える（途中で打ち切ると、権限を失った会話の分に押されて、承認できるものを落とす）。
+    pub async fn count_pending_approvals(&self, ctx: &AuthContext) -> Result<u64, ChatError> {
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT r.thread_id, count(*) FROM generation_run r \
+             JOIN thread t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id \
+                          AND t.org = $2 AND t.deleted_at IS NULL \
+             WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
+               AND r.status = 'waiting_approval' AND r.pending_approval IS NOT NULL \
+               AND r.pending_approval ? 'tool_call_id' AND r.pending_approval ? 'tool_name' \
+             GROUP BY r.thread_id",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(&ctx.principal().id)
+        .fetch_all(&self.db)
+        .await
+        .map_err(|e| ChatError::Internal(format!("db: {e}")))?;
+        let (threads, counts): (Vec<Uuid>, Vec<i64>) = rows.into_iter().unzip();
         let allowed = self.approvable_threads(ctx, &threads).await?;
-        Ok(allowed.into_iter().filter(|ok| *ok).count())
+        Ok(counts
+            .into_iter()
+            .zip(allowed)
+            .filter(|(_, ok)| *ok)
+            .map(|(n, _)| u64::try_from(n).unwrap_or(0))
+            .sum())
     }
 
     /// 範囲の中で本人の承認を待ち始めた run（（求めた時刻, run）の順・`after` より後から `limit` 件・**認可の前の
@@ -141,7 +153,9 @@ impl ChatStore {
                    AND r.status IN ('running', 'waiting_approval') \
                    AND NOT EXISTS (SELECT 1 FROM run_approval a \
                                    WHERE a.tenant_id = $1 AND a.org = $2 AND a.run_id = r.run_id \
-                                     AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
+                                     AND a.tool_call_id = r.pending_approval->>'tool_call_id' \
+                                     AND a.request_id IS NOT DISTINCT FROM \
+                                         (r.pending_approval->>'request_id')::uuid) \
                    AND pg_visible_in_snapshot( \
                            (r.pending_approval->>'waiting_xid')::xid8, $5::pg_snapshot) \
                    AND NOT pg_visible_in_snapshot( \

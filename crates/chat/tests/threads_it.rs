@@ -2135,7 +2135,10 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
 
     assert!(r.is_err(), "監査の失敗は承認 API の失敗になる: {r:?}");
     assert_eq!(
-        store.poll_approval(res.run_id, "tc-x").await.unwrap(),
+        store
+            .poll_approval(res.run_id, claimed.fencing_token, "tc-x")
+            .await
+            .unwrap(),
         None,
         "監査が書けなかった決定は台帳に残らない（ワーカーが再開しない）"
     );

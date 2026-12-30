@@ -37,3 +37,12 @@ create index if not exists generation_run_pending_actor_idx
 create index if not exists generation_run_finished_actor_idx
     on generation_run (tenant_id, actor, updated_at)
     where status in ('done', 'failed');
+
+-- 業務の承認の、その回の待ち始め。担当者の行は待つたびに入れ直すので、行の作成時刻がそのまま待ち始めになる
+-- （台帳の created_at は、再実行で待ち直しても最初の回のまま）。
+alter table workflow_approval_assignee add column created_at timestamptz not null default now();
+
+-- チャットの承認の決定が、どの承認要求へのものか（generation_run.pending_approval の request_id）。tool_call_id は
+-- 使い回されることがあり、取り直した run が別のツールの承認を求めたときに、前の決定を当ててしまう。NULL は
+-- request_id を持たない要求への決定か、ローリング更新中に前の版の API が受けた決定。
+alter table run_approval add column request_id uuid;

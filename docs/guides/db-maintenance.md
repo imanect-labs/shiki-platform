@@ -92,6 +92,12 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS run_event_failed_idx
     WHERE kind = 'run.failed';
 ```
 
+`GET /me/notifications` は、差分を読む時刻の下限を、実行中のトランザクションの開始時刻から決める。アプリと別の
+ロールで動くトランザクション（`pg_dump`、psql の閉じ忘れなど）は開始時刻が読めないので、動いている間は下限を置かずに
+読む（取りこぼさないが、履歴の量だけ遅くなる。20 万行で約 0.15 秒）。気になるときは、長いトランザクションを残さない
+か、アプリのロールに `pg_read_all_stats` を付ける（ほかのセッションの実行中の SQL も読めるようになるので、付けるかは
+運用で決める）。
+
 停止時間を取れる環境なら、事前作成せずにそのまま migration に任せてもよい（通常の
 `CREATE INDEX` なので、構築の間だけ対象表への書込が止まる）。
 

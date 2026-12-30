@@ -284,7 +284,7 @@ impl Approver for DbApprover {
         // 冪等。API はこれと照合する）。続けて承認待ちへ遷移（fencing 不一致なら no-op＝takeover 済み）。
         let _ = self
             .store
-            .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
+            .ensure_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
             .await;
         let _ = self
             .store
@@ -314,7 +314,11 @@ impl Approver for DbApprover {
                 }
             }
             // 決定が入っていれば適用する。
-            if let Ok(Some(approved)) = self.store.poll_approval(self.run_id, tool_call_id).await {
+            if let Ok(Some(approved)) = self
+                .store
+                .poll_approval(self.run_id, self.fencing_token, tool_call_id)
+                .await
+            {
                 self.resume_running().await;
                 return if approved {
                     ApprovalDecision::Approved

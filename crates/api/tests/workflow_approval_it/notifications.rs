@@ -120,15 +120,55 @@ impl Env {
         assert!(n > 0, "{sql}");
     }
 
-    async fn wait_for_approval(&self, run: Uuid, call: &str) {
-        assert!(self
-            .chat
-            .set_pending_approval(run, 0, call, SECRET)
+    async fn fence(&self, run: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT fencing_token FROM generation_run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// 別のワーカーが run を取り直す（`claim_run`。前のワーカーのリースは切れている）。
+    async fn retake(&self, run: Uuid) {
+        self.exec(
+            "UPDATE generation_run SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+            run,
+        )
+        .await;
+        let claimed = self.chat.claim_run(run, "w-next", 3600).await.unwrap();
+        assert!(claimed.is_some());
+    }
+
+    /// 承認を求めて待つ（本番と同じく sink と approver が続けて記録し、状態を変える）。
+    async fn wait_for(&self, run: Uuid, call: &str, tool: &str) {
+        let fence = self.fence(run).await;
+        let chat = &self.chat;
+        assert!(chat
+            .set_pending_approval(run, fence, call, tool)
+            .await
+            .unwrap());
+        assert!(chat
+            .ensure_pending_approval(run, fence, call, tool)
             .await
             .unwrap());
         assert!(self
             .chat
-            .set_run_status_fenced(run, 0, RunStatus::WaitingApproval)
+            .set_run_status_fenced(run, fence, RunStatus::WaitingApproval)
+            .await
+            .unwrap());
+    }
+
+    async fn wait_for_approval(&self, run: Uuid, call: &str) {
+        self.wait_for(run, call, SECRET).await;
+    }
+
+    /// 決着の後の片付け（ワーカーが走行へ戻る）。
+    async fn resume(&self, run: Uuid) {
+        let fence = self.fence(run).await;
+        assert!(self.chat.clear_pending_approval(run, fence).await.unwrap());
+        assert!(self
+            .chat
+            .set_run_status_fenced(run, fence, RunStatus::Running)
             .await
             .unwrap());
     }
@@ -320,6 +360,7 @@ async fn every_kind_arrives_once_without_its_contents() {
     }
     assert!(!env.chat.clear_pending_approval(runs[0], 0).await.unwrap());
     env.chat.heartbeat(runs[2], 0, 60).await.unwrap();
+    env.retake(runs[2]).await;
     env.wait_for_approval(runs[2], "tc-1").await;
     sqlx::query("UPDATE workflow_approval SET reconciled_at = now(), updated_at = now() WHERE tenant_id = $1")
         .bind(&env.tenant)
@@ -329,22 +370,18 @@ async fn every_kind_arrives_once_without_its_contents() {
     let again = env.poll(bob, Some(&got.cursor())).await;
     assert!(again.events().is_empty(), "{}", again.body);
     // 別のワーカーが生成し直して、違う id で待ち直した: 同じ承認待ちの続き。
+    env.retake(runs[2]).await;
     env.wait_for_approval(runs[2], "tc-1b").await;
     let retaken = env.poll(bob, Some(&again.cursor())).await;
     assert!(retaken.events().is_empty(), "{}", retaken.body);
     assert_eq!(retaken.count("chat_approval"), 1);
-    // 同じ id で別のツールになった: 続きとして扱うが、照合と監査に使う中身は今回のものになる。
-    let first_asked = env.get(bob, "/me/approvals").await.1["items"][0]["requested_at"].clone();
-    assert!(env
-        .chat
-        .set_pending_approval(runs[2], 0, "tc-1b", "other.tool")
-        .await
-        .unwrap());
+    // 同じ id で別のツールになった: 別の承認として知らせ、照合と監査に使う中身も今回のものになる。
+    env.retake(runs[2]).await;
+    env.wait_for(runs[2], "tc-1b", "other.tool").await;
     let swapped = env.poll(bob, Some(&retaken.cursor())).await;
-    assert!(swapped.events().is_empty(), "{}", swapped.body);
+    assert_eq!(swapped.kinds(), ["chat_approval"], "{}", swapped.body);
     let item = env.get(bob, "/me/approvals").await.1["items"][0].clone();
     assert_eq!(item["tool_name"], "other.tool");
-    assert_eq!(item["requested_at"], first_asked);
     let stale = env
         .chat
         .submit_approval(bob, thread, runs[2], "tc-1b", SECRET, true, None)
@@ -354,20 +391,10 @@ async fn every_kind_arrives_once_without_its_contents() {
         "古い中身では承認できない"
     );
     // 決着した後の次の承認は、新しい出来事。
-    assert!(env.chat.clear_pending_approval(runs[2], 0).await.unwrap());
+    env.resume(runs[2]).await;
     env.wait_for_approval(runs[2], "tc-2").await;
-    let next = env.poll(bob, Some(&retaken.cursor())).await;
+    let next = env.poll(bob, Some(&swapped.cursor())).await;
     assert_eq!(next.kinds(), ["chat_approval"]);
-    // 取得する前に決めた承認は、ワーカーが拾う前でも載らない。
-    assert!(env.chat.clear_pending_approval(runs[2], 0).await.unwrap());
-    env.wait_for_approval(runs[2], "tc-3").await;
-    assert!(env
-        .chat
-        .submit_approval(bob, thread, runs[2], "tc-3", SECRET, true, None)
-        .await
-        .unwrap());
-    let decided = env.poll(bob, Some(&next.cursor())).await;
-    assert!(decided.events().is_empty(), "{}", decided.body);
     env.cleanup().await;
 }
 
@@ -917,16 +944,15 @@ async fn many_chat_approvals_are_all_delivered_once() {
         runs.push(run);
     }
     // 取り直しの途中: 記録は残ったまま、状態だけ running。
-    assert!(env
-        .chat
-        .set_run_status_fenced(runs[0], 0, RunStatus::Running)
-        .await
-        .unwrap());
+    env.retake(runs[0]).await;
     let one = env.poll(bob, Some(&start.cursor())).await;
     assert_eq!(one.count("chat_approval"), 99);
     assert_eq!(one.body["counts"][0]["more"], true);
     assert_eq!(one.body["has_more"], true);
     for run in &runs {
+        if *run != runs[0] {
+            env.retake(*run).await;
+        }
         env.wait_for_approval(*run, "tc-1").await;
     }
     let two = env.poll(bob, Some(&one.cursor())).await;
@@ -976,6 +1002,142 @@ async fn workflow_failures_survive_resume_and_later_writes() {
     env.fail_run(run).await;
     let again = env.poll(bob, Some(&quiet.cursor())).await;
     assert_eq!(again.runs(), [run], "{}", again.body);
+    env.cleanup().await;
+}
+
+/// 前の承認要求への決定は、同じ tool_call_id の次の要求（取り直した run・次のステップ）には効かず、もう一度知らせる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_only_answers_the_request_it_was_made_for() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let thread = env.thread(bob).await;
+    let run = env.running(bob, thread).await;
+    let start = env.poll(bob, None).await;
+    let decide = |tool: &'static str, approved: bool| {
+        env.chat
+            .submit_approval(bob, thread, run, "call_0", tool, approved, None)
+    };
+    let answer = || async {
+        let fence = env.fence(run).await;
+        env.chat.poll_approval(run, fence, "call_0").await.unwrap()
+    };
+    // 取得する前に決めた承認は、ワーカーが拾う前でも載らない。
+    env.wait_for(run, "call_0", "drive.move").await;
+    assert_eq!(answer().await, None);
+    assert!(decide("drive.move", true).await.unwrap());
+    assert!(
+        !decide("drive.move", false).await.unwrap(),
+        "同じ要求には先勝ち"
+    );
+    assert_eq!(answer().await, Some(true));
+    let decided = env.poll(bob, Some(&start.cursor())).await;
+    assert!(decided.events().is_empty(), "{}", decided.body);
+    // 決定を拾う前にワーカーが止まり、次のワーカーが同じ id で別のツールの承認を求めた。
+    let before = env.fence(run).await;
+    env.retake(run).await;
+    assert_eq!(
+        env.chat.poll_approval(run, before, "call_0").await.unwrap(),
+        None,
+        "リースを失ったワーカーには返さない"
+    );
+    env.wait_for(run, "call_0", "drive.delete").await;
+    assert_eq!(answer().await, None, "前の決定を別のツールに当てない");
+    let asked = env.poll(bob, Some(&decided.cursor())).await;
+    assert_eq!(asked.kinds(), ["chat_approval"], "{}", asked.body);
+    assert!(decide("drive.delete", false).await.unwrap());
+    assert_eq!(answer().await, Some(false));
+    // 同じワーカーの次のステップが、同じ id で同じツールを求めても、前の決定は使わない。
+    env.resume(run).await;
+    env.wait_for(run, "call_0", "drive.delete").await;
+    assert_eq!(answer().await, None);
+    // sink が記録した後、approver が待ち始める前に届いた決定は、失われない。
+    env.resume(run).await;
+    let fence = env.fence(run).await;
+    let chat = &env.chat;
+    assert!(chat
+        .set_pending_approval(run, fence, "call_0", "drive.move")
+        .await
+        .unwrap());
+    assert!(decide("drive.move", true).await.unwrap());
+    assert!(chat
+        .ensure_pending_approval(run, fence, "call_0", "drive.move")
+        .await
+        .unwrap());
+    assert_eq!(answer().await, Some(true));
+    // その要求が待たずに却下され（過負荷）、記録も消せなかった。次の要求は、同じ id・同じツールでも新しい。
+    assert!(chat
+        .set_pending_approval(run, fence, "call_0", "drive.move")
+        .await
+        .unwrap());
+    assert_eq!(answer().await, None);
+    // 前の版の API が受けた決定（request_id が無い）は、この要求の後の、同じツールへのものだけを使う。
+    for (tool, at, want) in [
+        ("drive.move", "now() - interval '1 hour'", None),
+        ("drive.delete", "clock_timestamp()", None),
+        ("drive.move", "clock_timestamp()", Some(true)),
+    ] {
+        sqlx::query(&format!(
+            "UPDATE run_approval SET request_id = NULL, decision = 'approved', tool_name = $2, \
+                    decided_at = {at} WHERE run_id = $1"
+        ))
+        .bind(run)
+        .bind(tool)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(answer().await, want, "{tool} {at}");
+    }
+    // 待った後の記録を消せないまま次の要求になっても、同じ。
+    env.wait_for(run, "call_0", "drive.delete").await;
+    assert!(decide("drive.delete", true).await.unwrap());
+    env.wait_for(run, "call_0", "drive.delete").await;
+    assert_eq!(answer().await, None);
+    env.cleanup().await;
+}
+
+/// 再実行で待ち直した業務の承認は、その回の待ち始めの日時で届く。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_approval_carries_the_time_of_its_own_round() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let table = env.expense_table().await;
+    let wf = env.enable(table, None).await;
+    let record = env.submit(table, SECRET, bob).await;
+    env.settle().await;
+    let run = env.run_of(wf, record).await;
+    env.exec(
+        "UPDATE workflow_approval SET created_at = now() - interval '1 day' WHERE run_id = $1",
+        run,
+    )
+    .await;
+    let start = env.poll(bob, None).await;
+    let resumed_at = chrono::Utc::now();
+    // 停止（`suspend`）と同じく、台帳の行を残して担当者の行だけを入れ直す。
+    env.exec(
+        "WITH gone AS (DELETE FROM workflow_approval_assignee x USING workflow_approval a \
+                       WHERE a.tenant_id = x.tenant_id AND a.approval_id = x.approval_id \
+                         AND a.run_id = $1 RETURNING x.tenant_id, x.approval_id) \
+         UPDATE workflow_approval a SET updated_at = now() FROM gone \
+         WHERE a.tenant_id = gone.tenant_id AND a.approval_id = gone.approval_id",
+        run,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO workflow_approval_assignee (tenant_id, approval_id, kind, subject) \
+         SELECT tenant_id, approval_id, 'user', $2 FROM workflow_approval WHERE run_id = $1",
+    )
+    .bind(run)
+    .bind(&bob.principal().id)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let got = env.poll(bob, Some(&start.cursor())).await;
+    assert_eq!(got.kinds(), ["workflow_approval"], "{}", got.body);
+    let at: chrono::DateTime<chrono::Utc> =
+        got.events()[0]["at"].as_str().unwrap().parse().unwrap();
+    assert!(at >= resumed_at - chrono::Duration::seconds(5), "{at}");
     env.cleanup().await;
 }
 
