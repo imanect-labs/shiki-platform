@@ -344,14 +344,21 @@ fn クライアント_id_は表せる範囲だけ通る() {
 }
 
 #[test]
-fn bigint_の値の有無が分かる() {
-    let array = |value| Any::Array(Arc::from([Any::Null, value]));
+fn 小さい整数の_bigint_の有無が分かる() {
+    let bigint = |n: i64| [&[122][..], &n.to_be_bytes()].concat();
     for (value, expected) in [
-        (Any::from(i64::MAX - 1), true), // yrs が BigInt で書く大きさ
-        (Any::from(2), false),
-        (Any::from(0.1), false),
+        (bigint(2), true),
+        (bigint(-2), true),
+        (bigint(i64::from(i32::MAX) + 1), false),
+        (vec![125, 2], false),
     ] {
-        assert_eq!(check_update(&update_with(value.clone())).unwrap(), expected);
-        assert_eq!(check_update(&update_with(array(value))).unwrap(), expected);
+        let one = [&[1], &value[..]].concat();
+        let in_array = [&[1, 117, 2, 126], &value[..]].concat();
+        for content in [one, in_array] {
+            let update = single_block(&map_entry(BLOCK_ITEM_ANY_REF_NUMBER, &content));
+            assert_eq!(check_update(&update).unwrap(), expected, "{content:?}");
+        }
     }
+    // yrs が BigInt のまま書き出す値は数えない（読み込みのたびに直そうとしない）。
+    assert!(!check_update(&update_with(Any::from(i64::MAX - 1))).unwrap());
 }

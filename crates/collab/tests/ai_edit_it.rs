@@ -26,7 +26,7 @@ use authz::{
     ReadTupleKey, Relation, Subject,
 };
 use collab::note::{EditMode, EditOp};
-use collab::{CollabHub, LiveDoc, PersistedDoc};
+use collab::{CollabHub, DocKind, LiveDoc, PersistedDoc};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::{Node, StorageService};
 use uuid::Uuid;
@@ -586,7 +586,9 @@ async fn bigint_heading_levels_are_repaired_on_load() {
         "再接続の差分に書き直した段が入る"
     );
 
-    // 直した後は、開き直しても書き直さない。
+    // 直した時点で log から BigInt が消えていて、開き直しても書き直さない。
+    let reloaded = LiveDoc::restore(node.id, "default", Some(DocKind::Note), &repaired).unwrap();
+    assert_eq!(reloaded.repair_note_attrs(store).await.unwrap(), 0);
     env.hub
         .read_note_markdown(&alice, &node)
         .await

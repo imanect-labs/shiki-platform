@@ -58,7 +58,8 @@ pub(crate) fn check_message(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-/// update（v1）を確かめる。BigInt の値を含むなら `true`（yrs は読んだ後に Number と区別しない）。
+/// update（v1）を確かめる。小さい整数の BigInt を含むなら `true`（yrs は読んだ後に Number と
+/// 区別せず、書き出すと Number になる。大きい値は BigInt のまま往復するので数えない）。
 pub(crate) fn check_update(bytes: &[u8]) -> Check<bool> {
     skip_update(&mut Cursor::new(bytes))
 }
@@ -86,7 +87,8 @@ fn check_awareness(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-/// 以下の `skip_*` のうち真偽値を返すものは、読み飛ばした値に BigInt があったかを返す。
+/// 以下の `skip_*` のうち真偽値を返すものは、読み飛ばした値に小さい整数の BigInt が
+/// あったかを返す。
 fn skip_update(cur: &mut Cursor<'_>) -> Check<bool> {
     let mut bigint = false;
     for _ in 0..read_count(cur, 3)? {
@@ -204,13 +206,18 @@ fn skip_value(cur: &mut Cursor<'_>) -> Check<bool> {
                 skip_buf(cur)?;
                 None
             }
-            // float32 / float64 / bigint
+            // bigint
+            122 => {
+                let n = cur.read_i64().map_err(unreadable)?;
+                bigint |= i32::try_from(n).is_ok();
+                None
+            }
+            // float32 / float64
             124 => {
                 cur.read_exact(4).map_err(unreadable)?;
                 None
             }
-            kind @ (122 | 123) => {
-                bigint |= kind == 122;
+            123 => {
                 cur.read_exact(8).map_err(unreadable)?;
                 None
             }
