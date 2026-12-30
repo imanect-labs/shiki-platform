@@ -9,7 +9,7 @@ use crate::form;
 use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
 use crate::model::{Diagram, Evidence, Node};
-use crate::sentence::{fill_sentence, is_form, name_ends};
+use crate::sentence::{fill_marks, fill_sentence, is_form};
 use crate::text::{clean, is_blank, is_id, shown};
 
 /// 中身の検査の部品。
@@ -414,7 +414,8 @@ impl CheckedDiagram {
 
     /// 全部の線の、線の上に描く文字（線の順）。大きさを測るのも描くのも、これを使う。
     ///
-    /// データの項目の言葉（「始点」「終点」）が文に混ざっていたら、その線の箱の名前に置き換える。
+    /// 文の中の印 `{from}`・`{to}` を、その線の始点・終点の箱の名前（「」で囲む）に替える。印の無い「始点」「終点」は
+    /// 変えない（AI には、使わないよう項目の説明で伝えている）。
     pub fn edge_texts(&self) -> Vec<EdgeText<'_>> {
         let names = self.names();
         let name = |id: &str| names.get(id).copied().unwrap_or_default();
@@ -423,7 +424,7 @@ impl CheckedDiagram {
             .iter()
             .map(|e| EdgeText {
                 edge_id: &e.id,
-                text: name_ends(&e.text, name(&e.from), name(&e.to)),
+                text: fill_marks(&e.text, name(&e.from), name(&e.to)),
             })
             .collect()
     }
@@ -437,7 +438,7 @@ impl CheckedDiagram {
     }
 
     /// 全部の線を 1 文にする（線の順）。形は [`fill_sentence`]。
-    /// 向きの取り違えを、人がこの文で確かめる。「始点」「終点」の扱いは [`CheckedDiagram::edge_texts`] と同じ。
+    /// 向きの取り違えを、人がこの文で確かめる。
     pub fn sentences(&self) -> Vec<EdgeSentence<'_>> {
         let names = self.names();
         // 参照と 1 文の形は検査済みなので、落ちる線は無い。

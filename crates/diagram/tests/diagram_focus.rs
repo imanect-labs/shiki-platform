@@ -259,97 +259,54 @@ fn split_parts_of_a_busy_figure_are_easy_to_follow() {
     }
 }
 
-/// データの項目の言葉は、図に出す文に残らず、箱の名前に替わる。
+/// 線の文の印だけが箱の名前に替わり、印の無い「始点」「終点」は変わらない。
 #[test]
-fn words_for_the_ends_are_replaced_with_box_names() {
-    let mut f = Figure::new("言葉", 2, &[]);
-    f.d.nodes[0].name = "始点「甲」".into();
-    f.d.nodes[1].name = "乙".into();
-    let mut e = edge(
-        1,
-        1,
-        2,
-        Direction::OneWay,
-        "始点が終点に貸した。始終、終わり",
-    );
-    e.sentence = "{from}（始点）が{to}に貸した".into();
-    f.d.edges = vec![
-        e,
-        edge(2, 2, 1, Direction::OneWay, "終点へ"),
-        edge(3, 1, 2, Direction::OneWay, "貸した"),
-    ];
-    let d = f.checked();
-    let texts: Vec<String> = d.edge_texts().into_iter().map(|t| t.text).collect();
-    // 名前そのものに入っている分は、資料のとおりに残す。
-    assert_eq!(
-        texts,
-        [
-            "『始点『甲』』が『乙』に貸した。始終、終わり",
-            "『始点『甲』』へ",
-            "貸した"
-        ]
-    );
-    let sentence = &d.sentences()[0].text;
-    assert_eq!(sentence, "「始点『甲』」（『始点『甲』』）が「乙」に貸した");
-
-    // 線の文も 1 文も同じ規則で、ほかの語の一部は変えず、単独の語は替える。
-    f.d.nodes[1].name = "倉庫".into();
+fn marks_in_line_texts_become_box_names() {
+    let mut f = Figure::new("印", 2, &[]);
+    f.d.nodes[0].name = "佐野「旧姓」".into();
+    // 名前に印と同じ字があっても、もう一度は替えない。
+    f.d.nodes[1].name = "倉庫{from}".into();
     let cases = [
-        // 語が切れていれば替える。
-        ("確認後終点まで運ぶ", "確認後『倉庫』まで運ぶ"),
-        ("検査、終点", "検査、『倉庫』"),
-        ("終点（夜）と 終点", "『倉庫』（夜）と 『倉庫』"),
-        ("終点側が受け取る", "『倉庫』側が受け取る"),
+        ("{to}の分も立て替えた", "「倉庫{from}」の分も立て替えた"),
+        ("{from}の承認後に送る", "「佐野『旧姓』」の承認後に送る"),
         (
-            "始点及び終点に通知する",
-            "『始点『甲』』及び『倉庫』に通知する",
+            "{to}と{from}、{to}",
+            "「倉庫{from}」と「佐野『旧姓』」、「倉庫{from}」",
         ),
-        ("始点又は終点", "『始点『甲』』又は『倉庫』"),
-        ("始点・終点", "『始点『甲』』・『倉庫』"),
-        ("始点終点間を往復", "『始点『甲』』『倉庫』間を往復"),
-        ("始点終点を結ぶ", "『始点『甲』』『倉庫』を結ぶ"),
-        ("終点始点間を往復する", "『倉庫』『始点『甲』』間を往復する"),
-        ("始点兼終点", "『始点『甲』』兼『倉庫』"),
-        ("終点等へ配る", "『倉庫』等へ配る"),
-        ("処理完了時終点へ通知する", "処理完了時『倉庫』へ通知する"),
-        ("処理中終点を待つ", "処理中『倉庫』を待つ"),
-        ("毎朝終点へ送る", "毎朝『倉庫』へ送る"),
-        // 前か後ろに語が続いていれば、変えない。
-        (
-            "臨時終点・駅前終点・途中終点",
-            "臨時終点・駅前終点・途中終点",
-        ),
-        ("始点終点駅", "始点終点駅"),
-        ("終点駅の案内を送る", "終点駅の案内を送る"),
-        ("終点駅で降りる", "終点駅で降りる"),
-        ("終点間隔を記録", "終点間隔を記録"),
-        ("終点側面の点検", "終点側面の点検"),
-        ("終点データと終点ID", "終点データと終点ID"),
-        ("最終点検・開始点・最終点", "最終点検・開始点・最終点"),
-        ("経路の起終点を記録する", "経路の起終点を記録する"),
-        ("路線終点で折り返す", "路線終点で折り返す"),
-        ("バス終点で待つ", "バス終点で待つ"),
-        ("確認後終点駅へ", "確認後終点駅へ"),
+        ("{from}{to}", "「佐野『旧姓』」「倉庫{from}」"),
+        ("{{to}}", "{「倉庫{from}」}"),
+        ("{form}と{from と{TO}", "{form}と{from と{TO}"),
+        ("始点が終点に貸した", "始点が終点に貸した"),
+        ("終点駅・最終点検・迂回終点", "終点駅・最終点検・迂回終点"),
+        ("貸した", "貸した"),
+        ("", ""),
     ];
     for (text, want) in cases {
         f.d.edges = vec![edge(1, 1, 2, Direction::OneWay, text)];
-        f.d.edges[0].sentence = format!("{{from}}から{{to}}へ。{text}");
         let d = f.checked();
         assert_eq!(d.edge_texts()[0].text, want);
-        let sentence = format!("「始点『甲』」から「倉庫」へ。{want}");
-        assert_eq!(d.sentences()[0].text, sentence);
+        // 大きさを測るのも描くのも、名前に替えた文。
+        let l = d
+            .layout(&sizes(&d), &LayoutOptions::new(Arrangement::Free, GAP))
+            .unwrap();
+        assert_eq!(l.edges[0].text.is_some(), !want.is_empty());
+        assert!(svg::svg(&d, &l).contains(&svg::escape(want)));
     }
+    // 線の向きを逆にすると、入る名前も逆になる。
+    f.d.edges = vec![edge(1, 2, 1, Direction::OneWay, "{to}へ")];
+    assert_eq!(f.checked().edge_texts()[0].text, "「佐野『旧姓』」へ");
 
-    // 名前に文の形の印が書かれていても、文は落ちない。
-    f.d.nodes[1].name = "乙{to}{from}".into();
-    f.d.edges[0].sentence = "{from}が{to}（終点）に貸した".into();
-    let sentence = &f.checked().sentences()[0].text.clone();
+    // 1 文でも、印の無い言葉は変わらない。
+    f.d.edges[0].sentence = "{from}が{to}の終点駅を最終点検した".into();
     assert_eq!(
-        sentence,
-        "「始点『甲』」が「乙{to}{from}」（『乙{to}{from}』）に貸した"
+        f.checked().sentences()[0].text,
+        "「倉庫{from}」が「佐野『旧姓』」の終点駅を最終点検した"
     );
+    // AI への説明に、印の使い方と例がある。
+    let schema = diagram::json_schema().to_string();
+    assert!(schema.contains("{to}の分も立て替えた"));
 
-    // 題材の図を描いた SVG にも残らない。
+    // 題材の図を描いた SVG に、「始点」「終点」は出ない。
     for f in examples() {
         let d = f.checked();
         let l = d

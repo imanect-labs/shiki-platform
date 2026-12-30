@@ -60,6 +60,7 @@ impl Region {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub(super) struct Placement {
     /// 箱ごとのマス。
     pub(super) cells: Vec<Cell>,

@@ -35,12 +35,18 @@ pub(super) fn arrange(g: &Graph, options: &LayoutOptions) -> Result<Layout, Layo
         fitting.search(&placement, &mut router);
         if options.arrangement == Arrangement::Free {
             // 横に並べる置き方と、縦に積む置き方。
+            let mut tried = vec![placement];
             for unit in [0.4, 2.5] {
                 let placement = place(g, options.arrangement, Some(unit));
+                // 箱が少ないと、同じ置き方になることが多い。
+                if tried.contains(&placement) {
+                    continue;
+                }
                 let mut router = Router::new(g, &placement, options.arrangement);
                 roomy(g, &placement, &mut router, RETRIES);
                 fitting.vary(&placement, &mut router);
                 fitting.search(&placement, &mut router);
+                tried.push(placement);
             }
         }
     }
