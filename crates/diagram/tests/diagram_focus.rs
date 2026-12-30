@@ -18,7 +18,10 @@ mod svg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use diagram::{AliasCandidate, Arrangement, CheckedDiagram, Direction, LayoutOptions};
+use diagram::{
+    AliasCandidate, Arrangement, CheckedDiagram, Direction, LayoutError, LayoutOptions, PartLimit,
+    Size,
+};
 use figures::{busy, edge, examples, shapes, sizes, Figure, GAP};
 
 const ALL: [(Arrangement, &str); 3] = [
@@ -26,6 +29,11 @@ const ALL: [(Arrangement, &str); 3] = [
     (Arrangement::LeftToRight, "左から右"),
     (Arrangement::Free, "自由"),
 ];
+
+/// 線の数だけを抑える（箱の数では分けない）。
+fn up_to(edges: usize) -> PartLimit {
+    PartLimit { nodes: 60, edges }
+}
 
 fn ids(d: &CheckedDiagram) -> (Vec<&str>, Vec<&str>) {
     let d = d.diagram();
@@ -62,7 +70,7 @@ fn split_shows_every_line_exactly_once() {
     for f in figures {
         let d = f.checked();
         for max in [1, 8, 12] {
-            let parts = d.split(max);
+            let parts = d.split(up_to(max));
             let mut lines = Vec::new();
             let mut nodes = BTreeSet::new();
             for p in &parts {
@@ -70,12 +78,7 @@ fn split_shows_every_line_exactly_once() {
                 nodes.extend(n.iter().copied());
                 lines.extend(e.iter().copied());
                 assert_eq!(p.diagram.diagram().clone().check().unwrap(), p.diagram);
-                // 上限を超えるのは、1 つの箱から出る線だけの 1 枚に限る。
-                if e.len() > max {
-                    let hub = p.center.as_deref().unwrap();
-                    let own = |e: &diagram::Edge| e.from == hub || e.to == hub;
-                    assert!(p.diagram.diagram().edges.iter().all(own), "{}", f.name);
-                }
+                assert!(e.len() <= max, "{}", f.name);
                 match &p.center {
                     Some(c) => assert!(n.contains(&c.as_str())),
                     None => assert!(e.is_empty()),
@@ -93,24 +96,27 @@ fn split_shows_every_line_exactly_once() {
 #[test]
 fn small_figures_are_not_split() {
     let d = Figure::new("小さい", 4, &[(0, 1), (0, 2)]).checked();
-    let parts = d.split(2);
+    let parts = d.split(up_to(2));
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].diagram, d);
     assert_eq!(parts[0].center.as_deref(), Some("n1"));
     // 離れた固まりがあっても、線の無い箱があっても、本数が収まれば分けない。
     let islands = Figure::new("離れた固まり", 5, &[(0, 1), (2, 3)]).checked();
-    let parts = islands.split(10);
+    let parts = islands.split(up_to(10));
     assert_eq!((parts.len(), &parts[0].diagram), (1, &islands));
-    let alone = Figure::new("線が無い", 3, &[]).checked().split(5);
+    let alone = Figure::new("線が無い", 3, &[]).checked().split(up_to(5));
     assert_eq!((alone.len(), &alone[0].center), (1, &None));
-    assert!(Figure::new("空", 0, &[]).checked().split(5).is_empty());
+    assert!(Figure::new("空", 0, &[])
+        .checked()
+        .split(up_to(5))
+        .is_empty());
 }
 
 /// 線の無い箱は、分けたときも落とさず、最後の 1 枚にまとめる。
 #[test]
 fn boxes_without_lines_go_to_the_last_part() {
     let d = Figure::new("線の無い箱", 6, &[(0, 1), (0, 2), (3, 2)]).checked();
-    let parts = d.split(2);
+    let parts = d.split(up_to(2));
     let last = parts.last().unwrap();
     assert_eq!(
         (&last.center, ids(&last.diagram)),
@@ -122,13 +128,47 @@ fn boxes_without_lines_go_to_the_last_part() {
         .all(|p| p.center.is_some() && !ids(&p.diagram).0.contains(&"n5")));
 }
 
+/// 版面に収まらない図も、分ければ必ず小さくなる（同じ 2 箱の間の多数の線・線の無い多数の箱）。
+#[test]
+fn figures_too_large_for_the_page_can_be_split_until_they_fit() {
+    let parallel = Figure::new("2 箱の間の 30 本", 2, &[(0, 1); 30]);
+    let alone = Figure::new("線の無い 20 個", 20, &[]);
+    for f in [parallel, alone] {
+        let d = f.checked();
+        let s = sizes(&d);
+        let mut options = LayoutOptions::new(Arrangement::Free, GAP);
+        options.max = Size {
+            width: 400.0,
+            height: 300.0,
+        };
+        let error = d.layout(&s, &options).unwrap_err();
+        assert!(matches!(error, LayoutError::TooLarge { .. }));
+        let parts = d.split(PartLimit { nodes: 4, edges: 2 });
+        let (mut nodes, mut lines) = (BTreeSet::new(), 0);
+        for p in &parts {
+            let (n, e) = ids(&p.diagram);
+            assert!(n.len() <= 4 && e.len() <= 2);
+            nodes.extend(n.iter().map(|id| (*id).to_owned()));
+            lines += e.len();
+            p.diagram.layout(&s, &options).unwrap();
+        }
+        assert_eq!(
+            (nodes.len(), lines),
+            (d.diagram().nodes.len(), d.diagram().edges.len())
+        );
+    }
+    // 小さすぎる上限でも、線 1 本ずつには分かれて、止まる。
+    let d = Figure::new("最小", 3, &[(0, 1), (1, 2), (2, 2)]).checked();
+    assert_eq!(d.split(PartLimit { nodes: 0, edges: 0 }).len(), 3);
+}
+
 /// 箱 15・線 27 の図を分けると、どの 1 枚でも線の交差は 1 つまでで、線の文字を横切る線は無い。
 #[test]
 fn split_parts_of_a_busy_figure_are_easy_to_follow() {
     let d = busy().checked();
     assert_eq!((d.diagram().nodes.len(), d.diagram().edges.len()), (15, 27));
     let s = sizes(&d);
-    let parts = d.split(10);
+    let parts = d.split(up_to(10));
     assert!(parts.len() <= 4, "{}", parts.len());
     for p in &parts {
         let mut options = LayoutOptions::new(Arrangement::Free, GAP);
@@ -174,21 +214,25 @@ fn words_for_the_ends_are_replaced_with_box_names() {
     let sentence = &d.sentences()[0].text;
     assert_eq!(sentence, "「始点『甲』」（『始点『甲』』）が「乙」に貸した");
 
-    // ほかの語の一部は変えない。
-    f.d.edges = vec![edge(
-        1,
-        1,
-        2,
-        Direction::OneWay,
-        "最終点検・開始点・終点検査、終点",
-    )];
-    f.d.edges[0].sentence = "{from}の後に{to}で最終点検を行う".into();
-    let d = f.checked();
-    assert_eq!(d.edge_texts()[0].text, "最終点検・開始点・終点検査、『乙』");
-    assert_eq!(
-        d.sentences()[0].text,
-        "「始点『甲』」の後に「乙」で最終点検を行う"
-    );
+    // 線の文も 1 文も同じ規則で、ほかの語の一部は変えず、単独の語は替える。
+    f.d.nodes[1].name = "倉庫".into();
+    let cases = [
+        ("終点駅の案内を送る", "終点駅の案内を送る"),
+        ("最終点検・開始点・最終点", "最終点検・開始点・最終点"),
+        ("終点データと終点ID", "終点データと終点ID"),
+        ("確認後終点まで運ぶ", "確認後『倉庫』まで運ぶ"),
+        ("終点側が受け取る", "『倉庫』側が受け取る"),
+        ("始点終点間を往復", "『始点『甲』』『倉庫』間を往復"),
+        ("検査、終点", "検査、『倉庫』"),
+    ];
+    for (text, want) in cases {
+        f.d.edges = vec![edge(1, 1, 2, Direction::OneWay, text)];
+        f.d.edges[0].sentence = format!("{{from}}から{{to}}へ。{text}");
+        let d = f.checked();
+        assert_eq!(d.edge_texts()[0].text, want);
+        let sentence = format!("「始点『甲』」から「倉庫」へ。{want}");
+        assert_eq!(d.sentences()[0].text, sentence);
+    }
 
     // 名前に文の形の印が書かれていても、文は落ちない。
     f.d.nodes[1].name = "乙{to}{from}".into();
@@ -256,7 +300,7 @@ fn write_svg_files_when_asked() {
         }
     }
     let d = busy().checked();
-    for (i, p) in d.split(10).into_iter().enumerate() {
+    for (i, p) in d.split(up_to(10)).into_iter().enumerate() {
         write(
             format!("分けた図-{}", i + 1),
             &p.diagram,

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::form;
 use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
-use crate::model::{Diagram, Evidence};
+use crate::model::{Diagram, Evidence, Node};
 use crate::sentence::{fill_sentence, is_form, name_ends};
 use crate::text::{clean, is_blank, is_id, shown};
 
@@ -384,18 +384,27 @@ pub struct EdgeText<'d> {
 impl CheckedDiagram {
     /// 線と箱を選んで、小さい図を作る。参照がつながったままになるよう、枠と別名の候補も合わせる。
     pub(crate) fn keep(&self, node: impl Fn(&str) -> bool, edge: impl Fn(usize) -> bool) -> Self {
-        let mut d = self.0.clone();
-        d.nodes.retain(|n| node(&n.id));
-        let mut i = 0;
-        d.edges.retain(|e| {
-            i += 1;
-            edge(i - 1) && node(&e.from) && node(&e.to)
-        });
-        d.groups
-            .retain(|g| d.nodes.iter().any(|n| n.group.as_ref() == Some(&g.id)));
-        d.alias_candidates
-            .retain(|a| node(&a.first) && node(&a.second));
-        Self(d)
+        // 根拠は長いことがあるので、残すものだけを写す。
+        let d = &self.0;
+        let nodes: Vec<Node> = d.nodes.iter().filter(|n| node(&n.id)).cloned().collect();
+        let used = |id: &str| nodes.iter().any(|n| n.group.as_deref() == Some(id));
+        Self(Diagram {
+            groups: d.groups.iter().filter(|g| used(&g.id)).cloned().collect(),
+            edges: d
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| edge(*i) && node(&e.from) && node(&e.to))
+                .map(|(_, e)| e.clone())
+                .collect(),
+            alias_candidates: d
+                .alias_candidates
+                .iter()
+                .filter(|a| node(&a.first) && node(&a.second))
+                .cloned()
+                .collect(),
+            nodes,
+        })
     }
 
     fn names(&self) -> BTreeMap<&str, &str> {

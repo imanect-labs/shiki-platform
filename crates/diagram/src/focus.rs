@@ -7,6 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::CheckedDiagram;
 
+/// 分けた図の 1 枚の上限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartLimit {
+    pub nodes: usize,
+    pub edges: usize,
+}
+
 /// 分けた図の 1 枚。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
@@ -19,7 +26,7 @@ pub struct Part {
 impl CheckedDiagram {
     /// 箱 `id` と、直接つながる箱と、その間の線だけに絞る。つながる箱どうしの線は残さない。
     ///
-    /// 図に無い ID なら `None`。残さなかった線があることを見せるのは、呼び出し側の責任。
+    /// 線の数は減らさないので、それでも多ければ [`CheckedDiagram::split`] で分ける。図に無い ID なら `None`。残さなかった線があることを見せるのは、呼び出し側の責任。
     pub fn around(&self, id: &str) -> Option<Self> {
         let d = self.diagram();
         d.nodes.iter().find(|n| n.id == id)?;
@@ -33,13 +40,15 @@ impl CheckedDiagram {
         Some(self.keep(|n| near.contains(n), touches))
     }
 
-    /// 中心の箱ごとに分ける。1 枚の線は `max_edges` 本まで。
+    /// 中心の箱ごとに分ける。どの 1 枚も、箱は `max.nodes` 個、線は `max.edges` 本まで。
     ///
     /// **どの線も、どれか 1 枚にちょうど 1 回出る。** 箱は、つながる線のある枚の全部に出る（同じ ID のまま）。
-    /// 線の無い箱は、最後の 1 枚にまとめる。もともと `max_edges` 本以内なら分けない。
+    /// 1 つの箱の線が 1 枚に入りきらなければ、同じ箱を中心に何枚かに分ける。線の無い箱は、最後にまとめる。
+    /// もともと上限以内なら分けない。
     ///
-    /// 1 つの箱の線だけで `max_edges` 本を超えるときは、その箱の 1 枚だけは超えてもよい（放射状なら追えるため）。
-    pub fn split(&self, max_edges: usize) -> Vec<Part> {
+    /// 線は箱 2 個と線 1 本が無いと描けないので、それより小さい上限は、箱 2 個・線 1 本とみなす。
+    pub fn split(&self, max: PartLimit) -> Vec<Part> {
+        let (max_nodes, max_edges) = (max.nodes.max(2), max.edges.max(1));
         let d = self.diagram();
         let ends: Vec<[&str; 2]> = d
             .edges
@@ -50,10 +59,9 @@ impl CheckedDiagram {
             return Vec::new();
         }
         let mut left: BTreeSet<usize> = (0..ends.len()).collect();
-        if ends.len() <= max_edges {
-            let hub = next_hub(&ends, &left, &BTreeSet::new(), 0);
+        if ends.len() <= max_edges && d.nodes.len() <= max_nodes {
             return vec![Part {
-                center: hub.map(|(id, _)| id.to_owned()),
+                center: hubs(&ends, &left).first().map(|(id, _)| (*id).to_owned()),
                 diagram: self.clone(),
             }];
         }
@@ -62,15 +70,36 @@ impl CheckedDiagram {
             let mut lines: BTreeSet<usize> = BTreeSet::new();
             let mut nodes: BTreeSet<&str> = BTreeSet::new();
             let mut center = None;
-            // 線の多い箱から 1 枚に入れ、入るうちは、その枚に出ている箱の線を足す。
-            while let Some((id, more)) =
-                next_hub(&ends, &left, &nodes, max_edges.saturating_sub(lines.len()))
-            {
-                center.get_or_insert(id);
-                for l in more {
-                    left.remove(&l);
-                    lines.insert(l);
-                    nodes.extend(ends[l]);
+            // 線のいちばん多い箱の線を、入るだけ入れる。そのあと、その枚に出ている箱のうち、残りの線が全部入る
+            // ものを、線の多い順に足す。
+            loop {
+                let mut added = false;
+                for (id, more) in hubs(&ends, &left) {
+                    if center.is_some() && !nodes.contains(id) {
+                        continue;
+                    }
+                    let mut with = nodes.clone();
+                    let mut fit = Vec::new();
+                    for &l in &more {
+                        let new = BTreeSet::from(ends[l]).difference(&with).count();
+                        if lines.len() + fit.len() < max_edges && with.len() + new <= max_nodes {
+                            with.extend(ends[l]);
+                            fit.push(l);
+                        }
+                    }
+                    if center.is_none() || fit.len() == more.len() {
+                        center.get_or_insert(id);
+                        nodes = with;
+                        for l in fit {
+                            left.remove(&l);
+                            lines.insert(l);
+                        }
+                        added = true;
+                        break;
+                    }
+                }
+                if !added {
+                    break;
                 }
             }
             parts.push(Part {
@@ -79,37 +108,27 @@ impl CheckedDiagram {
             });
         }
         let linked: BTreeSet<&str> = ends.iter().flatten().copied().collect();
-        let alone = |n: &str| !linked.contains(n);
-        if d.nodes.iter().any(|n| alone(&n.id)) {
+        let ids = d.nodes.iter().map(|n| n.id.as_str());
+        let alone: Vec<&str> = ids.filter(|id| !linked.contains(id)).collect();
+        for some in alone.chunks(max_nodes) {
             parts.push(Part {
                 center: None,
-                diagram: self.keep(alone, |_| false),
+                diagram: self.keep(|n| some.contains(&n), |_| false),
             });
         }
         parts
     }
 }
 
-/// 次に入れる箱と、その残りの線。`nodes`（その枚に出ている箱）が空なら、線のいちばん多い箱を選ぶ。
-fn next_hub<'d>(
-    ends: &[[&'d str; 2]],
-    left: &BTreeSet<usize>,
-    nodes: &BTreeSet<&'d str>,
-    room: usize,
-) -> Option<(&'d str, Vec<usize>)> {
+/// 残りの線がある箱と、その線。線の多い順で、同じ数なら ID の順。
+fn hubs<'d>(ends: &[[&'d str; 2]], left: &BTreeSet<usize>) -> Vec<(&'d str, Vec<usize>)> {
     let mut lines: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for &l in left {
         for id in BTreeSet::from(ends[l]) {
             lines.entry(id).or_default().push(l);
         }
     }
-    let first = nodes.is_empty();
-    lines
-        .into_iter()
-        .filter(|(id, l)| first || (l.len() <= room && nodes.contains(id)))
-        // 同じ数なら、ID が先の箱。
-        .max_by(|(a, x), (b, y)| {
-            let order = |id: &str| std::cmp::Reverse((id.len(), id.to_owned()));
-            x.len().cmp(&y.len()).then_with(|| order(a).cmp(&order(b)))
-        })
+    let mut out: Vec<_> = lines.into_iter().collect();
+    out.sort_by_key(|(id, l)| (std::cmp::Reverse(l.len()), id.len(), *id));
+    out
 }

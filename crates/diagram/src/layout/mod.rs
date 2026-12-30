@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::check::CheckedDiagram;
+use crate::text::shown;
 
 /// 大きさ。単位は呼び出し側が決める（結果も同じ単位になる）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -215,7 +216,7 @@ pub enum LayoutError {
     /// 間隔か版面の上限が、正の有限の数でない。または、版面の上限が間隔に比べて大きすぎる
     /// （[`LayoutOptions::MOST_GAPS`]）。
     InvalidOptions,
-    /// 中心にする箱が図に無い。
+    /// 中心にする箱が図に無い。`id` は渡された値のままなので、見せるときは `Display` を使う（1 行に短く整える）。
     UnknownCenter { id: String },
     /// 図が多すぎて、版面の上限に収まらない。図を分けるか絞る（[`CheckedDiagram::split`]・
     /// [`CheckedDiagram::around`]）。
@@ -241,7 +242,7 @@ impl fmt::Display for LayoutError {
                 size.height
             ),
             Self::InvalidOptions => write!(f, "間隔と版面の上限は、正の有限の数にし、版面の上限を間隔の 100 万倍までにする"),
-            Self::UnknownCenter { id } => write!(f, "中心にする箱（ID「{id}」）が図に無い"),
+            Self::UnknownCenter { id } => write!(f, "中心にする箱（ID {}）が図に無い", shown(id)),
             Self::TooLarge {
                 nodes,
                 edges,
@@ -249,7 +250,7 @@ impl fmt::Display for LayoutError {
                 max,
             } => write!(
                 f,
-                "箱 {nodes} 個・線 {edges} 本は多すぎて収まらない（幅 {:.0}・高さ {:.0} が要る。上限は幅 {:.0}・高さ {:.0}）。図を分けるか絞る。箱や文字そのものが大きいなら、上限を広げる",
+                "箱 {nodes} 個・線 {edges} 本は多すぎて収まらない（幅 {}・高さ {} が要る。上限は幅 {}・高さ {}）。図を分けるか絞る。箱や文字そのものが大きいなら、上限を広げる",
                 needed.width, needed.height, max.width, max.height
             ),
         }
@@ -263,10 +264,45 @@ impl CheckedDiagram {
     pub fn layout(&self, sizes: &Sizes, options: &LayoutOptions) -> Result<Layout, LayoutError> {
         let graph = input::Graph::new(self, sizes, options)?;
         let placement = place::place(&graph, options.arrangement);
-        let routes = route::route(&graph, &placement, options.arrangement);
-        let ports = ports::assign(&graph, &placement, &routes);
+        let (routes, ports) = roomy(&graph, &placement, options.arrangement);
         assemble::assemble(&graph, &placement, &routes, &ports, options.max)
     }
+}
+
+/// 線の通り道とつなぎ口を決める。つなぎ口が詰まった辺があれば、空いている辺へ線を移して、決め直す。
+fn roomy(
+    g: &input::Graph,
+    p: &place::Placement,
+    arrangement: Arrangement,
+) -> (Vec<route::Route>, ports::Ports) {
+    /// 決め直しの回数。
+    const RETRIES: usize = 6;
+    // 詰まった辺の数と、いちばん狭い間隔（狭いほど悪い）。
+    let badness = |ports: &ports::Ports| {
+        let least = ports
+            .crowded
+            .iter()
+            .map(|c| c.gap)
+            .fold(f64::INFINITY, f64::min);
+        (ports.crowded.len(), -least)
+    };
+    let mut router = route::Router::new(g, p, arrangement);
+    let routes = router.solve();
+    let ports = ports::assign(g, p, &routes);
+    let mut last = ports.crowded.clone();
+    let mut best = (routes, ports);
+    for _ in 0..RETRIES {
+        if last.is_empty() || !router.relieve(&last) {
+            break;
+        }
+        let routes = router.solve();
+        let ports = ports::assign(g, p, &routes);
+        last.clone_from(&ports.crowded);
+        if badness(&ports) < badness(&best.1) {
+            best = (routes, ports);
+        }
+    }
+    best
 }
 
 /// 件数を小数にする（上限は [`crate::limits`] で小さい）。

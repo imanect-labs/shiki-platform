@@ -301,6 +301,39 @@ fn crowded_sides_are_reported_and_ports_stay_apart() {
     assert!(l.crowded.is_empty(), "{:?}", l.crowded);
 }
 
+/// 空いている辺があるうちは、つなぎ口を詰めない。
+#[test]
+fn free_sides_are_used_before_ports_are_squeezed() {
+    let small = Size {
+        width: 24.0,
+        height: 24.0,
+    };
+    // 24 の辺には、角を空けて 12 の間隔で 2 本ずつ入る。4 辺で 8 本。
+    for lines in 1..=5 {
+        let links = vec![(0, 1); lines];
+        let f = Figure::new("小さい 2 箱", 2, &links)
+            .one_way()
+            .without_texts();
+        let d = f.checked();
+        let mut s = sizes(&d);
+        s.nodes.values_mut().for_each(|n| *n = small);
+        for a in ALL {
+            let l = lay(&f.name, &d, &s, &LayoutOptions::new(a, GAP));
+            assert!(l.crowded.is_empty(), "{lines} 本 {a:?}: {:?}", l.crowded);
+        }
+    }
+    // 中心の箱のまわりに 8 本。
+    let links: Vec<_> = (1..9).map(|i| (0, i)).collect();
+    let f = Figure::new("小さい中心", 9, &links).without_texts();
+    let d = f.checked();
+    let mut s = sizes(&d);
+    s.nodes.insert("n1".into(), small);
+    for a in ALL {
+        let l = lay(&f.name, &d, &s, &LayoutOptions::new(a, GAP));
+        assert!(l.crowded.is_empty(), "{a:?}: {:?}", l.crowded);
+    }
+}
+
 #[test]
 fn unusable_sizes_are_rejected() {
     let d = examples()[0].checked();
@@ -390,6 +423,16 @@ fn unusable_options_are_rejected() {
     let error = d.layout(&s, &options).unwrap_err();
     assert_eq!(error, LayoutError::UnknownCenter { id: "n99".into() });
     assert!(error.to_string().contains("n99"));
+    // 渡された値がどんな文字列でも、表示は 1 行に短く整える。
+    let id = format!("a\nb{}", "長".repeat(500));
+    options.center = Some(id.clone());
+    let error = d.layout(&s, &options).unwrap_err();
+    assert_eq!(error, LayoutError::UnknownCenter { id });
+    let shown = error.to_string();
+    assert!(
+        !shown.contains('\n') && shown.chars().count() < 80,
+        "{shown}"
+    );
     assert!(!LayoutError::InvalidOptions.to_string().is_empty());
 }
 
@@ -416,6 +459,30 @@ fn too_large_figures_are_refused_with_counts_and_never_shrunk() {
             }
         );
         assert!(error.to_string().contains("箱 40 個・線 80 本は多すぎて"));
+    }
+}
+
+/// 小数の単位（インチなど）でも、要る大きさと上限を、表示で見分けられる。
+#[test]
+fn too_large_message_keeps_fractions() {
+    let d = Figure::new("小数", 1, &[]).checked();
+    let mut s = sizes(&d);
+    s.nodes.insert(
+        "n1".into(),
+        Size {
+            width: 1.5,
+            height: 1.5,
+        },
+    );
+    let mut options = LayoutOptions::new(Arrangement::Free, 0.1);
+    let needed = lay("小数", &d, &s, &options).size;
+    options.max = Size {
+        width: 1.55,
+        height: 1.525,
+    };
+    let shown = d.layout(&s, &options).unwrap_err().to_string();
+    for v in [needed.width, needed.height, 1.55, 1.525] {
+        assert!(shown.contains(&v.to_string()), "{v}: {shown}");
     }
 }
 

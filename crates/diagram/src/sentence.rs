@@ -26,22 +26,39 @@ pub(crate) fn is_form(form: &str) -> bool {
 
 /// 文に混ざった「始点」「終点」を、その線の箱の名前（『』で囲む）に置き換える。
 ///
-/// どちらもデータの項目の言葉で、図を読む人には、どの箱のことか分からないため。「最終点検」「開始点」のように、
-/// ほかの語の一部になっている分は変えない。
+/// どちらもデータの項目の言葉で、図を読む人には、どの箱のことか分からないため。
+///
+/// ほかの語の一部は変えない。語の一部とみなすのは、次のとき:
+/// - すぐ後ろに漢字・カタカナ・英数字が続く（「終点駅」「始点データ」「最終点検」）。ただし「側」「間」と、続けて書いた
+///   「始点」「終点」（「始点終点間」）は、端を指しているので替える。
+/// - すぐ前が「最」か「開」（「最終点」「開始点」）。それ以外の漢字の後ろ（「確認後終点まで」）は替える。
+///
+/// 「終点まで運ぶ」のように単独で使った語は、駅の終点のような意味でも替わる（文だけからは見分けられない）。
 pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
-    let is_kanji = |c: char| matches!(c, '々' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}');
+    let ends = [("始点", from), ("終点", to)];
+    let is_end = |s: &str| ends.iter().any(|(word, _)| s.starts_with(word));
+    let joins = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '々' | 'ー' | '\u{30A1}'..='\u{30FA}' | '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}' | '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+    };
+    let stands_alone = |before: Option<char>, after: &str| {
+        let next = after.chars().next();
+        !matches!(before, Some('最' | '開'))
+            && (matches!(next, Some('側' | '間')) || is_end(after) || !next.is_some_and(joins))
+    };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut before = None;
     while let Some(c) = rest.chars().next() {
-        let word = [("始点", from), ("終点", to)]
-            .into_iter()
+        let word = ends
+            .iter()
             .find_map(|(word, name)| Some((rest.strip_prefix(word)?, name)))
-            .filter(|(after, _)| !before.is_some_and(is_kanji) && !after.starts_with('検'));
+            .filter(|(after, _)| stands_alone(before, after));
         if let Some((after, name)) = word {
             out.extend(["『", &inner_quotes(&clean(name)), "』"]);
             rest = after;
-            before = Some('点');
+            before = None;
         } else {
             out.push(c);
             rest = &rest[c.len_utf8()..];

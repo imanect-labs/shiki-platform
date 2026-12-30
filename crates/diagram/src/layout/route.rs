@@ -4,7 +4,7 @@
 
 use super::input::Graph;
 use super::place::{Cell, Placement};
-use super::{real, Arrangement, Side};
+use super::{ports, real, Arrangement, CrowdedSide, Side};
 
 /// 選び直しの回数。
 const PASSES: usize = 4;
@@ -12,7 +12,9 @@ const CROSSING: f64 = 2.0;
 const TURN: f64 = 0.6;
 /// 同じ通路に並ぶ線 1 本ごと。
 const SHARING: f64 = 0.12;
-/// 1 辺に入りきらない線 1 本ごと。
+/// いっぱいの辺に線を足すとき。遠回り・曲がり・辺の好みを合わせたものより大きくする。
+const FULL: f64 = 40.0;
+/// さらに、1 辺に入りきらない線 1 本ごと。
 const CROWDING: f64 = 2.5;
 /// 関係のない枠の中を通る 1 目盛りごと。
 const INTRUSION: f64 = 0.5;
@@ -147,12 +149,17 @@ impl Traffic {
     }
 }
 
-struct Router<'a> {
+/// 線の通り道を選ぶもの。
+pub(super) struct Router<'a> {
     g: &'a Graph,
     p: &'a Placement,
     arrangement: Arrangement,
     /// 横・縦の 1 目盛りの距離。
     unit: (f64, f64),
+    /// 線ごとの候補。
+    options: Vec<Vec<Choice>>,
+    /// 線ごとの、選んだ候補の番号。
+    chosen: Vec<Option<usize>>,
     traffic: Traffic,
     /// 箱・辺ごとの線の数。
     used: Vec<[usize; 4]>,
@@ -160,63 +167,73 @@ struct Router<'a> {
     room: Vec<[usize; 4]>,
 }
 
-pub(super) fn route(g: &Graph, p: &Placement, arrangement: Arrangement) -> Vec<Route> {
-    let n = real(g.sizes.len().max(1));
-    let width = g.sizes.iter().map(|s| s.width / n).sum::<f64>() + g.gap * 4.0;
-    let height = g.sizes.iter().map(|s| s.height / n).sum::<f64>() + g.gap * 4.0;
-    let scale = 2.0 * width.min(height).max(width.max(height) / 3.0);
-    let fits = |length: f64| {
-        let count = (length / g.gap).floor() - 1.0; // 角と、向かいの箱の線の分を引く。
-        (1..=g.lines.len() * 2 + 1)
-            .take_while(|&i| real(i) <= count)
-            .count()
-            .max(1)
-    };
-    let mut router = Router {
-        g,
-        p,
-        arrangement,
-        unit: (width / scale, height / scale),
-        traffic: Traffic::new(p.rows, p.cols),
-        used: vec![[0; 4]; g.ids.len()],
-        room: g
-            .sizes
-            .iter()
-            .map(|s| {
-                let (w, h) = (fits(s.width), fits(s.height));
-                [w, h, w, h]
-            })
-            .collect(),
-    };
-    // 近い線から先に通す。
-    let mut order: Vec<usize> = (0..g.lines.len()).collect();
-    order.sort_by_key(|&l| {
-        let [a, b] = g.lines[l].ends.map(|v| p.cells[v]);
-        (a.row.abs_diff(b.row) + a.col.abs_diff(b.col), l)
-    });
-    let options: Vec<Vec<Choice>> = (0..g.lines.len()).map(|l| router.options(l)).collect();
-    let mut chosen: Vec<Option<usize>> = vec![None; g.lines.len()];
-    for _ in 0..PASSES {
-        let mut changed = false;
-        for &l in &order {
-            if let Some(old) = chosen[l] {
-                router.change(l, &options[l][old], false);
-            }
-            let new = router.best(l, &options[l]);
-            router.change(l, &options[l][new], true);
-            changed |= chosen[l].replace(new) != Some(new);
-        }
-        if !changed {
-            break;
-        }
+impl<'a> Router<'a> {
+    pub(super) fn new(g: &'a Graph, p: &'a Placement, arrangement: Arrangement) -> Self {
+        let n = real(g.sizes.len().max(1));
+        let width = g.sizes.iter().map(|s| s.width / n).sum::<f64>() + g.gap * 4.0;
+        let height = g.sizes.iter().map(|s| s.height / n).sum::<f64>() + g.gap * 4.0;
+        let scale = 2.0 * width.min(height).max(width.max(height) / 3.0);
+        let mut router = Self {
+            g,
+            p,
+            arrangement,
+            unit: (width / scale, height / scale),
+            options: Vec::new(),
+            chosen: vec![None; g.lines.len()],
+            traffic: Traffic::new(p.rows, p.cols),
+            used: vec![[0; 4]; g.ids.len()],
+            room: (0..g.ids.len())
+                .map(|v| SIDES.map(|side| ports::capacity(g, v, side)))
+                .collect(),
+        };
+        router.options = (0..g.lines.len()).map(|l| router.options(l)).collect();
+        router
     }
-    let pick = |(options, chosen): (Vec<Choice>, Option<usize>)| {
-        options
-            .into_iter()
-            .nth(chosen.unwrap_or(0))
-            .map(|c| c.route)
-    };
-    options.into_iter().zip(chosen).filter_map(pick).collect()
+
+    /// 全部の線の通り道を選ぶ。2 回目からは、前に選んだものから始める。
+    pub(super) fn solve(&mut self) -> Vec<Route> {
+        // 近い線から先に通す。
+        let mut order: Vec<usize> = (0..self.g.lines.len()).collect();
+        order.sort_by_key(|&l| {
+            let [a, b] = self.ends(l);
+            (a.row.abs_diff(b.row) + a.col.abs_diff(b.col), l)
+        });
+        for _ in 0..PASSES {
+            let mut changed = false;
+            for &l in &order {
+                if let Some(old) = self.chosen[l] {
+                    self.change(l, old, false);
+                }
+                let new = self.best(l);
+                self.change(l, new, true);
+                changed |= self.chosen[l].replace(new) != Some(new);
+            }
+            if !changed {
+                break;
+            }
+        }
+        let chosen = self.options.iter().zip(&self.chosen);
+        chosen
+            .filter_map(|(options, &i)| Some(options.get(i?)?.route.clone()))
+            .collect()
+    }
+
+    /// 詰まった辺に入れる線を、いまより 1 本減らす。ほかの辺に空きのある箱だけを直し、直したかどうかを返す。
+    pub(super) fn relieve(&mut self, crowded: &[CrowdedSide]) -> bool {
+        let mut changed = false;
+        for c in crowded {
+            let Some(v) = self.g.ids.iter().position(|id| *id == c.node_id) else {
+                continue;
+            };
+            let side = c.side as usize;
+            let spare = (0..4).any(|s| s != side && self.used[v][s] < self.room[v][s]);
+            if spare && self.used[v][side] > 1 {
+                self.room[v][side] = self.room[v][side].min(self.used[v][side] - 1);
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// 通り道の候補。
@@ -232,7 +249,8 @@ impl Router<'_> {
         self.g.lines[l].ends.map(|v| self.p.cells[v])
     }
 
-    fn change(&mut self, l: usize, c: &Choice, add: bool) {
+    fn change(&mut self, l: usize, choice: usize, add: bool) {
+        let c = &self.options[l][choice];
         self.traffic.change(&c.trace, add);
         for (v, side) in self.g.lines[l].ends.into_iter().zip(c.route.sides) {
             let count = &mut self.used[v][side as usize];
@@ -277,7 +295,8 @@ impl Router<'_> {
     }
 
     /// いまの混み具合で、いちばん費用の少ない候補の番号。
-    fn best(&self, l: usize, options: &[Choice]) -> usize {
+    fn best(&self, l: usize) -> usize {
+        let options = &self.options[l];
         let sides = SIDES.map(|from| SIDES.map(|to| self.side_cost(l, [from, to])));
         let cost =
             |c: &Choice| c.cost + sides[c.route.sides[0] as usize][c.route.sides[1] as usize];
@@ -311,7 +330,11 @@ impl Router<'_> {
             if k == 1 && v == line.ends[0] && side == sides[0] {
                 count += 1;
             }
-            cost += real(count.saturating_sub(self.room[v][side as usize])) * CROWDING;
+            let over = count.saturating_sub(self.room[v][side as usize]);
+            if over > 0 {
+                // 空いた辺があれば、遠回りでもそちらへ回す。どの辺もいっぱいなら、均等に詰める。
+                cost += FULL + real(over) * CROWDING;
+            }
             cost += real(count - 1) * 0.1;
         }
         let (start, end) = match self.arrangement {

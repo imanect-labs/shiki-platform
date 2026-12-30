@@ -32,6 +32,8 @@ struct Item {
     line: usize,
     /// 0・1 はその端だけ。2 は両端（まっすぐな線）。
     end: usize,
+    /// 手前の箱の辺・向こうの箱の辺にあるか。まっすぐな線は両方。
+    on: [bool; 2],
     /// 真ん中から左右（上下）に使える長さ。
     half: f64,
     /// 並べる順。
@@ -44,6 +46,16 @@ struct Item {
 fn half(g: &Graph, v: usize, side: Side) -> f64 {
     let length = length(g, v, side);
     length / 2.0 - (g.gap / 2.0).min(length / 8.0)
+}
+
+/// 最小の間隔で並べられる、つなぎ口の数。[`spread`] と同じ [`half`] から数える。
+pub(super) fn capacity(g: &Graph, v: usize, side: Side) -> usize {
+    let usable = half(g, v, side) * 2.0 * (1.0 + 1e-9);
+    // 線の両端が全部この辺に来ても、これ以上は要らない。
+    let most = g.lines.len() * 2 + 1;
+    (1..=most)
+        .take_while(|&n| real(n - 1) * g.gap <= usable)
+        .count()
 }
 
 fn length(g: &Graph, v: usize, side: Side) -> f64 {
@@ -177,6 +189,11 @@ fn rows_of_items(g: &Graph, p: &Placement, routes: &[Route]) -> Vec<Vec<Item>> {
             slots[slot(p.cells[ends[end]], r.sides[end])][far].push(Item {
                 line,
                 end: if r.straight { 2 } else { end },
+                on: if r.straight {
+                    [true; 2]
+                } else {
+                    [far == 0, far == 1]
+                },
                 half: if r.straight {
                     halves[0].min(halves[1])
                 } else {
@@ -243,7 +260,39 @@ fn merge([near, far]: [Vec<Item>; 2]) -> Vec<Item> {
     out
 }
 
-/// 並べるものの位置。間隔は `gap` 以上にし、入りきらなければ全体を同じ割合で詰める。
+/// 「`items[before]` から `distance` 以上あける」の一覧（並べるものごと）。
+type Spacing = Vec<Vec<(usize, f64)>>;
+
+/// 同じ辺の隣どうしと、向かいの辺の隣とのあいだに空ける距離。
+fn spacing(items: &[Item], same: impl Fn(&Item, &Item) -> f64, across: f64) -> Spacing {
+    let mut last: [Option<usize>; 2] = [None; 2];
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let mut from = Vec::new();
+        for (k, slot) in last.iter_mut().enumerate() {
+            if let Some(j) = *slot {
+                let together = item.on[k];
+                from.push((
+                    j,
+                    if together {
+                        same(&items[j], item)
+                    } else {
+                        across
+                    },
+                ));
+            }
+            if item.on[k] {
+                *slot = Some(i);
+            }
+        }
+        out.push(from);
+    }
+    out
+}
+
+/// 並べるものの位置。同じ辺の間隔は `gap` 以上にし、入りきらなければ全体を同じ割合で詰める。
+///
+/// 向かいの辺のつなぎ口とは、余裕があれば `gap`、無ければその 4 分の 1 まで寄せる（同じ箱の辺の間隔を先に守る）。
 fn spread(g: &Graph, routes: &[Route], items: &[Item]) -> Vec<f64> {
     // 横に出る線の文字は、線の上下にはみ出すので、その分も空ける。
     let tall = |i: &Item| {
@@ -252,51 +301,55 @@ fn spread(g: &Graph, routes: &[Route], items: &[Item]) -> Vec<f64> {
         let text = g.lines[i.line].text.filter(|_| sideways);
         text.map_or(0.0, |t| t.height / 2.0)
     };
-    let wide: Vec<f64> = items
-        .windows(2)
-        .map(|w| g.gap.max(tall(&w[0]) + tall(&w[1]) + g.gap / 4.0))
-        .collect();
-    let mut steps = if squeeze(items, &wide) >= 1.0 {
-        wide
-    } else {
-        vec![g.gap; items.len().saturating_sub(1)]
-    };
-    let ratio = squeeze(items, &steps).min(1.0);
-    for step in &mut steps {
-        *step *= ratio;
+    let roomy = |a: &Item, b: &Item| g.gap.max(tall(a) + tall(b) + g.gap / 4.0);
+    let choices = [
+        spacing(items, roomy, g.gap),
+        spacing(items, |_, _| g.gap, g.gap),
+        spacing(items, |_, _| g.gap, g.gap / 2.0),
+        spacing(items, |_, _| g.gap, g.gap / 4.0),
+    ];
+    let tightest = choices.len() - 1;
+    let fits = (0..tightest).find(|&k| squeeze(items, &choices[k]) >= 1.0);
+    let mut steps = choices
+        .into_iter()
+        .nth(fits.unwrap_or(tightest))
+        .unwrap_or_default();
+    let ratio = squeeze(items, &steps);
+    if ratio < 1.0 {
+        for (_, step) in steps.iter_mut().flatten() {
+            *step *= ratio;
+        }
     }
 
-    // 端から詰めたときの、いちばん後ろの位置を先に求め、望みの位置をその中に収める。
-    let n = items.len();
-    let mut highest = vec![0.0; n];
-    for i in (0..n).rev() {
-        let before = if i + 1 == n {
-            f64::INFINITY
-        } else {
-            highest[i + 1] - steps[i]
-        };
-        highest[i] = before.min(items[i].half);
+    // 後ろのものが入る、いちばん後ろの位置を先に求め、望みの位置をその中に収める。
+    let mut highest: Vec<f64> = items.iter().map(|i| i.half).collect();
+    for i in (0..items.len()).rev() {
+        for &(j, step) in &steps[i] {
+            highest[j] = highest[j].min(highest[i] - step);
+        }
     }
-    let mut out: Vec<f64> = Vec::with_capacity(n);
-    for i in 0..n {
-        let after = if i == 0 {
-            f64::NEG_INFINITY
-        } else {
-            out[i - 1] + steps[i - 1]
-        };
-        out.push(items[i].wish.max(-items[i].half).max(after).min(highest[i]));
+    let mut out: Vec<f64> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let after = steps[i].iter().map(|&(j, step)| out[j] + step);
+        let lowest = after.fold(-item.half, f64::max);
+        out.push(item.wish.max(lowest).min(highest[i]));
     }
     out
 }
 
 /// `steps` の間隔を何倍までなら保てるか。
-fn squeeze(items: &[Item], steps: &[f64]) -> f64 {
+fn squeeze(items: &[Item], steps: &Spacing) -> f64 {
     let mut ratio = f64::INFINITY;
     for i in 0..items.len() {
-        let mut needed = 0.0;
+        // `i` から後ろのものまでに、少なくとも要る距離。
+        let mut needed = vec![f64::NEG_INFINITY; items.len()];
+        needed[i] = 0.0;
         for j in i + 1..items.len() {
-            needed += steps[j - 1];
-            ratio = ratio.min((items[j].half + items[i].half) / needed);
+            let via = steps[j].iter().map(|&(k, step)| needed[k] + step);
+            needed[j] = via.fold(f64::NEG_INFINITY, f64::max);
+            if needed[j] > 0.0 {
+                ratio = ratio.min((items[i].half + items[j].half) / needed[j]);
+            }
         }
     }
     ratio

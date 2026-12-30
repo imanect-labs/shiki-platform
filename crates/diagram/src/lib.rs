@@ -32,7 +32,7 @@ mod text;
 pub use alias::{AliasOrigin, AliasPair, AliasRule};
 pub use check::{parse, CheckedDiagram, EdgeSentence, EdgeText};
 pub use evidence::{EvidenceReport, EvidenceStatus, ItemEvidence};
-pub use focus::Part;
+pub use focus::{Part, PartLimit};
 pub use issue::{Issue, IssueKind, Issues};
 pub use layout::{
     Arrangement, CrowdedSide, Layout, LayoutError, LayoutOptions, PlacedEdge, PlacedGroup,
