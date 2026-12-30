@@ -20,6 +20,7 @@ use yrs::updates::encoder::Encode;
 use crate::doc::LiveDoc;
 use crate::error::CollabError;
 use crate::hub::{AccessMode, CollabHub};
+use crate::wire;
 
 /// 接続 id の発番（プロセス内一意・自己エコー抑制用）。
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
@@ -164,6 +165,10 @@ async fn handle_client_message(
     announced_clients: &mut Vec<yrs::block::ClientID>,
 ) -> Result<Option<&'static str>, CollabError> {
     // デコード不能な入力は敵対的とみなし切断する（PIT-23 と同じ前提）。
+    // 件数と深さは読み取りの前に確かめる（超えたものもデコード不能と同じ扱い）。
+    if wire::check_message(bytes).is_err() {
+        return Ok(Some("invalid message"));
+    }
     let Ok(message) = Message::decode_v1(bytes) else {
         return Ok(Some("invalid message"));
     };
@@ -187,10 +192,8 @@ async fn handle_client_message(
             );
         }
         Message::Awareness(update) => {
-            for client_id in update.clients.keys() {
-                if !announced_clients.contains(client_id) {
-                    announced_clients.push(*client_id);
-                }
+            if !announce(announced_clients, update.clients.keys().copied()) {
+                return Ok(Some("invalid message"));
             }
             doc.apply_awareness(update.clone())?;
             doc.broadcast(conn_id, Message::Awareness(update).encode_v1());
@@ -206,9 +209,43 @@ async fn handle_client_message(
     Ok(None)
 }
 
+/// この接続が名乗った client を記録する。累計が上限を超えるなら何も足さずに `false`。
+fn announce(
+    announced: &mut Vec<yrs::block::ClientID>,
+    clients: impl Iterator<Item = yrs::block::ClientID>,
+) -> bool {
+    let new: Vec<_> = clients.filter(|id| !announced.contains(id)).collect();
+    if announced.len() + new.len() > wire::MAX_AWARENESS_CLIENTS {
+        return false;
+    }
+    announced.extend(new);
+    true
+}
+
 async fn send_binary(socket: &mut WebSocket, data: Vec<u8>) -> Result<(), CollabError> {
     socket
         .send(WsMessage::Binary(data.into()))
         .await
         .map_err(|e| CollabError::InvalidUpdate(format!("ws send: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::block::ClientID;
+
+    #[test]
+    fn 名乗れる_client_は接続ごとの累計で数える() {
+        let max = wire::MAX_AWARENESS_CLIENTS as u64;
+        let ids = |range: std::ops::Range<u64>| range.map(ClientID::new);
+        let mut announced = Vec::new();
+        assert!(announce(&mut announced, ids(0..max - 1)));
+        assert!(announce(&mut announced, ids(0..max)), "上限ちょうどは通る");
+        assert!(
+            announce(&mut announced, ids(0..max)),
+            "既知の client は数えない"
+        );
+        assert!(!announce(&mut announced, ids(max..max + 1)));
+        assert_eq!(announced.len() as u64, max, "断った分は記録しない");
+    }
 }

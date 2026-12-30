@@ -12,7 +12,9 @@
 
 use yrs::types::text::YChange;
 use yrs::types::Attrs;
-use yrs::{Any, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut};
+use yrs::{
+    Any, Number, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
+};
 
 use super::ast::{Block, Inline, Marks, Table, TaskItem};
 
@@ -329,7 +331,6 @@ fn attr_string<T: ReadTxn>(txn: &T, el: &XmlElementRef, name: &str) -> Option<St
     match attr_any(txn, el, name)? {
         Any::String(s) => Some(s.to_string()),
         Any::Number(n) => Some(n.to_string()),
-        Any::BigInt(n) => Some(n.to_string()),
         Any::Bool(b) => Some(b.to_string()),
         _ => None,
     }
@@ -338,8 +339,8 @@ fn attr_string<T: ReadTxn>(txn: &T, el: &XmlElementRef, name: &str) -> Option<St
 #[allow(clippy::cast_sign_loss)] // ガード付き（負値は None）。
 fn attr_u64<T: ReadTxn>(txn: &T, el: &XmlElementRef, name: &str) -> Option<u64> {
     match attr_any(txn, el, name)? {
-        Any::Number(n) if n >= 0.0 => Some(n as u64),
-        Any::BigInt(n) if n >= 0 => Some(n as u64),
+        Any::Number(Number::Int(n)) if n >= 0 => Some(n as u64),
+        Any::Number(Number::Float(n)) if n >= 0.0 => Some(n as u64),
         Any::String(s) => s.parse().ok(),
         _ => None,
     }

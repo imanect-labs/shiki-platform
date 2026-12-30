@@ -18,6 +18,7 @@ use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
 use crate::doc_kind::DocKind;
 use crate::error::CollabError;
 use crate::store::{DocStore, PersistedDoc, COMPACT_EVERY};
+use crate::wire;
 
 /// ブロードキャスト 1 フレーム。`from` は送信元接続 id（自己エコーの抑制に使う）。
 #[derive(Clone, Debug)]
@@ -439,48 +440,6 @@ impl LiveDoc {
         Ok(())
     }
 
-    /// ノートに以前の書き込みが残した BigInt の数値属性を Number に直し、その update を
-    /// 記録する（#886・ロード時に 1 度）。md は変わらないので保存の契機にはしない。
-    ///
-    /// 追記に失敗したら全状態の snapshot へ圧縮して残す（[`Self::persist_ai_update`] と同じ）。
-    /// 記録されない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
-    pub async fn repair_note_attrs(&self, store: &DocStore) -> Result<usize, CollabError> {
-        let (update, fixed) = {
-            let awareness = self.read_awareness()?;
-            let doc = awareness.doc();
-            let fragment = doc.get_or_insert_xml_fragment(crate::note::yjs_map::FRAGMENT_NAME);
-            let before = doc.transact().state_vector();
-            let fixed = {
-                let mut txn = doc.transact_mut();
-                crate::note::yjs_write::repair_number_attrs(&mut txn, &fragment)
-            };
-            if fixed == 0 {
-                return Ok(0);
-            }
-            let update = doc.transact().encode_state_as_update_v1(&before);
-            (update, fixed)
-        };
-        match store
-            .append_update(self.node_id, &self.tenant_id, &update, "system:repair")
-            .await
-        {
-            Ok(seq) => {
-                self.last_persisted_seq.store(seq, Ordering::SeqCst);
-                self.appended_since_compact.fetch_add(1, Ordering::SeqCst);
-            }
-            Err(e) => {
-                let upto = self.last_persisted_seq.load(Ordering::SeqCst);
-                let snapshot = self.full_state()?;
-                store
-                    .compact(self.node_id, &self.tenant_id, &snapshot, upto)
-                    .await
-                    .map_err(|_| e)?;
-                self.appended_since_compact.store(0, Ordering::SeqCst);
-            }
-        }
-        Ok(fixed)
-    }
-
     /// md 全文を全置換で取り込む（外部書込のインポート・Task 11P.2 単方向規約）。
     pub fn import_markdown(&self, markdown: &str) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
@@ -502,7 +461,10 @@ impl LiveDoc {
 }
 
 /// yrs update v1 バイト列をトランザクションに適用する（不正入力は拒否・fail-closed）。
+///
+/// update を読む入口はここだけにする（受信・保存済みの復元・AI 編集のどれも同じ検査を通る）。
 fn apply_bytes(txn: &mut yrs::TransactionMut<'_>, payload: &[u8]) -> Result<(), CollabError> {
+    wire::check_update(payload)?;
     let update =
         Update::decode_v1(payload).map_err(|e| CollabError::InvalidUpdate(e.to_string()))?;
     txn.apply_update(update)

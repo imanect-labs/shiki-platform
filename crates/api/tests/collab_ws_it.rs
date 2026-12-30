@@ -754,6 +754,97 @@ async fn revocation_disconnects_session() {
     assert!(closed, "剥奪後にサーバから切断されること");
 }
 
+/// サーバから切断されるまで読む（タイムアウトで false）。
+async fn closed_by_server(ws: &mut Ws) -> bool {
+    let read = async { while matches!(ws.next().await, Some(Ok(m)) if !m.is_close()) {} };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .is_ok()
+}
+
+/// `clients` 件の状態を持つ awareness。
+fn awareness_of(clients: usize) -> yrs::sync::Message {
+    let clients = (1..=clients as u64)
+        .map(|id| {
+            let entry = yrs::sync::awareness::AwarenessUpdateEntry {
+                clock: 1,
+                json: "{}".into(),
+            };
+            (yrs::block::ClientID::new(id), entry)
+        })
+        .collect();
+    yrs::sync::Message::Awareness(yrs::sync::AwarenessUpdate { clients })
+}
+
+/// 値を `depth` 段に入れ子にした update。
+fn nested_update(depth: usize) -> yrs::sync::Message {
+    let value = (0..depth).fold(yrs::Any::Null, |v, _| yrs::Any::Array(Arc::from([v])));
+    let doc = Doc::new();
+    let map = doc.get_or_insert_map("m");
+    yrs::Map::insert(&map, &mut doc.transact_mut(), "k", value);
+    let update = doc
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    yrs::sync::Message::Sync(yrs::sync::SyncMessage::Update(update))
+}
+
+/// 上限ちょうどのメッセージは通り、超えたものを送った接続だけが切れる。同じ文書を開いている
+/// ほかの人は編集を続けられる。
+#[tokio::test]
+async fn messages_over_the_limit_close_only_their_own_connection() {
+    let Some(h) = setup().await else { return };
+    let alice = subject_of("alice");
+    h.authz.grant(&alice, Relation::Editor);
+    h.authz.grant(&alice, Relation::Viewer);
+    h.authz.grant(&subject_of("bob"), Relation::Viewer);
+
+    let mut ws1 = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut ws2 = connect_ws(&h, "sid-alice").await.unwrap();
+    await_server_ready(&mut ws1).await;
+    await_server_ready(&mut ws2).await;
+    let (doc1, doc2) = (Doc::new(), Doc::new());
+    edit_and_send(&mut ws1, &doc1, 0, "本文").await;
+    assert!(pump_until(&mut ws2, &doc2, |d| text_of(d) == "本文").await);
+
+    let awareness = collab::MAX_AWARENESS_CLIENTS;
+    let depth = collab::MAX_VALUE_DEPTH;
+    let cases = [
+        (
+            "sid-alice",
+            awareness_of(awareness),
+            awareness_of(awareness + 1),
+        ),
+        (
+            "sid-bob",
+            awareness_of(awareness),
+            awareness_of(awareness + 1),
+        ),
+        ("sid-alice", nested_update(depth), nested_update(depth + 1)),
+    ];
+    for (i, (sid, at_limit, over)) in cases.into_iter().enumerate() {
+        let mut ws = connect_ws(&h, sid).await.unwrap();
+        await_server_ready(&mut ws).await;
+        send_msg(&mut ws, at_limit).await;
+        let doc = Doc::new();
+        let seen = text_of(&doc1);
+        request_sync(&mut ws, &doc).await;
+        assert!(
+            pump_until(&mut ws, &doc, |d| text_of(d) == seen).await,
+            "{i}: 上限ちょうどでは接続が続く"
+        );
+        send_msg(&mut ws, over).await;
+        assert!(closed_by_server(&mut ws).await, "{i}: 送った接続は切れる");
+
+        // ほかの接続は編集を続けられる。
+        edit_and_send(&mut ws1, &doc1, 0, &format!("[{i}]")).await;
+        let expected = text_of(&doc1);
+        assert!(
+            pump_until(&mut ws2, &doc2, |d| text_of(d) == expected).await,
+            "{i}: ほかの人に編集が届く"
+        );
+    }
+}
+
 /// relation が無い主体は WS ハンドシェイク前に HTTP で拒否される。
 ///
 /// StorageService の読取認可は存在秘匿のため 404 を返す（`require_read` の設計・
