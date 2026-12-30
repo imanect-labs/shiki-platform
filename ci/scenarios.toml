@@ -44,6 +44,7 @@ crates = [
 # E2E の実行環境（compose の shiki-server とその依存）に載らないクレート（まだどこからも使われない部品を含む）。変更しても E2E は回さない。
 [none]
 crates = [
+    "shiki-desktop-sync",
     "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",

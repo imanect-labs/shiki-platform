@@ -1,0 +1,106 @@
+//! PC と Drive の同期の判断。**「前回の一致・PC の今・Drive の今」を渡すと、「することの一覧」が返る。**
+//! ファイルにも通信にも触らず、時計も乱数も使わない。規則の正は `docs/shiki-desktop.md` の §5.3〜§5.5。
+//!
+//! 使う側の流れ:
+//!
+//! 1. 台帳・PC の一覧・Drive の一覧をそろえて [`decide`] を呼ぶ。
+//! 2. [`Plan::halt`] があれば、全体を止めて本人に知らせる。
+//! 3. [`Plan::steps`] を上から順に実行する。**実行の直前に、操作が持つ条件を確かめる。** 外れていたら、そこでやめて
+//!    1 に戻る。1 つごとに、実行する前に [`Ledger::prepare`]、終わったら [`Ledger::commit`] で台帳に書いて保存する。
+//! 4. [`Plan::held`] を、理由に応じて画面に出す（[`HoldReason::attention`]）。
+//!
+//! # 使う側の責任
+//!
+//! - 一覧は、見えたものを全部渡す。読めなかったフォルダがあれば `complete: false` にする。落とすと削除とみなされる。
+//! - Drive に「同じ名前がある」「フォルダが空でない」と断られたら、そのパスを [`DriveListing::refused`] に入れて判断し直す。
+//! - PC の変化が落ち着くのを待つ。待っている間のファイルは [`PcContent::Changing`] で渡す。
+//! - PC のファイルを置き換える・消す前に、今の内容を退避する（[`Action::PurgeFromPc`] を除く）。
+//! - 返り値と `Debug` の出力は、ファイルの名前とパスを含む（中身は含まない）。運用のログには理由の型だけを載せる。
+
+mod actions;
+mod input;
+mod ledger;
+mod names;
+mod path;
+mod plan;
+mod planner;
+mod settle;
+mod tree;
+mod world;
+
+use std::collections::BTreeSet;
+
+pub use input::{
+    Access, DeletionLimits, Digest, DriveContent, DriveId, DriveItem, DriveListing, DriveSnapshot,
+    FileId, Gone, Input, ItemKind, LedgerSource, Mode, PcContent, PcItem, PcListing, PcSnapshot,
+    Version,
+};
+pub use ledger::{Arriving, CommitError, Ledger, LedgerEntry, Receipt};
+pub use names::{is_os_managed, is_temporary, name_problem, CopyNaming, Date, NameProblem};
+pub use path::{InvalidPath, RelPath};
+pub use plan::{
+    Action, Attention, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant,
+    ExpectedVersion, Halt, Held, HoldReason, OldDeletionChoice, PcFile, PcFolder, PcMissing,
+    PcTarget, PcVacant, Plan, Record, Removal, Step, StepReason,
+};
+
+/// 何をするかを決める。同じ入力には、いつも同じ答えを返す。
+pub fn decide(input: &Input<'_>) -> Plan {
+    if let (DriveSnapshot::AccessLost, LedgerSource::Loaded(ledger)) = (input.drive, input.ledger) {
+        let gone = ledger
+            .entries
+            .keys()
+            .map(|id| (id.clone(), Gone::AccessLost))
+            .collect();
+        let drive = DriveSnapshot::Listed(DriveListing {
+            root_access: Access::ViewOnly,
+            items: Vec::new(),
+            gone,
+            refused: BTreeSet::new(),
+            complete: true,
+        });
+        return decide(&Input {
+            drive: &drive,
+            ..*input
+        });
+    }
+    match check(input) {
+        Ok((ledger, pc, drive)) => {
+            let world = world::World::build(ledger, pc, drive, input.mode);
+            let planner = planner::Planner::new(world, input.mode, input.naming, &drive.refused);
+            planner.run(ledger.mode, input.limits)
+        }
+        Err(halt) => Plan::halted(halt),
+    }
+}
+
+/// 判断してよい入力か。1 つでも欠けていれば、何もしない（無いことを削除とみなさない）。
+fn check<'a>(input: &Input<'a>) -> Result<(&'a Ledger, &'a PcListing, &'a DriveListing), Halt> {
+    let ledger = match input.ledger {
+        LedgerSource::Missing => return Err(Halt::LedgerMissing),
+        LedgerSource::Unreadable => return Err(Halt::LedgerUnreadable),
+        LedgerSource::Loaded(ledger) => ledger,
+    };
+    let PcSnapshot::Listed(pc) = input.pc else {
+        return Err(Halt::PcFolderMissing);
+    };
+    let DriveSnapshot::Listed(drive) = input.drive else {
+        return Err(Halt::DriveFolderMissing);
+    };
+    if pc.root_id != ledger.root_id {
+        return Err(Halt::PcFolderReplaced);
+    }
+    if !pc.complete {
+        return Err(Halt::PcListingIncomplete);
+    }
+    if !drive.complete {
+        return Err(Halt::DriveListingIncomplete);
+    }
+    if !ledger.is_consistent() {
+        return Err(Halt::LedgerBroken);
+    }
+    if !input::listings_are_consistent(pc, drive) {
+        return Err(Halt::ListingBroken);
+    }
+    Ok((ledger, pc, drive))
+}
