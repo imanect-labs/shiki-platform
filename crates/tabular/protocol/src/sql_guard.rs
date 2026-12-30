@@ -166,7 +166,16 @@ fn ends_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
             | Keyword::BINARY => false,
             // 予約されていない語（`year`・`name`・`INTEGER` など）は、項が来る所にあれば列か型の名前。
             _ => match before {
-                Some(Token::Word(b)) => matches!(b.keyword, Keyword::THEN | Keyword::ELSE),
+                Some(Token::Word(b)) => matches!(
+                    b.keyword,
+                    Keyword::THEN
+                        | Keyword::ELSE
+                        | Keyword::AND
+                        | Keyword::OR
+                        | Keyword::NOT
+                        | Keyword::LIKE
+                        | Keyword::ILIKE
+                ),
                 // `INTERVAL '1' DAY` の単位。
                 Some(Token::SingleQuotedString(_) | Token::Number(..)) => matches!(
                     w.keyword,
@@ -185,7 +194,15 @@ fn ends_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
                     | Token::Minus
                     | Token::Mul
                     | Token::Div
-                    | Token::StringConcat,
+                    | Token::Mod
+                    | Token::StringConcat
+                    | Token::Eq
+                    | Token::DoubleEq
+                    | Token::Neq
+                    | Token::Lt
+                    | Token::LtEq
+                    | Token::Gt
+                    | Token::GtEq,
                 ) => true,
                 _ => false,
             },
@@ -496,13 +513,16 @@ mod tests {
         assert!(r.is_ok(), "{r:?}");
         for last in [
             "year",
+            "b = year",
+            "b >= name",
+            "b AND NOT year",
             "d.name",
             "b::INTEGER",
             "\"x y\"",
             "INTERVAL '1' DAY",
         ] {
             let case = format!("CASE WHEN a = 1 THEN 1 ELSE {last} END");
-            for joint in [", ", " || "] {
+            for joint in [", ", " || ", " OR "] {
                 let sql = format!("SELECT {} FROM data d", vec![case.as_str(); 30].join(joint));
                 let r = validate_read_only(&sql);
                 assert!(r.is_ok(), "{last} {joint}: {r:?}");
