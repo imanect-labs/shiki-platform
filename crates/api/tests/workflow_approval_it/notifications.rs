@@ -290,6 +290,15 @@ async fn every_kind_arrives_once_without_its_contents() {
         .request_cancel(bob, thread, runs[0], None)
         .await
         .unwrap();
+    // 本文の完了に間に合わなかった自動タイトルは、終わった回答にイベントを積めない（行の採番も動かさない）。
+    let title = chat::StreamEventKind::ThreadTitle {
+        title: SECRET.into(),
+    };
+    for ended in [runs[0], runs[1]] {
+        let seq = env.chat.append_stream_event(ended, 0, &title).await;
+        assert_eq!(seq.unwrap(), None);
+    }
+    assert!(!env.chat.clear_pending_approval(runs[0], 0).await.unwrap());
     env.chat.heartbeat(runs[2], 0, 60).await.unwrap();
     env.wait_for_approval(runs[2], "tc-1").await;
     sqlx::query("UPDATE workflow_approval SET reconciled_at = now(), updated_at = now() WHERE tenant_id = $1")

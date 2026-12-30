@@ -971,13 +971,6 @@
       "path": "crates/chat/src/store/approval.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "cd8089a7c2717485"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "message",
       "fingerprint": "d61d17c36236a682"
     },

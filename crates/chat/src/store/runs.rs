@@ -264,7 +264,8 @@ impl ChatStore {
     /// 生成イベントを append-only で追記する（単調 seq・exactly-once）＋Redis publish。
     ///
     /// **fencing 一致（＝現リース保持ワーカー）時のみ**追記する（ゾンビ書込拒否）。fencing 不一致
-    /// は seq を返さず `None`（呼び出し側はリース喪失として停止する）。
+    /// は seq を返さず `None`（呼び出し側はリース喪失として停止する）。終わった run にも積まない（購読は閉じて
+    /// いて届かず、採番が行を書き換えると、同じ回答をもう一度知らせてしまう。遅れた自動タイトルなど）。
     pub async fn append_stream_event(
         &self,
         run_id: Uuid,
@@ -274,7 +275,7 @@ impl ChatStore {
         let payload = serde_json::to_value(event)
             .map_err(|e| ChatError::Internal(format!("event serialize: {e}")))?;
         let kv = [KeyValue::Uuid(run_id)];
-        let seq = durable::append_event(
+        let seq = durable::append_event_while(
             &self.db,
             &RUN_SPEC,
             &EVENT_SPEC,
@@ -282,6 +283,7 @@ impl ChatStore {
             event.tag(),
             &payload,
             fencing_token,
+            &["running", "waiting_approval"],
         )
         .await
         .map_err(map_db)?;

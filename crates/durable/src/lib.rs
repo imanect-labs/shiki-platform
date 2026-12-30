@@ -24,6 +24,6 @@ mod pubsub;
 mod spec;
 
 pub use claim::{claim, fenced_finalize, heartbeat};
-pub use events::{append_event, append_event_unfenced, replay_events};
+pub use events::{append_event, append_event_unfenced, append_event_while, replay_events};
 pub use pubsub::RedisPubSub;
 pub use spec::{EventTableSpec, Key, KeyValue, RunTableSpec};

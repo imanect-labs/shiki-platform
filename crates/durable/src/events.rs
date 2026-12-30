@@ -19,6 +19,18 @@ fn event_seq_column(run: &RunTableSpec) -> &'static str {
     col
 }
 
+/// ステータスの並びを SQL の `IN` の中身にする（識別子の形だけを通す）。
+fn quoted(statuses: &[&'static str]) -> String {
+    statuses
+        .iter()
+        .map(|s| {
+            assert_ident(s);
+            format!("'{s}'")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// イベントを append-only で追記する（単調 seq・exactly-once）。
 ///
 /// **fencing 一致（＝現リース保持ワーカー）時のみ**追記する（ゾンビ書込拒否）。
@@ -33,8 +45,30 @@ pub async fn append_event<'e>(
     payload: &serde_json::Value,
     fencing_token: i64,
 ) -> Result<Option<i64>, sqlx::Error> {
+    append_event_while(exec, run, ev, key, kind, payload, fencing_token, &[]).await
+}
+
+/// [`append_event`] に、run 行のステータスが `open_statuses` のどれかであることも求める（空なら問わない）。
+///
+/// 採番は run 行を書き換えるので、終わった run の行を動かしたくないドメインはこちらを使う。
+#[allow(clippy::too_many_arguments)] // append_event の引数＋状態。
+pub async fn append_event_while<'e>(
+    exec: impl PgExecutor<'e>,
+    run: &RunTableSpec,
+    ev: &EventTableSpec,
+    key: &Key<'_>,
+    kind: &str,
+    payload: &serde_json::Value,
+    fencing_token: i64,
+    open_statuses: &[&'static str],
+) -> Result<Option<i64>, sqlx::Error> {
     run.validate();
     ev.validate();
+    let open = if open_statuses.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {} IN ({})", run.status_column, quoted(open_statuses))
+    };
     let n = key.len();
     // run 行から写す列（chat の tenant_id 等）は採番と同じ RETURNING で取る（親の正本を写す・#815）。
     let (copied_cols, copied_vals, copied_ret) = ev.copied_column_sql(key);
@@ -43,7 +77,7 @@ pub async fn append_event<'e>(
     // 詳細は `RunTableSpec::event_seq_column` のコメント。
     let sql = format!(
         "WITH bumped AS (UPDATE {run_table} SET {ctr} = {ctr} + 1 \
-                         WHERE {pred} AND {fencing} = ${f} RETURNING {ctr} AS next_seq{copied_ret}) \
+                         WHERE {pred} AND {fencing} = ${f}{open} RETURNING {ctr} AS next_seq{copied_ret}) \
          INSERT INTO {evt} ({key_cols}{copied_cols}, {seq}, {kind_col}, {payload_col}) \
          SELECT {key_vals}{copied_vals}, bumped.next_seq, ${k}, ${p} FROM bumped \
          RETURNING {seq}",
@@ -84,14 +118,7 @@ pub async fn append_event_unfenced<'e>(
 ) -> Result<Option<i64>, sqlx::Error> {
     run.validate();
     ev.validate();
-    let statuses = allowed_statuses
-        .iter()
-        .map(|s| {
-            assert_ident(s);
-            format!("'{s}'")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let statuses = quoted(allowed_statuses);
     let n = key.len();
     let (copied_cols, copied_vals, copied_ret) = ev.copied_column_sql(key);
     let sql = format!(

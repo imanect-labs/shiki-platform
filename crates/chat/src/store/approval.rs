@@ -215,8 +215,10 @@ impl ChatStore {
     ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
+            // org-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run SET pending_approval = NULL \
-             WHERE run_id = $1 AND fencing_token = $2 AND pending_approval IS NOT NULL",
+             WHERE run_id = $1 AND fencing_token = $2 AND pending_approval IS NOT NULL \
+               AND status IN ('running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(fencing_token)
