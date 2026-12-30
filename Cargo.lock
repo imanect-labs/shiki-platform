@@ -5576,6 +5576,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiki-device"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "shiki-diagram"
 version = "0.0.0"
 dependencies = [

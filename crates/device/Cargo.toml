@@ -1,0 +1,30 @@
+[package]
+name = "shiki-device"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# Shiki Desktop の端末の鍵の証明（DPoP）とアクセストークン（docs/auth/desktop-device-protocol.md）。
+[lib]
+name = "device"
+
+[dependencies]
+base64.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+# 試験の中で端末の鍵を作る（jsonwebtoken が使うのと同じ版）。
+ring = "0.17"
+
+[lints]
+workspace = true
