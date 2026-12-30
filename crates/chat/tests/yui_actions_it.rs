@@ -385,7 +385,9 @@ async fn answered_questions_reach_the_model_in_a_short_stable_form() {
         assert!(seen.starts_with(&before), "{turn} 回目: {seen}");
         assert!(seen.contains(&card), "カードはそのまま届く: {seen}");
         assert!(
-            seen.contains("[質問 2 問に回答] 対象の地域は=関東 / 重視する点=費用、サポート体制"),
+            seen.contains(
+                "[質問 2 問に回答] 対象の地域は=関東 / 重視する点=「費用、サポート体制」"
+            ),
             "{seen}"
         );
         assert!(!seen.contains("→ 関東"), "{seen}");

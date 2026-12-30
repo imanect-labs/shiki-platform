@@ -83,6 +83,7 @@ impl ChatWorker {
         }
         // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
         let (compaction, compacted_through) = self.compaction_of(ctx, thread_id, &msgs).await;
+        let user_urls = super::user_urls::user_urls(&msgs, assistant_message_id);
         // 質問のカードへの回答は短い形で渡す（要約が覆うカードへの回答は全文のまま・history_ask.rs）。
         let shortened_from = shorten_answers(&mut msgs, compacted_through, assistant_message_id);
         let mut out = Vec::new();
@@ -100,7 +101,6 @@ impl ChatWorker {
         .await;
         let mut attachments: Vec<agent_core::AttachmentRef> = Vec::new();
         let mut tools_in_use: Vec<String> = Vec::new();
-        let user_urls = super::user_urls::user_urls(&msgs, assistant_message_id);
         // 直近の assistant ターンだけ、ツールの作業記録を次の user 発話の前に添える
         // （前のターンで見つけた id・値を次のターンで使えるように・history_work_log.rs）。
         let logged_from = msgs
@@ -184,7 +184,7 @@ impl ChatWorker {
                 continue;
             }
             let mut message = LlmMessage::text(role, text);
-            // 作業記録は発話とは別のブロックとして前に置く（発話の本文そのものは変えない）。
+            // 作業記録は発話とは別のブロックとして前に置く（発話の本文には混ぜない）。
             if role == LlmRole::User {
                 if let Some(log) = pending_log.take() {
                     message

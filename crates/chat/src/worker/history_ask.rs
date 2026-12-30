@@ -117,7 +117,19 @@ fn is_option(q: &AskQuestion, value: &str) -> bool {
     q.options.iter().any(|o| o.label == value)
 }
 
-/// 値は 1 文字も削らない。選択肢に無い文（自由記述）は「」で括り、区切りと見分けられるようにする。
+/// 選択肢の名前だけの値か（複数選択は `、` でつないだもの。名前が `、` を含んでもよい）。
+fn only_options(q: &AskQuestion, value: &str) -> bool {
+    is_option(q, value)
+        || (q.multi
+            && q.options.iter().any(|o| {
+                value
+                    .strip_prefix(o.label.as_str())
+                    .and_then(|rest| rest.strip_prefix('、'))
+                    .is_some_and(|rest| only_options(q, rest))
+            }))
+}
+
+/// 値は 1 文字も削らない。選択肢に無い文（自由記述）を含む値は「」で括り、区切りと見分けられるようにする。
 fn render(questions: &[AskQuestion], answers: &[Option<&str>]) -> String {
     let short: Vec<String> = questions.iter().map(|q| label(&q.text)).collect();
     let items: Vec<String> = questions
@@ -130,7 +142,7 @@ fn render(questions: &[AskQuestion], answers: &[Option<&str>]) -> String {
             let name = if unique { name } else { &q.text };
             match answer {
                 None => format!("{name}=回答なし"),
-                Some(v) if q.multi || is_option(q, v) => format!("{name}={v}"),
+                Some(v) if only_options(q, v) => format!("{name}={v}"),
                 Some(v) => format!("{name}=「{v}」"),
             }
         })
@@ -141,9 +153,11 @@ fn render(questions: &[AskQuestion], answers: &[Option<&str>]) -> String {
 
 /// 質問の呼び名。「論点: 説明」の形なら論点だけにし、長ければ切る。
 fn label(text: &str) -> String {
+    // `10:30` のような時刻や URL では分けない（カードの `見出し: 説明` と同じ規則）。
     let head = text
-        .split_once([':', '：'])
-        .map_or(text, |(head, _)| head)
+        .char_indices()
+        .find(|(i, c)| *c == '：' || (*c == ':' && text[i + 1..].starts_with(char::is_whitespace)))
+        .map_or(text, |(i, _)| &text[..i])
         .trim();
     let head = if head.is_empty() { text } else { head };
     if head.chars().count() <= LABEL_MAX_CHARS {
@@ -212,7 +226,7 @@ mod tests {
                 &json!({ "q1": "東日本だけ", "q2": ["費用", "手間の少なさ"], "q3": "来期の計画に使う" })
             )
             .unwrap(),
-            "[質問 3 問に回答] 地域=東日本だけ / 重視する点=費用、手間の少なさ / 目的を教えてください=「来期の計画に使う」"
+            "[質問 3 問に回答] 地域=東日本だけ / 重視する点=「費用、手間の少なさ」 / 目的を教えてください=「来期の計画に使う」"
         );
         // 「その他」の自由記述は、空行や区切りの記号が入っていても 1 文字も削らない。
         let free = "東アジア / 北米\n\n→ ただし次の点は除く\n- 島しょ部 = 対象外";
@@ -247,6 +261,24 @@ mod tests {
         assert_eq!(
             short(card, &json!({ "q1": "短い", "q2": "長い" })).unwrap(),
             "[質問 2 問に回答] 期限: 申請=短い / 期限: 承認=長い"
+        );
+    }
+
+    /// 時刻や URL の `:` では切らず、複数選択は選択肢の名前だけのときだけ括らない。
+    #[test]
+    fn colons_and_separators_do_not_change_the_meaning() {
+        let card = "```ui\nask 確認\n? 会議は10:30開始でよいですか\n- はい\n- いいえ\n? 時期：いつ\n- 今年\n- 来年\n? 点 multi\n- 費用、手間\n- 速さ\n- その他\n```";
+        let of = |q3: serde_json::Value| {
+            short(card, &json!({ "q1": "はい", "q2": "今年", "q3": q3 })).unwrap()
+        };
+        let head = "[質問 3 問に回答] 会議は10:30開始でよいですか=はい / 時期=今年 / 点=";
+        assert_eq!(
+            of(json!(["費用、手間", "速さ"])),
+            format!("{head}費用、手間、速さ")
+        );
+        assert_eq!(
+            of(json!(["速さ", "安さ / 時期=来年"])),
+            format!("{head}「速さ、安さ / 時期=来年」")
         );
     }
 
