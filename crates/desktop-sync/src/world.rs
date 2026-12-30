@@ -217,7 +217,9 @@ impl World {
 
     /// 一方向の間に（双方向に切り替えた最初の回なら、それまでに）PC で消えたか。まだ印は付いていない。
     pub(crate) fn is_old_deletion(entity: &Entity, mode: Mode, ledger_mode: Mode) -> bool {
-        entity.pc.is_none()
+        // 本人に聞いているものは、どちらの項目が PC にあるとみなすかが次の回に入れ替わりうるので、両方に付ける。
+        let asked = entity.state == State::Held(HoldReason::AnotherFileInItsPlace);
+        (entity.pc.is_none() || asked)
             && entity
                 .record
                 .as_ref()
@@ -366,19 +368,43 @@ impl<'a> Matcher<'a> {
 
     /// 台帳の項目に当たる PC の項目を探す。親が先。**相対パスを先に見て**、無いときだけファイル ID で探す。
     fn match_pc_with_ledger(&mut self, entries: &[(&DriveId, &'a LedgerEntry)]) {
+        let mut unclear: Vec<usize> = Vec::new();
+        let mut depth = 0;
         for (index, (_, entry)) in entries.iter().enumerate() {
             let owner = index + 1;
+            if entry.path.depth() > depth {
+                depth = entry.path.depth();
+                self.match_unclear(&mut unclear, entries);
+            }
             let parent = self.world.ledger.owner(self.world.ledger.parent(owner));
             // 親が PC で動いていたら、動いた先の中を見る。
             let expected = self.world.entities[parent]
                 .pc
                 .as_ref()
                 .and_then(|pc| self.world.pc.child(pc.node, entry.path.name()));
+            let ambiguous = entry
+                .file_id
+                .as_ref()
+                .is_some_and(|id| self.is_ambiguous(owner, id));
             match expected {
                 Some(node) => self.match_same_path(owner, node, entry),
+                None if ambiguous => unclear.push(owner),
                 None => self.match_moved(owner, entry.file_id.as_ref(), entry.kind()),
             }
         }
+        self.match_unclear(&mut unclear, entries);
+    }
+
+    /// 同じファイル ID を持つほかの項目が、その後で元の場所に見つかっていれば、残ったほうが動いたものと分かる。
+    fn match_unclear(&mut self, unclear: &mut Vec<usize>, entries: &[(&DriveId, &'a LedgerEntry)]) {
+        for owner in unclear.iter().copied() {
+            let entry = entries[owner - 1].1;
+            self.match_moved(owner, entry.file_id.as_ref(), entry.kind());
+        }
+        unclear.retain(|owner| {
+            let entity = &self.world.entities[*owner];
+            entity.pc.is_none() && entity.state == State::Pending
+        });
     }
 
     fn match_same_path(&mut self, owner: usize, node: usize, entry: &LedgerEntry) {

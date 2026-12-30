@@ -193,6 +193,51 @@ fn swapped_names_ask_instead_of_updating() {
 }
 
 #[test]
+fn stale_file_id_of_a_saved_file_does_not_hide_a_rename() {
+    // z.txt は置き換えて保存され、台帳には古いファイル ID が残っている。その ID を、改名した a.txt も持つ。
+    let mut world = synced();
+    world.pc_write("z.txt");
+    world.sync();
+    let id = world.drive_id("a.txt");
+    let a = FileId(world.pc["a.txt"].file_id.to_string().into());
+    let z = world.drive_id("z.txt").unwrap();
+    world.ledger.entries.get_mut(&z).unwrap().file_id = Some(a);
+    world.pc_save_by_replacing("z.txt");
+    world.pc_move("a.txt", "b.txt");
+    let plan = world.sync();
+    let want = [StepReason::ChangedOnPc, StepReason::RenamedOnPc];
+    let mut got = reasons(&plan);
+    got.sort_unstable();
+    assert_eq!((got.as_slice(), plan.held.len()), (want.as_slice(), 0));
+    assert_eq!(world.drive_id("b.txt"), id);
+}
+
+#[test]
+fn files_being_asked_about_remember_a_one_way_deletion() {
+    // 一方向で a.txt を消し、b.txt を a.txt に改名した。どちらも、双方向にした後で Drive から消してはいけない。
+    let mut world = World::new(Mode::OneWay);
+    world.pc_write("a.txt");
+    world.pc_write("b.txt");
+    world.sync();
+    world.pc_delete("a.txt");
+    world.pc_move("b.txt", "a.txt");
+    world.sync();
+    assert!(world
+        .ledger
+        .entries
+        .values()
+        .all(|e| e.missing_since_one_way));
+    world.mode = Mode::TwoWay;
+    world.sync();
+    world.pc_delete("a.txt");
+    let plan = world.sync();
+    assert_eq!(
+        (plan.old_deletions().count(), world.drive_view().len()),
+        (2, 2)
+    );
+}
+
+#[test]
 fn names_swapped_on_drive_are_left_alone() {
     let mut world = synced();
     world.pc_write("b.txt");
