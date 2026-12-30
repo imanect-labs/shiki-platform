@@ -1,0 +1,282 @@
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use redb::backends::FileBackend;
+use redb::{ReadableDatabase, ReadableTableMetadata, StorageBackend};
+
+use crate::error::{Damage, Error, Result};
+use crate::format::{self, Step};
+use crate::tx::{self, Tx};
+use crate::types::{Begin, Binding, Digest, Kind, Limits, Operation, OperationId, Outcome};
+
+/// redb が中身を覚えておく量の上限。常駐するアプリの中で動くので小さくする。
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// 開くときに消す、期間を過ぎた記録の上限。残りは操作を足すたびに消す。
+const PRUNE_ON_OPEN: usize = 10_000;
+
+/// 開いている台帳。同時に開けるのは 1 つだけ。複数のスレッドから使ってよく、書き込みは 1 つずつ順に行う。
+pub struct Ledger {
+    db: redb::Database,
+    path: PathBuf,
+    identity: Identity,
+    limits: Limits,
+    run: u64,
+    /// 確定に失敗した。残ったかどうか分からないので、開き直すまで書かない。
+    failed: AtomicBool,
+}
+
+impl fmt::Debug for Ledger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ledger(..)")
+    }
+}
+
+/// 台帳に残っている量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub operations: u64,
+    pub unsettled: u64,
+    pub queued: u64,
+    pub records: u64,
+    /// 残した内容の大きさの合計（見積もり）。
+    pub bytes: u64,
+}
+
+impl Ledger {
+    /// 新しい台帳を作って開く。同じ場所に何かあれば [`Error::AlreadyExists`]。
+    ///
+    /// 作りかけのファイルが `path` に現れることは無い。途中で落ちたら、何も作られていない。
+    pub fn create(path: &Path, binding: &Binding, limits: Limits) -> Result<Self> {
+        Self::create_with(path, binding, format::STEPS)?;
+        Self::open(path, binding, limits)
+    }
+
+    pub(crate) fn create_with(path: &Path, binding: &Binding, steps: &[Step]) -> Result<()> {
+        let dir = format::parent(path);
+        let file = format::temp_file(dir)?;
+        let db = database(FileBackend::new(file.reopen()?))?;
+        format::initialize(&db, binding, steps)?;
+        db.close()?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path).map_err(|e| e.error)?;
+        format::sync_dir(dir)
+    }
+
+    /// 今ある台帳を開く。無い・壊れている・束ねた相手が違う・新しすぎる・使用中なら断り、作り直さない。
+    ///
+    /// 全体を検査するので、大きさに応じた時間がかかる。
+    pub fn open(path: &Path, binding: &Binding, limits: Limits) -> Result<Self> {
+        let file = open_file(path)?;
+        let identity = Identity::of(&file.metadata()?);
+        Self::open_with(
+            FileBackend::new(file),
+            (path, identity),
+            binding,
+            limits,
+            format::STEPS,
+            now_ms(),
+        )
+    }
+
+    fn open_with(
+        backend: impl StorageBackend,
+        (path, identity): (&Path, Identity),
+        binding: &Binding,
+        limits: Limits,
+        steps: &[Step],
+        now: u64,
+    ) -> Result<Self> {
+        let db = database(backend)?;
+        format::verify(&db, path, binding, steps)?;
+        let mut ledger = Self {
+            db,
+            path: path.to_owned(),
+            identity,
+            limits,
+            run: 0,
+            failed: AtomicBool::new(false),
+        };
+        ledger.run = ledger.update_at(now, |tx| {
+            tx.prune(PRUNE_ON_OPEN)?;
+            tx.start_run()
+        })?;
+        Ok(ledger)
+    }
+
+    /// 台帳を閉じる。捨てる（drop）だけでも閉じるが、そのときの失敗は分からない。
+    pub fn close(self) -> Result<()> {
+        Ok(self.db.close()?)
+    }
+
+    /// 「これからこの操作をする」と記録する。[`Begin::New`] が返ったときだけ、操作をしてよい。
+    pub fn begin(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
+        self.update(|tx| tx.begin(id, kind, digest))
+    }
+
+    /// 操作の終わりを記録する。同じ終わりをもう一度書いてもよい。
+    pub fn finish(
+        &self,
+        id: &OperationId,
+        outcome: Outcome,
+        result: Option<&Digest>,
+    ) -> Result<()> {
+        self.update(|tx| tx.finish(id, outcome, result))
+    }
+
+    /// 送る待ち行列の最後に積む。[`Tx::enqueue`] を参照。
+    pub fn enqueue(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
+        self.update(|tx| tx.enqueue(id, kind, digest))
+    }
+
+    /// 次に送るものを、積んだ順に最大 `limit` 件返す。[`Tx::send_next`] を参照。
+    pub fn send_next(&self, limit: usize) -> Result<Vec<Operation>> {
+        self.update(|tx| tx.send_next(limit))
+    }
+
+    /// 送ったが届いたと分かっていないものを、もう一度最初から送るようにする。つなぎ直したときに呼ぶ。
+    pub fn resend_unacknowledged(&self) -> Result<()> {
+        self.update(Tx::resend_unacknowledged)
+    }
+
+    /// 複数の書き込みを、全部残るか全部残らないかの 1 回にまとめる。`f` がエラーを返せば何も残らない。
+    ///
+    /// `f` の中で操作そのものをしてはいけない。`f` の中で [`Begin::New`] を受け取っても、この関数が `Ok` を返すまで
+    /// 記録は残っていない。`f` の中から同じ台帳の書き込みを呼ぶと、終わらない。
+    pub fn update<T, E: From<Error>>(
+        &self,
+        f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.update_at(now_ms(), f)
+    }
+
+    fn update_at<T, E: From<Error>>(
+        &self,
+        now: u64,
+        f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let txn = format::begin_write(&self.db)?;
+        // 順番を待つ間に前の書き込みが失敗したかもしれないので、始めた後に見る。
+        if self.failed.load(Ordering::Acquire) {
+            return Err(Error::ReopenRequired.into());
+        }
+        self.check_present()?;
+        let mut tx = Tx::new(&txn, &self.limits, self.run, now)?;
+        let value = f(&mut tx)?;
+        // 何も変えていなければ、ディスクを待たない。
+        if tx.flush()? {
+            txn.commit().map_err(|e| {
+                self.failed.store(true, Ordering::Release);
+                Error::from(e)
+            })?;
+        }
+        Ok(value)
+    }
+
+    /// 開いている間にファイルが消された・置き換えられたら、書いても次に開いたときに残っていない。
+    fn check_present(&self) -> Result<()> {
+        if Identity::of(&fs::metadata(&self.path)?) == self.identity {
+            Ok(())
+        } else {
+            Err(Error::Missing)
+        }
+    }
+
+    /// 決着していない操作の一覧（送る待ち行列は含まない）。件数は [`Limits::max_unsettled`] まで。
+    pub fn unsettled(&self) -> Result<Vec<Operation>> {
+        let txn = self.db.begin_read()?;
+        tx::unsettled(
+            &txn.open_table(format::UNSETTLED)?,
+            &txn.open_table(format::OPERATIONS)?,
+            self.run,
+        )
+    }
+
+    /// 記録のある操作を 1 つ返す。
+    pub fn operation(&self, id: &OperationId) -> Result<Option<Operation>> {
+        let txn = self.db.begin_read()?;
+        tx::operation(&txn.open_table(format::OPERATIONS)?, id.as_str(), self.run)
+    }
+
+    /// 製品ごとの記録を 1 つ返す。
+    pub fn record(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let txn = self.db.begin_read()?;
+        tx::record(&txn.open_table(format::RECORDS)?, key)
+    }
+
+    /// `prefix` で始まる製品ごとの記録を、鍵の順に最大 `limit` 件返す。続きは、最後の鍵を `after` に渡す。
+    pub fn records(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let txn = self.db.begin_read()?;
+        tx::records(&txn.open_table(format::RECORDS)?, prefix, after, limit)
+    }
+
+    pub fn usage(&self) -> Result<Usage> {
+        let txn = self.db.begin_read()?;
+        Ok(Usage {
+            operations: txn.open_table(format::OPERATIONS)?.len()?,
+            unsettled: txn.open_table(format::UNSETTLED)?.len()?,
+            queued: txn.open_table(format::QUEUE)?.len()?,
+            records: txn.open_table(format::RECORDS)?.len()?,
+            bytes: format::meta(&txn.open_table(format::META)?, format::BYTES_KEY)?,
+        })
+    }
+}
+
+fn open_file(path: &Path) -> Result<File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(Error::Damaged(Damage::NotALedger));
+    }
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    // redb は空のファイルを新しいデータベースにする。渡す前に断る。
+    if file.metadata()?.len() == 0 {
+        return Err(Error::Damaged(Damage::Empty));
+    }
+    Ok(file)
+}
+
+fn database(backend: impl StorageBackend) -> Result<redb::Database> {
+    // 壊れたファイルで redb が panic しても、アプリごと落とさず「壊れている」と返す。
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        redb::Builder::new()
+            .set_cache_size(CACHE_BYTES)
+            .set_check_integrity_on_open(true)
+            .create_with_backend(backend)
+    }))
+    .map_err(|_| Error::Damaged(Damage::Corrupted))?
+    .map_err(Error::from)
+}
+
+/// 開いたファイルと、今その場所にあるファイルが同じかを比べるための印。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity(#[cfg(unix)] (u64, u64));
+
+impl Identity {
+    #[cfg(unix)]
+    fn of(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self((meta.dev(), meta.ino()))
+    }
+
+    /// 標準の関数では番号を取れないので、あるかどうかだけを見る。
+    #[cfg(not(unix))]
+    fn of(_meta: &fs::Metadata) -> Self {
+        Self()
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests;
