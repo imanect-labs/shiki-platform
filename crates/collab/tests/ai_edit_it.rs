@@ -602,3 +602,101 @@ async fn bigint_heading_levels_are_repaired_on_load() {
     let repaired = rebuild(&env.hub.store().load(node.id, "default").await.unwrap());
     assert_eq!(level_of(&repaired), Some(Out::Any(Any::Number(2.0))));
 }
+
+/// 上限より深い引用の Yjs の状態（文字は「本文1」から外側の順）。
+fn deep_state(levels: usize) -> Vec<u8> {
+    use yrs::{Doc, ReadTxn, StateVector, Transact};
+    use yrs::{XmlElementPrelim, XmlFragment, XmlTextPrelim};
+    let doc = Doc::new();
+    let fragment = doc.get_or_insert_xml_fragment(collab::note::yjs_map::FRAGMENT_NAME);
+    {
+        let mut txn = doc.transact_mut();
+        let mut cur = fragment.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+        for level in 1..=levels {
+            let para = cur.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            para.push_back(&mut txn, XmlTextPrelim::new(format!("本文{level}。")));
+            if level < levels {
+                cur = cur.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            }
+        }
+    }
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    state
+}
+
+/// 上限より深い記録が残るノートも読め、開いただけではファイルが変わらず、
+/// 編集して保存すると平らな形の新しい版になる。
+#[tokio::test]
+async fn recorded_notes_beyond_the_nesting_limit_open_read_and_save() {
+    let Some(env) = setup().await else { return };
+    let levels = 2 * collab::note::nesting::MAX_NESTING;
+    let alice = ctx_for("alice");
+    let bob = ctx_for("bob");
+    env.authz.grant(&bob.subject(), Relation::Viewer);
+
+    for in_snapshot in [true, false] {
+        let node = create_note(&env, &alice, "# 元の版\n").await;
+        let store = env.hub.store();
+        store
+            .load_or_init(node.id, &node.org, &node.tenant_id)
+            .await
+            .unwrap();
+        let state = deep_state(levels);
+        if in_snapshot {
+            store
+                .overwrite_snapshot(node.id, &node.tenant_id, &state, 0)
+                .await
+                .unwrap();
+        } else {
+            store
+                .append_update(node.id, &node.tenant_id, &state, "alice")
+                .await
+                .unwrap();
+        }
+        store
+            .set_saved_node_version(node.id, &node.tenant_id, node.version)
+            .await
+            .unwrap();
+
+        let md = env
+            .hub
+            .read_note_markdown(&bob, &node)
+            .await
+            .expect("読み取り");
+        for level in 1..=levels {
+            assert!(md.contains(&format!("本文{level}。")), "本文{level} がある");
+        }
+        let (current, _) = env
+            .storage
+            .read_file_internal(&alice, node.id, None)
+            .await
+            .unwrap();
+        assert_eq!(current.version, node.version, "開いただけでは版を作らない");
+        // 記録は平らな形に直っていて、次に開いても直すものが無い。
+        let again = env.hub.read_note_markdown(&bob, &node).await.unwrap();
+        assert_eq!(again, md);
+
+        // 内容を一意にする（create_note と同じ理由）。
+        let added = format!("追記 {}。\n", Uuid::new_v4());
+        env.hub
+            .apply_ai_edit(
+                &alice,
+                &node,
+                &[EditOp::Append {
+                    markdown: added.clone(),
+                }],
+                EditMode::Direct,
+            )
+            .await
+            .expect("編集");
+        let (saved, bytes) = env
+            .storage
+            .read_file_internal(&alice, node.id, None)
+            .await
+            .unwrap();
+        assert_eq!(saved.version, node.version + 1);
+        assert_eq!(String::from_utf8_lossy(&bytes), format!("{md}\n{added}"));
+    }
+}

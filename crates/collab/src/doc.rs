@@ -12,11 +12,12 @@ use authz::AuthContext;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 use yrs::sync::{Awareness, AwarenessUpdate};
-use yrs::updates::decoder::Decode;
-use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+use yrs::{Doc, ReadTxn, StateVector, Transact};
 
 use crate::doc_kind::DocKind;
 use crate::error::CollabError;
+use crate::nesting_guard::{decode_update, NestingGuard};
+use crate::note::nesting::{flatten_deep, MAX_WRITTEN_DEPTH};
 use crate::store::{DocStore, PersistedDoc, COMPACT_EVERY};
 
 /// ブロードキャスト 1 フレーム。`from` は送信元接続 id（自己エコーの抑制に使う）。
@@ -39,6 +40,8 @@ pub struct LiveDoc {
     kind: Option<DocKind>,
     /// Doc を内包する Awareness。ロックは同期区間のみ（await を跨いで保持しない）。
     awareness: RwLock<Awareness>,
+    /// Doc を変える処理はすべてこれを通す（入れ子の段数に見合う作業領域で実行する）。
+    nesting: NestingGuard,
     tx: broadcast::Sender<Frame>,
     /// 接続数（0 になったら hub がアンロードする）。
     conns: AtomicUsize,
@@ -74,21 +77,19 @@ impl LiveDoc {
         persisted: &PersistedDoc,
     ) -> Result<Self, CollabError> {
         let doc = Doc::new();
-        {
-            let mut txn = doc.transact_mut();
-            if let Some(snapshot) = &persisted.snapshot {
-                apply_bytes(&mut txn, snapshot)?;
-            }
-            for update in &persisted.updates {
-                apply_bytes(&mut txn, update)?;
-            }
-        }
+        let nesting = NestingGuard::default();
+        apply_all(
+            &nesting,
+            &doc,
+            persisted.snapshot.iter().chain(&persisted.updates),
+        )?;
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         Ok(LiveDoc {
             node_id,
             tenant_id: tenant_id.to_string(),
             kind,
             awareness: RwLock::new(Awareness::new(doc)),
+            nesting,
             tx,
             conns: AtomicUsize::new(0),
             appended_since_compact: AtomicUsize::new(persisted.updates.len()),
@@ -128,8 +129,7 @@ impl LiveDoc {
     /// 受信 update を Doc に適用する（デコード失敗＝敵対的入力は拒否）。
     pub fn apply_update_bytes(&self, payload: &[u8]) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
-        let mut txn = awareness.doc().transact_mut();
-        apply_bytes(&mut txn, payload)
+        apply_all(&self.nesting, awareness.doc(), [payload])
     }
 
     /// サーバ側 state vector（sync step1 送信用）。
@@ -319,11 +319,13 @@ impl LiveDoc {
     pub fn import_content(&self, content: &str) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
         match self.kind {
-            Some(DocKind::Note) => {
-                crate::note::import_markdown(awareness.doc(), content);
-                Ok(())
+            Some(DocKind::Note) => self.import_note(awareness.doc(), content),
+            Some(DocKind::Slide) => {
+                let doc = awareness.doc();
+                self.nesting.run(doc, MAX_WRITTEN_DEPTH, || {
+                    crate::slide::import_slide_json(doc, content)
+                })?
             }
-            Some(DocKind::Slide) => crate::slide::import_slide_json(awareness.doc(), content),
             None => Err(CollabError::InvalidUpdate(
                 "このドキュメント種はインポートを持たない".into(),
             )),
@@ -348,20 +350,19 @@ impl LiveDoc {
         // ドキュメントへ取り込む。試しと本番を別々に適用すると、その間に入った人の編集で
         // 本番だけが一部失敗しうる。取り込みは CRDT のマージなので、人の編集とも収束する。
         let trial = Doc::new();
-        let base = {
-            let full = doc
-                .transact()
-                .encode_state_as_update_v1(&StateVector::default());
-            let mut txn = trial.transact_mut();
-            apply_bytes(&mut txn, &full)?;
-            txn.state_vector()
-        };
-        let report = {
+        let trial_nesting = NestingGuard::default();
+        let full = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        apply_all(&trial_nesting, &trial, [&full])?;
+        let base = trial.transact().state_vector();
+        let added = ops.len().saturating_mul(MAX_WRITTEN_DEPTH);
+        let report = trial_nesting.run(&trial, added, || {
             let fragment = trial.get_or_insert_xml_fragment(crate::note::yjs_map::FRAGMENT_NAME);
             let meta = trial.get_or_insert_map(crate::note::yjs_map::META_MAP_NAME);
             let mut txn = trial.transact_mut();
             crate::note::ai_edit::apply_ops(&mut txn, &fragment, &meta, ops, mode)
-        };
+        })?;
         if !report.skipped.is_empty() {
             return Ok((
                 Vec::new(),
@@ -372,10 +373,12 @@ impl LiveDoc {
             ));
         }
         let update = trial.transact().encode_state_as_update_v1(&base);
-        {
-            let mut txn = doc.transact_mut_with(crate::note::AI_ORIGIN);
-            apply_bytes(&mut txn, &update)?;
-        }
+        let (decoded, types) = decode_update(&update)?;
+        self.nesting.run(doc, types, || {
+            doc.transact_mut_with(crate::note::AI_ORIGIN)
+                .apply_update(decoded)
+                .map_err(|e| CollabError::InvalidUpdate(e.to_string()))
+        })??;
         Ok((update, report))
     }
 
@@ -389,10 +392,11 @@ impl LiveDoc {
         let slides = doc.get_or_insert_array(crate::slide::yjs_doc::SLIDES_ARRAY_NAME);
         let meta = doc.get_or_insert_map(crate::note::yjs_map::META_MAP_NAME);
         let before = doc.transact().state_vector();
-        let report = {
+        let added = ops.len().saturating_mul(MAX_WRITTEN_DEPTH);
+        let report = self.nesting.run(doc, added, || {
             let mut txn = doc.transact_mut_with(crate::note::AI_ORIGIN);
             crate::slide::ai_edit::apply_ops(&mut txn, &slides, &meta, ops)
-        };
+        })?;
         let update = doc.transact().encode_state_as_update_v1(&before);
         Ok((update, report))
     }
@@ -439,21 +443,24 @@ impl LiveDoc {
         Ok(())
     }
 
-    /// ノートに以前の書き込みが残した BigInt の数値属性を Number に直し、その update を
-    /// 記録する（#886・ロード時に 1 度）。md は変わらないので保存の契機にはしない。
+    /// ノートの Yjs を今の決まりに揃え、その update を記録する（ロード時に 1 度）。直すのは、
+    /// 以前の書き込みが残した BigInt の数値属性（#886）と、上限より深い引用・リスト。
+    /// 本文の文字は変わらないので、保存の契機にはしない（ファイルは次の編集で保存される）。
     ///
     /// 追記に失敗したら全状態の snapshot へ圧縮して残す（[`Self::persist_ai_update`] と同じ）。
     /// 記録されない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
-    pub async fn repair_note_attrs(&self, store: &DocStore) -> Result<usize, CollabError> {
+    pub async fn repair_note(&self, store: &DocStore) -> Result<usize, CollabError> {
         let (update, fixed) = {
             let awareness = self.read_awareness()?;
             let doc = awareness.doc();
             let fragment = doc.get_or_insert_xml_fragment(crate::note::yjs_map::FRAGMENT_NAME);
             let before = doc.transact().state_vector();
-            let fixed = {
+            let fixed = self.nesting.run(doc, 0, || {
                 let mut txn = doc.transact_mut();
-                crate::note::yjs_write::repair_number_attrs(&mut txn, &fragment)
-            };
+                flatten_deep(&mut txn, &fragment)
+                    + crate::note::yjs_write::repair_number_attrs(&mut txn, &fragment)
+            })?;
+            self.nesting.recount();
             if fixed == 0 {
                 return Ok(0);
             }
@@ -484,7 +491,14 @@ impl LiveDoc {
     /// md 全文を全置換で取り込む（外部書込のインポート・Task 11P.2 単方向規約）。
     pub fn import_markdown(&self, markdown: &str) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
-        crate::note::import_markdown(awareness.doc(), markdown);
+        self.import_note(awareness.doc(), markdown)
+    }
+
+    fn import_note(&self, doc: &Doc, markdown: &str) -> Result<(), CollabError> {
+        self.nesting.run(doc, MAX_WRITTEN_DEPTH, || {
+            crate::note::import_markdown(doc, markdown);
+        })?;
+        self.nesting.recount();
         Ok(())
     }
 
@@ -501,10 +515,25 @@ impl LiveDoc {
     }
 }
 
-/// yrs update v1 バイト列をトランザクションに適用する（不正入力は拒否・fail-closed）。
-fn apply_bytes(txn: &mut yrs::TransactionMut<'_>, payload: &[u8]) -> Result<(), CollabError> {
-    let update =
-        Update::decode_v1(payload).map_err(|e| CollabError::InvalidUpdate(e.to_string()))?;
-    txn.apply_update(update)
-        .map_err(|e| CollabError::InvalidUpdate(e.to_string()))
+/// yrs update v1 のバイト列を、1 つのトランザクションで順に適用する（不正入力は拒否・fail-closed）。
+fn apply_all<B: AsRef<[u8]>>(
+    nesting: &NestingGuard,
+    doc: &Doc,
+    payloads: impl IntoIterator<Item = B>,
+) -> Result<(), CollabError> {
+    let mut updates = Vec::new();
+    let mut added = 0;
+    for payload in payloads {
+        let (update, types) = decode_update(payload.as_ref())?;
+        updates.push(update);
+        added += types;
+    }
+    nesting.run(doc, added, || {
+        let mut txn = doc.transact_mut();
+        for update in updates {
+            txn.apply_update(update)
+                .map_err(|e| CollabError::InvalidUpdate(e.to_string()))?;
+        }
+        Ok(())
+    })?
 }

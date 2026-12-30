@@ -15,6 +15,8 @@ use yrs::types::Attrs;
 use yrs::{Any, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut};
 
 use super::ast::{Block, Inline, Marks, Table, TaskItem};
+use super::nesting::{is_container, opens_level, Walk, MAX_NESTING};
+use super::sections::visible_text;
 
 // 書き込み（AST → Yjs）は yjs_write に分離（本ファイルの行数ゲート超過対策）。
 pub use super::yjs_write::{insert_blocks_at, write_blocks};
@@ -30,7 +32,7 @@ pub const META_MAP_NAME: &str = "meta";
 
 /// フラグメント直下のブロック列を読む。
 pub fn read_blocks<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> Vec<Block> {
-    children_to_blocks(txn, fragment.children(txn).collect())
+    children_to_blocks(txn, fragment.children(txn).collect(), 0)
 }
 
 /// フラグメント直下の `start..end` のブロックを読む（節の移動・#886）。
@@ -45,16 +47,20 @@ pub fn read_block_range<T: ReadTxn>(
         .skip(start as usize)
         .take(end.saturating_sub(start) as usize)
         .collect();
-    children_to_blocks(txn, children)
+    children_to_blocks(txn, children, 0)
 }
 
-fn children_to_blocks<T: ReadTxn>(txn: &T, children: Vec<XmlOut>) -> Vec<Block> {
+/// `level` = 外側にある引用・リストの段数（[`MAX_NESTING`] で止める）。
+fn children_to_blocks<T: ReadTxn>(txn: &T, children: Vec<XmlOut>, level: usize) -> Vec<Block> {
     let mut blocks = Vec::new();
     for child in children {
         match child {
             // 削除の提案が付いたブロックは、承認されたものとして md に出さない（#886）。
             XmlOut::Element(el) if is_deleted(txn, &el) => {}
-            XmlOut::Element(el) => blocks.push(read_block(txn, &el)),
+            XmlOut::Element(el) if level >= MAX_NESTING && opens_level(el.tag()) => {
+                flat_blocks(txn, &el, &mut blocks);
+            }
+            XmlOut::Element(el) => blocks.push(read_block(txn, &el, level)),
             // ブロック位置に裸の XmlText が来た場合は段落として救済する。
             XmlOut::Text(t) => {
                 let inlines = text_to_inlines(txn, &t);
@@ -68,27 +74,56 @@ fn children_to_blocks<T: ReadTxn>(txn: &T, children: Vec<XmlOut>) -> Vec<Block> 
     blocks
 }
 
-fn read_block<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Block {
+/// 上限を超えた引用・リストの中身を、上限の段のブロックとして平らに読む。
+fn flat_blocks<T: ReadTxn>(txn: &T, el: &XmlElementRef, blocks: &mut Vec<Block>) {
+    let mut walk = Walk::new(txn);
+    walk.enter(el);
+    while let Some(node) = walk.next() {
+        match node {
+            XmlOut::Element(e) if is_container(e.tag()) => {
+                // 文字ごとの印は中のブロックで見る。ここでは入れ物に付いた印だけを見る。
+                if !is_on(attr_any(txn, &e, DELETION).as_ref()) {
+                    walk.enter(&e);
+                }
+            }
+            XmlOut::Element(e) if is_deleted(txn, &e) => {}
+            XmlOut::Element(e) => blocks.push(read_block(txn, &e, MAX_NESTING)),
+            XmlOut::Text(t) => {
+                let inlines = text_to_inlines(txn, &t);
+                if !inlines.is_empty() {
+                    blocks.push(Block::Paragraph(inlines));
+                }
+            }
+            XmlOut::Fragment(_) => {}
+        }
+    }
+}
+
+fn read_block<T: ReadTxn>(txn: &T, el: &XmlElementRef, level: usize) -> Block {
     let tag: &str = el.tag();
     match tag {
         "heading" => Block::Heading {
             level: attr_u8(txn, el, "level").unwrap_or(1).clamp(1, 6),
             content: read_inlines(txn, el),
         },
-        "bulletList" => Block::BulletList(read_list_items(txn, el)),
+        "bulletList" => Block::BulletList(read_list_items(txn, el, level + 1)),
         "orderedList" => Block::OrderedList {
             start: attr_u64(txn, el, "start").unwrap_or(1),
-            items: read_list_items(txn, el),
+            items: read_list_items(txn, el, level + 1),
         },
-        "taskList" => Block::TaskList(read_task_items(txn, el)),
+        "taskList" => Block::TaskList(read_task_items(txn, el, level + 1)),
         "codeBlock" => Block::CodeBlock {
             language: attr_string(txn, el, "language").unwrap_or_default(),
-            code: plain_text_of(txn, el),
+            code: visible_text(txn, el),
         },
         "shikiEmbed" => Block::Embed {
             payload: attr_string(txn, el, "payload").unwrap_or_default(),
         },
-        "blockquote" => Block::Blockquote(children_to_blocks(txn, el.children(txn).collect())),
+        "blockquote" => Block::Blockquote(children_to_blocks(
+            txn,
+            el.children(txn).collect(),
+            level + 1,
+        )),
         "table" => Block::Table(read_table(txn, el)),
         "horizontalRule" => Block::HorizontalRule,
         // paragraph・未知ブロックはインライン内容を段落として読む（情報を落とさない）。
@@ -96,23 +131,23 @@ fn read_block<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Block {
     }
 }
 
-fn read_list_items<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Vec<Vec<Block>> {
+fn read_list_items<T: ReadTxn>(txn: &T, el: &XmlElementRef, level: usize) -> Vec<Vec<Block>> {
     el.children(txn)
         .filter_map(|c| match c {
             XmlOut::Element(item) if !is_deleted(txn, &item) => {
-                Some(children_to_blocks(txn, item.children(txn).collect()))
+                Some(children_to_blocks(txn, item.children(txn).collect(), level))
             }
             _ => None,
         })
         .collect()
 }
 
-fn read_task_items<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Vec<TaskItem> {
+fn read_task_items<T: ReadTxn>(txn: &T, el: &XmlElementRef, level: usize) -> Vec<TaskItem> {
     el.children(txn)
         .filter_map(|c| match c {
             XmlOut::Element(item) if !is_deleted(txn, &item) => Some(TaskItem {
                 checked: attr_bool(txn, &item, "checked").unwrap_or(false),
-                content: children_to_blocks(txn, item.children(txn).collect()),
+                content: children_to_blocks(txn, item.children(txn).collect(), level),
             }),
             _ => None,
         })
@@ -177,7 +212,7 @@ fn read_inlines<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Vec<Inline> {
                     inlines.push(Inline::HardBreak);
                 } else {
                     // 未知のインライン要素はテキスト内容で保全する。
-                    let text = plain_text_of(txn, &inline_el);
+                    let text = visible_text(txn, &inline_el);
                     if !text.is_empty() {
                         inlines.push(Inline::Text {
                             text,
@@ -249,30 +284,6 @@ fn marks_from_attrs(attrs: &Attrs) -> Marks {
     marks
 }
 
-/// 要素配下の素のテキスト連結（codeBlock 等・マーク無視）。
-fn plain_text_of<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
-    let mut out = String::new();
-    for child in el.children(txn) {
-        match child {
-            // 削除の提案の文字は出さない（コードは要素の属性で印を持つが、念のため文字も見る）。
-            XmlOut::Text(t) => {
-                for d in t.diff(txn, YChange::identity) {
-                    let deleted = d
-                        .attributes
-                        .as_ref()
-                        .is_some_and(|a| is_on(a.get(DELETION)));
-                    if let (Out::Any(Any::String(s)), false) = (d.insert, deleted) {
-                        out.push_str(&s);
-                    }
-                }
-            }
-            XmlOut::Element(e) => out.push_str(&plain_text_of(txn, &e)),
-            XmlOut::Fragment(_) => {}
-        }
-    }
-    out
-}
-
 /// AI の削除の提案の印（書式・要素の属性。`ai_text` と同じ名前）。
 const DELETION: &str = "aiDeletion";
 
@@ -287,33 +298,45 @@ pub(super) fn is_on(v: Option<&Any>) -> bool {
 /// md は「提案を承認したら」の形で書く（保存・RAG・document.read に旧文と新文が並ばない）。
 /// 人が棄却すれば次の保存で元に戻る。
 fn is_deleted<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> bool {
-    fn walk<T: ReadTxn>(txn: &T, el: &XmlElementRef, any: &mut bool) -> bool {
-        if is_on(attr_any(txn, el, DELETION).as_ref()) {
-            *any = true;
-            return true;
-        }
-        // 表の構造は要素の属性があるときだけ消す（セルの文字だけへの提案で行や表を消さない）。
-        if matches!(
-            &**el.tag(),
-            "table" | "tableRow" | "tableCell" | "tableHeader"
-        ) {
-            return false;
-        }
-        el.children(txn).all(|c| match c {
-            XmlOut::Text(t) => t.diff(txn, YChange::identity).iter().all(|d| {
-                let empty = matches!(&d.insert, Out::Any(Any::String(s)) if s.is_empty());
-                *any |= !empty;
-                empty
-                    || d.attributes
+    let mut any = false;
+    let mut walk = Walk::new(txn);
+    let mut next = Some(XmlOut::Element(el.clone()));
+    while let Some(node) = next {
+        match node {
+            XmlOut::Element(e) => {
+                if is_on(attr_any(txn, &e, DELETION).as_ref()) {
+                    any = true;
+                } else if matches!(
+                    &**e.tag(),
+                    "table" | "tableRow" | "tableCell" | "tableHeader"
+                ) {
+                    // 表の構造は要素の属性があるときだけ消す（セルの文字だけへの提案で行や表を
+                    // 消さない）。
+                    return false;
+                } else {
+                    walk.enter(&e);
+                }
+            }
+            XmlOut::Text(t) => {
+                for d in t.diff(txn, YChange::identity) {
+                    if matches!(&d.insert, Out::Any(Any::String(s)) if s.is_empty()) {
+                        continue;
+                    }
+                    if !d
+                        .attributes
                         .as_ref()
                         .is_some_and(|a| is_on(a.get(DELETION)))
-            }),
-            XmlOut::Element(e) => walk(txn, &e, any),
-            XmlOut::Fragment(_) => true,
-        })
+                    {
+                        return false;
+                    }
+                    any = true;
+                }
+            }
+            XmlOut::Fragment(_) => {}
+        }
+        next = walk.next();
     }
-    let mut any = false;
-    walk(txn, el, &mut any) && any
+    any
 }
 
 // --- 属性読みの寛容ヘルパ（JS 側は number/string どちらもあり得る） ---

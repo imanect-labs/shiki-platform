@@ -11,6 +11,9 @@
 //! 水平線・強制改行・マーク（bold/italic/strike/code/link）・YAML frontmatter
 //! （title/icon/tags/thread_id/任意 kv）。
 //!
+//! 引用とリストの入れ子は [`nesting::MAX_NESTING`] 段まで。超えた分は文字を残したまま上限の段に
+//! 平らに置く。
+//!
 //! **md に落ちない情報**（サジェスト提案マーク・コメント・awareness・CRDT 内部参照）は
 //! 往復対象外で、Yjs snapshot（collab_doc.snapshot）を正本として保全する（crate docs 参照）。
 //!
@@ -27,6 +30,7 @@ pub mod ast;
 pub mod frontmatter;
 pub mod md_html;
 pub mod md_parse;
+pub mod nesting;
 mod sections;
 pub mod yjs_map;
 pub mod yjs_meta;

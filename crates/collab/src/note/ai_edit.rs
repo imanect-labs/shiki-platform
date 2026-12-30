@@ -20,12 +20,13 @@
 use serde::Deserialize;
 use yrs::types::text::YChange;
 use yrs::{
-    MapRef, Out, Text, TransactionMut, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
+    Any, MapRef, Out, Text, TransactionMut, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
 };
 
 use super::ai_text;
 use super::ast::Block;
 use super::md_parse::parse_markdown;
+use super::nesting::Walk;
 use super::sections;
 use super::yjs_map;
 use super::yjs_meta::write_meta_pair;
@@ -300,28 +301,35 @@ fn has_pending_suggestion(
     start: u32,
     end: u32,
 ) -> bool {
-    fn marked(txn: &TransactionMut<'_>, el: &XmlElementRef) -> bool {
-        let flagged = |k: &str| match el.get_attribute(txn, k) {
-            Some(Out::Any(v)) => yjs_map::is_on(Some(&v)),
-            _ => false,
-        };
-        if flagged(ai_text::SUGGESTION) || flagged(ai_text::DELETION) {
-            return true;
-        }
-        el.children(txn).any(|c| match c {
-            XmlOut::Text(t) => t.diff(txn, YChange::identity).iter().any(|d| {
-                d.attributes.as_ref().is_some_and(|a| {
-                    yjs_map::is_on(a.get(ai_text::SUGGESTION))
-                        || yjs_map::is_on(a.get(ai_text::DELETION))
-                })
-            }),
-            XmlOut::Element(e) => marked(txn, &e),
-            XmlOut::Fragment(_) => false,
-        })
-    }
-    fragment
+    let on = |v: Option<&Any>| yjs_map::is_on(v);
+    let mut walk = Walk::new(txn);
+    let mut tops = fragment
         .children(txn)
         .skip(start as usize)
-        .take(end.saturating_sub(start) as usize)
-        .any(|c| matches!(c, XmlOut::Element(el) if marked(txn, &el)))
+        .take(end.saturating_sub(start) as usize);
+    while let Some(node) = walk.next().or_else(|| tops.next()) {
+        match node {
+            XmlOut::Element(el) => {
+                let flagged = |k: &str| match el.get_attribute(txn, k) {
+                    Some(Out::Any(v)) => on(Some(&v)),
+                    _ => false,
+                };
+                if flagged(ai_text::SUGGESTION) || flagged(ai_text::DELETION) {
+                    return true;
+                }
+                walk.enter(&el);
+            }
+            XmlOut::Text(t) => {
+                if t.diff(txn, YChange::identity).iter().any(|d| {
+                    d.attributes.as_ref().is_some_and(|a| {
+                        on(a.get(ai_text::SUGGESTION)) || on(a.get(ai_text::DELETION))
+                    })
+                }) {
+                    return true;
+                }
+            }
+            XmlOut::Fragment(_) => {}
+        }
+    }
+    false
 }
