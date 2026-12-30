@@ -18,10 +18,17 @@ impl StorageService {
     ///
     /// 移動はサブツリー全体の closure を張り替え、**循環（自身の配下への移動）を拒否**する。
     /// PIT-16: 移動サブツリー ∪ 移動先の祖先列を id 昇順ロックした単一 txn で更新する。
+    ///
+    /// `base_version` があれば、押さえた後の版と 1 回だけ比べ（改名と移動が一緒でも同じ）、違えば何も変えずに
+    /// [`StorageError::VersionConflict`]。対象と移動先の認可は先に済ませる（権限の無い人に版を返さない）。
     // `new_parent` は「移動しない / ルートへ / 指定親へ」の三状態を表す意図的な
     // Option<Option<_>>。単一 txn で closure 張り替え＋各種ゲートを行うため長くなるが、
     // 分割すると txn 境界と循環検出の不変条件が読みづらくなるため一体に保つ。
-    #[allow(clippy::too_many_lines, clippy::option_option)]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::option_option,
+        clippy::too_many_arguments
+    )]
     async fn update_node(
         &self,
         ctx: &AuthContext,
@@ -29,6 +36,7 @@ impl StorageService {
         expect: NodeKind,
         new_name: Option<&str>,
         new_parent: Option<Option<Uuid>>,
+        base_version: Option<i64>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
         if new_name.is_none() && new_parent.is_none() {
@@ -121,6 +129,7 @@ impl StorageService {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(StorageError::NotFound)?;
+        trash::ensure_base_version(base_version, fresh.version)?;
         let old_parent = fresh.parent_id;
         let final_parent = match new_parent {
             Some(target) => target,
@@ -305,12 +314,8 @@ impl StorageService {
         row_to_node(row)
     }
 
-    /// ファイルのリネーム・移動（[`update_node`](Self::update_node) の種別固定ラッパ）。
-    #[tracing::instrument(
-        name = "storage.update_node",
-        skip_all,
-        fields(tenant_id = ctx.tenant_id(), node_kind = "file", node_id = %file_id),
-    )]
+    /// ファイルのリネーム・移動（条件なしの
+    /// [`update_file_with_base`](Self::update_file_with_base)）。
     pub async fn update_file(
         &self,
         ctx: &AuthContext,
@@ -319,27 +324,73 @@ impl StorageService {
         new_parent: Option<Option<Uuid>>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
+        self.update_file_with_base(ctx, file_id, new_name, new_parent, None, trace_id)
+            .await
+    }
+
+    /// ファイルのリネーム・移動（[`update_node`](Self::update_node) の種別固定ラッパ）。
+    ///
+    /// `base_version` が今の版と違えば [`StorageError::VersionConflict`]。
+    #[tracing::instrument(
+        name = "storage.update_node",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_kind = "file", node_id = %file_id),
+    )]
+    pub async fn update_file_with_base(
+        &self,
+        ctx: &AuthContext,
+        file_id: Uuid,
+        new_name: Option<&str>,
+        new_parent: Option<Option<Uuid>>,
+        base_version: Option<i64>,
+        trace_id: Option<&str>,
+    ) -> Result<Node, StorageError> {
         crate::span_err::storage(
             async {
-                self.update_node(ctx, file_id, NodeKind::File, new_name, new_parent, trace_id)
-                    .await
+                self.update_node(
+                    ctx,
+                    file_id,
+                    NodeKind::File,
+                    new_name,
+                    new_parent,
+                    base_version,
+                    trace_id,
+                )
+                .await
             }
             .await,
         )
     }
 
-    /// フォルダのリネーム・移動（[`update_node`](Self::update_node) の種別固定ラッパ）。
-    #[tracing::instrument(
-        name = "storage.update_node",
-        skip_all,
-        fields(tenant_id = ctx.tenant_id(), node_kind = "folder", node_id = %folder_id),
-    )]
+    /// フォルダのリネーム・移動（条件なしの
+    /// [`update_folder_with_base`](Self::update_folder_with_base)）。
     pub async fn update_folder(
         &self,
         ctx: &AuthContext,
         folder_id: Uuid,
         new_name: Option<&str>,
         new_parent: Option<Option<Uuid>>,
+        trace_id: Option<&str>,
+    ) -> Result<Node, StorageError> {
+        self.update_folder_with_base(ctx, folder_id, new_name, new_parent, None, trace_id)
+            .await
+    }
+
+    /// フォルダのリネーム・移動（[`update_node`](Self::update_node) の種別固定ラッパ）。
+    ///
+    /// `base_version` が今の版と違えば [`StorageError::VersionConflict`]。
+    #[tracing::instrument(
+        name = "storage.update_node",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_kind = "folder", node_id = %folder_id),
+    )]
+    pub async fn update_folder_with_base(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        new_name: Option<&str>,
+        new_parent: Option<Option<Uuid>>,
+        base_version: Option<i64>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
         crate::span_err::storage(
@@ -350,6 +401,7 @@ impl StorageService {
                     NodeKind::Folder,
                     new_name,
                     new_parent,
+                    base_version,
                     trace_id,
                 )
                 .await

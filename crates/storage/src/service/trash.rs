@@ -7,8 +7,33 @@
 use super::*;
 use crate::audit::AuditAction;
 
+/// フォルダの論理削除に付ける条件（既定は条件なし）。両方を付けたら、版を先に比べる。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FolderDeleteCondition {
+    /// フォルダ自身の版がこれと違えば [`StorageError::VersionConflict`]。中のノードの変更ではフォルダの版は
+    /// 上がらないので、中を巻き込みたくないときは `only_if_empty` を使う。
+    pub base_version: Option<i64>,
+    /// 中（孫以下を含む）に生きているノードがあれば [`StorageError::FolderNotEmpty`]。ゴミ箱に入っている
+    /// ノードは数えない。
+    pub only_if_empty: bool,
+}
+
 impl StorageService {
-    /// フォルダをサブツリーごと論理削除する（ゴミ箱）。
+    /// フォルダをサブツリーごと論理削除する（条件なしの
+    /// [`soft_delete_folder_if`](Self::soft_delete_folder_if)）。
+    pub async fn soft_delete_folder(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.soft_delete_folder_if(ctx, folder_id, FolderDeleteCondition::default(), trace_id)
+            .await
+    }
+
+    /// フォルダをサブツリーごと論理削除する（ゴミ箱）。`condition` を満たさなければ何も変えない。
+    ///
+    /// 条件は、認可を通した後、行を押さえた後、書き込む前に確かめる（権限の無い人に版や中の有無を返さない）。
     ///
     /// closure の子孫（自身含む・生存分）を 1 txn でまとめて `deleted_at` する。refcount は
     /// soft-delete では減らさない（復元可能な間は本体を参照し続ける・LbvQZ と対称）。
@@ -17,10 +42,11 @@ impl StorageService {
         skip_all,
         fields(tenant_id = ctx.tenant_id(), node_kind = "folder", node_id = %folder_id),
     )]
-    pub async fn soft_delete_folder(
+    pub async fn soft_delete_folder_if(
         &self,
         ctx: &AuthContext,
         folder_id: Uuid,
+        condition: FolderDeleteCondition,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(async {
@@ -47,17 +73,32 @@ impl StorageService {
         // 作成は親と祖先を FOR SHARE で押さえる（upload::lock_parent_for_create）ので、ここで待ち合う。
         // FOR UPDATE ではなく FOR NO KEY UPDATE にするのは、作成の closure の挿入が外部キーで祖先に取る
         // FOR KEY SHARE と衝突させないため（衝突させると、親だけを押さえる作成とデッドロックになる）。
-        sqlx::query(
-            "SELECT id FROM node \
+        // 「中が空のときだけ」なら、書き換えるのはフォルダ自身だけなので、その 1 行だけを押さえる（空でない大きな
+        // フォルダの配下を押さえて待たせない）。作成・復元・移動はどれも入れる先のフォルダを押さえるので、
+        // 自身を押さえれば、この後に中へノードが増えることは無い。
+        let locked: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT id, version FROM node \
              WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
                AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
+               AND (NOT $4 OR id = $3) \
              ORDER BY id FOR NO KEY UPDATE OF node",
         )
         .bind(ctx.org())
         .bind(ctx.tenant_id())
         .bind(folder_id)
+        .bind(condition.only_if_empty)
         .fetch_all(&mut *tx)
         .await?;
+        // 押さえた後の値（ロックを待った行は、待った後の版が返る）。並行の削除が先に commit していれば行が無い。
+        let current = locked
+            .iter()
+            .find(|(id, _)| *id == folder_id)
+            .map(|(_, v)| *v)
+            .ok_or(StorageError::NotFound)?;
+        ensure_base_version(condition.base_version, current)?;
+        if condition.only_if_empty {
+            ensure_folder_empty(&mut tx, ctx, folder_id).await?;
+        }
         // サブツリー（自身含む）の生存ノードをまとめて論理削除する。version も進めて、各書込
         // イベントの冪等キー (node_id, version) が move/delete/restore 間で衝突しないようにする。
         let affected: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -119,16 +160,31 @@ impl StorageService {
         .await)
     }
 
+    /// ファイルの論理削除（条件なしの [`soft_delete_file_with_base`](Self::soft_delete_file_with_base)）。
+    pub async fn soft_delete_file(
+        &self,
+        ctx: &AuthContext,
+        file_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.soft_delete_file_with_base(ctx, file_id, None, trace_id)
+            .await
+    }
+
     /// 論理削除（ゴミ箱）。blob refcount は減らさない（減らすのは完全削除 `purge` だけ）。
+    ///
+    /// `base_version` があれば、行を押さえた後の版と比べ、違えば何も変えずに
+    /// [`StorageError::VersionConflict`]（確かめた後に入った内容の更新をゴミ箱へ巻き込まない）。
     #[tracing::instrument(
         name = "storage.soft_delete",
         skip_all,
         fields(tenant_id = ctx.tenant_id(), node_kind = "file", node_id = %file_id),
     )]
-    pub async fn soft_delete_file(
+    pub async fn soft_delete_file_with_base(
         &self,
         ctx: &AuthContext,
         file_id: Uuid,
+        base_version: Option<i64>,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(
@@ -149,6 +205,10 @@ impl StorageService {
                 .await?;
 
                 let mut tx = self.db.begin().await?;
+                // 条件付きなら、内容の更新と同じ行ロックで直列にしてから版を比べる。
+                if base_version.is_some() {
+                    upload::lock_file_for_content(&mut tx, ctx, file_id, base_version).await?;
+                }
                 // version も進めて書込イベントの冪等キー (node_id, version) を一意に保つ。
                 let new_version: Option<i64> = sqlx::query_scalar(
             "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
@@ -329,4 +389,43 @@ impl StorageService {
     }
 
     // --- バージョニング（Task 1.7） ---
+}
+
+/// 申告した版が今の版と違えば [`StorageError::VersionConflict`]（今の版つき）。申告が無ければ通す。
+///
+/// 呼ぶ側は、editor を確かめ、行を押さえてから `current` を読むこと。
+pub(super) fn ensure_base_version(
+    base_version: Option<i64>,
+    current: i64,
+) -> Result<(), StorageError> {
+    match base_version {
+        Some(base) if base != current => Err(StorageError::VersionConflict { current }),
+        _ => Ok(()),
+    }
+}
+
+/// フォルダの配下（自身を除く）に生きているノードがあれば [`StorageError::FolderNotEmpty`]。
+///
+/// フォルダの行を押さえた後に、押さえた文とは別の文で呼ぶ（READ COMMITTED は文ごとに snapshot を取り直すので、
+/// ロックを待っている間に commit した作成も見える）。
+async fn ensure_folder_empty(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    folder_id: Uuid,
+) -> Result<(), StorageError> {
+    let has_live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node_closure c \
+         JOIN node n ON n.id = c.descendant AND n.tenant_id = $2 AND n.org = $1 \
+         WHERE c.tenant_id = $2 AND c.org = $1 AND c.ancestor = $3 AND c.descendant <> $3 \
+           AND n.deleted_at IS NULL)",
+    )
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(folder_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if has_live {
+        return Err(StorageError::FolderNotEmpty);
+    }
+    Ok(())
 }

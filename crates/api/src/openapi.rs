@@ -340,6 +340,8 @@ mod store;
         crate::error_body::ConflictCode,
         crate::error_body::ArtifactConflictBody,
         crate::error_body::ArtifactConflictCode,
+        crate::error_body::DriveConflictBody,
+        crate::error_body::DriveConflictCode,
         crate::error_body::PurgeRefusalBody,
         crate::error_body::PurgeRefusalCode,
         crate::error_body::PayloadTooLargeBody,

@@ -107,6 +107,19 @@ pub struct UpdateFileRequest {
     /// 移動先フォルダ。`null` 明示は「ルートへ移動」、省略は「移動しない」。
     #[serde(default, deserialize_with = "double_option")]
     pub parent_id: Option<Option<Uuid>>,
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    #[serde(default)]
+    pub base_version: Option<i64>,
+}
+
+/// ファイルの削除に付ける条件（クエリ）。
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DeleteFileQuery {
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    pub base_version: Option<i64>,
 }
 
 /// ダウンロード URL レスポンス。
@@ -260,7 +273,7 @@ pub async fn get_file(
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "ファイルが無い"),
-        (status = 409, description = "同名衝突"),
+        (status = 409, description = "同名衝突・版の衝突（`version_conflict`・`current_version` 付き）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -274,11 +287,12 @@ pub async fn update_file(
     // move と rename を 1 トランザクションで原子的に適用する（部分適用を防ぐ）。
     let node = state
         .storage
-        .update_file(
+        .update_file_with_base(
             &ctx,
             id,
             req.name.as_deref(),
             req.parent_id,
+            req.base_version,
             trace.as_deref(),
         )
         .await?;
@@ -289,12 +303,17 @@ pub async fn update_file(
 #[utoipa::path(
     delete,
     path = "/files/{id}",
-    params(("id" = Uuid, Path, description = "ファイル ID")),
+    params(
+        ("id" = Uuid, Path, description = "ファイル ID"),
+        DeleteFileQuery,
+    ),
     responses(
         (status = 204, description = "削除済み"),
+        (status = 400, description = "クエリの値が不正"),
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "ファイルが無い"),
+        (status = 409, description = "版の衝突（`version_conflict`・`current_version` 付き）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -303,10 +322,11 @@ pub async fn delete_file(
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
     Path(id): Path<Uuid>,
+    Query(q): Query<DeleteFileQuery>,
 ) -> Result<StatusCode, ApiError> {
     state
         .storage
-        .soft_delete_file(&ctx, id, trace.as_deref())
+        .soft_delete_file_with_base(&ctx, id, q.base_version, trace.as_deref())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
