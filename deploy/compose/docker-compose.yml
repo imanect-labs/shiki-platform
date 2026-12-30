@@ -3,8 +3,10 @@
 # `cp .env.example .env && docker compose up --build`。
 #
 # 監視スタック（OTel collector/Tempo/Loki/Prometheus/Grafana）は `observability` profile に
-# 隔離してある（開発機の RAM 節約）。使う時:
+# 隔離してある（開発機の RAM 節約）。初回は .env に GRAFANA_ADMIN_PASSWORD を設定してから:
 #   OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d
+# 監視を起動したことがある環境では、これを流す前に docs/guides/db-observability.md の「稼働中の環境に設定を反映する」に
+# 従う（先に移さないと、以前の版の Loki のログが消える）。
 #
 # Office 編集（Collabora・Task 11.5/11.6）は `office` profile でオプトイン起動:
 #   SHIKI__OFFICE__ENABLED=true docker compose --profile office up -d
@@ -445,6 +447,9 @@ services:
       start_period: 30s
 
   # --- 監視スタック（observability profile・オプトイン起動） ---
+  # ホスト公開の既定はローカルに限る。コンテナ間は tempo:3200 のようなサービス名で繋ぐので影響しない。
+  # 別の端末から繋ぐ配備では、接続元の制限と暗号化された経路（VPN・TLS 等）を用意してから、要るサービスの *_BIND
+  # だけを変える。手順と Docker Engine の版の前提（28.0.0 以降）は docs/guides/db-observability.md の「起動」。
   tempo:
     restart: unless-stopped
     image: grafana/tempo:2.6.1
@@ -454,15 +459,24 @@ services:
       - ../otel/tempo.yaml:/etc/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "3200:3200"
+      - "${TEMPO_BIND:-127.0.0.1}:3200:3200"
 
   loki:
     restart: unless-stopped
     image: grafana/loki:3.2.1
     profiles: ["observability"]
-    command: ["-config.file=/etc/loki/local-config.yaml"]
+    # 保持期間は LOKI_RETENTION（既定の 0s は自動で消さない）。決め方は docs/guides/db-observability.md。
+    # ログを消すのは保持期間だけにし、削除 API は使わない（deletion-mode=disabled）。
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+      - -compactor.retention-enabled=true
+      - -compactor.deletion-mode=disabled
+      - -compactor.delete-request-store=filesystem
+      - -store.retention=${LOKI_RETENTION:-0s}
+    volumes:
+      - loki-data:/loki
     ports:
-      - "3100:3100"
+      - "${LOKI_BIND:-127.0.0.1}:3100:3100"
 
   prometheus:
     restart: unless-stopped
@@ -472,7 +486,7 @@ services:
     volumes:
       - ../otel/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "${PROMETHEUS_BIND:-127.0.0.1}:9090:9090"
 
   # Postgres のメトリクスを既存の Prometheus/Grafana へ流す。SaaS（pganalyze 等）を足さないのは
   # オンプレ/エアギャップ配布が前提で、テナントのクエリ形状を外へ出せないため（design.md §4.9・
@@ -492,7 +506,7 @@ services:
       - --collector.stat_user_tables
       - --collector.stat_activity_autovacuum
     ports:
-      - "9187:9187"
+      - "${POSTGRES_EXPORTER_BIND:-127.0.0.1}:9187:9187"
     depends_on:
       postgres:
         condition: service_healthy
@@ -505,9 +519,9 @@ services:
     volumes:
       - ../otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
     ports:
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
-      - "8889:8889" # Prometheus exporter (collector metrics)
+      # メトリクスの出口（8889）は compose 内の Prometheus だけが読むので、ホストへ公開しない。
+      - "${OTEL_COLLECTOR_BIND:-127.0.0.1}:4317:4317" # OTLP gRPC
+      - "${OTEL_COLLECTOR_BIND:-127.0.0.1}:4318:4318" # OTLP HTTP
     depends_on:
       - tempo
       - loki
@@ -516,14 +530,39 @@ services:
     restart: unless-stopped
     image: grafana/grafana:11.4.0
     profiles: ["observability"]
+    # 管理者のパスワードが未設定なら起動しない。`${GRAFANA_ADMIN_PASSWORD:?}` にすると、compose は使わない profile の
+    # 変数も展開するので監視を使わない起動まで止まる。そのため grafana の起動時に確かめる。
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$${GF_SECURITY_ADMIN_PASSWORD}" ]; then
+          echo "GRAFANA_ADMIN_PASSWORD が未設定です。deploy/compose/.env に設定して docker compose --profile observability up -d --no-deps grafana を流してください。" >&2
+          exit 1
+        fi
+        # Grafana は設定値の中の変数の書式を展開するので、設定した文字列と違うパスワードになる。
+        case "$${GF_SECURITY_ADMIN_PASSWORD}" in
+          *'$$'*|*'%('*)
+            echo "GRAFANA_ADMIN_PASSWORD に使えない文字（ドル記号か、パーセントと開き括弧の並び）があります。変えてから docker compose --profile observability up -d --no-deps grafana を流してください。" >&2
+            exit 1
+            ;;
+        esac
+        exec /run.sh
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
-      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      # 効くのはコンテナの作成時（Grafana の DB は volume に置かず、作り直すたびに初期化する）。
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      # 閲覧は必ずログインを通す（共有リンクで見せる機能は使わない）。
+      GF_SNAPSHOTS_ENABLED: "false"
+      GF_PUBLIC_DASHBOARDS_ENABLED: "false"
+      # Grafana 自身の /metrics は収集していないので出さない。
+      GF_METRICS_ENABLED: "false"
     volumes:
       - ../otel/grafana/provisioning:/etc/grafana/provisioning:ro
     ports:
-      - "3001:3000"
+      - "${GRAFANA_BIND:-127.0.0.1}:3001:3000"
     depends_on:
       - tempo
       - prometheus
@@ -803,6 +842,7 @@ volumes:
   postgres-data:
   rustfs-data:
   tempo-data:
+  loki-data:
   qdrant-data:
   hf-cache:
   shiki-index-data:
