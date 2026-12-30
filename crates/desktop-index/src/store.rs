@@ -8,7 +8,7 @@
 //! ```
 
 use std::collections::HashSet;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::directory::PrivateDirectory;
 use crate::error::{IndexError, Result};
+use crate::lock::FileLock;
 use crate::schema::{self, Fields};
 use crate::types::{Config, FolderId};
 
@@ -29,24 +30,16 @@ const OLD_PREFIX: &str = "old-";
 
 pub(crate) struct Store {
     root: PathBuf,
-    /// 持っている間、ほかのプロセスは開けない。プロセスが落ちれば OS が放す。
-    _lock: File,
+    /// 持っている間、ほかのプロセスは開けない。
+    _lock: FileLock,
 }
 
 impl Store {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         create_private_dir(root)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(LOCK_FILE))
-            .map_err(IndexError::io("ロックの作成"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(IndexError::InUse),
-            Err(TryLockError::Error(e)) => return Err(IndexError::io("ロックの取得")(e)),
-        }
+        let lock = FileLock::try_acquire(&root.join(LOCK_FILE))
+            .map_err(IndexError::io("ロックの取得"))?
+            .ok_or(IndexError::InUse)?;
         Ok(Self {
             root: root.to_owned(),
             _lock: lock,

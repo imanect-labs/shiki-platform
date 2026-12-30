@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tantivy::directory::error::{
@@ -15,12 +15,14 @@ use tantivy::directory::{
     Directory, DirectoryLock, FileHandle, Lock, MmapDirectory, WatchCallback, WatchHandle, WritePtr,
 };
 
+use crate::lock::FileLock;
+
 #[derive(Clone)]
-pub(crate) struct PrivateDirectory(MmapDirectory);
+pub(crate) struct PrivateDirectory(MmapDirectory, PathBuf);
 
 impl PrivateDirectory {
     pub(crate) fn open(dir: &Path) -> Result<Self, OpenDirectoryError> {
-        MmapDirectory::open(dir).map(Self)
+        MmapDirectory::open(dir).map(|d| Self(d, dir.to_owned()))
     }
 }
 
@@ -89,10 +91,16 @@ impl Directory for PrivateDirectory {
     }
 
     fn acquire_lock(&self, lock: &Lock) -> Result<DirectoryLock, LockError> {
-        self.0.acquire_lock(lock).map_err(|e| match e {
-            LockError::LockBusy => LockError::LockBusy,
-            LockError::IoError(e) => LockError::wrap_io_error(kind_only(&e)),
-        })
+        // 標準の実装はファイルを閉じるだけで外すので、使わない（`FileLock` の説明を参照）。
+        let path = self.1.join(&lock.filepath);
+        let held = if lock.is_blocking {
+            FileLock::acquire(&path).map(Some)
+        } else {
+            FileLock::try_acquire(&path)
+        };
+        held.map_err(|e| LockError::wrap_io_error(kind_only(&e)))?
+            .map(|held| DirectoryLock::from(Box::new(held)))
+            .ok_or(LockError::LockBusy)
     }
 
     fn watch(&self, callback: WatchCallback) -> tantivy::Result<WatchHandle> {

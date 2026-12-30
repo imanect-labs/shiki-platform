@@ -149,6 +149,37 @@ fn root_stays_locked_until_the_writer_is_closed() {
     }
 }
 
+/// アプリが子プロセスを起動する一瞬、開いているファイルは子に引き継がれる。それでも、閉じた索引はすぐ開けて書ける。
+#[cfg(unix)]
+#[test]
+fn spawning_processes_does_not_keep_the_index_in_use() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let done = AtomicBool::new(false);
+    let failures: Vec<_> = std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    Command::new("true").status().unwrap();
+                }
+            });
+        }
+        let run = || {
+            let index = DesktopIndex::open(dir.path(), manual())?;
+            for i in 0..3 {
+                index.put(A, &file("a.txt", i, &["売上"]))?;
+                index.commit()?;
+            }
+            index.erase_deleted()
+        };
+        let failures = (0..60).filter_map(|_| run().err()).collect();
+        done.store(true, Ordering::Relaxed);
+        failures
+    });
+    assert_eq!(failures, []);
+}
+
 #[test]
 fn unusable_root_is_an_io_error() {
     let dir = tempfile::tempdir().unwrap();

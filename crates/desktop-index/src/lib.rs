@@ -21,6 +21,7 @@
 mod batch;
 mod directory;
 mod error;
+mod lock;
 mod schema;
 mod search;
 mod snippet;
