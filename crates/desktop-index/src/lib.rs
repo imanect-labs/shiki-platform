@@ -91,12 +91,14 @@ impl Folder {
 ///
 /// 閉じるときは [`commit`](Self::commit) を呼ぶ。呼ばずに捨てると、溜めている分は失われる。
 pub struct DesktopIndex {
-    store: Store,
     config: Config,
     writer: Mutex<Writer>,
     folders: Mutex<HashMap<FolderId, Arc<Folder>>>,
     /// 前のプロセスの消し残しを、全フォルダについて調べたか。
     leftovers_checked: AtomicBool,
+    /// 置き場所のロックを持つ。フィールドは宣言の順に捨てられるので、最後に置く。先に放すと、書き込みのスレッドが
+    /// 終わる前に、別のプロセスが同じ場所を開けてしまう。
+    store: Store,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

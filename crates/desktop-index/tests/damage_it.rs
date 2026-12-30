@@ -122,6 +122,33 @@ fn second_opener_is_refused() {
     DesktopIndex::open(dir.path(), manual()).unwrap();
 }
 
+/// 閉じている途中（溜めた分を捨て、裏のスレッドを待っている間）は、まだ「使用中」。開けたなら、すぐに書ける。
+#[test]
+fn root_stays_locked_until_the_writer_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "売上の話が続く。".repeat(200);
+    for round in 0..5 {
+        let index = DesktopIndex::open(dir.path(), manual()).unwrap();
+        for i in 0..200 {
+            let f = file(&format!("{i}.txt"), 1, &[&text]);
+            index.put(A, &f).unwrap();
+        }
+        let closing = std::thread::spawn(move || drop(index));
+        let start = Instant::now();
+        let reopened = loop {
+            match DesktopIndex::open(dir.path(), manual()) {
+                Err(IndexError::InUse) if start.elapsed().as_secs() < 60 => {
+                    std::thread::yield_now();
+                }
+                other => break other.unwrap(),
+            }
+        };
+        let written = reopened.put(A, &file("a.txt", 1, &["在庫"]));
+        assert!(written.is_ok(), "{round}: {written:?}");
+        closing.join().unwrap();
+    }
+}
+
 #[test]
 fn unusable_root_is_an_io_error() {
     let dir = tempfile::tempdir().unwrap();
