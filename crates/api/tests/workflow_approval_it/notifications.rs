@@ -625,6 +625,11 @@ async fn pages_across_kinds_and_a_run_ends_only_once() {
         .finalize_run(answer, 0, RunStatus::Done, &[], None, None)
         .await
         .unwrap());
+    assert!(!env
+        .chat
+        .set_run_status_fenced(answer, 0, RunStatus::Running)
+        .await
+        .unwrap());
     assert!(!env.chat.force_fail_run(answer, "x", SECRET).await.unwrap());
     let end = env.poll(bob, Some(&cursor)).await;
     assert_eq!(end.kinds(), ["answer_failed"], "{}", end.body);

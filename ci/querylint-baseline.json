@@ -951,13 +951,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "03e6ed898589bc65"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "7955614d9b0b68dc"
     },
     {
@@ -980,13 +973,6 @@
       "rule": "scope/missing-predicate",
       "table": "generation_run",
       "fingerprint": "cd8089a7c2717485"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "fa8be4abefa9358d"
     },
     {
       "path": "crates/chat/src/store/approval.rs",

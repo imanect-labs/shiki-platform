@@ -64,14 +64,13 @@ impl ChatStore {
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
-        // 終わりは 1 回だけ（終わった run の行は書き換えない・本人への知らせの前提）。間に確定していれば書かず、
-        // fencing を進めて、止まっていた元のワーカーが後から別の結果で確定するのも断る。
+        // 終わりは 1 回だけ（終わった run の行は書き換えない・本人への知らせの前提）。間に確定していれば書かない。
+        // 止まっていた元のワーカーが後から別の結果で確定するのは、確定の側（`finalize_run_with_ui`）が断る。
         let thread_id: Option<Uuid> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)
             // org-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)
             "UPDATE generation_run SET status = 'failed', last_error = $2, \
-             lease_until = NULL, pending_approval = NULL, updated_at = now(), \
-             fencing_token = fencing_token + 1 \
+             lease_until = NULL, pending_approval = NULL, updated_at = now() \
              WHERE run_id = $1 AND status IN ('queued', 'running', 'waiting_approval') \
              RETURNING thread_id",
         )

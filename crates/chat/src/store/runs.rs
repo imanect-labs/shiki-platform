@@ -361,6 +361,22 @@ impl ChatStore {
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
+        // 終わりは 1 回だけ。孤児回収が失敗にした後（fencing は進まない）に、止まっていた元のワーカーが別の結果で
+        // 確定すると、同じ回答の「失敗した」と「できた」の両方を知らせてしまう。
+        let open: Option<Uuid> = sqlx::query_scalar(
+            // tenant-sql: allow(fencing 付きの内部 run_id で確定の前に状態を確かめる)
+            // org-sql: allow(fencing 付きの内部 run_id で確定の前に状態を確かめる)
+            "SELECT run_id FROM generation_run WHERE run_id = $1 \
+               AND status IN ('queued', 'running', 'waiting_approval') FOR UPDATE",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if open.is_none() {
+            tx.rollback().await.map_err(map_db)?;
+            return Ok(false);
+        }
         let kv = [KeyValue::Uuid(run_id)];
         let message_id: Option<Uuid> = durable::fenced_finalize(
             &mut *tx,
