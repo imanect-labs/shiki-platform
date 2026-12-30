@@ -104,7 +104,8 @@ export function ShareLinksPanel({
   nodeId: string;
   linkPath: string;
   passwordSupported: boolean;
-  /// リンクを発行した・失効した・期限を変えた後。
+  /// リンクを発行した・失効した・期限を変えた後（応答だけが失われることがあるので、失敗したときも呼ぶ）。
+  /// 新しい権限を与えない「既存の権限者のみ」のリンクでは呼ばない。
   onChanged?: () => void;
   /// 発行済みリンクの件数（読み込み中・権限なしは null）。タブの件数表示に使う。
   onCountChange?: (count: number | null) => void;
@@ -118,6 +119,9 @@ export function ShareLinksPanel({
   const [formOpen, setFormOpen] = React.useState<boolean | null>(null);
   const countRef = React.useRef(onCountChange);
   countRef.current = onCountChange;
+  const notifyChanged = (of: GeneralAccessLevel) => {
+    if (of !== "restricted") onChanged?.();
+  };
 
   // 発行フォームの状態。broad は organization に統合（A-2）。
   const [audience, setAudience] = React.useState<GeneralAccessLevel>("organization");
@@ -235,7 +239,7 @@ export function ShareLinksPanel({
         password: scoped && pwOn && pwValue ? pwValue : null,
         label: null,
       });
-      onChanged?.();
+      notifyChanged(audience);
       setLinks((prev) => [link, ...prev]);
       // 発行と同時にコピーまで済ませる（Google/MS 式）。
       await copyUrl(link);
@@ -244,6 +248,7 @@ export function ShareLinksPanel({
       setPwEnabled(false);
       setPwValue("");
     } catch (e) {
+      notifyChanged(audience);
       const status = (e as { status?: number } | null)?.status;
       const conflict = status === 409 || /409|conflict/i.test(e instanceof Error ? e.message : "");
       toast({
@@ -263,7 +268,7 @@ export function ShareLinksPanel({
     setPendingId(link.link_id);
     try {
       await revokeShareLink(link.link_id);
-      onChanged?.();
+      notifyChanged(link.audience);
       setLinks((prev) => prev.filter((l) => l.link_id !== link.link_id));
       // broad リンクの失効は「公開範囲の解除」（誰か 1 人ではなく全員のアクセスが切れる）。
       // パスワードリンクだけが per-user capability として真に個別失効できる（A-1）。
@@ -273,6 +278,7 @@ export function ShareLinksPanel({
           : `${AUDIENCE_LABEL[link.audience]}への公開を解除しました。`,
       });
     } catch (e) {
+      notifyChanged(link.audience);
       toast({
         variant: "destructive",
         description: e instanceof Error ? e.message : "解除に失敗しました。",
@@ -287,13 +293,14 @@ export function ShareLinksPanel({
     try {
       const next = editExpiry ? dateInputToIso(editExpiry) : null;
       await extendShareLink(link.link_id, next);
-      onChanged?.();
+      notifyChanged(link.audience);
       setLinks((prev) =>
         prev.map((l) => (l.link_id === link.link_id ? { ...l, expires_at: next } : l)),
       );
       setEditingId(null);
       toast({ description: "有効期限を更新しました。" });
     } catch (e) {
+      notifyChanged(link.audience);
       toast({
         variant: "destructive",
         description: e instanceof Error ? e.message : "延長に失敗しました。",

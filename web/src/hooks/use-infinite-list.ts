@@ -19,9 +19,11 @@ export type InfiniteList<T> = {
   loadMore: () => void;
   /// 先頭から取り直す（作成/削除/リネーム後の反映）。
   reload: () => void;
-  /// 読み込み済みの 1 件だけを、サーバーの今の値に差し替える（ほかの行・続きの位置・表示位置は変えない）。
+  /// サーバーで変わった 1 件だけを、今の値に差し替える（ほかの行・続きの位置・表示位置は変えない）。
   /// その行を読んだときと同じ位置から 1 ページを取り直して探す。取り直せない・もう無いときは `onMissing` の値にする。
-  refreshItem: (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => Promise<void>;
+  /// まだ一覧に無くても（読み直しの途中など）、この呼び出しより前に始めた読み込みでその行が届いたら、取り直す。
+  /// いまの一覧にその行があれば true を返す。
+  refreshItem: (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => boolean;
 };
 
 /// `next_cursor` を消費する汎用の無限スクロールフック。
@@ -51,20 +53,59 @@ export function useInfiniteList<T>(
 
   // 読み込み済みの各ページの、読み始めの位置と先頭の行の番号（1 件だけの取り直しで、その行のページを引く）。
   const pageStarts = React.useRef<{ cursor: string | undefined; start: number }[]>([]);
-  const itemsRef = React.useRef(items);
-  itemsRef.current = items;
-  // 同じ行の取り直しが重なったら、最後に始めたものだけを反映する。
-  const refreshSeq = React.useRef(new Map<string, number>());
+  // いまの一覧（描画を待たずに読めるよう、`items` と同時に更新する。書き換えは `commit` だけが行う）。
+  const itemsRef = React.useRef<T[]>([]);
+  const commit = React.useCallback((update: (prev: T[]) => T[]) => {
+    itemsRef.current = update(itemsRef.current);
+    setItems(itemsRef.current);
+  }, []);
+  // 読み込みの開始と「変わった」知らせの順番を比べる番号。知らせより前に始めた読み込みの、その行の値は古い。
+  const clock = React.useRef(0);
+  const changes = React.useRef(
+    new Map<string, { at: number; idOf: (item: T) => string; onMissing: (item: T) => T }>(),
+  );
 
   const fetchPageRef = React.useRef(fetchPage);
   fetchPageRef.current = fetchPage;
+
+  /// 変わった 1 件を、その行のページ（`from` から始まる 1 ページ）を取り直して差し替える。
+  const refetchItem = React.useCallback((id: string, from: string | undefined) => {
+    const change = changes.current.get(id);
+    if (!change) return;
+    const { idOf, onMissing } = change;
+    const gen = generation.current;
+    const startedAt = ++clock.current;
+    void fetchPageRef
+      .current(from, abort.current?.signal)
+      .then((p) => p.items.find((it) => idOf(it) === id))
+      .catch(() => undefined)
+      .then((fresh) => {
+        // 一覧を読み直した・取り直しの間にまた変わったなら、そちらの読み込みに任せる。
+        if (gen !== generation.current || (changes.current.get(id)?.at ?? 0) > startedAt) return;
+        commit((prev) => prev.map((it) => (idOf(it) === id ? (fresh ?? onMissing(it)) : it)));
+      });
+  }, [commit]);
+
+  /// 届いたページのうち、読み込みを始めた後に変わった行を取り直す（取り直すまでは `onMissing` の値にし、古い値を出さない）。
+  const settlePage = React.useCallback(
+    (pageItems: T[], from: string | undefined, startedAt: number): T[] => {
+      let settled = pageItems;
+      for (const [id, { at, idOf, onMissing }] of changes.current) {
+        if (at < startedAt || !pageItems.some((it) => idOf(it) === id)) continue;
+        settled = settled.map((it) => (idOf(it) === id ? onMissing(it) : it));
+        refetchItem(id, from);
+      }
+      return settled;
+    },
+    [refetchItem],
+  );
 
   // 先頭ロード（deps / reload で発火）。
   React.useEffect(() => {
     const gen = ++generation.current;
     const controller = new AbortController();
     abort.current = controller;
-    setItems([]);
+    commit(() => []);
     setCursor(undefined);
     setHasMore(true);
     setLoading(true);
@@ -73,11 +114,13 @@ export function useInfiniteList<T>(
     setError(null);
     pageStarts.current = [{ cursor: undefined, start: 0 }];
     fetching.current = true;
+    const startedAt = ++clock.current;
     fetchPageRef
       .current(undefined, controller.signal)
       .then((page) => {
         if (gen !== generation.current) return;
-        setItems(page.items);
+        const first = settlePage(page.items, undefined, startedAt);
+        commit(() => first);
         setCursor(page.next_cursor ?? undefined);
         setHasMore(Boolean(page.next_cursor));
         setLastAdded(page.items.length);
@@ -101,12 +144,14 @@ export function useInfiniteList<T>(
     const gen = generation.current;
     fetching.current = true;
     setLoadingMore(true);
+    const startedAt = ++clock.current;
     fetchPageRef
       .current(cursor, abort.current?.signal)
       .then((page) => {
         if (gen !== generation.current) return;
         pageStarts.current.push({ cursor, start: itemsRef.current.length });
-        setItems((prev) => [...prev, ...page.items]);
+        const added = settlePage(page.items, cursor, startedAt);
+        commit((prev) => [...prev, ...added]);
         setCursor(page.next_cursor ?? undefined);
         setHasMore(Boolean(page.next_cursor));
         setLastAdded(page.items.length);
@@ -121,26 +166,20 @@ export function useInfiniteList<T>(
         setLoadingMore(false);
         fetching.current = false;
       });
-  }, [cursor, hasMore]);
+  }, [cursor, hasMore, settlePage, commit]);
 
   const reload = React.useCallback(() => setReloadKey((k) => k + 1), []);
 
   const refreshItem = React.useCallback(
-    async (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => {
+    (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => {
+      changes.current.set(id, { at: ++clock.current, idOf, onMissing });
       const index = itemsRef.current.findIndex((it) => idOf(it) === id);
       const page = pageStarts.current.findLast((p) => p.start <= index);
-      if (index < 0 || !page) return;
-      const gen = generation.current;
-      const seq = (refreshSeq.current.get(id) ?? 0) + 1;
-      refreshSeq.current.set(id, seq);
-      const fresh = await fetchPageRef
-        .current(page.cursor, abort.current?.signal)
-        .then((p) => p.items.find((it) => idOf(it) === id))
-        .catch(() => undefined);
-      if (gen !== generation.current || seq !== refreshSeq.current.get(id)) return;
-      setItems((prev) => prev.map((it) => (idOf(it) === id ? (fresh ?? onMissing(it)) : it)));
+      if (index < 0 || !page) return false;
+      refetchItem(id, page.cursor);
+      return true;
     },
-    [],
+    [refetchItem],
   );
 
   return { items, loading, loadingMore, error, hasMore, lastAdded, loadMore, reload, refreshItem };

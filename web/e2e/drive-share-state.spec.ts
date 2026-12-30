@@ -266,3 +266,133 @@ test("ドライブの一覧: 続きの読み込み中に共有を変えても、
   await expect(nodeOf(page, "a-110")).toBeVisible({ timeout: 15_000 });
   await expect(nodeOf(page, "a-110")).toHaveCount(1);
 });
+
+/// 一覧の頼み（`GET /nodes`）だけを数える。
+function countListRequests(page: Page): { count: () => number } {
+  let n = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && new URL(r.url()).pathname === "/api/nodes") n += 1;
+  });
+  return { count: () => n };
+}
+
+/// 外から解ける約束。
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+}
+
+for (const how of ["並べ替え", "名前の検索の解除", "共有したフォルダを開く"] as const) {
+  test(`ドライブの一覧: 共有の応答を待つ間に一覧を読み直しても（${how}）、変える前の状態が残らない`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const { work, folder, folderId, file } = await openWork(page);
+    // 共有する対象と、共有の状態を見る行（フォルダを開くときは、その中のもの）。
+    const opens = how === "共有したフォルダを開く";
+    const target = opens ? folder : file;
+    const inner = uniqueName("中のフォルダ");
+    if (opens) await createFolderApi(page, inner, folderId);
+    if (how === "名前の検索の解除") {
+      await page.goto(`/drive?folder=${work}&q=${encodeURIComponent(file)}`);
+      await expect(nodeOf(page, file)).toBeVisible({ timeout: 15_000 });
+    }
+
+    // 共有の要求を、サーバーに届く前で止める。
+    const share = gate();
+    const list = gate();
+    cleanup.add(async () => {
+      share.open();
+      list.open();
+    });
+    await page.route(/\/api\/nodes\/[^/]+\/shares$/, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      await share.opened;
+      await route.continue();
+    });
+    const dialog = await openShare(page, target);
+    await dialog.getByPlaceholder("名前や部署で検索").fill("bob");
+    const asked = page.waitForRequest((r) => r.method() === "PUT" && r.url().endsWith("/shares"));
+    await dialog
+      .locator("li", { hasText: "bob@a-corp.example.com" })
+      .getByRole("button", { name: "共有", exact: true })
+      .click();
+    await asked;
+    await closeShare(dialog);
+
+    // 読み直しの 1 回目は、共有する前の状態を読ませたうえで、応答を止める。
+    let stale: string | null = null;
+    await page.route(/\/api\/nodes\?.*parent_id=/, async (route) => {
+      if (stale !== null) return route.fallback();
+      stale = "";
+      const res = await route.fetch();
+      stale = await res.text();
+      await list.opened;
+      await route.fulfill({ response: res, body: stale });
+    });
+    if (how === "並べ替え") await page.getByRole("button", { name: "サイズ" }).click();
+    else if (opens) await nodeOf(page, folder).locator("[data-node-primary]").click();
+    else await page.getByLabel("ドライブを検索").fill("");
+    await expect.poll(() => stale ?? "").toContain('"share_state":"none"');
+
+    // 共有が済んでから、古い一覧を届ける。
+    const shared = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().endsWith("/shares"));
+    share.open();
+    expect((await shared).status()).toBe(204);
+    await expect(page.getByText(/と共有しました$/).first()).toBeVisible();
+    list.open();
+    if (opens) await expect(shareStateOf(page, inner)).toHaveText("フォルダで共有");
+    else await expect(shareStateOf(page, file)).toHaveText("共有");
+  });
+}
+
+test("ドライブの一覧: 権限を変える操作 1 回で、状態の取り直しは 1 回（途中で失敗したときも）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { file } = await openWork(page);
+  await shareWithBob(page, file);
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+  const lists = countListRequests(page);
+  const dialog = await openShare(page, file);
+  const role = dialog.getByTestId("share-entry").getByRole("combobox");
+  const change = async (to: string) => {
+    await role.click();
+    await page.getByRole("option", { name: to, exact: true }).click();
+  };
+
+  for (const [i, to] of ["編集", "閲覧"].entries()) {
+    await change(to);
+    await expect(role).toHaveText(new RegExp(to), { timeout: 10_000 });
+    await expect(role).toBeEnabled();
+    await expect.poll(() => lists.count()).toBe(i + 1);
+  }
+
+  // 編集への引き上げの後半（閲覧の解除）だけが失敗しても、1 回だけ取り直して、残った共有を映す。
+  await page.route(/\/api\/nodes\/[^/]+\/shares/, (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 500, contentType: "application/json", body: "{}" })
+      : route.fallback(),
+  );
+  await change("編集");
+  await expect(page.getByText("権限を変更できませんでした", { exact: true }).first()).toBeVisible();
+  await expect.poll(() => lists.count()).toBe(3);
+  await page.waitForTimeout(1_000);
+  expect(lists.count(), "取り直しが遅れて増えない").toBe(3);
+  await closeShare(dialog);
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+});
+
+test("ドライブの一覧: 共有の応答だけが失われても、サーバーで通った共有が一覧に出る", async ({ page }) => {
+  const { file } = await openWork(page);
+  await page.route(/\/api\/nodes\/[^/]+\/shares$/, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await route.fetch();
+    await route.fulfill({ status: 504, contentType: "application/json", body: "{}" });
+  });
+  const dialog = await openShare(page, file);
+  await dialog.getByPlaceholder("名前や部署で検索").fill("bob");
+  await dialog
+    .locator("li", { hasText: "bob@a-corp.example.com" })
+    .getByRole("button", { name: "共有", exact: true })
+    .click();
+  await closeShare(dialog);
+  await expect(shareStateOf(page, file)).toHaveText("共有", { timeout: 10_000 });
+});

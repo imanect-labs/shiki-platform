@@ -48,7 +48,7 @@ export function ShareDialog({
   /// 共有リンクのパス（例 `/notes/{id}`）。エディタから開くとき name から拡張子が落ちて種別を
   /// 判定できないケースのために明示指定する。省略時は node から解決する。
   shareUrl?: string;
-  /// 共有（相手への付与・解除、リンクの発行・失効・期限の変更）が通るたびに、変えた対象の id で呼ぶ
+  /// 共有（相手への付与・解除・権限の変更、リンクの発行・失効・期限の変更）の操作が終わるたびに、変えた対象の id で 1 回呼ぶ
   /// （一覧の共有の状態を取り直す）。
   onChanged?: (nodeId: string) => void;
 }) {
@@ -110,14 +110,9 @@ export function ShareDialog({
               open={open}
               resourceId={node.id}
               load={() => listShares(node.id)}
-              grant={async (target, role) => {
-                await shareNode(node.id, target as ShareTarget, role);
-                onChanged?.(node.id);
-              }}
-              revoke={async (target, role) => {
-                await unshareNode(node.id, target as ShareTarget, role);
-                onChanged?.(node.id);
-              }}
+              grant={(target, role) => shareNode(node.id, target as ShareTarget, role)}
+              revoke={(target, role) => unshareNode(node.id, target as ShareTarget, role)}
+              onChanged={onChanged}
               onCountChange={setPeopleCount}
             />
           </TabsContent>

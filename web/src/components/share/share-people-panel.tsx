@@ -161,8 +161,9 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
   ownerOnly?: { title: string; body: string };
   /// 足す・外す操作の呼び名（省略時は共有の言い方）。
   wording?: SharePeopleWording;
-  /// 相手を足した・外した・権限を変えた後（使う人の権限の確かめを読み直す・GAP-37）。
-  onChanged?: () => void;
+  /// 相手を足した・外した・権限を変えた後（失敗したときも・使う人の権限の確かめを読み直す・GAP-37）。1 回の操作で 1 回だけ、操作を
+  /// 始めたときの共有先の id で呼ぶ。
+  onChanged?: (resourceId: string) => void;
   /// 共有中の相手の件数（読み込み中は null）。タブの件数表示に使う。
   onCountChange?: (count: number | null) => void;
 }) {
@@ -333,9 +334,11 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
           title: wording.grantFailed,
           description: e instanceof Error ? e.message : String(e),
         });
+        // 応答だけが失われ、サーバーでは通っていることがある。
+        changedRef.current?.(forResource);
         return;
       }
-      changedRef.current?.();
+      changedRef.current?.(forResource);
       if (resourceRef.current !== forResource) return;
       // 付与が通った時点で手元の一覧に足す。続く一覧の取り直しが失敗しても「共有中」として扱い、
       // 次の権限の切り替えが付与の重ねがけ（share）ではなく変更（changeRole）になるようにする。
@@ -359,10 +362,10 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
   const remove = async (entry: PeopleEntry<R>) => {
     const k = entryKey(entry);
     await runExclusive(k, async () => {
+      const forResource = resourceRef.current;
       try {
-        const forResource = resourceRef.current;
         await revoke(entry.target, entry.role);
-        changedRef.current?.();
+        changedRef.current?.(forResource);
         if (resourceRef.current !== forResource) return;
         // 解除した (type, id, role) の行だけを消す。同相手の別ロール共有はサーバ側に残るため、
         // id だけで filter すると画面から消えて「完全に外せた」と誤認する（実際は残存）。
@@ -373,6 +376,7 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
           title: wording.revokeFailed,
           description: e instanceof Error ? e.message : String(e),
         });
+        changedRef.current?.(forResource);
       }
     });
   };
@@ -407,10 +411,10 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
         });
         // 途中まで通った分を一覧に映す。
         await refresh().catch(() => undefined);
-        changedRef.current?.();
+        changedRef.current?.(forResource);
         return;
       }
-      changedRef.current?.();
+      changedRef.current?.(forResource);
       if (resourceRef.current !== forResource) return;
       // 変更が通った時点で手元の一覧を置き換え、取り直しの失敗とは分ける。
       const next: PeopleEntry<R> = { ...entry, role };
