@@ -1543,8 +1543,11 @@ jobs:
           path: web/src/generated
       # `pnpm build` は prebuild で gen:api（cargo）を回してしまうため、next build を直接呼ぶ
       # （このジョブには Rust ツールチェーンもキャッシュも無い。生成物は上で受け取り済み）。
+      # 配布するイメージ（images.yml）と同じく、コミットを埋めてビルドする（client-error.spec.ts が版の照合を確かめる）。
       - name: build (web)
         working-directory: web
+        env:
+          SHIKI_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm exec next build
       - name: install Playwright browser
         working-directory: web
