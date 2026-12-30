@@ -1,6 +1,6 @@
 //! 台帳: 最後に PC と Drive が一致したときの記録と、操作が 1 つ終わるたびの書き換え。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::input::{is_tree, Digest, DriveId, FileId, ItemKind, Mode, Version};
@@ -21,7 +21,7 @@ pub struct Ledger {
 pub struct LedgerEntry {
     pub path: RelPath,
     pub version: Version,
-    /// PC に置いた後、まだ確かめていなければ `None`。
+    /// 台帳の中で重ならない。PC に置いた後まだ確かめていないか、別の項目のものと分かったら `None`。
     pub file_id: Option<FileId>,
     /// ファイルなら、一致したときの内容。フォルダなら `None`。
     pub digest: Option<Digest>,
@@ -94,7 +94,13 @@ impl Ledger {
     }
 
     pub(crate) fn is_consistent(&self) -> bool {
+        let mut file_ids = BTreeSet::new();
         is_tree(self.entries.values().map(|e| (&e.path, e.kind())))
+            && self
+                .entries
+                .values()
+                .filter_map(|e| e.file_id.as_ref())
+                .all(|id| file_ids.insert(id))
     }
 
     /// 操作を**実行する直前に**呼び、台帳を保存してから実行する。Drive から PC に置く操作なら、置き始めたことを書く
@@ -140,11 +146,12 @@ impl Ledger {
                 },
             ) => {
                 let entry = file_entry(&source.path, *version, file_id, source.digest);
-                self.entries.insert(id.clone(), entry);
+                self.put(id.clone(), entry);
             }
             (Action::SendUpdate { source, onto }, Receipt::SentUpdate { version, file_id }) => {
                 let entry = file_entry(&source.path, *version, file_id, source.digest);
-                *self.entry(&onto.target.id)? = entry;
+                self.entry(&onto.target.id)?;
+                self.put(onto.target.id.clone(), entry);
             }
             (
                 Action::CreateDriveFolder {
@@ -156,7 +163,7 @@ impl Ledger {
                     self.entries.remove(old).ok_or(CommitError)?;
                 }
                 let entry = folder_entry(&source.path, *version, Some(&source.file_id));
-                self.entries.insert(id.clone(), entry);
+                self.put(id.clone(), entry);
             }
             (Action::MoveOnDrive { item, to, on_pc }, Receipt::MovedOnDrive { version }) => {
                 self.relocate(&item.id, &to.path)?;
@@ -169,12 +176,12 @@ impl Ledger {
             (Action::PlaceOnPc { source, to }, Receipt::PutOnPc { file_id }) => {
                 let version = self.version(&source.target.id, source.target.version)?;
                 let entry = file_entry(&to.path, version, file_id, source.digest);
-                self.entries.insert(source.target.id.clone(), entry);
+                self.put(source.target.id.clone(), entry);
             }
             (Action::ReplaceOnPc { source, over, .. }, Receipt::PutOnPc { file_id }) => {
                 let version = self.version(&source.target.id, source.target.version)?;
                 let entry = file_entry(&over.path, version, file_id, source.digest);
-                self.entries.insert(source.target.id.clone(), entry);
+                self.put(source.target.id.clone(), entry);
             }
             (Action::CreatePcFolder { source, to }, Receipt::PutOnPc { file_id }) => {
                 let version = self.version(&source.id, source.version)?;
@@ -182,7 +189,7 @@ impl Ledger {
                     self.relocate(&source.id, &to.path)?;
                 }
                 let entry = folder_entry(&to.path, version, Some(file_id));
-                self.entries.insert(source.id.clone(), entry);
+                self.put(source.id.clone(), entry);
             }
             (Action::MoveOnPc { to, on_drive, .. }, Receipt::Done) => {
                 let version = self.version(&on_drive.id, on_drive.version)?;
@@ -232,6 +239,17 @@ impl Ledger {
         }
     }
 
+    /// 項目を書く。ほかの項目が同じファイル ID を持っていたら、そちらは古くなっているので消す（その ID のファイルが
+    /// どこにあるかは、今書いたほうが新しい）。残すと、次の判断が 2 つの項目を取り違える。
+    fn put(&mut self, id: DriveId, entry: LedgerEntry) {
+        for (other, stale) in &mut self.entries {
+            if *other != id && stale.file_id.is_some() && stale.file_id == entry.file_id {
+                stale.file_id = None;
+            }
+        }
+        self.entries.insert(id, entry);
+    }
+
     fn record(&mut self, record: &Record) -> Result<(), CommitError> {
         let version = self.version(&record.id, record.version)?;
         if let Some(old) = &record.replaces {
@@ -248,7 +266,7 @@ impl Ledger {
             missing_since_one_way: false,
             arriving: None,
         };
-        self.entries.insert(record.id.clone(), entry);
+        self.put(record.id.clone(), entry);
         Ok(())
     }
 

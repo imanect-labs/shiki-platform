@@ -193,23 +193,24 @@ fn swapped_names_ask_instead_of_updating() {
 }
 
 #[test]
-fn stale_file_id_of_a_saved_file_does_not_hide_a_rename() {
-    // z.txt は置き換えて保存され、台帳には古いファイル ID が残っている。その ID を、改名した a.txt も持つ。
-    let mut world = synced();
-    world.pc_write("z.txt");
+fn a_file_id_belongs_to_only_one_entry_of_the_ledger() {
+    // a.txt は Drive で先に変わって保留のまま、PC では置き換えて保存され、元のファイルは b.txt として残っている。
+    let mut world = World::new(Mode::OneWay);
+    world.pc_write("a.txt");
     world.sync();
-    let id = world.drive_id("a.txt");
-    let a = FileId(world.pc["a.txt"].file_id.to_string().into());
-    let z = world.drive_id("z.txt").unwrap();
-    world.ledger.entries.get_mut(&z).unwrap().file_id = Some(a);
-    world.pc_save_by_replacing("z.txt");
+    world.drive_write("a.txt");
     world.pc_move("a.txt", "b.txt");
-    let plan = world.sync();
-    let want = [StepReason::ChangedOnPc, StepReason::RenamedOnPc];
-    let mut got = reasons(&plan);
-    got.sort_unstable();
-    assert_eq!((got.as_slice(), plan.held.len()), (want.as_slice(), 0));
-    assert_eq!(world.drive_id("b.txt"), id);
+    world.pc_write("a.txt");
+    world.sync();
+    let id = |world: &World, p: &str| world.ledger.entries[&world.drive_id(p).unwrap()].clone();
+    assert_eq!(id(&world, "a.txt").file_id, None);
+    assert!(id(&world, "b.txt").file_id.is_some());
+
+    // 重なった台帳は、食い違っているとみなす。
+    let same = id(&world, "b.txt").file_id;
+    let a = world.drive_id("a.txt").unwrap();
+    world.ledger.entries.get_mut(&a).unwrap().file_id = same;
+    assert_eq!(world.plan().halt, Some(Halt::LedgerBroken));
 }
 
 #[test]
@@ -296,6 +297,29 @@ fn folder_rename_is_one_move_whatever_it_contains() {
     world.drive_move("資料", "d");
     assert_eq!(reasons(&world.sync()), [StepReason::RenamedOnDrive]);
     world.assert_same_on_both();
+}
+
+#[test]
+fn folder_replaced_and_renamed_the_same_way_on_both_keeps_its_contents() {
+    // 別のディスクを経由して動かしたなど、フォルダも中のファイルも、ファイル ID が変わっている。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("d");
+    world.pc_write("d/a.txt");
+    world.sync();
+    world.drive_move("d", "e");
+    world.pc_delete("d");
+    world.pc_mkdir("e");
+    let mine = world.pc_write("e/a.txt");
+    let id = world.drive_id("e/a.txt");
+    let plan = world.sync();
+    assert_eq!(
+        count(&plan, |a| matches!(a, Action::TrashOnDrive { .. })),
+        0
+    );
+    assert_eq!(
+        (world.drive_id("e/a.txt"), world.drive_digest("e/a.txt")),
+        (id, Some(mine))
+    );
 }
 
 #[test]

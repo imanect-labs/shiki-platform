@@ -104,8 +104,6 @@ struct Matcher<'a> {
     by_file_id: HashMap<&'a FileId, Option<usize>>,
     /// ファイル ID → それを台帳に持つ項目。
     ledger_owner: HashMap<&'a FileId, usize>,
-    /// ファイル ID → それを持つ台帳の項目の全部。古い ID が残っていて、2 つ以上になることがある。
-    sharing: HashMap<&'a FileId, Vec<usize>>,
     /// PC に置いている途中だった項目と、その内容。
     arriving: HashMap<usize, Arriving>,
 }
@@ -141,6 +139,12 @@ impl World {
                 .and_modify(|node| *node = None)
                 .or_insert(Some(index + 1));
         }
+        // 台帳では、同じファイル ID を 2 つの項目が持つことは無い（[`Ledger::is_consistent`]）。
+        let ledger_owner = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, e))| Some((e.file_id.as_ref()?, i + 1)))
+            .collect();
         let arriving = entries
             .iter()
             .enumerate()
@@ -151,15 +155,13 @@ impl World {
             pc_items,
             drive_items,
             by_file_id,
-            ledger_owner: HashMap::new(),
-            sharing: HashMap::new(),
+            ledger_owner,
             arriving,
         };
         matcher.add_ledger_entries(&entries, drive);
-        matcher.index_file_ids(&entries);
         matcher.match_pc_with_ledger(&entries);
         matcher.untangle_lost_files();
-        matcher.pair_drive_with_pc();
+        matcher.pair_drive_with_pc(&entries);
         matcher.add_rest_of_pc();
         matcher.ignore_os_managed_files();
         let mut world = matcher.world;
@@ -269,32 +271,6 @@ impl World {
 }
 
 impl<'a> Matcher<'a> {
-    fn index_file_ids(&mut self, entries: &[(&DriveId, &'a LedgerEntry)]) {
-        for (index, (_, entry)) in entries.iter().enumerate() {
-            let owner = index + 1;
-            let Some(file_id) = &entry.file_id else {
-                continue;
-            };
-            // すぐ台帳から外れるものより、残るものを持ち主とみなす。
-            let holder = self.ledger_owner.entry(file_id).or_insert(owner);
-            if is_gone(&self.world.entities[*holder]) {
-                *holder = owner;
-            }
-            self.sharing.entry(file_id).or_default().push(owner);
-        }
-    }
-
-    /// 同じファイル ID を持つ項目がほかにもあり、どれが動いたのかを決められないか。すぐ台帳から外れるものと、
-    /// 元の場所に（別の ID で）見つかっているものは、動いたものの候補に数えない。
-    fn is_ambiguous(&self, index: usize, file_id: &FileId) -> bool {
-        let gone = is_gone(&self.world.entities[index]);
-        let others = self.sharing.get(file_id).into_iter().flatten();
-        others.filter(|other| **other != index).any(|other| {
-            let entity = &self.world.entities[*other];
-            entity.pc.is_none() && (gone || !is_gone(entity))
-        })
-    }
-
     /// 同じファイルが、PC の 2 か所以上に見えているか（ハードリンク）。
     fn is_hard_link(&self, node: usize) -> bool {
         self.by_file_id.get(&self.pc_items[node - 1].file_id) == Some(&None)
@@ -368,43 +344,19 @@ impl<'a> Matcher<'a> {
 
     /// 台帳の項目に当たる PC の項目を探す。親が先。**相対パスを先に見て**、無いときだけファイル ID で探す。
     fn match_pc_with_ledger(&mut self, entries: &[(&DriveId, &'a LedgerEntry)]) {
-        let mut unclear: Vec<usize> = Vec::new();
-        let mut depth = 0;
         for (index, (_, entry)) in entries.iter().enumerate() {
             let owner = index + 1;
-            if entry.path.depth() > depth {
-                depth = entry.path.depth();
-                self.match_unclear(&mut unclear, entries);
-            }
             let parent = self.world.ledger.owner(self.world.ledger.parent(owner));
             // 親が PC で動いていたら、動いた先の中を見る。
             let expected = self.world.entities[parent]
                 .pc
                 .as_ref()
                 .and_then(|pc| self.world.pc.child(pc.node, entry.path.name()));
-            let ambiguous = entry
-                .file_id
-                .as_ref()
-                .is_some_and(|id| self.is_ambiguous(owner, id));
             match expected {
                 Some(node) => self.match_same_path(owner, node, entry),
-                None if ambiguous => unclear.push(owner),
                 None => self.match_moved(owner, entry.file_id.as_ref(), entry.kind()),
             }
         }
-        self.match_unclear(&mut unclear, entries);
-    }
-
-    /// 同じファイル ID を持つほかの項目が、その後で元の場所に見つかっていれば、残ったほうが動いたものと分かる。
-    fn match_unclear(&mut self, unclear: &mut Vec<usize>, entries: &[(&DriveId, &'a LedgerEntry)]) {
-        for owner in unclear.iter().copied() {
-            let entry = entries[owner - 1].1;
-            self.match_moved(owner, entry.file_id.as_ref(), entry.kind());
-        }
-        unclear.retain(|owner| {
-            let entity = &self.world.entities[*owner];
-            entity.pc.is_none() && entity.state == State::Pending
-        });
     }
 
     fn match_same_path(&mut self, owner: usize, node: usize, entry: &LedgerEntry) {
@@ -433,7 +385,7 @@ impl<'a> Matcher<'a> {
     }
 
     fn match_moved(&mut self, owner: usize, file_id: Option<&FileId>, kind: ItemKind) {
-        let Some(file_id) = file_id.filter(|id| !self.is_ambiguous(owner, id)) else {
+        let Some(file_id) = file_id else {
             return;
         };
         let node = match self.by_file_id.get(file_id) {
@@ -558,9 +510,15 @@ impl<'a> Matcher<'a> {
     }
 
     /// Drive の項目を上から見て、同じ場所にある PC の項目と組にする。
-    fn pair_drive_with_pc(&mut self) {
+    fn pair_drive_with_pc(&mut self, entries: &[(&DriveId, &'a LedgerEntry)]) {
+        let mut found: HashSet<usize> = HashSet::new();
+        let mut depth = 0;
         for node in 1..self.world.drive.len() {
             let item = self.drive_items[node - 1];
+            if item.path.depth() > depth {
+                depth = item.path.depth();
+                self.match_inside(&mut found, entries);
+            }
             let parent = self.world.drive.owner(self.world.drive.parent(node));
             let pc_node = self.world.entities[parent]
                 .pc
@@ -571,7 +529,9 @@ impl<'a> Matcher<'a> {
                 pc_node.filter(|n| pc_kind(&self.pc_items[n - 1].content) == Some(kind));
             let owner = self.world.drive.owner(node);
             if owner != UNOWNED {
-                self.adopt_put_back(owner, same_kind);
+                if self.adopt_put_back(owner, same_kind) && kind == ItemKind::Folder {
+                    found.insert(owner);
+                }
                 self.ask_if_not_arrived(owner);
                 continue;
             }
@@ -594,6 +554,33 @@ impl<'a> Matcher<'a> {
                 }
             }
         }
+        self.match_inside(&mut found, entries);
+    }
+
+    /// PC に置き直されていたと分かったフォルダ（`found`）の中を、相対パスで対応付け直す。
+    fn match_inside(
+        &mut self,
+        found: &mut HashSet<usize>,
+        entries: &[(&DriveId, &'a LedgerEntry)],
+    ) {
+        if found.is_empty() {
+            return;
+        }
+        for (index, (_, entry)) in entries.iter().enumerate() {
+            let owner = index + 1;
+            let parent = self.world.ledger.owner(self.world.ledger.parent(owner));
+            let entity = &self.world.entities[owner];
+            if !found.contains(&parent) || entity.pc.is_some() || entity.state != State::Pending {
+                continue;
+            }
+            let folder = self.world.entities[parent].pc.as_ref();
+            let node = folder.and_then(|pc| self.world.pc.child(pc.node, entry.path.name()));
+            if let Some(node) = node {
+                self.match_same_path(owner, node, entry);
+                found.insert(owner);
+            }
+        }
+        found.clear();
     }
 
     /// 初めて置き始めたところで止まり、PC にあるのは本人の別のファイルか。
@@ -616,13 +603,13 @@ impl<'a> Matcher<'a> {
 
     /// PC に無いと思ったものが、Drive の今の場所に同じ内容で置いてあれば、それとみなす（PC に置いた直後に止まり、
     /// 台帳に書けなかったとき）。
-    fn adopt_put_back(&mut self, owner: usize, pc_node: Option<usize>) {
+    fn adopt_put_back(&mut self, owner: usize, pc_node: Option<usize>) -> bool {
         let entity = &self.world.entities[owner];
         let Some(node) = pc_node.filter(|n| self.world.pc.owner(*n) == UNOWNED) else {
-            return;
+            return false;
         };
         if entity.pc.is_some() || entity.state != State::Pending {
-            return;
+            return false;
         }
         let same = match (
             self.pc_items[node - 1].content,
@@ -635,6 +622,7 @@ impl<'a> Matcher<'a> {
         if same {
             self.take(owner, node);
         }
+        same
     }
 
     /// Drive で消えたフォルダと同じ場所に、新しいフォルダができていれば、作り直されたものとみなす。
@@ -671,11 +659,6 @@ impl<'a> Matcher<'a> {
             self.take(index, node);
         }
     }
-}
-
-/// Drive から消えたか、権限を失ったか。
-fn is_gone(entity: &Entity) -> bool {
-    matches!(entity.drive, OnDrive::Deleted | OnDrive::AccessLost)
 }
 
 fn root_entity(access: Access, file_id: &FileId) -> Entity {
