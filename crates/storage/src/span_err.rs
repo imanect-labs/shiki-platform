@@ -22,6 +22,8 @@ pub(crate) fn storage_kind(e: &StorageError) -> &'static str {
         StorageError::IdempotencyConflict => "idempotency_conflict",
         StorageError::VersionConflict { .. } => "version_conflict",
         StorageError::Locked => "locked",
+        StorageError::ResyncRequired => "resync_required",
+        StorageError::RateLimited => "rate_limited",
         StorageError::Invalid(_) => "invalid",
         StorageError::Integrity(_) => "integrity",
         StorageError::ObjectStore(_) => "object_store",
@@ -46,6 +48,8 @@ fn is_client_error(e: &StorageError) -> bool {
         | StorageError::IdempotencyConflict
         | StorageError::VersionConflict { .. }
         | StorageError::Locked
+        | StorageError::ResyncRequired
+        | StorageError::RateLimited
         | StorageError::Invalid(_) => true,
         StorageError::Integrity(_)
         | StorageError::ObjectStore(_)

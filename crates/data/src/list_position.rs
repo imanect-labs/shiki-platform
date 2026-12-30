@@ -50,6 +50,8 @@ pub enum ListCursorKind {
     DriveFolder,
     /// ドライブの名前の検索（`GET /nodes?q=`）。
     DriveSearch,
+    /// ドライブのフォルダの中の変更の続き（`GET /folders/{id}/changes`・範囲はフォルダと本人）。
+    DriveChanges,
     /// ワークフローの「フォルダ一覧」（storage.list・`Shiki.storage.list`・AI エージェントの道具）。
     WorkflowFolder,
 }
@@ -59,6 +61,7 @@ impl ListCursorKind {
         match self {
             ListCursorKind::DriveFolder => b"drive-folder",
             ListCursorKind::DriveSearch => b"drive-search",
+            ListCursorKind::DriveChanges => b"drive-changes",
             ListCursorKind::WorkflowFolder => b"workflow-folder",
         }
     }

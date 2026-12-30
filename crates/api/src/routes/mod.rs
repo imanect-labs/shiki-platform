@@ -42,6 +42,7 @@ pub mod documents;
 pub mod file_text;
 pub mod file_versions;
 pub mod files;
+pub mod folder_changes;
 pub mod folders;
 pub mod gui_errors;
 pub mod llm_models;

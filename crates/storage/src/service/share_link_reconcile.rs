@@ -114,6 +114,7 @@ impl StorageService {
                 }
             }
         }
+        let mut editor_changed = added.iter().any(|(_, rel)| *rel == Relation::Editor);
         // del（current − desired）を剥奪。失敗は補償＋Err（tx 未コミット→再試行）。
         for (sub_str, rel) in current {
             if desired_keys.contains(&(sub_str.clone(), rel)) {
@@ -128,6 +129,21 @@ impl StorageService {
             if let Err(e) = self.authz.delete_tuple(&subject, rel, obj).await {
                 self.compensate_broad(obj, &added).await;
                 return Err(e.into());
+            }
+            editor_changed |= rel == Relation::Editor;
+        }
+        if editor_changed {
+            if let Err(e) = folder_changes::touch_access(
+                tx,
+                tenant_id,
+                node_org,
+                node_id,
+                folder_changes::ORG_SUBJECT,
+            )
+            .await
+            {
+                self.compensate_broad(obj, &added).await;
+                return Err(e);
             }
         }
         Ok(added)

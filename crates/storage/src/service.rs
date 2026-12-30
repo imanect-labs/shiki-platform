@@ -46,6 +46,9 @@ const NODE_COLS: &str = "id, org, tenant_id, kind, name, parent_id, blob_sha256,
 const NEXT_CONTENT_VERSION: &str = "GREATEST(version, COALESCE((SELECT MAX(v.version) \
      FROM node_version v WHERE v.node_id = node.id), 0)) + 1";
 
+/// 同じ人がフォルダの変化を取りに来られる回数（1 分あたり・レプリカごと）。最大のページなら 1 分に 6 万件読める。
+const FOLDER_CHANGES_PER_MINUTE: u32 = 120;
+
 /// 単一チョークポイントの StorageService。
 pub struct StorageService {
     content: crate::blob_storage::BlobStorage,
@@ -64,6 +67,8 @@ pub struct StorageService {
     /// redeem の総当たり/Argon2 CPU DoS を抑える固定窓レート制限（#342 レビュー B-3・プロセス内）。
     /// principal / token を prefix 付き鍵で同じ器に載せる。
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
+    /// フォルダの変化の取得（[`StorageService::folder_changes`]）を同じ人が呼べる間隔の上限（プロセス内）。
+    changes_limiter: share_link_ratelimit::RedeemRateLimiter,
 }
 
 #[derive(sqlx::FromRow)]
@@ -149,6 +154,10 @@ impl StorageService {
             max_upload_size,
             expiry_notify: Arc::new(Notify::new()),
             redeem_limiter: share_link_ratelimit::RedeemRateLimiter::default(),
+            changes_limiter: share_link_ratelimit::RedeemRateLimiter::new(
+                chrono::Duration::seconds(60),
+                FOLDER_CHANGES_PER_MINUTE,
+            ),
         }
     }
 
@@ -186,6 +195,7 @@ mod content_update;
 mod direct_share_backfill;
 mod finalize;
 mod folder;
+mod folder_changes;
 mod internal_io;
 mod labels;
 mod lock_set;
@@ -220,6 +230,10 @@ mod workspace_io;
 pub use direct_share_backfill::{
     backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
     DirectShareBackfill,
+};
+pub use folder_changes::{
+    note_editor_change, ChangesFrom, FolderChange, FolderChangeKind, FolderChangesPage,
+    FOLDER_CHANGES_MAX_LIMIT, FOLDER_CHANGE_RETENTION_DAYS,
 };
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};

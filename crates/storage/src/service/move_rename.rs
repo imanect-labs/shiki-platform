@@ -300,8 +300,9 @@ impl StorageService {
             old: old_parent.filter(|_| parent_changed).map(folder_subject),
             new: final_parent.map(folder_subject),
             object: self_obj,
+            node_id,
         };
-        run_to_end(parents.commit(self.authz.clone(), tx)).await?;
+        run_to_end(parents.commit(self.authz.clone(), self.db.clone(), ctx.clone(), tx)).await?;
         row_to_node(row)
     }
 
@@ -414,6 +415,7 @@ struct ParentSwap {
     /// 付ける今の親（フォルダの中にあるときは、親が変わらなくても冪等に付け直す）。
     new: Option<Subject>,
     object: FgaObject,
+    node_id: Uuid,
 }
 
 impl ParentSwap {
@@ -421,6 +423,8 @@ impl ParentSwap {
     async fn commit(
         self,
         authz: Arc<dyn AuthzClient>,
+        db: PgPool,
+        ctx: AuthContext,
         tx: sqlx::Transaction<'static, sqlx::Postgres>,
     ) -> Result<(), StorageError> {
         if let Some(old) = &self.old {
@@ -433,14 +437,19 @@ impl ParentSwap {
             // 移動が確定しなかったので、剥奪済みの旧親タプルを復元（冪等・best-effort）。
             if let Some(old) = &self.old {
                 let _ = authz.write_tuple(old, Relation::Parent, &self.object).await;
+                // 外している間に「見えない」と読んだ人に、もう一度届ける。
+                folder_changes::note_moved(&db, &ctx, self.node_id).await;
             }
             return Err(StorageError::from(e));
         }
         // 現在の親（folder）への parent タプルを冪等に保証する（再試行で修復可能）。
         if let Some(new) = &self.new {
-            authz
+            if authz
                 .write_tuple(new, Relation::Parent, &self.object)
-                .await?;
+                .await?
+            {
+                folder_changes::note_moved(&db, &ctx, self.node_id).await;
+            }
         }
         Ok(())
     }

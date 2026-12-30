@@ -44,6 +44,9 @@ pub enum ApiError {
     /// 保持期間を過ぎた位置の再開（スナップショット読取の基準位置など）。最初から取り直す。
     #[error("保持期間を過ぎました")]
     Gone,
+    /// 構造化 410（変化の続きの位置が使えない `resync_required`）。
+    #[error("はじめから取り直してください")]
+    GoneJson(serde_json::Value),
     /// 本文が上限を超えた（構造化 413・一括取込の `import_too_large` 等）。
     #[error("本文が大きすぎます")]
     PayloadTooLargeJson(serde_json::Value),
@@ -81,7 +84,7 @@ impl ApiError {
             }
             ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            ApiError::Gone => StatusCode::GONE,
+            ApiError::Gone | ApiError::GoneJson(_) => StatusCode::GONE,
             ApiError::PayloadTooLargeJson(_) => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
@@ -115,6 +118,7 @@ impl IntoResponse for ApiError {
         | ApiError::ConflictJson(payload)
         | ApiError::ForbiddenJson(payload)
         | ApiError::Unprocessable422(payload)
+        | ApiError::GoneJson(payload)
         | ApiError::PayloadTooLargeJson(payload) = self
         {
             return (status, Json(payload)).into_response();
@@ -162,6 +166,12 @@ impl From<storage::StorageError> for ApiError {
                 "title": "ファイルが Office エディタで開かれています",
                 "code": "locked",
             })),
+            SE::ResyncRequired => ApiError::GoneJson(crate::error_body::to_body(
+                &crate::error_body::ResyncRequiredBody::new(),
+            )),
+            SE::RateLimited => ApiError::RateLimited(
+                "呼び出しが多すぎます。しばらくしてから再試行してください".into(),
+            ),
             // Invalid と整合性エラー（宣言ハッシュ不一致・staging 未完了等）はどちらも
             // クライアント起因の 400。
             SE::Invalid(msg) | SE::Integrity(msg) => ApiError::BadRequest(msg),

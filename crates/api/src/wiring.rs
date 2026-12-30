@@ -76,6 +76,8 @@ pub(crate) async fn wire_storage(
     // 配送を待つべきコンシューマ集合は outbox_consumer 表から読むので、workflow/gateway の
     // フィーチャフラグの状態に依らず「他コンシューマ宛の未配送イベントを消す」事故が起きない。
     storage::outbox_gc::spawn_outbox_gc(db.clone());
+    // フォルダの中の変更の記録（続きの位置の期限を過ぎた行）の掃除。
+    storage::folder_change_gc::spawn_folder_change_gc(db.clone());
     // 中断アップロードの回収（#468）。クライアント切断で finalize が中断されると
     // pending_upload 行と staging/incoming オブジェクトが残り、回収経路が無いと
     // テナントごとに単調増加する。TTL sweep と孤児 sweep を対で回す。

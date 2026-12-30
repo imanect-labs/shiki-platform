@@ -187,6 +187,9 @@ impl ChatStore {
                 .await
         }
         .map_err(|e| ChatError::Internal(e.to_string()))?;
+        if let Some(target) = ShareTarget::parse_subject(&ctx.ns(), subject.as_str()) {
+            storage::service::note_editor_change(&self.db, ctx, folder_id, &target).await;
+        }
         Ok(changed)
     }
 
@@ -279,10 +282,14 @@ impl ChatStore {
             let Some(target) = ShareTarget::parse_subject(&ctx.ns(), &t.user) else {
                 continue;
             };
-            self.authz
+            let granted = self
+                .authz
                 .write_tuple(&target.subject(&ctx.ns()), Relation::Editor, &folder)
                 .await
                 .map_err(|e| ChatError::Internal(e.to_string()))?;
+            if granted {
+                storage::service::note_editor_change(&self.db, ctx, folder_id, &target).await;
+            }
         }
         Ok(())
     }

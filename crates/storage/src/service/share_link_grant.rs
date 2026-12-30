@@ -131,6 +131,16 @@ impl StorageService {
                     self.authz
                         .delete_tuple(&ns.user(user_id), role.relation_via_link(), &obj)
                         .await?;
+                    if role == ShareRole::Editor {
+                        folder_changes::touch_access(
+                            &mut tx,
+                            ctx.tenant_id(),
+                            ctx.org(),
+                            node_id,
+                            &format!("user:{user_id}"),
+                        )
+                        .await?;
+                    }
                 }
                 self.finalize_share_link_tx(
                     tx,
@@ -171,6 +181,7 @@ impl StorageService {
         link_id: Uuid,
         node_id: Uuid,
         tenant_id: &str,
+        org: &str,
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
         // 剥奪候補: このリンクの live grant（既に個別取消済みの行はタプルを手放しているので対象外）。
@@ -228,6 +239,16 @@ impl StorageService {
             self.authz
                 .delete_tuple(&ns.user(user_id), role.relation_via_link(), obj)
                 .await?;
+            if role == ShareRole::Editor {
+                folder_changes::touch_access(
+                    tx,
+                    tenant_id,
+                    org,
+                    node_id,
+                    &format!("user:{user_id}"),
+                )
+                .await?;
+            }
         }
 
         // このリンクの台帳行を一括削除（上記の呼び出し規約によりリンクは恒久失効済み）。
