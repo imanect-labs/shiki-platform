@@ -333,6 +333,26 @@ async fn every_kind_arrives_once_without_its_contents() {
     let retaken = env.poll(bob, Some(&again.cursor())).await;
     assert!(retaken.events().is_empty(), "{}", retaken.body);
     assert_eq!(retaken.count("chat_approval"), 1);
+    // 同じ id で別のツールになった: 続きとして扱うが、照合と監査に使う中身は今回のものになる。
+    let first_asked = env.get(bob, "/me/approvals").await.1["items"][0]["requested_at"].clone();
+    assert!(env
+        .chat
+        .set_pending_approval(runs[2], 0, "tc-1b", "other.tool")
+        .await
+        .unwrap());
+    let swapped = env.poll(bob, Some(&retaken.cursor())).await;
+    assert!(swapped.events().is_empty(), "{}", swapped.body);
+    let item = env.get(bob, "/me/approvals").await.1["items"][0].clone();
+    assert_eq!(item["tool_name"], "other.tool");
+    assert_eq!(item["requested_at"], first_asked);
+    let stale = env
+        .chat
+        .submit_approval(bob, thread, runs[2], "tc-1b", SECRET, true, None)
+        .await;
+    assert!(
+        matches!(stale, Err(chat::ChatError::Invalid(_))),
+        "古い中身では承認できない"
+    );
     // 決着した後の次の承認は、新しい出来事。
     assert!(env.chat.clear_pending_approval(runs[2], 0).await.unwrap());
     env.wait_for_approval(runs[2], "tc-2").await;
@@ -861,6 +881,23 @@ async fn rejected_candidates_leave_no_trace_in_the_response() {
     }
     let rest = env.poll(bob, Some(&cursor)).await;
     assert_eq!(rest.events().len(), 1);
+    // 見える承認がちょうど 99 件で、残りの候補を数え切れないとき: 既存の API は `more` を立てるが、こちらは立てない。
+    let mine = env.submit(table, SECRET, bob).await;
+    env.settle().await;
+    env.clone_approvals(env.run_of(wf, mine).await, bob, 1, 98)
+        .await;
+    env.exec(
+        "UPDATE workflow_approval SET created_at = now() + interval '1 hour' WHERE run_id = $1",
+        env.run_of(wf, mine).await,
+    )
+    .await;
+    let (_, inbox) = env.get(bob, "/approvals/count").await;
+    assert_eq!(inbox, json!({ "count": 99, "more": true }));
+    let full = env.poll(bob, Some(&rest.cursor())).await;
+    assert_eq!(
+        full.body["counts"][1],
+        json!({ "kind": "workflow_approval", "count": 99, "more": false })
+    );
     env.cleanup().await;
 }
 

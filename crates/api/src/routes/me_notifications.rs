@@ -157,9 +157,8 @@ pub async fn list_notifications(
         NotificationCount {
             kind: NotificationKind::WorkflowApproval,
             count: inbox.count,
-            // 既存の API は、読めない承認で数え切れないときにも `more` を立てる。ここでは件数が上限に届いたときだけに
-            // する（読めない承認があることを表に出さない）。
-            more: inbox.more && inbox.count >= COUNT_CAP,
+            // 読めない承認が多くて数えるのをやめたこと（`truncated`）は表に出さない。
+            more: inbox.over_cap,
         },
     ];
     // 載せる出来事が上限より 1 件多く見つかるか、今の時点まで読み切るか、読む上限に届くまで進める。`has_more` は
@@ -185,7 +184,7 @@ pub async fn list_notifications(
     Ok(Json(NotificationsResponse {
         counts,
         events,
-        cursor: position::seal(&state.data, &ctx, &cursor)?,
+        cursor: position::seal(&state.data, &ctx, &cursor, &now)?,
         has_more,
         resumed,
     }))

@@ -138,7 +138,21 @@ pub(super) async fn count(
     ctx: &AuthContext,
 ) -> Result<ApprovalCountResponse, ApiError> {
     let roles = my_roles(state, ctx, None).await?;
-    count_for(state, ctx, &roles, ApiError::from).await
+    let n = count_for(state, ctx, &roles, ApiError::from).await?;
+    Ok(ApprovalCountResponse {
+        count: n.count,
+        more: n.over_cap || n.truncated,
+    })
+}
+
+/// 承認待ちの数え方の結果（[`count_for`]）。
+pub(super) struct InboxCount {
+    /// 見える承認の数（[`COUNT_CAP`] で打ち切り）。
+    pub count: u32,
+    /// 見える承認が [`COUNT_CAP`] を超えた。
+    pub over_cap: bool,
+    /// 台帳の行の上限で数えるのをやめた（見えない承認が多い。見える数だけを返す API では表に出さないこと）。
+    pub truncated: bool,
 }
 
 /// [`count`] の本体（所属ロールを引き終えているとき。data の誤りの写し方は呼び出し側が決める）。
@@ -147,7 +161,7 @@ pub(super) async fn count_for(
     ctx: &AuthContext,
     roles: &[String],
     data_error: fn(data::DataError) -> ApiError,
-) -> Result<ApprovalCountResponse, ApiError> {
+) -> Result<InboxCount, ApiError> {
     let mut count = 0usize;
     let mut scanned = 0usize;
     let mut truncated = false;
@@ -184,9 +198,10 @@ pub(super) async fn count_for(
             break;
         }
     }
-    Ok(ApprovalCountResponse {
+    Ok(InboxCount {
         count: u32::try_from(count.min(COUNT_CAP)).unwrap_or(99),
-        more: count > COUNT_CAP || truncated,
+        over_cap: count > COUNT_CAP,
+        truncated,
     })
 }
 

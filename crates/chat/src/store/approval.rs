@@ -181,10 +181,12 @@ impl ChatStore {
 
     /// 承認待ちのツール呼び出しを run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
     ///
+    /// 記録の中身（ツール呼び出しの id・ツール名）は、必ず今回のものにする（承認の照合と監査はこの値を使う。id を
+    /// 使い回すプロバイダでは、生成し直した呼び出しが同じ id で別のツールになり得る）。
+    ///
     /// 前の記録が未決のまま残っているのは、待っている間に別のワーカーが run を取り直したとき（ふつうの決着は
-    /// [`Self::clear_pending_approval`] を通る）。同じ呼び出しなら記録を変えず、生成し直して id が変わったなら
-    /// 新しい記録へ [`Self::set_run_status_fenced`] の印（`waiting_xid`）だけを引き継ぐ。どちらも、起案者から見れば
-    /// 続いている 1 回の承認待ちとして扱う。
+    /// [`Self::clear_pending_approval`] を通る）。そのときは [`Self::set_run_status_fenced`] の印（`waiting_xid`）と
+    /// 最初に求めた時刻だけを引き継ぎ、起案者から見て続いている 1 回の承認待ちとして扱う。
     pub async fn set_pending_approval(
         &self,
         run_id: Uuid,
@@ -196,12 +198,13 @@ impl ChatStore {
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
             // org-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run r SET updated_at = now(), pending_approval = CASE \
-                 WHEN r.pending_approval->>'tool_call_id' = $3->>'tool_call_id' THEN r.pending_approval \
                  WHEN r.pending_approval ? 'waiting_xid' AND NOT EXISTS ( \
                           SELECT 1 FROM run_approval a \
                           WHERE a.tenant_id = r.tenant_id AND a.run_id = r.run_id \
                             AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
-                     THEN $3 || jsonb_build_object('waiting_xid', r.pending_approval->'waiting_xid') \
+                     THEN $3 || jsonb_build_object( \
+                              'waiting_xid', r.pending_approval->'waiting_xid', \
+                              'requested_at', r.pending_approval->'requested_at') \
                  ELSE $3 END \
              WHERE r.run_id = $1 AND r.fencing_token = $2 \
                AND r.status IN ('running', 'waiting_approval')",

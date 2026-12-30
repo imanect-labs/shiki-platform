@@ -16,11 +16,11 @@ use crate::error::ApiError;
 const VERSION: &str = "3";
 /// 続きを使える期間（日）。過ぎたら初めて聞いたときと同じに扱う。
 const MAX_AGE_DAYS: i64 = 7;
-/// 平文の長さをここまで（超えたら [`MAX_LEN`] まで）詰めてそろえる。暗号文の長さから、読みかけの位置があるかを
-/// 推せないように。書き込み中の Tx が数百並ぶときだけ、2 つの長さのどちらかになる。
-const PAD: usize = 2_000;
-/// 封をする前の長さの上限（封をした後の上限 4,096 字に収まる長さ）。
-const MAX_LEN: usize = 3_000;
+/// 封をする前の長さ。いつもこの長さまで詰める（読みかけの位置があるかを、暗号文の長さから推せないように）。封をした
+/// 後の上限 4,096 字に収まる。
+const LEN: usize = 3_000;
+/// 時点 1 つの長さの上限（2 つとページの位置を合わせて [`LEN`] に収まる）。
+const MAX_POINT: usize = 1_400;
 /// 時刻として受け取る範囲（マイクロ秒・1970〜2100 年）。
 const MAX_MICROS: i64 = 4_102_444_800_000_000;
 
@@ -69,19 +69,20 @@ pub(super) fn seal(
     data: &data::DataStore,
     ctx: &AuthContext,
     cursor: &Cursor,
+    now: &CommitPoint,
 ) -> Result<String, ApiError> {
-    let raw = cursor.encode();
-    // 実行中の Tx が極端に多いときだけ起きる。読めない続きを渡すと間のできごとを失うので、渡さずに聞き直してもらう。
-    if raw.len() > MAX_LEN {
+    // 書き込み中の Tx が極端に多いときだけ起きる。読みかけの位置の有無に依らず、今の時点だけで決める（`cursor` に
+    // 入る時点は、どれも一度ここを通っている）。
+    if point_text(now).len() > MAX_POINT {
         return Err(ApiError::ServiceUnavailable(
-            "notifications: 続きの位置が長すぎます".into(),
+            "notifications: 書き込み中のトランザクションが多すぎます".into(),
         ));
     }
     Ok(data.seal_list_cursor(
         data::ListCursorKind::Notifications,
         ctx.tenant_id(),
         &scope(ctx),
-        &raw,
+        &cursor.encode(),
     )?)
 }
 
@@ -178,7 +179,7 @@ impl Cursor {
 
     /// 形が合わなければ `None`（呼び出し側は 400）。
     fn decode(text: &str) -> Option<Self> {
-        if text.len() > MAX_LEN {
+        if text.len() > LEN {
             return None;
         }
         let parts: Vec<&str> = text.split('.').collect();
@@ -206,8 +207,7 @@ impl Cursor {
             },
         );
         let text = format!("{VERSION}.{}.{upto}.{pos}.", point_text(&self.after));
-        let padded = if text.len() <= PAD { PAD } else { MAX_LEN };
-        format!("{text:0<padded$}")
+        format!("{text:0<LEN$}")
     }
 
     /// 続きとして使えるか。古すぎる続き・DB が今より先の位置（復元で位置が戻った）は使えない。
@@ -253,23 +253,28 @@ mod tests {
         assert_eq!(Cursor::decode(&c.encode()), Some(c));
     }
 
-    /// 書き込み中の Tx が 200 ずつあっても、封をした後に読める長さに収まる。
+    /// 時点の長さが上限いっぱいでも、読みかけの位置まで入り、長さは変わらない。
     #[test]
-    fn a_crowded_cursor_still_fits() {
+    fn the_length_is_fixed_up_to_the_largest_points() {
         let base = 9_000_000_000;
-        let running: Vec<i64> = (0..200).map(|i| base + i * 7).collect();
-        let busy = || point(1_700_000_000_000_001, base, base + 5_000, running.clone());
-        let mut c = Cursor::start(busy());
+        let busy = |n: i64| {
+            let running = (0..n).map(|i| base + i * 7_000).collect();
+            point(1_700_000_000_000_001, base, base + n * 7_000 + 1, running)
+        };
+        let n = (1..).find(|n| point_text(&busy(n + 1)).len() > MAX_POINT);
+        let largest = busy(n.unwrap());
+        let mut c = Cursor::start(largest.clone());
+        assert_eq!(c.encode().len(), LEN);
         c.page = Some((
-            busy(),
+            largest,
             EventPos {
-                at: DateTime::from_timestamp_micros(1_700_000_000_000_005).unwrap(),
-                rank: 2,
+                at: DateTime::from_timestamp_micros(MAX_MICROS).unwrap(),
+                rank: u8::MAX,
                 id: Uuid::max(),
             },
         ));
         let text = c.encode();
-        assert!(text.len() <= MAX_LEN, "{}", text.len());
+        assert_eq!(text.len(), LEN);
         assert_eq!(Cursor::decode(&text), Some(c));
     }
 
@@ -293,10 +298,7 @@ mod tests {
         ] {
             assert_eq!(Cursor::decode(text), None, "{text}");
         }
-        assert_eq!(
-            Cursor::decode(&format!("{good}{}", "0".repeat(MAX_LEN))),
-            None
-        );
+        assert_eq!(Cursor::decode(&format!("{good}{}", "0".repeat(LEN))), None);
     }
 
     #[test]
