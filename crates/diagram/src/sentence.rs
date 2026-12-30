@@ -24,6 +24,29 @@ pub(crate) fn is_form(form: &str) -> bool {
     split(form).is_some_and(|parts| !quote_match::normalize(&parts.concat()).is_empty())
 }
 
+/// 文に混ざった「始点」「終点」を、その線の箱の名前（『』で囲む）に置き換える。
+///
+/// どちらもデータの項目の言葉で、図を読む人には、どの箱のことか分からないため。名前に入っている分は変えない。
+pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['始', '終']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let ends = [("始点", from), ("終点", to)];
+        if let Some((word, name)) = ends.into_iter().find(|(w, _)| rest.starts_with(w)) {
+            out.extend(["『", &inner_quotes(&clean(name)), "』"]);
+            rest = &rest[word.len()..];
+        } else {
+            let first = rest.chars().next().map_or(0, char::len_utf8);
+            out.push_str(&rest[..first]);
+            rest = &rest[first..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 文の形に名前を入れる。例: `{from}が{to}に貸した` → `「甲」が「乙」に貸した`。使えない形なら `None`。
 ///
 /// 名前は「」で囲み、名前と文の中の「」は『』に替える。だから結果の「」は必ず 2 組で、名前に文が書かれて

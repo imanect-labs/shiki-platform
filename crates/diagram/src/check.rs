@@ -9,7 +9,7 @@ use crate::form;
 use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
 use crate::model::{Diagram, Evidence};
-use crate::sentence::{fill_sentence, is_form};
+use crate::sentence::{fill_sentence, is_form, name_ends};
 use crate::text::{clean, is_blank, is_id, shown};
 
 /// 中身の検査の部品。
@@ -373,7 +373,52 @@ pub struct EdgeSentence<'d> {
     pub text: String,
 }
 
+/// 線 1 本の、線の上に描く文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeText<'d> {
+    pub edge_id: &'d str,
+    /// 空なら、描く文字は無い。
+    pub text: String,
+}
+
 impl CheckedDiagram {
+    /// 線と箱を選んで、小さい図を作る。参照がつながったままになるよう、枠と別名の候補も合わせる。
+    pub(crate) fn keep(&self, node: impl Fn(&str) -> bool, edge: impl Fn(usize) -> bool) -> Self {
+        let mut d = self.0.clone();
+        d.nodes.retain(|n| node(&n.id));
+        let mut i = 0;
+        d.edges.retain(|e| {
+            i += 1;
+            edge(i - 1) && node(&e.from) && node(&e.to)
+        });
+        d.groups
+            .retain(|g| d.nodes.iter().any(|n| n.group.as_ref() == Some(&g.id)));
+        d.alias_candidates
+            .retain(|a| node(&a.first) && node(&a.second));
+        Self(d)
+    }
+
+    fn names(&self) -> BTreeMap<&str, &str> {
+        let nodes = self.0.nodes.iter();
+        nodes.map(|n| (n.id.as_str(), n.name.as_str())).collect()
+    }
+
+    /// 全部の線の、線の上に描く文字（線の順）。大きさを測るのも描くのも、これを使う。
+    ///
+    /// データの項目の言葉（「始点」「終点」）が文に混ざっていたら、その線の箱の名前に置き換える。
+    pub fn edge_texts(&self) -> Vec<EdgeText<'_>> {
+        let names = self.names();
+        let name = |id: &str| names.get(id).copied().unwrap_or_default();
+        self.0
+            .edges
+            .iter()
+            .map(|e| EdgeText {
+                edge_id: &e.id,
+                text: name_ends(&e.text, name(&e.from), name(&e.to)),
+            })
+            .collect()
+    }
+
     pub fn diagram(&self) -> &Diagram {
         &self.0
     }
@@ -383,14 +428,9 @@ impl CheckedDiagram {
     }
 
     /// 全部の線を 1 文にする（線の順）。形は [`fill_sentence`]。
-    /// 向きの取り違えを、人がこの文で確かめる。
+    /// 向きの取り違えを、人がこの文で確かめる。「始点」「終点」の扱いは [`CheckedDiagram::edge_texts`] と同じ。
     pub fn sentences(&self) -> Vec<EdgeSentence<'_>> {
-        let names: BTreeMap<&str, &str> = self
-            .0
-            .nodes
-            .iter()
-            .map(|n| (n.id.as_str(), n.name.as_str()))
-            .collect();
+        let names = self.names();
         // 参照と 1 文の形は検査済みなので、落ちる線は無い。
         self.0
             .edges
@@ -399,7 +439,7 @@ impl CheckedDiagram {
                 let (from, to) = (names.get(e.from.as_str())?, names.get(e.to.as_str())?);
                 Some(EdgeSentence {
                     edge_id: &e.id,
-                    text: fill_sentence(&e.sentence, from, to)?,
+                    text: fill_sentence(&name_ends(&e.sentence, from, to), from, to)?,
                 })
             })
             .collect()
