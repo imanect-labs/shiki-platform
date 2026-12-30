@@ -82,6 +82,8 @@ pub(crate) fn begin_write(db: &redb::Database) -> Result<WriteTransaction> {
 ///
 /// redb は最新の 2 つの状態を持ち、どちらが最新かを、検査の値の無い 1 ビットで選ぶ。落ちた後にそのビットが壊れると、
 /// 1 つ前の状態で開いてしまう。重ねておけば、どちらを選んでも、応答した書き込みが入っている。
+///
+/// 2 回目が終わるまで、1 回目の中身を応答に使ってはいけない。呼ぶ側が、ほかの読み書きを待たせる。
 pub(crate) fn commit_twice(db: &redb::Database, txn: WriteTransaction) -> Result<()> {
     txn.commit()?;
     begin_write(db)?.commit()?;
@@ -158,14 +160,21 @@ pub(crate) fn verify(
     Ok(())
 }
 
-pub(crate) fn backup_path(path: &Path, version: u64) -> PathBuf {
+/// 1 つの版について残す写しの上限。上げるのに失敗し続けても、写しでディスクを埋めない。
+const MAX_BACKUPS: u32 = 10;
+
+/// 版を上げる前の写しの名前。`<台帳>.v<版>.bak`、2 つ目からは `<台帳>.v<版>.2.bak`。
+pub(crate) fn backup_path(path: &Path, version: u64, number: u32) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(format!(".v{version}.bak"));
+    name.push(match number {
+        1 => format!(".v{version}.bak"),
+        n => format!(".v{version}.{n}.bak"),
+    });
     name.into()
 }
 
-/// 版を上げる前の写しを、隣に残す。上げる途中で落ちて写しだけが残っていたら、今の中身で置き換える
-/// （版がまだ古いので、今のファイルの方が新しいか同じ）。
+/// 版を上げる前の写しを、隣に残す。同じ名前のファイルがあれば、中身を問わず残し、次の番号を使う。
+/// [`MAX_BACKUPS`] まで埋まっていたら [`Error::AlreadyExists`] を返し、版を上げない。
 ///
 /// 開いたのと同じファイルから読む。Windows では redb の排他が効いていて、別に開き直すと読めない。
 fn backup(place: &Place<'_>, version: u64) -> Result<()> {
@@ -175,9 +184,14 @@ fn backup(place: &Place<'_>, version: u64) -> Result<()> {
     file.seek(SeekFrom::Start(0))?;
     io::copy(&mut file, &mut copy)?;
     copy.as_file().sync_all()?;
-    copy.persist(backup_path(place.path, version))
-        .map_err(|e| e.error)?;
-    sync_dir(dir)
+    for number in 1..=MAX_BACKUPS {
+        match copy.persist_noclobber(backup_path(place.path, version, number)) {
+            Ok(_) => return sync_dir(dir),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => copy = e.file,
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    Err(Error::AlreadyExists)
 }
 
 /// 置き場所と同じフォルダの、本人だけが読み書きできる一時ファイル。

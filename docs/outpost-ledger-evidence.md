@@ -4,7 +4,7 @@
 
 ## 確かめたこと（2026-12-30）
 
-Linux x86_64（ext4）と、GitHub の標準のランナーの Windows Server 2025（x86_64）・macOS 26（arm64）で通した。Windows と macOS は、[確認用の実行](https://github.com/imanect-labs/shiki-platform/actions/runs/52752093207)で 1 回通しただけで、CI ではまだ毎回は回らない。
+Linux x86_64（ext4）と、GitHub の標準のランナーの Windows Server 2025（x86_64）・macOS 26（arm64）で通した。Windows と macOS は、[確認用の実行](https://github.com/imanect-labs/shiki-platform/actions/runs/52752093207)で 1 回通しただけで、CI ではまだ毎回は回らない。その後に足した 2 つのテスト（確定を重ねる途中の読み取り、写しの上書き）は、Linux だけで通した。
 
 | 内容 | テスト |
 | --- | --- |
@@ -14,7 +14,9 @@ Linux x86_64（ext4）と、GitHub の標準のランナーの Windows Server 20
 | 見出しの全バイトと、残りの 211 バイトおきを壊すと、断るか、記録が全部そろって開く | `damage_it::a_damaged_byte_never_loses_a_record` |
 | 「始めた」と返した直後に落とし、どちらの状態が最新かを選ぶビット（検査の値が無い）を壊しても、その記録を忘れない | `crash_it::a_begin_survives_a_kill_and_a_flipped_primary_bit` |
 | 開いている間に台帳が消された・差し替えられたら、書き込みの前でも途中でも、成功と返らない | `damage_it::a_ledger_replaced_while_open_never_reports_success` |
-| 途中で切る・空にする・消す・別の中身にする、のどれでも、空の台帳として開かない | `damage_it` のほかのテスト |
+| 確定を重ねる途中の中身を、並行する読み取りに返さない | `ledger::tests::a_half_confirmed_write_is_not_visible` |
+| 版を上げる前の写しは、隣にある既存のファイルを上書きしない | `ledger::tests::an_upgrade_never_overwrites_existing_files` |
+| 切り詰めたファイル、長さ 0 のファイル、別形式のファイル、削除されたパスは、いずれもエラーになり、初期化されない | `damage_it` のほかのテスト |
 
 Windows では、ファイルの大きさの上限・書けないフォルダ・開いたままの中身を使うテストは無い（OS の仕組みが違うため）。
 

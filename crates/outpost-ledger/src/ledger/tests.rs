@@ -5,7 +5,7 @@
 use std::io;
 use std::ops::Bound as Range;
 use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use redb::BackendError;
@@ -37,6 +37,28 @@ fn digest() -> Digest {
 struct Failing {
     file: FileBackend,
     left: Arc<AtomicU64>,
+    gate: Option<Arc<Gate>>,
+}
+
+/// 決めた回数目の同期で止まり、合図を待つ。
+#[derive(Debug)]
+struct Gate {
+    /// 止まるまでの残りの回数。0 なら止まらない。
+    syncs: AtomicU64,
+    reached: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Gate {
+    fn pass(&self) {
+        let before = self
+            .syncs
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if before == Ok(1) {
+            self.reached.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+        }
+    }
 }
 
 impl Failing {
@@ -61,6 +83,9 @@ impl StorageBackend for Failing {
     }
     fn sync_data(&self) -> std::result::Result<(), BackendError> {
         self.spend()?;
+        if let Some(gate) = &self.gate {
+            gate.pass();
+        }
         self.file.sync_data()
     }
     fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
@@ -108,6 +133,7 @@ fn begin_fails_when_any_write_fails() {
         let failing = Failing {
             file: FileBackend::new(file),
             left: left.clone(),
+            gate: None,
         };
         let ledger = Ledger::open_with(
             failing,
@@ -129,6 +155,7 @@ fn begin_fails_when_any_write_fails() {
         left.store(u64::MAX, Ordering::SeqCst);
         let next = ledger.begin(&id("b"), &kind(), &digest());
         assert_eq!(next, Err(Error::ReopenRequired), "{allowed} 回目");
+        assert_eq!(ledger.usage(), Err(Error::ReopenRequired), "{allowed} 回目");
         drop(ledger);
 
         let ledger = Ledger::open(&path, &binding(), Limits::default()).unwrap();
@@ -245,7 +272,7 @@ fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger");
-    let copy = format::backup_path(&path, 1);
+    let copy = format::backup_path(&path, 1, 1);
     let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
     assert_eq!(
         ledger.begin(&id("a"), &kind(), &digest()).unwrap(),
@@ -265,8 +292,9 @@ fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
     assert_eq!(ledger.record(b"added").unwrap(), None);
     drop(ledger);
 
-    // 前の写しが残っていても上げられる。写しも本人だけが読める。
+    // 同じ名前のファイルがあっても、上書きせずに次の番号で写す。写しも本人だけが読める。
     assert!(copy.exists());
+    let first = fs::read(&copy).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -282,7 +310,9 @@ fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
     let refused = Ledger::open(&path, &binding(), Limits::default());
     assert_eq!(refused.unwrap_err(), Error::TooNew { found: 2 });
     // 写しは古い版のまま開ける。
-    let old = Ledger::open(&copy, &binding(), Limits::default()).unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), first);
+    let second = format::backup_path(&path, 1, 2);
+    let old = Ledger::open(&second, &binding(), Limits::default()).unwrap();
     assert_eq!(old.unsettled().unwrap().len(), 1);
     assert_eq!(old.record(b"added").unwrap(), None);
 }
@@ -392,4 +422,85 @@ fn a_panic_while_opening_is_reported_as_damage() {
         database(Panicking).unwrap_err(),
         Error::Damaged(Damage::Corrupted)
     );
+}
+
+/// 写しの名前が全部埋まっていたら、どれも消さず、版も上げない。
+#[test]
+fn an_upgrade_never_overwrites_existing_files() {
+    fn step(txn: &redb::WriteTransaction) -> Result<()> {
+        txn.open_table(format::RECORDS)?;
+        Ok(())
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    drop(Ledger::create(&path, &binding(), Limits::default()).unwrap());
+    let others: Vec<_> = (1..=10).map(|n| format::backup_path(&path, 1, n)).collect();
+    for other in &others {
+        fs::write(other, b"other").unwrap();
+    }
+    let refused = open_steps(&path, &binding(), &[step]);
+    assert_eq!(refused.unwrap_err(), Error::AlreadyExists);
+    for other in &others {
+        assert_eq!(fs::read(other).unwrap(), b"other");
+    }
+    drop(Ledger::open(&path, &binding(), Limits::default()).unwrap());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 11);
+}
+
+/// 確定を重ねる途中（1 回目だけが済んだとき）の中身を、ほかのスレッドに返さない。
+#[test]
+fn a_half_confirmed_write_is_not_visible() {
+    use std::sync::mpsc;
+    const WAIT: Duration = Duration::from_millis(300);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    drop(Ledger::create(&path, &binding(), Limits::default()).unwrap());
+    let (reached, on_reached) = mpsc::channel();
+    let (release, on_release) = mpsc::channel();
+    let gate = Arc::new(Gate {
+        syncs: AtomicU64::new(0),
+        reached,
+        release: Mutex::new(on_release),
+    });
+    let file = open_file(&path).unwrap();
+    let place = Place {
+        path: &path,
+        file: file.try_clone().unwrap(),
+    };
+    let failing = Failing {
+        file: FileBackend::new(file),
+        left: Arc::new(AtomicU64::new(u64::MAX)),
+        gate: Some(gate.clone()),
+    };
+    let limits = Limits::default();
+    let ledger =
+        Ledger::open_with(failing, &place, &binding(), limits, format::STEPS, now_ms()).unwrap();
+    assert_eq!(
+        ledger.begin(&id("a"), &kind(), &digest()).unwrap(),
+        Begin::New
+    );
+
+    // 1 回の確定は同期 2 回。3 回目の同期は、重ねる確定の途中。
+    gate.syncs.store(3, Ordering::SeqCst);
+    let (seen, on_seen) = mpsc::channel();
+    std::thread::scope(|s| {
+        let finishing = s.spawn(|| ledger.finish(&id("a"), Outcome::Done, None));
+        on_reached.recv().unwrap();
+        s.spawn(|| {
+            let found = ledger.operation(&id("a")).unwrap().unwrap();
+            seen.send(found.state).unwrap();
+        });
+        s.spawn(|| {
+            let Begin::Settled(found) = ledger.begin(&id("a"), &kind(), &digest()).unwrap() else {
+                panic!("決着したはず");
+            };
+            seen.send(found.state).unwrap();
+        });
+        let early = on_seen.recv_timeout(WAIT);
+        release.send(()).unwrap();
+        assert!(early.is_err(), "確定を重ねる前の中身を返した");
+        finishing.join().unwrap().unwrap();
+        assert_eq!(on_seen.recv().unwrap(), State::Done);
+        assert_eq!(on_seen.recv().unwrap(), State::Done);
+    });
 }

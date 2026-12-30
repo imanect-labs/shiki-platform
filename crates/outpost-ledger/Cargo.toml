@@ -1,6 +1,6 @@
-# Outpost の台帳: 操作の二重実行と、したことの忘れを防ぐ記録（docs/connect-ops-foundation.md §1.1・§3.2）。
+# Outpost の台帳: 操作の重複防止・再送・ACK の永続化（docs/connect-ops-foundation.md §1.1・§3.2）。
 #
-# ここは「渡された印（ID・種類・digest）を確実に残す」部品で、業務の認可・承認・同期の競合の判断は持たない。
+# ここは「渡された印（ID・種類・digest）を確実に残す」部品で、製品ごとの判断は持たない（同 §1.1）。
 [package]
 name = "shiki-outpost-ledger"
 version = "0.1.0"

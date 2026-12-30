@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use redb::backends::FileBackend;
@@ -27,7 +28,11 @@ pub struct Ledger {
     identity: Identity,
     limits: Limits,
     run: u64,
-    /// 確定に失敗した。残ったかどうか分からないので、開き直すまで書かない。
+    /// 書き込みを、確定を重ね終えるまで 1 つずつにする。
+    writer: Mutex<()>,
+    /// 確定を重ねている間、読み取りを待たせる。1 回目の確定だけが済んだ状態を見せない（[`format::commit_twice`]）。
+    committing: RwLock<()>,
+    /// 確定に失敗した。残ったかどうか分からないので、開き直すまで読み書きしない。
     failed: AtomicBool,
 }
 
@@ -105,6 +110,8 @@ impl Ledger {
             identity: Identity::of(&place.file)?,
             limits,
             run: 0,
+            writer: Mutex::new(()),
+            committing: RwLock::new(()),
             failed: AtomicBool::new(false),
         };
         ledger.run = ledger.update_at(now, |tx| {
@@ -119,7 +126,7 @@ impl Ledger {
         Ok(self.db.close()?)
     }
 
-    /// 「これからこの操作をする」と記録する。[`Begin::New`] が返ったときだけ、操作をしてよい。
+    /// 操作を未決着として登録する。[`Begin::New`] が返ったときに限り、効果を適用してよい。
     pub fn begin(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
         self.update(|tx| tx.begin(id, kind, digest))
     }
@@ -156,7 +163,7 @@ impl Ledger {
     /// 複数の書き込みを、全部残るか全部残らないかの 1 回にまとめる。`f` がエラーを返せば何も残らない。
     ///
     /// `f` の中で操作そのものをしてはいけない。`f` の中で [`Begin::New`] を受け取っても、この関数が `Ok` を返すまで
-    /// 記録は残っていない。`f` の中から同じ台帳の書き込みを呼ぶと、終わらない。
+    /// 記録は残っていない。`f` の中から同じ台帳の書き込みを呼ぶと、終わらないか panic する。
     pub fn update<T, E: From<Error>>(
         &self,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
@@ -169,6 +176,8 @@ impl Ledger {
         now: u64,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
+        // 守るデータは無く、`f` が panic しても書きかけは捨てられるので、そのまま続けてよい。
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut txn = format::begin_write(&self.db)?;
         // 順番を待つ間に前の書き込みが失敗したかもしれないので、始めた後に見る。
         if self.failed.load(Ordering::Acquire) {
@@ -198,9 +207,25 @@ impl Ledger {
     }
 
     fn commit(&self, txn: redb::WriteTransaction) -> Result<()> {
+        let _committing = self
+            .committing
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         format::commit_twice(&self.db, txn).inspect_err(|_| {
             self.failed.store(true, Ordering::Release);
         })
+    }
+
+    /// 読み取りを始める。確定を重ねる途中なら、終わるまで待つ。
+    fn read(&self) -> Result<redb::ReadTransaction> {
+        let _committed = self
+            .committing
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.failed.load(Ordering::Acquire) {
+            return Err(Error::ReopenRequired);
+        }
+        Ok(self.db.begin_read()?)
     }
 
     /// 開いている間にファイルが消された・置き換えられたら、書いても次に開いたときに残っていない。
@@ -214,7 +239,7 @@ impl Ledger {
 
     /// 決着していない操作の一覧（送る待ち行列は含まない）。件数は [`Limits::max_unsettled`] まで。
     pub fn unsettled(&self) -> Result<Vec<Operation>> {
-        let txn = self.db.begin_read()?;
+        let txn = self.read()?;
         tx::unsettled(
             &txn.open_table(format::UNSETTLED)?,
             &txn.open_table(format::OPERATIONS)?,
@@ -224,13 +249,13 @@ impl Ledger {
 
     /// 記録のある操作を 1 つ返す。
     pub fn operation(&self, id: &OperationId) -> Result<Option<Operation>> {
-        let txn = self.db.begin_read()?;
+        let txn = self.read()?;
         tx::operation(&txn.open_table(format::OPERATIONS)?, id.as_str(), self.run)
     }
 
     /// 製品ごとの記録を 1 つ返す。
     pub fn record(&self, key: &[u8]) -> Result<Option<Record>> {
-        let txn = self.db.begin_read()?;
+        let txn = self.read()?;
         tx::record(&txn.open_table(format::RECORDS)?, key)
     }
 
@@ -241,12 +266,12 @@ impl Ledger {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Result<Vec<Record>> {
-        let txn = self.db.begin_read()?;
+        let txn = self.read()?;
         tx::records(&txn.open_table(format::RECORDS)?, prefix, after, limit)
     }
 
     pub fn usage(&self) -> Result<Usage> {
-        let txn = self.db.begin_read()?;
+        let txn = self.read()?;
         Ok(Usage {
             operations: txn.open_table(format::OPERATIONS)?.len()?,
             unsettled: txn.open_table(format::UNSETTLED)?.len()?,

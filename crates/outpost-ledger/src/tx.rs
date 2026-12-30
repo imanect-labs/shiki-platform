@@ -74,7 +74,7 @@ impl<'a> Tx<'a> {
         Ok(run)
     }
 
-    /// 「これからこの操作をする」と記録する。
+    /// 操作を未決着として登録する。
     pub fn begin(&mut self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
         self.add(id, kind, digest, raw::STARTED)
     }
