@@ -51,6 +51,7 @@ struct Shared {
     commands: Mutex<Vec<String>>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
+    login_down: AtomicBool,
     holding: AtomicBool,
     held: Mutex<Vec<(String, Sender<bool>)>>,
 }
@@ -107,6 +108,11 @@ impl Site {
     /// 手前のプロキシだけが生きていて、何を聞いても 503 を返す状態にする。
     pub fn set_unavailable(&self, unavailable: bool) {
         self.shared.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    /// 画面は返せるが、ログインの入口だけが 503 を返す状態にする。
+    pub fn set_login_down(&self, down: bool) {
+        self.shared.login_down.store(down, Ordering::SeqCst);
     }
 
     /// アプリ自身が出す接続の確認を、`answer` するまで待たせる。
@@ -247,7 +253,8 @@ fn respond(
     refused: bool,
 ) -> String {
     let origin = format!("http://127.0.0.1:{port}");
-    if refused || state.unavailable.load(Ordering::SeqCst) {
+    let login_down = path == "/auth/login" && state.login_down.load(Ordering::SeqCst);
+    if refused || login_down || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }

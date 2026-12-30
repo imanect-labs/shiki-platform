@@ -306,7 +306,7 @@ fn watch(app: &AppHandle, label: &str, url: &Url) {
     let task = tauri::async_runtime::spawn({
         let (app, label, url) = (app.clone(), label.to_owned(), url.clone());
         async move {
-            let result = probe::is_available(&server).await;
+            let result = probe::is_available(&server, &url).await;
             report(&app, label, url, number, result);
         }
     });

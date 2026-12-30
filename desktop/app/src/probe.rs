@@ -45,8 +45,16 @@ pub async fn find_login(server: &ServerAddress) -> Result<LoginArea, Failure> {
 /// 使っている途中の確認。Shiki の画面を返せる状態かだけを見る。
 ///
 /// 窓と同じ画面の側（`/`）に聞く。ログインの入口だけが落ちているときに、開けている画面まで止まったとみなさないため。
-pub async fn is_available(server: &ServerAddress) -> Result<(), Failure> {
-    ask(server.url().clone()).await.map(|_| ())
+///
+/// ログインの入口へ進むときだけは、入口そのものに聞く。画面の側が動いていても、入口だけが止まることがある。
+pub async fn is_available(server: &ServerAddress, target: &Url) -> Result<(), Failure> {
+    let login = server.login_url();
+    let asked = if target.path() == login.path() {
+        login
+    } else {
+        server.url().clone()
+    };
+    ask(asked).await.map(|_| ())
 }
 
 /// 1 回だけ取りに行く。手前のプロキシだけが生きている（502・503 など）ときも、つながらないとみなす。
@@ -143,7 +151,7 @@ mod tests {
         let server = ServerAddress::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         let failure = find(&server).unwrap_err();
         assert!(failure.message.contains("動いていない"), "{failure:?}");
-        assert!(tauri::async_runtime::block_on(is_available(&server)).is_err());
+        assert!(tauri::async_runtime::block_on(is_available(&server, server.url())).is_err());
     }
 
     #[test]
@@ -159,7 +167,7 @@ mod tests {
         assert!(find(&down).unwrap_err().message.contains("502"));
         // 使っている途中でも、手前のプロキシが返す 5xx はつながらない扱いにする。
         let down = serve("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
-        let lost = tauri::async_runtime::block_on(is_available(&down));
+        let lost = tauri::async_runtime::block_on(is_available(&down, down.url()));
         assert!(lost.unwrap_err().message.contains("503"));
         let page = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
         assert!(find(&page).unwrap_err().message.contains("Shiki ではない"));

@@ -518,6 +518,23 @@ fn overlapping_retries_never_send_a_healthy_window_home() {
     assert_eq!((count(&world, "/"), count(&world, "/home")), (top, home));
 }
 
+#[test]
+fn a_failed_login_entrance_can_be_retried() {
+    let world = World::new();
+    let app = start_with_children(&world, 0);
+    // 画面は動いているが、ログインの入口だけが止まっている。
+    world.shiki.set_login_down(true);
+    let login = world.shiki.url("/auth/login");
+    app.act("web", &format!("location.href = '{login}'"));
+    app.wait_text("failure", "エラー 503");
+    world.shiki.set_login_down(false);
+    app.eval("setup", RETRY);
+    world
+        .login
+        .wait_hit("/realms/shiki/protocol/openid-connect/auth");
+    app.wait_url("web", &world.shiki.url("/home"));
+}
+
 /// Windows のダウンロードは WebView2 の画面に任せている（docs/desktop/webview-poc.md §4）。
 #[cfg(not(windows))]
 #[test]
