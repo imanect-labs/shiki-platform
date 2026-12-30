@@ -15,6 +15,7 @@ use super::approval_policy::resume_state;
 use super::history::{
     fold_skill_snapshot, message_preview, message_text_with, skill_snapshot_name, SkillViews,
 };
+use super::history_ask::shorten_answers;
 use super::opts::{autonomous_system_prompt, chat_opts, sanitize_for_prompt};
 use super::sink::WorkerSink;
 use super::ChatWorker;
@@ -34,6 +35,20 @@ pub(super) struct ThreadHistory {
     pub tools_in_use: Vec<String>,
     /// ユーザーがこの会話で書いた URL（`browser` が事前許可で開ける出所の初期値・browser.md §6.2）。
     pub user_urls: Vec<url::Url>,
+    /// 最後の発話が質問のカードへの回答で、履歴では短くしたとき、その元の本文（`history_ask`）。
+    pub shortened_from: Option<String>,
+}
+
+impl ThreadHistory {
+    /// 最後の発話の本文（事前検索の検索語・Langfuse の入力。履歴で短くした回答は元の本文）。
+    pub(super) fn last_utterance(&self) -> String {
+        self.shortened_from.clone().unwrap_or_else(|| {
+            self.messages
+                .last()
+                .map(message_preview)
+                .unwrap_or_default()
+        })
+    }
 }
 
 impl ChatWorker {
@@ -45,7 +60,7 @@ impl ChatWorker {
         assistant_message_id: Uuid,
     ) -> Result<ThreadHistory, ChatError> {
         // 生成対象の祖先だけ（編集で枝分かれした会話の、他の枝の発話を混ぜない・#1166）。
-        let msgs = self
+        let mut msgs = self
             .store
             .get_message_path(ctx, thread_id, assistant_message_id, None)
             .await?;
@@ -68,6 +83,8 @@ impl ChatWorker {
         }
         // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
         let (compaction, compacted_through) = self.compaction_of(ctx, thread_id, &msgs).await;
+        // 質問のカードへの回答は短い形で渡す（要約が覆うカードへの回答は全文のまま・history_ask.rs）。
+        let shortened_from = shorten_answers(&mut msgs, compacted_through, assistant_message_id);
         let mut out = Vec::new();
         let image_store = self
             .storage
@@ -190,6 +207,7 @@ impl ChatWorker {
             attachments,
             tools_in_use,
             user_urls,
+            shortened_from,
         })
     }
 
@@ -326,11 +344,13 @@ impl ChatWorker {
         sink: &mut WorkerSink,
         slot: &Arc<super::slot::RunSlot>,
     ) -> Result<Option<StopReason>, ChatError> {
+        let input_preview = thread_history.last_utterance();
         let ThreadHistory {
             messages: history,
             attachments,
             tools_in_use,
             user_urls,
+            shortened_from: _,
         } = thread_history;
         // skill のピン解決（複数可・Task 6.9/#344・fail-closed: 読めないピンは run を失敗させる）。
         let skills = crate::skill::AppliedSkill::load_pins(
@@ -347,7 +367,6 @@ impl ChatWorker {
             .base_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
             .await?;
 
-        let input_preview = history.last().map(message_preview).unwrap_or_default();
         let run_ctx = RunContext {
             ctx,
             idempotency_prefix: format!("{}:{}", run.run_id, run.fencing_token),

@@ -279,7 +279,13 @@ pub async fn answer(store: &ChatStore, c: &AuthContext, thread_id: Uuid, text: &
         .post_message(c, thread_id, text, &[], None, Some(false), false, &[], None)
         .await
         .unwrap();
-    let mut rx = store.event_stream(c.tenant_id(), res.run_id, 0);
+    wait_done(store, c, res.run_id).await;
+    message(store, c, thread_id, res.assistant_message_id).await
+}
+
+/// run が終わるまで待つ。
+pub async fn wait_done(store: &ChatStore, c: &AuthContext, run_id: Uuid) {
+    let mut rx = store.event_stream(c.tenant_id(), run_id, 0);
     for _ in 0..2000 {
         let next = tokio::time::timeout(Duration::from_secs(180), rx.next())
             .await
@@ -292,7 +298,6 @@ pub async fn answer(store: &ChatStore, c: &AuthContext, thread_id: Uuid, text: &
             break;
         }
     }
-    message(store, c, thread_id, res.assistant_message_id).await
 }
 
 pub async fn message(store: &ChatStore, c: &AuthContext, thread_id: Uuid, id: Uuid) -> Message {
