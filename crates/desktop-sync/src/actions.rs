@@ -3,11 +3,12 @@
 use crate::input::{Access, Digest, DriveContent, ItemKind, PcContent};
 use crate::names::{is_copy_of, CopyKind};
 use crate::plan::{
-    Action, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant, ExpectedVersion, PcFile,
-    PcFolder, PcMissing, PcTarget, PcVacant, Record, Removal, StepReason,
+    Action, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant, ExpectedVersion,
+    ParentFolder, PcFile, PcFolder, PcMissing, PcTarget, PcVacant, Record, Removal, StepReason,
 };
 use crate::planner::{Planner, Side};
 use crate::settle::Place;
+use crate::tree::ROOT;
 use crate::world::{Coming, DriveAt, Entity, OnDrive, OnPc, Recorded, State};
 
 // 下の `else { return }` は、どれも起きない。一覧から来た項目は ID を必ず持ち、この計画の中で作った項目には
@@ -28,8 +29,8 @@ impl Planner<'_> {
         let Some(PcTarget::Folder(source)) = self.pc_target(index) else {
             return;
         };
-        let to = DriveVacant {
-            path: source.path.clone(),
+        let Some(to) = self.same_place_on_drive(index) else {
+            return;
         };
         let replaces = self.world.entities[index]
             .record
@@ -51,8 +52,8 @@ impl Planner<'_> {
             return;
         };
         let digest = source.digest;
-        let to = DriveVacant {
-            path: source.path.clone(),
+        let Some(to) = self.same_place_on_drive(index) else {
+            return;
         };
         self.push(Action::SendNew { source, to }, StepReason::NewOnPc);
         self.now_on_drive(
@@ -91,14 +92,12 @@ impl Planner<'_> {
         let Some(on_pc) = self.pc_target(index) else {
             return;
         };
-        let (Some(node), Some(parent)) = (
+        let (Some(node), Some(parent), Some(vacant)) = (
             self.node(Side::Drive, index),
             self.node(Side::Drive, to.parent),
+            self.vacant_on_drive(to),
         ) else {
             return;
-        };
-        let vacant = DriveVacant {
-            path: self.tree(Side::Drive).path_with(parent, &to.name),
         };
         self.push(
             Action::MoveOnDrive {
@@ -120,15 +119,14 @@ impl Planner<'_> {
         let Some(on_drive) = self.drive_target(index) else {
             return;
         };
-        let (Some(node), Some(parent)) =
-            (self.node(Side::Pc, index), self.node(Side::Pc, to.parent))
-        else {
+        let (Some(node), Some(parent), Some(vacant)) = (
+            self.node(Side::Pc, index),
+            self.node(Side::Pc, to.parent),
+            self.vacant_on_pc(to),
+        ) else {
             return;
         };
         let version = on_drive.version;
-        let vacant = PcVacant {
-            path: self.tree(Side::Pc).path_with(parent, &to.name),
-        };
         self.push(
             Action::MoveOnPc {
                 item,
@@ -149,8 +147,8 @@ impl Planner<'_> {
             return;
         };
         let digest = source.digest;
-        let to = PcVacant {
-            path: source.target.path.clone(),
+        let Some(to) = self.same_place_on_pc(index) else {
+            return;
         };
         self.push(Action::PlaceOnPc { source, to }, reason);
         self.now_on_pc(index, PcContent::File(digest));
@@ -165,8 +163,8 @@ impl Planner<'_> {
         let Some(source) = self.drive_target(index) else {
             return;
         };
-        let to = PcVacant {
-            path: source.path.clone(),
+        let Some(to) = self.same_place_on_pc(index) else {
+            return;
         };
         self.push(
             Action::CreatePcFolder {
@@ -235,14 +233,12 @@ impl Planner<'_> {
         };
         self.next_number.insert(first, number + 1);
         let parent = self.tree(Side::Pc).parent(node);
-        let path = self.tree(Side::Pc).path_with(parent, &name);
-        self.push(
-            Action::CopyOnPc {
-                source,
-                to: PcVacant { path: path.clone() },
-            },
-            reason,
-        );
+        let to = self.vacant_on_pc(&Place {
+            parent: place.parent,
+            name: name.as_str().into(),
+        })?;
+        let path = to.path.clone();
+        self.push(Action::CopyOnPc { source, to }, reason);
 
         // コピーは、PC で新しくできたファイルとして続きを決める。
         let copy = self.world.entities.len();
@@ -298,15 +294,12 @@ impl Planner<'_> {
         if unknown || record.file_id.as_ref() == Some(&file_id) {
             return;
         }
-        let record = Record {
+        // 置いている途中で止まっていたら、その記録は残す（続けて止まっても、本人がその間に変えたことが分かるように）。
+        let action = Action::RecordFileIdInLedger {
             id: record.id.clone(),
-            path: self.tree(Side::Ledger).path(record.node),
-            version: record.version,
             file_id: file_id.clone(),
-            digest: record.digest,
-            replaces: None,
         };
-        self.push(Action::RecordInLedger(record), StepReason::SavedByReplacing);
+        self.push(action, StepReason::SavedByReplacing);
         if let Some(record) = &mut self.world.entities[index].record {
             record.file_id = Some(file_id);
         }
@@ -438,6 +431,38 @@ impl Planner<'_> {
         self.world.entities[index].state = State::Removed;
     }
 
+    fn vacant_on_pc(&self, at: &Place) -> Option<PcVacant> {
+        let folder = self.world.entities[at.parent].pc.as_ref()?;
+        let parent = match (&folder.file_id, at.parent) {
+            (_, ROOT) => ParentFolder::Root,
+            (Some(id), _) => ParentFolder::Existing(id.clone()),
+            (None, _) => ParentFolder::CreatedByStep(*self.created.get(&(Side::Pc, at.parent))?),
+        };
+        let path = self.tree(Side::Pc).path_with(folder.node, &at.name);
+        Some(PcVacant { path, parent })
+    }
+
+    fn vacant_on_drive(&self, at: &Place) -> Option<DriveVacant> {
+        let folder = self.world.entities[at.parent].drive_at()?;
+        let parent = match (&folder.id, at.parent) {
+            (_, ROOT) => ParentFolder::Root,
+            (Some(id), _) => ParentFolder::Existing(id.clone()),
+            (None, _) => ParentFolder::CreatedByStep(*self.created.get(&(Side::Drive, at.parent))?),
+        };
+        let path = self.tree(Side::Drive).path_with(folder.node, &at.name);
+        Some(DriveVacant { path, parent })
+    }
+
+    /// PC にあるものを、Drive の同じ場所に置くときの置き先。
+    fn same_place_on_drive(&self, index: usize) -> Option<DriveVacant> {
+        self.vacant_on_drive(&self.place(Side::Pc, self.node(Side::Pc, index)?))
+    }
+
+    /// Drive にあるものを、PC の同じ場所に置くときの置き先。
+    fn same_place_on_pc(&self, index: usize) -> Option<PcVacant> {
+        self.vacant_on_pc(&self.place(Side::Drive, self.node(Side::Drive, index)?))
+    }
+
     fn pc_target(&self, index: usize) -> Option<PcTarget> {
         let pc = self.world.entities[index].pc.as_ref()?;
         let path = self.tree(Side::Pc).path(pc.node);
@@ -482,6 +507,7 @@ impl Planner<'_> {
             return;
         };
         let node = self.add_node(Side::Drive, parent, &place.name, index);
+        self.remember_created(Side::Drive, index);
         self.world.entities[index].drive = OnDrive::At(DriveAt {
             node,
             id: None,
@@ -502,12 +528,20 @@ impl Planner<'_> {
             return;
         };
         let node = self.add_node(Side::Pc, parent, &place.name, index);
+        self.remember_created(Side::Pc, index);
         self.world.entities[index].pc = Some(OnPc {
             node,
             file_id: None,
             content,
         });
         self.remember(index);
+    }
+
+    /// 直前の操作で作ったフォルダを、中に置くものの条件に使えるようにする。
+    fn remember_created(&mut self, side: Side, index: usize) {
+        if self.world.entities[index].kind == ItemKind::Folder {
+            self.created.insert((side, index), self.steps.len() - 1);
+        }
     }
 
     fn set_version_from_last_step(&mut self, index: usize) {

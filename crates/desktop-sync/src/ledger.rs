@@ -37,7 +37,7 @@ pub struct LedgerEntry {
     pub arriving: Option<Arriving>,
     /// 権限を失った後、アプリが残した前の版の退避を消してある。新しく置き換えたら（退避ができたら）戻す。
     pub backups_purged: bool,
-    /// 入っているフォルダごと、PC に戻している途中。PC に無くても、本人が消したとはみなさない。
+    /// 入っているフォルダが Drive で変わったので、PC に戻している途中。PC に無くても、本人が消したとはみなさない。
     pub restoring: bool,
 }
 
@@ -302,6 +302,14 @@ impl Ledger {
             (Action::RecordInLedger(record), Receipt::Done) => self.record(record)?,
             (Action::MarkMissingInLedger { id }, Receipt::Done) => {
                 self.entry(id)?.missing_since_one_way = true;
+            }
+            (Action::MarkRestoringInLedger { id }, Receipt::Done) => {
+                self.entry(id)?.restoring = true;
+            }
+            (Action::RecordFileIdInLedger { id, file_id }, Receipt::Done) => {
+                let mut entry = self.entry(id)?.clone();
+                entry.file_id = Some(file_id.clone());
+                self.put(id.clone(), entry);
             }
             (Action::SetLedgerMode { mode }, Receipt::Done) => self.mode = *mode,
             (Action::CopyOnPc { .. }, Receipt::Done) => {}

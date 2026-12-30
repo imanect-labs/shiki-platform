@@ -13,7 +13,7 @@ use crate::path::RelPath;
 use crate::plan::{Action, Halt, Held, HoldReason, Plan, Step, StepReason};
 use crate::settle::{Place, Stop};
 use crate::tree::{Tree, ROOT};
-use crate::world::{Entity, OnDrive, State, World};
+use crate::world::{Coming, Entity, OnDrive, State, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Side {
@@ -52,6 +52,8 @@ pub(crate) struct Planner<'a> {
     copies: Option<Copies>,
     /// この計画で、中身ごと PC に戻したフォルダ。
     pub(crate) restored: HashSet<usize>,
+    /// この計画で作ったフォルダと、作った操作の番号。
+    pub(crate) created: HashMap<(Side, usize), usize>,
     /// フォルダと、番号を付けない別名 → 次に試す番号。長い名前を短くすると、別のファイルのコピーと同じ名前になる。
     pub(crate) next_number: HashMap<(usize, String), usize>,
 }
@@ -81,6 +83,7 @@ impl<'a> Planner<'a> {
             waiting: HashMap::new(),
             copies: None,
             restored: HashSet::new(),
+            created: HashMap::new(),
             next_number: HashMap::new(),
         }
     }
@@ -101,6 +104,7 @@ impl<'a> Planner<'a> {
         self.remove_empty_folders(&mut lost);
         let purges = self.steps.len();
         self.mark_missing(ledger_mode);
+        self.mark_restoring(ledger_mode);
 
         self.queue = (1..self.world.entities.len()).collect();
         self.settle_all();
@@ -213,6 +217,57 @@ impl<'a> Planner<'a> {
                 );
             }
         }
+    }
+
+    /// PC で消されていても、入っていたフォルダが Drive で変わっていれば（上のフォルダを含む）、更新を優先して PC に戻す。
+    /// フォルダを動かした後で止まると、変わっていたことが分からなくなるので、**動かす前に**印を付ける。
+    fn mark_restoring(&mut self, ledger_mode: Mode) {
+        if self.mode == Mode::OneWay {
+            return;
+        }
+        // 台帳の項目は上から並んでいて、項目の番号と台帳の木の番号は同じ。
+        let mut inside_changed = vec![false; self.world.ledger.len()];
+        for index in 1..inside_changed.len() {
+            let parent = self.world.ledger.owner(self.world.ledger.parent(index));
+            inside_changed[index] = inside_changed[parent] || self.folder_changed_on_drive(parent);
+            let entity = &self.world.entities[index];
+            // 入っていたフォルダも PC に無ければ、そのフォルダと一緒に戻る。
+            if !inside_changed[index]
+                || entity.pc.is_some()
+                || entity.drive_at().is_none()
+                || self.world.entities[parent].pc.is_none()
+                || World::is_old_deletion(entity, self.mode, ledger_mode)
+            {
+                continue;
+            }
+            let Some(record) = &mut self.world.entities[index].record else {
+                continue;
+            };
+            if record.missing || record.coming != Coming::No {
+                continue;
+            }
+            record.coming = Coming::WithFolder;
+            let id = record.id.clone();
+            self.push(
+                Action::MarkRestoringInLedger { id },
+                StepReason::RestoredOnPc,
+            );
+        }
+    }
+
+    /// 両側にあるフォルダが、Drive で動かされたか、復元などで版だけ進んでいるか。PC でも同じ場所にあるときは、この部品が
+    /// Drive で動かした直後に止まった場合と見分けられないので、変わったとみなさない。
+    fn folder_changed_on_drive(&self, index: usize) -> bool {
+        let entity = &self.world.entities[index];
+        let (Some(at), Some(record)) = (entity.drive_at(), &entity.record) else {
+            return false;
+        };
+        let there = self.place(Side::Drive, at.node);
+        if self.recorded_place(index).as_ref() == Some(&there) {
+            return record.version != at.version;
+        }
+        let here = entity.pc.as_ref().map(|pc| self.place(Side::Pc, pc.node));
+        here != Some(there)
     }
 
     fn remove_files(&mut self) {

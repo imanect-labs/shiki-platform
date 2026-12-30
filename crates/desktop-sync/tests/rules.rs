@@ -4,9 +4,9 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-use common::{held, World};
+use common::{held, Returned, World};
 use desktop_sync::{
     decide, Access, Action, Attention, DeletionLimits, DriveSnapshot, FileId, Halt, HoldReason,
     Input, Ledger, LedgerSource, Mode, NameProblem, OldDeletionChoice, PcContent, PcSnapshot, Plan,
@@ -417,7 +417,9 @@ fn stop_right_after(world: &mut World, wanted: impl Fn(&Action) -> bool) {
     let steps = world.plan().steps;
     let at = steps.iter().position(|s| wanted(&s.action)).unwrap();
     world.run(&steps[..at]);
-    world.execute(&steps[at], at, &mut BTreeMap::new()).unwrap();
+    world
+        .execute(&steps[at], at, &mut Returned::default())
+        .unwrap();
 }
 
 #[test]
@@ -556,7 +558,7 @@ fn original_is_not_replaced_once_its_copy_was_rewritten() {
     // 置き換える直前に、本人がコピーのほうを書き換えた。編集は元の名前にしか残っていない。
     world.pc_write(COPY);
     assert!(world
-        .execute(&steps[replace], replace, &mut BTreeMap::new())
+        .execute(&steps[replace], replace, &mut Returned::default())
         .is_err());
     world.sync();
     assert_eq!(
@@ -693,6 +695,139 @@ fn folder_renamed_on_drive_comes_back_with_its_contents() {
 }
 
 #[test]
+fn deleted_inside_a_folder_changed_on_drive_comes_back() {
+    // フォルダは PC に残したまま、中のファイルとフォルダを消した。Drive ではそのフォルダが改名か、復元されていた。
+    for renamed in [true, false] {
+        let mut world = World::new(Mode::TwoWay);
+        for folder in ["d", "d/e", "d/k"] {
+            world.pc_mkdir(folder);
+        }
+        for file in ["d/a.txt", "d/e/b.txt", "d/k/c.txt", "d/k/kept.txt"] {
+            world.pc_write(file);
+        }
+        world.sync();
+        for gone in ["d/a.txt", "d/e", "d/k/c.txt"] {
+            world.pc_delete(gone);
+        }
+        if renamed {
+            world.drive_move("d", "f");
+        } else {
+            // 復元で版が進むのは、フォルダだけの場合もある。
+            world.drive_at("d").version += 2;
+        }
+        let there = world.drive_view();
+        let steps = world.plan().steps;
+        // どこで止まっても、中のものを「PC で消された」とみなさない。
+        for stop in 0..=steps.len() {
+            let mut world = world.clone();
+            world.run(&steps[..stop]);
+            world.sync();
+            assert_eq!(world.drive_view(), there, "{stop}: {steps:#?}");
+            world.assert_same_on_both();
+        }
+    }
+}
+
+#[test]
+fn deleted_inside_a_folder_renamed_on_pc_is_still_deleted() {
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("d");
+    world.pc_write("d/a.txt");
+    world.pc_write("d/b.txt");
+    world.sync();
+    world.pc_move("d", "f");
+    world.pc_delete("f/a.txt");
+    let steps = world.plan().steps;
+    // Drive で動かした直後に止まっても、ほかの人の変更とは取り違えない。
+    let mut stopped = world.clone();
+    stopped
+        .execute(&steps[0], 0, &mut Returned::default())
+        .unwrap();
+    for mut world in [world, stopped] {
+        world.sync();
+        assert_eq!(world.drive.len(), 2);
+        world.assert_same_on_both();
+    }
+}
+
+#[test]
+fn nothing_goes_into_another_folder_of_the_same_name() {
+    // 計画した後で、置き先の親が、同じ名前の別のフォルダに差し替わる。
+    type Setup = fn(&mut World);
+    let on_drive: [Setup; 3] = [
+        |w| {
+            w.pc_write("d/new.txt");
+        },
+        |w| w.pc_mkdir("d/new"),
+        |w| w.pc_move("a.txt", "d/a.txt"),
+    ];
+    let on_pc: [Setup; 4] = [
+        |w| {
+            w.drive_write("d/new.txt");
+        },
+        |w| w.drive_mkdir("d/new"),
+        |w| w.drive_move("a.txt", "d/a.txt"),
+        |w| {
+            w.pc_write("d/b.txt");
+            w.drive_write("d/b.txt");
+        },
+    ];
+    let cases = on_drive.map(|c| (true, c)).into_iter();
+    for (drive_side, change) in cases.chain(on_pc.map(|c| (false, c))) {
+        let mut world = synced();
+        world.pc_mkdir("d");
+        world.pc_write("d/b.txt");
+        world.sync();
+        change(&mut world);
+        let steps = world.plan().steps;
+        if drive_side {
+            world.drive_move("d", "x");
+            world.drive_mkdir("d");
+        } else {
+            world.pc_move("d", "x");
+            world.pc_mkdir("d");
+            // コピーの元になるファイルまで、同じパスに同じ内容で置かれていても。
+            if let Some(content) = world.pc_digest("x/b.txt") {
+                world.pc_put("d/b.txt", content);
+            }
+        }
+        let done = world.execute(&steps[0], 0, &mut Returned::default());
+        assert!(
+            done.is_err_and(|why| why.contains("親が違う")),
+            "{steps:#?}"
+        );
+    }
+}
+
+#[test]
+fn new_folder_made_by_the_plan_is_named_as_the_parent() {
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("d");
+    world.pc_write("d/a.txt");
+    world.drive_mkdir("e");
+    world.drive_write("e/b.txt");
+    world.pc_write("c.txt");
+    let steps = world.plan().steps;
+    let mut parents = BTreeSet::new();
+    for step in &steps {
+        parents.insert(match &step.action {
+            Action::SendNew { to, .. } | Action::CreateDriveFolder { to, .. } => {
+                format!("{:?}", to.parent())
+            }
+            Action::PlaceOnPc { to, .. } | Action::CreatePcFolder { to, .. } => {
+                format!("{:?}", to.parent())
+            }
+            other => unreachable!("{other:?}"),
+        });
+    }
+    assert!(parents.contains("Root"), "{parents:?}");
+    let by_step = parents.iter().filter(|p| p.starts_with("CreatedByStep"));
+    assert_eq!(by_step.count(), 2, "{parents:?}");
+    world.sync();
+    world.assert_same_on_both();
+}
+
+#[test]
 fn extension_change_is_held_and_the_rest_goes_on() {
     let mut world = synced();
     world.pc_write("b.txt");
@@ -732,6 +867,43 @@ fn a_third_content_after_an_interrupted_replacement_asks() {
         world.pc_put("a.txt", theirs.unwrap());
         assert_eq!(world.sync().held, []);
         world.assert_same_on_both();
+    }
+}
+
+#[test]
+fn a_third_content_after_stopping_twice_still_asks() {
+    // 置き換え始めたところで止まり、本人が同じ内容を保存し直し（ファイル ID が変わる）、Drive では改名された。
+    let mut world = synced();
+    let agreed = world.pc_digest("a.txt").unwrap();
+    world.drive_write("a.txt");
+    let steps = world.plan().steps;
+    world.ledger.prepare(&steps[0].action).unwrap();
+    world.pc_delete("a.txt");
+    world.pc_put("a.txt", agreed);
+    world.drive_move("a.txt", "b.txt");
+    let steps = world.plan().steps;
+    let replace = steps
+        .iter()
+        .position(|s| matches!(s.action, Action::ReplaceOnPc { .. }));
+    let replace = replace.unwrap();
+    assert!(matches!(
+        steps[0].action,
+        Action::RecordFileIdInLedger { .. }
+    ));
+    // やり直しの途中でもう一度止まり、その間に別の内容が保存された。
+    for stop in 0..=replace {
+        let mut world = world.clone();
+        world.run(&steps[..stop]);
+        let name = if world.pc_digest("a.txt").is_some() {
+            "a.txt"
+        } else {
+            "b.txt"
+        };
+        let mine = world.pc_write(name);
+        let plan = world.sync();
+        assert_eq!(held(&plan), [(name, HoldReason::ChangedWhileReplacing)]);
+        assert_eq!(world.pc_digest(name), Some(mine));
+        assert_eq!(world.drive.len(), 1);
     }
 }
 
@@ -1334,7 +1506,9 @@ fn opening_for_co_editing_after_the_plan_stops_the_update() {
     world.pc_write("a.txt");
     let steps = world.plan().steps;
     world.drive_co_edit("a.txt", true);
-    assert!(world.execute(&steps[0], 0, &mut BTreeMap::new()).is_err());
+    assert!(world
+        .execute(&steps[0], 0, &mut Returned::default())
+        .is_err());
 }
 
 #[test]

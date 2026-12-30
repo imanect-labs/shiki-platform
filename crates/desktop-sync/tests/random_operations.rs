@@ -6,9 +6,9 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use common::{World, NO_LIMIT};
+use common::{Returned, World, NO_LIMIT};
 use desktop_sync::{
     decide, Access, Action, DeletionLimits, Digest, DriveContent, DriveSnapshot, Input, Ledger,
     LedgerSource, Mode, PcContent, PcSnapshot,
@@ -40,6 +40,8 @@ enum Op {
     PcDelete(usize),
     PcMove(usize, usize, usize),
     PcSwap(usize, usize),
+    /// フォルダを別の名前にして、同じ名前の空のフォルダを作る。
+    PcReplaceFolder(usize, usize),
     PcHardLink(usize, usize, usize),
     PcBusy(usize),
     DriveNew(usize, usize),
@@ -50,6 +52,7 @@ enum Op {
     DriveTrashAndRestore(usize),
     DriveMove(usize, usize, usize),
     DriveSwap(usize, usize),
+    DriveReplaceFolder(usize, usize),
     DriveViewOnly(usize),
     DriveCoEdit(usize),
     DriveLoseAccess(usize),
@@ -75,6 +78,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => n().prop_map(Op::PcDelete),
         5 => (n(), n(), n()).prop_map(|(a, b, c)| Op::PcMove(a, b, c)),
         1 => (n(), n()).prop_map(|(a, b)| Op::PcSwap(a, b)),
+        1 => (n(), n()).prop_map(|(a, b)| Op::PcReplaceFolder(a, b)),
         1 => (n(), n(), n()).prop_map(|(a, b, c)| Op::PcHardLink(a, b, c)),
         1 => n().prop_map(Op::PcBusy),
         5 => (n(), n()).prop_map(|(a, b)| Op::DriveNew(a, b)),
@@ -85,6 +89,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => n().prop_map(Op::DriveTrashAndRestore),
         5 => (n(), n(), n()).prop_map(|(a, b, c)| Op::DriveMove(a, b, c)),
         1 => (n(), n()).prop_map(|(a, b)| Op::DriveSwap(a, b)),
+        1 => (n(), n()).prop_map(|(a, b)| Op::DriveReplaceFolder(a, b)),
         1 => n().prop_map(Op::DriveViewOnly),
         1 => n().prop_map(Op::DriveCoEdit),
         1 => n().prop_map(Op::DriveLoseAccess),
@@ -208,6 +213,14 @@ impl World {
                 self.pc.insert(a, y);
                 self.pc.insert(b, x);
             }
+            Op::PcReplaceFolder(n, name) => {
+                let from = pick(&self.pc_paths(|c| c == PcContent::Folder), n)?;
+                let to = join(from.rsplit_once('/').map_or("", |(p, _)| p), name);
+                self.pc_free(&to, None).then(|| {
+                    self.pc_move(&from, &to);
+                    self.pc_mkdir(&from);
+                })?;
+            }
             Op::PcHardLink(n, at, name) => {
                 let from = self.pc_file(n)?;
                 let to = join(&self.pc_folder(at), name);
@@ -216,11 +229,12 @@ impl World {
                     return None;
                 }
                 let node = self.pc[&from].clone();
+                let content = node.content;
+                self.pc_free(&to, None).then(|| self.pc.insert(to, node))?;
                 // 本人が別の場所に写したものは、権限を失っても回収できない（§5.4）。
-                if let PcContent::File(digest) = node.content {
+                if let PcContent::File(digest) = content {
                     self.written_on_drive.remove(&digest);
                 }
-                self.pc_free(&to, None).then(|| self.pc.insert(to, node))?;
             }
             Op::PcBusy(n) => {
                 let p = self.pc_file(n)?;
@@ -264,6 +278,14 @@ impl World {
                 self.drive.get_mut(&x)?.path = b;
                 self.drive.get_mut(&y)?.path = a;
             }
+            Op::DriveReplaceFolder(n, name) => {
+                let from = pick(&self.drive_paths(|c| c == DriveContent::Folder), n)?;
+                let to = join(from.rsplit_once('/').map_or("", |(p, _)| p), name);
+                self.drive_free(&to).then(|| {
+                    self.drive_move(&from, &to);
+                    self.drive_free(&from).then(|| self.drive_mkdir(&from))
+                })?;
+            }
             Op::DriveViewOnly(n) => {
                 let p = pick(&self.drive_paths(|_| true), n)?;
                 self.drive_at(&p).access = Access::ViewOnly;
@@ -291,9 +313,9 @@ impl World {
             Op::SameOnBoth(n) => {
                 let p = self.pc_file(n)?;
                 let digest = self.pc_digest(&p)?;
-                self.written_on_drive.remove(&digest);
                 (self.drive_free(&p) || self.drive_digest(&p).is_some())
                     .then(|| self.drive_put(&p, digest))?;
+                self.written_on_drive.remove(&digest);
             }
             Op::MoveOnBoth(n, at, name) => {
                 let from = pick(&self.pc_paths(|_| true), n)?;
@@ -364,18 +386,8 @@ impl World {
             stop % (steps.len() + 1)
         };
         let (done, rest) = steps.split_at(stop);
-        self.run(done);
+        let mut returned = self.run(done);
         if let Some(step) = rest.first().filter(|_| unwritten) {
-            // 版は台帳からも分かる（前の操作の分は書いてあるので）。
-            let mut returned: BTreeMap<_, _> = BTreeMap::new();
-            for (number, step) in done.iter().enumerate() {
-                let id = match &step.action {
-                    Action::MoveOnDrive { item, .. } => item.id(),
-                    Action::SendUpdate { onto, .. } => onto.target().id(),
-                    _ => continue,
-                };
-                returned.insert(number, self.drive[id].version);
-            }
             // 置き始めたことだけを書いて止まる場合と、終わった直後に止まる場合。
             if stop % 2 == 0 {
                 self.ledger.prepare(&step.action).unwrap();
@@ -451,7 +463,7 @@ proptest! {
         let mut meanwhile = meanwhile.into_iter();
         let mut next = meanwhile.next();
         'plan: while next.is_some() {
-            let mut returned = BTreeMap::new();
+            let mut returned = Returned::default();
             let mut touched = false;
             world.lost_after_plan.clear();
             for (number, step) in world.plan().steps.iter().enumerate() {
@@ -589,7 +601,8 @@ proptest! {
         if deletions > max_count {
             prop_assert!(plan.halt.is_some());
             let only_purges = plan.steps.iter().all(|s| matches!(
-                s.action, Action::PurgeFromPc { .. } | Action::PurgeBackups { .. } | Action::RecordInLedger(_)
+                s.action, Action::PurgeFromPc { .. } | Action::PurgeBackups { .. }
+                    | Action::RecordFileIdInLedger { .. }
             ));
             prop_assert!(only_purges, "{:#?}", plan.steps);
             world.run(&plan.steps);

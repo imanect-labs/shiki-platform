@@ -44,8 +44,8 @@ pub use names::{is_os_managed, is_temporary, name_problem, CopyNaming, Date, Nam
 pub use path::{InvalidPath, RelPath};
 pub use plan::{
     Action, Attention, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant,
-    ExpectedVersion, Halt, Held, HoldReason, OldDeletionChoice, PcFile, PcFolder, PcMissing,
-    PcTarget, PcVacant, Plan, Record, Removal, Step, StepReason,
+    ExpectedVersion, Halt, Held, HoldReason, OldDeletionChoice, ParentFolder, PcFile, PcFolder,
+    PcMissing, PcTarget, PcVacant, Plan, Record, Removal, Step, StepReason,
 };
 
 /// 何をするかを決める。同じ入力には、いつも同じ答えを返す。

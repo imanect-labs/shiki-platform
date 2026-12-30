@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use desktop_sync::{
     decide, Access, Action, CopyNaming, Date, DeletionLimits, Digest, DriveContent, DriveFile,
-    DriveId, DriveIdleFile, DriveItem, DriveListing, DriveSnapshot, DriveTarget, ExpectedVersion,
-    FileId, Gone, HoldReason, Input, ItemKind, Ledger, LedgerSource, Mode, PcContent, PcItem,
-    PcListing, PcSnapshot, PcTarget, Plan, Receipt, RelPath, Removal, Step, Version,
+    DriveId, DriveIdleFile, DriveItem, DriveListing, DriveSnapshot, DriveTarget, DriveVacant,
+    ExpectedVersion, FileId, Gone, HoldReason, Input, ItemKind, Ledger, LedgerSource, Mode,
+    ParentFolder, PcContent, PcItem, PcListing, PcSnapshot, PcTarget, PcVacant, Plan, Receipt,
+    RelPath, Removal, Step, Version,
 };
 
 pub(crate) const NO_LIMIT: DeletionLimits = DeletionLimits {
@@ -38,6 +39,14 @@ pub(crate) struct DriveNode {
     pub(crate) hidden: bool,
 }
 
+/// 操作の番号 → Drive が返した版と、作ったフォルダの ID。
+#[derive(Debug, Default)]
+pub(crate) struct Returned {
+    pub(crate) versions: BTreeMap<usize, i64>,
+    pub(crate) drive_ids: BTreeMap<usize, DriveId>,
+    pub(crate) file_ids: BTreeMap<usize, FileId>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct World {
     pub(crate) pc: BTreeMap<String, PcNode>,
@@ -52,6 +61,8 @@ pub(crate) struct World {
     pub(crate) lost_after_plan: BTreeSet<DriveId>,
     /// ほかの人が Drive で書いた内容。
     pub(crate) written_on_drive: BTreeSet<Digest>,
+    /// 同期エンジンが作った別名のコピーの、ファイル ID。
+    pub(crate) copies: BTreeSet<u64>,
     /// Drive が一度でも持った内容（前の版とごみ箱に残る）。
     pub(crate) drive_history: BTreeSet<Digest>,
     /// 本人が PC で書き、まだ自分で消しても上書きしてもいない内容。
@@ -108,6 +119,7 @@ impl World {
             backups: BTreeSet::new(),
             lost_after_plan: BTreeSet::new(),
             written_on_drive: BTreeSet::new(),
+            copies: BTreeSet::new(),
             drive_history: BTreeSet::new(),
             written_on_pc: BTreeSet::new(),
             next: 1,
@@ -425,9 +437,9 @@ impl World {
         plan
     }
 
-    pub(crate) fn run(&mut self, steps: &[Step]) {
+    pub(crate) fn run(&mut self, steps: &[Step]) -> Returned {
         self.lost_after_plan.clear();
-        let mut returned = BTreeMap::new();
+        let mut returned = Returned::default();
         for (number, step) in steps.iter().enumerate() {
             let receipt = self
                 .execute(step, number, &mut returned)
@@ -437,6 +449,7 @@ impl World {
             self.ledger.commit(&step.action, &receipt).unwrap();
             self.check_nothing_lost(step);
         }
+        returned
     }
 
     /// 本人が PC で書いた内容は、いつでも PC か Drive（前の版とごみ箱を含む）にある。
@@ -450,12 +463,12 @@ impl World {
         }
     }
 
-    /// 条件を確かめて 1 つ実行する。`returned` は、操作の番号 → Drive が返した版。
+    /// 条件を確かめて 1 つ実行する。
     pub(crate) fn execute(
         &mut self,
         step: &Step,
         number: usize,
-        returned: &mut BTreeMap<usize, i64>,
+        returned: &mut Returned,
     ) -> Result<Receipt, String> {
         self.ledger.prepare(&step.action).unwrap();
         let receipt = self.apply(&step.action, returned)?;
@@ -466,20 +479,25 @@ impl World {
             | Receipt::MovedOnDrive { version } => Some(version.0),
             _ => None,
         };
-        returned.extend(version.map(|v| (number, v)));
+        returned.versions.extend(version.map(|v| (number, v)));
+        match &receipt {
+            Receipt::CreatedDriveFolder { id, .. } => {
+                returned.drive_ids.insert(number, id.clone());
+            }
+            Receipt::PutOnPc { file_id } => {
+                returned.file_ids.insert(number, file_id.clone());
+            }
+            _ => {}
+        }
         Ok(receipt)
     }
 
     #[allow(clippy::too_many_lines)] // 操作ごとの短い分岐が並ぶだけ。
-    fn apply(
-        &mut self,
-        action: &Action,
-        returned: &BTreeMap<usize, i64>,
-    ) -> Result<Receipt, String> {
+    fn apply(&mut self, action: &Action, returned: &Returned) -> Result<Receipt, String> {
         match action {
             Action::SendNew { source, to } => {
                 let file_id = self.check_pc_file(source.path(), source.digest())?;
-                self.check_can_add(to.path().as_str())?;
+                self.check_can_add(to, returned)?;
                 self.check_not_lost(source.digest());
                 let (id, version) = self.drive_add(to.path().as_str(), file(source.digest()));
                 Ok(Receipt::SentNew {
@@ -501,7 +519,7 @@ impl World {
             }
             Action::CreateDriveFolder { source, to, .. } => {
                 self.check_pc(&PcTarget::Folder(source.clone()))?;
-                self.check_can_add(to.path().as_str())?;
+                self.check_can_add(to, returned)?;
                 let (id, version) = self.drive_add(to.path().as_str(), DriveContent::Folder);
                 Ok(Receipt::CreatedDriveFolder { id, version })
             }
@@ -517,7 +535,7 @@ impl World {
                 if item.kind() == ItemKind::File && extension(item.path()) != extension(to.path()) {
                     return Err("拡張子は変えられない".into());
                 }
-                self.check_can_add(to.path().as_str())?;
+                self.check_can_add(to, returned)?;
                 if is_under(to.path().as_str(), item.path().as_str()) {
                     return Err("自分の中へは動かせない".into());
                 }
@@ -553,7 +571,7 @@ impl World {
             }
             Action::PlaceOnPc { source, to } => {
                 self.check_drive_file(source, returned)?;
-                self.check_pc_free(to.path().as_str(), None)?;
+                self.check_pc_free(to, None, returned)?;
                 Ok(self.put_on_pc(to.path().as_str(), PcContent::File(source.digest())))
             }
             Action::ReplaceOnPc { source, over, copy } => {
@@ -567,19 +585,23 @@ impl World {
             }
             Action::CreatePcFolder { source, to, .. } => {
                 self.check_drive(source, returned)?;
-                self.check_pc_free(to.path().as_str(), None)?;
+                self.check_pc_free(to, None, returned)?;
                 Ok(self.put_on_pc(to.path().as_str(), PcContent::Folder))
             }
             Action::CopyOnPc { source, to } => {
                 self.check_pc_file(source.path(), source.digest())?;
-                self.check_pc_free(to.path().as_str(), None)?;
-                self.put_on_pc(to.path().as_str(), PcContent::File(source.digest()));
+                self.check_pc_free(to, None, returned)?;
+                let content = PcContent::File(source.digest());
+                let file_id = self.fresh();
+                self.copies.insert(file_id);
+                self.pc
+                    .insert(to.path().as_str().into(), PcNode { file_id, content });
                 Ok(Receipt::Done)
             }
             Action::MoveOnPc { item, to, on_drive } => {
                 self.check_pc(item)?;
                 self.check_drive(on_drive, returned)?;
-                self.check_pc_free(to.path().as_str(), Some(item.path().as_str()))?;
+                self.check_pc_free(to, Some(item.path().as_str()), returned)?;
                 if is_under(to.path().as_str(), item.path().as_str()) {
                     return Err("自分の中へは動かせない".into());
                 }
@@ -606,6 +628,8 @@ impl World {
                     .ok_or("権限を失っていない".into())
             }
             Action::RecordInLedger(_)
+            | Action::RecordFileIdInLedger { .. }
+            | Action::MarkRestoringInLedger { .. }
             | Action::ForgetInLedger { .. }
             | Action::MarkMissingInLedger { .. }
             | Action::SetLedgerMode { .. } => Ok(Receipt::Done),
@@ -649,13 +673,12 @@ impl World {
     }
 
     fn put_on_pc(&mut self, p: &str, content: PcContent) -> Receipt {
-        // 同じ内容がすでに別の場所にあれば、本人が動かしたか写したもの。権限を失っても回収できない（§5.4）。
+        // 同じ内容がすでに別の場所にあれば、本人が動かしたか写したもの。権限を失っても回収できない（§5.4）。同期エンジンが
+        // 作ったコピーは、本人が写したことにならない。
         if let PcContent::File(digest) = content {
-            if self
-                .pc
-                .iter()
-                .any(|(other, n)| other != p && n.content == content)
-            {
+            if self.pc.iter().any(|(other, n)| {
+                other != p && n.content == content && !self.copies.contains(&n.file_id)
+            }) {
                 self.written_on_drive.remove(&digest);
             }
         }
@@ -694,14 +717,39 @@ impl World {
         }
     }
 
-    fn check_pc_free(&self, p: &str, moving: Option<&str>) -> Result<(), String> {
+    fn check_pc_free(
+        &self,
+        to: &PcVacant,
+        moving: Option<&str>,
+        returned: &Returned,
+    ) -> Result<(), String> {
+        let p = to.path().as_str();
+        let want = match to.parent() {
+            ParentFolder::Root => None,
+            ParentFolder::Existing(id) => Some(id),
+            ParentFolder::CreatedByStep(step) => Some(&returned.file_ids[step]),
+        };
+        let here = self.pc.get(parent(p)).map(|n| n.file_id.to_string());
+        if here.as_deref() != want.map(|id| &*id.0) {
+            return Err(format!("PC の {p} の親が違う: {here:?}"));
+        }
         self.pc_free(p, moving)
             .then_some(())
             .ok_or(format!("PC の {p} に置けない"))
     }
 
-    fn check_can_add(&self, p: &str) -> Result<(), String> {
+    fn check_can_add(&self, to: &DriveVacant, returned: &Returned) -> Result<(), String> {
+        let p = to.path().as_str();
         let folder = parent(p);
+        let want = match to.parent() {
+            ParentFolder::Root => None,
+            ParentFolder::Existing(id) => Some(id),
+            ParentFolder::CreatedByStep(step) => Some(&returned.drive_ids[step]),
+        };
+        let here = self.drive_id(folder);
+        if here.as_ref() != want {
+            return Err(format!("Drive の {p} の親が違う: {here:?}"));
+        }
         let access = match self.drive_id(folder) {
             Some(id) => self.drive[&id].access,
             None => self.root_access,
@@ -716,14 +764,10 @@ impl World {
         editable.then_some(()).ok_or("編集できない".into())
     }
 
-    fn check_drive(
-        &self,
-        want: &DriveTarget,
-        returned: &BTreeMap<usize, i64>,
-    ) -> Result<(), String> {
+    fn check_drive(&self, want: &DriveTarget, returned: &Returned) -> Result<(), String> {
         let version = match want.version() {
             ExpectedVersion::Exact(version) => version.0,
-            ExpectedVersion::ReturnedByStep(step) => returned[&step],
+            ExpectedVersion::ReturnedByStep(step) => returned.versions[&step],
         };
         let kind = |n: &DriveNode| match n.content {
             DriveContent::Folder => ItemKind::Folder,
@@ -742,11 +786,7 @@ impl World {
         }
     }
 
-    fn check_idle(
-        &self,
-        want: &DriveIdleFile,
-        returned: &BTreeMap<usize, i64>,
-    ) -> Result<(), String> {
+    fn check_idle(&self, want: &DriveIdleFile, returned: &Returned) -> Result<(), String> {
         self.check_drive(want.target(), returned)?;
         match self.drive[want.target().id()].content {
             DriveContent::File {
@@ -756,11 +796,7 @@ impl World {
         }
     }
 
-    fn check_drive_file(
-        &self,
-        want: &DriveFile,
-        returned: &BTreeMap<usize, i64>,
-    ) -> Result<(), String> {
+    fn check_drive_file(&self, want: &DriveFile, returned: &Returned) -> Result<(), String> {
         self.check_drive(want.target(), returned)?;
         match self.drive[want.target().id()].content {
             DriveContent::File { digest, .. } if digest == want.digest() => Ok(()),

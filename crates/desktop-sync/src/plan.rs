@@ -75,15 +75,30 @@ impl PcTarget {
     }
 }
 
-/// 条件: PC のこのパスが空いている（大文字と小文字だけが違う名前も無い。動かすもの自身は数えない）。
+/// 置き先のフォルダ。パスが同じでも、別のフォルダに差し替わっていたら置かないように、ID で指す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParentFolder<Id> {
+    /// 同期するフォルダそのもの。
+    Root,
+    Existing(Id),
+    /// この計画の、この番号（[`Plan::steps`] の添え字）の操作で作ったフォルダ。ID は、その操作の結果で分かる。
+    CreatedByStep(usize),
+}
+
+/// 条件: PC のこのパスが空いていて（大文字と小文字だけが違う名前も無い。動かすもの自身は数えない）、入れる先のフォルダが
+/// `parent` のままである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcVacant {
     pub(crate) path: RelPath,
+    pub(crate) parent: ParentFolder<FileId>,
 }
 
 impl PcVacant {
     pub fn path(&self) -> &RelPath {
         &self.path
+    }
+    pub fn parent(&self) -> &ParentFolder<FileId> {
+        &self.parent
     }
 }
 
@@ -159,15 +174,19 @@ impl DriveFile {
     }
 }
 
-/// 条件: Drive のこのパスが空いている（動かすもの自身は数えない）。
+/// 条件: Drive のこのパスが空いていて（動かすもの自身は数えない）、入れる先のフォルダが `parent` のままである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveVacant {
     pub(crate) path: RelPath,
+    pub(crate) parent: ParentFolder<DriveId>,
 }
 
 impl DriveVacant {
     pub fn path(&self) -> &RelPath {
         &self.path
+    }
+    pub fn parent(&self) -> &ParentFolder<DriveId> {
+        &self.parent
     }
 }
 
@@ -209,7 +228,8 @@ pub struct Record {
 /// ```compile_fail,E0451
 /// // 条件の値は、外からは作れない。
 /// let path = desktop_sync::RelPath::parse("a").unwrap();
-/// let vacant = desktop_sync::PcVacant { path };
+/// let parent = desktop_sync::ParentFolder::Root;
+/// let vacant = desktop_sync::PcVacant { path, parent };
 /// ```
 ///
 /// ```compile_fail,E0308
@@ -281,10 +301,14 @@ pub enum Action {
     PurgeBackups { lost: DriveGone, still_held: bool },
     /// 両側が一致しているので、台帳だけを今の姿に合わせる。
     RecordInLedger(Record),
+    /// PC で置き換えて保存されていたので、台帳のファイル ID だけを今のものにする。置き始めの記録など、ほかは変えない。
+    RecordFileIdInLedger { id: DriveId, file_id: FileId },
     /// どちらの側にも無いので、台帳から外す。
     ForgetInLedger { id: DriveId },
     /// 一方向の間に PC で消えた印を台帳に付ける。
     MarkMissingInLedger { id: DriveId },
+    /// PC で消されたが、入っていたフォルダが Drive で変わっていたので、PC に戻す印を台帳に付ける。
+    MarkRestoringInLedger { id: DriveId },
     /// 台帳のモードを変える。
     SetLedgerMode { mode: Mode },
 }
