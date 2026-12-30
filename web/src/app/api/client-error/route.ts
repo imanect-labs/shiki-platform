@@ -18,6 +18,7 @@ const routes = knownRoutes();
 export function POST(req: Request): Promise<Response> {
   return receiveBeacon(req, WEB_ERROR_EVENT, async (body) => {
     const report = parseClientError(body, routes, await builtChunks());
-    return report && withSourcePosition(report, currentRelease());
+    // API 呼び出しの失敗には位置が無いので、そのまま書く。
+    return report && "error_type" in report ? withSourcePosition(report, currentRelease()) : report;
   });
 }
