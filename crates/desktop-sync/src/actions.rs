@@ -9,7 +9,7 @@ use crate::plan::{
 use crate::planner::{Planner, Side};
 use crate::settle::Place;
 use crate::tree::ROOT;
-use crate::world::{DriveAt, Entity, OnDrive, OnPc, Recorded, State};
+use crate::world::{Coming, DriveAt, Entity, OnDrive, OnPc, Recorded, State};
 
 // 下の `else { return }` は、どれも起きない。一覧から来た項目は ID を必ず持ち、この計画の中で作った項目には
 // 続きの操作を出さない（出すのは、置いた・作った後に何もすることが無いものだけ）。
@@ -18,7 +18,7 @@ impl Planner<'_> {
     pub(crate) fn create_folders(&mut self, side: Side, folders: &[usize]) {
         for folder in folders {
             match side {
-                Side::Pc => self.create_pc_folder(*folder, StepReason::NeededByContents),
+                Side::Pc => self.create_pc_folder(*folder, StepReason::NeededByContents, false),
                 _ => self.create_drive_folder(*folder, StepReason::NeededByContents),
             }
             self.world.entities[*folder].state = State::Settled;
@@ -157,15 +157,30 @@ impl Planner<'_> {
         self.now_on_pc(index, PcContent::File(digest));
     }
 
-    pub(crate) fn create_pc_folder(&mut self, index: usize, reason: StepReason) {
+    pub(crate) fn create_pc_folder(
+        &mut self,
+        index: usize,
+        reason: StepReason,
+        with_contents: bool,
+    ) {
         let Some(source) = self.drive_target(index) else {
             return;
         };
         let to = PcVacant {
             path: source.path.clone(),
         };
-        self.push(Action::CreatePcFolder { source, to }, reason);
+        self.push(
+            Action::CreatePcFolder {
+                source,
+                to,
+                with_contents,
+            },
+            reason,
+        );
         self.now_on_pc(index, PcContent::Folder);
+        if with_contents {
+            self.restored.insert(index);
+        }
     }
 
     pub(crate) fn replace_on_pc(&mut self, index: usize, copy: Option<PcFile>, reason: StepReason) {
@@ -202,7 +217,8 @@ impl Planner<'_> {
                 digest,
             });
         }
-        let mut number = 1;
+        let first = (place.parent, self.naming.name(&place.name, kind, 1));
+        let mut number = self.next_number.get(&first).copied().unwrap_or(1);
         let name = loop {
             let name = self.naming.name(&place.name, kind, number);
             let at = Place {
@@ -217,6 +233,7 @@ impl Planner<'_> {
             }
             number += 1;
         };
+        self.next_number.insert(first, number + 1);
         let parent = self.tree(Side::Pc).parent(node);
         let path = self.tree(Side::Pc).path_with(parent, &name);
         self.push(
@@ -247,9 +264,8 @@ impl Planner<'_> {
 
     /// 同じ内容で、このあと消えない、このファイルの競合のコピー（PC の木の番号）。
     fn find_copy(&mut self, digest: Digest, original: &Place, kind: CopyKind) -> Option<usize> {
-        let candidates = self.copies_with(digest).to_vec();
-        candidates.iter().find_map(|index| {
-            let entity = &self.world.entities[*index];
+        self.find_in_copies(digest, original, kind, |planner, index| {
+            let entity = &planner.world.entities[index];
             let stays = match &entity.drive {
                 OnDrive::Never => entity.state != State::Removed,
                 OnDrive::At(at) => {
@@ -261,7 +277,7 @@ impl Planner<'_> {
                 .pc
                 .as_ref()
                 .filter(|pc| pc.content == PcContent::File(digest))?;
-            let place = self.place(Side::Pc, pc.node);
+            let place = planner.place(Side::Pc, pc.node);
             let same =
                 place.parent == original.parent && is_copy_of(&place.name, &original.name, kind);
             (stays && same).then_some(pc.node)
@@ -315,7 +331,7 @@ impl Planner<'_> {
                 && r.file_id.as_ref() == Some(&file_id)
                 && r.digest == digest
                 && !r.missing
-                && !r.arriving
+                && r.coming == Coming::No
         });
         if fresh && self.recorded_place(index) == Some(here) {
             return;
@@ -331,6 +347,26 @@ impl Planner<'_> {
         };
         self.push(Action::RecordInLedger(record), StepReason::AlreadySame);
         self.remember(index);
+    }
+
+    /// 権限を失ったが、ファイルは消さずに残すとき。前の版の退避だけを、1 回だけ消す。
+    pub(crate) fn purge_backups(&mut self, index: usize) {
+        let Some(record) = &mut self.world.entities[index].record else {
+            return;
+        };
+        if std::mem::replace(&mut record.backups_purged, true) {
+            return;
+        }
+        let lost = DriveGone {
+            id: record.id.clone(),
+        };
+        self.push(
+            Action::PurgeBackups {
+                lost,
+                still_held: true,
+            },
+            StepReason::AccessLost,
+        );
     }
 
     /// 片方にしか無い（または、どちらにも無い）ものを消す。フォルダは空になっていること。
@@ -385,6 +421,7 @@ impl Planner<'_> {
             (None, None) if is_file && matches!(entity.drive, OnDrive::AccessLost) => (
                 Action::PurgeBackups {
                     lost: DriveGone { id },
+                    still_held: false,
                 },
                 StepReason::AccessLost,
             ),
@@ -490,8 +527,15 @@ impl Planner<'_> {
         if let Some(node) = self.node(Side::Ledger, index) {
             self.relocate(Side::Ledger, node, parent, &to.name);
         }
+        let is_folder = self.world.entities[index].kind == ItemKind::Folder;
         if let Some(record) = &mut self.world.entities[index].record {
             record.missing = false;
+            // ファイルは、置き始めの記録が残っているかもしれないので、最後に台帳を書き直す。
+            record.coming = match record.coming {
+                Coming::No => Coming::No,
+                _ if is_folder => Coming::No,
+                _ => Coming::Placing,
+            };
         }
     }
 
@@ -527,7 +571,8 @@ impl Planner<'_> {
             file_id: pc.file_id.clone(),
             digest: file_digest(pc),
             missing: false,
-            arriving: false,
+            coming: Coming::No,
+            backups_purged: false,
         });
     }
 }

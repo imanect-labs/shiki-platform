@@ -31,8 +31,18 @@ pub(crate) struct Recorded {
     pub(crate) file_id: Option<FileId>,
     pub(crate) digest: Option<Digest>,
     pub(crate) missing: bool,
-    /// PC に置いている途中だった。PC に無くても、本人が消したとはみなさない。
-    pub(crate) arriving: bool,
+    pub(crate) coming: Coming,
+    /// 権限を失った後、前の版の退避を消してある。
+    pub(crate) backups_purged: bool,
+}
+
+/// PC に置いている途中だったか。途中なら、PC に無くても、本人が消したとはみなさない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coming {
+    No,
+    Placing,
+    /// 入っているフォルダごと戻している途中。
+    WithFolder,
 }
 
 /// PC の側。
@@ -106,11 +116,13 @@ struct Matcher<'a> {
     ledger_owner: HashMap<&'a FileId, usize>,
     /// PC に置いている途中だった項目と、その内容。
     arriving: HashMap<usize, Arriving>,
+    /// 権限を失ったファイルの、PC に置いた直後に止まり、その後に動かされたかもしれない内容。
+    strayed: HashSet<Digest>,
 }
 
 impl World {
     pub(crate) fn build(ledger: &Ledger, pc: &PcListing, drive: &DriveListing, mode: Mode) -> Self {
-        let mut entries: Vec<_> = ledger.entries.iter().collect();
+        let mut entries: Vec<_> = ledger.entries().iter().collect();
         entries.sort_by_cached_key(|(_, e)| (e.path.depth(), &e.path));
         let mut pc_items: Vec<_> = pc.items.iter().collect();
         pc_items.sort_by_cached_key(|i| (i.path.depth(), &i.path));
@@ -157,10 +169,12 @@ impl World {
             by_file_id,
             ledger_owner,
             arriving,
+            strayed: HashSet::new(),
         };
         matcher.add_ledger_entries(&entries, drive);
         matcher.match_pc_with_ledger(&entries);
         matcher.untangle_lost_files();
+        matcher.find_strayed_files();
         matcher.pair_drive_with_pc(&entries);
         matcher.add_rest_of_pc();
         matcher.ignore_os_managed_files();
@@ -193,7 +207,10 @@ impl World {
         }
         let on_pc = entity.pc.as_ref().map(|pc| self.pc.name(pc.node));
         let on_drive = entity.drive_at().map(|at| self.drive.name(at.node));
-        for name in on_pc.into_iter().chain(on_drive) {
+        // Drive に無くなったものは、名前に関わらず、消すか本人に知らせる（一時ファイルの名前に変えた編集を、黙って
+        // 残さない）。
+        let gone = matches!(entity.drive, OnDrive::Deleted | OnDrive::AccessLost);
+        for name in on_pc.into_iter().chain(on_drive).filter(|_| !gone) {
             if is_temporary(name) {
                 return Some(HoldReason::Temporary);
             }
@@ -225,7 +242,7 @@ impl World {
             && entity
                 .record
                 .as_ref()
-                .is_some_and(|r| !r.missing && !r.arriving)
+                .is_some_and(|r| !r.missing && r.coming == Coming::No)
             && matches!(entity.drive, OnDrive::At(_) | OnDrive::Unknown)
             && (mode == Mode::OneWay || ledger_mode == Mode::OneWay)
     }
@@ -329,7 +346,12 @@ impl<'a> Matcher<'a> {
                     file_id: entry.file_id.clone(),
                     digest: entry.digest,
                     missing: entry.missing_since_one_way,
-                    arriving: entry.arriving.is_some(),
+                    coming: match (entry.restoring, &entry.arriving) {
+                        (true, _) => Coming::WithFolder,
+                        (false, Some(_)) => Coming::Placing,
+                        (false, None) => Coming::No,
+                    },
+                    backups_purged: entry.backups_purged,
                 }),
                 pc: None,
                 drive: on_drive,
@@ -451,6 +473,43 @@ impl<'a> Matcher<'a> {
         }
     }
 
+    /// 権限を失ったファイルを、PC に置いた直後に止まり、ファイル ID を台帳に書けていない。元の場所に無ければ、同じ内容の
+    /// ものが、動かされたそれかもしれない。消しも送りもせず、本人に知らせる。
+    fn find_strayed_files(&mut self) {
+        let world = &self.world;
+        let waiting: Vec<_> = self
+            .arriving
+            .iter()
+            .filter_map(|(owner, arriving)| Some((*owner, arriving.digest?)))
+            .filter(|(owner, digest)| {
+                let entity = &world.entities[*owner];
+                let here = entity.pc.as_ref().map(|pc| pc.content);
+                matches!(entity.drive, OnDrive::AccessLost | OnDrive::Unknown)
+                    && here != Some(PcContent::File(*digest))
+            })
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let new_on_pc: HashSet<Digest> = self
+            .pc_items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| world.pc.owner(index + 1) == UNOWNED)
+            .filter_map(|(_, item)| match item.content {
+                PcContent::File(digest) => Some(digest),
+                _ => None,
+            })
+            .collect();
+        for (owner, digest) in waiting {
+            if new_on_pc.contains(&digest) {
+                self.strayed.insert(digest);
+                self.world.entities[owner].state =
+                    State::Held(HoldReason::AccessLostWithUnsentEdit);
+            }
+        }
+    }
+
     /// 権限を失って消す `index` の元の場所へ、改名で来ていたもの。場所が空くので、もう聞かなくてよい。
     fn release_from_place_of(&mut self, index: usize) {
         let tree = &self.world.ledger;
@@ -468,10 +527,17 @@ impl<'a> Matcher<'a> {
 
     /// 本人に聞いている項目のファイル ID を持つか。答えが出るまで、新しいファイルとしても競合としても送らない。
     fn asked(&self, node: usize) -> Option<State> {
-        let owner = self.ledger_owner.get(&self.pc_items[node - 1].file_id)?;
+        let item = self.pc_items[node - 1];
+        if matches!(item.content, PcContent::File(d) if self.strayed.contains(&d)) {
+            return Some(State::Held(HoldReason::AccessLostWithUnsentEdit));
+        }
+        let owner = self.ledger_owner.get(&item.file_id)?;
+        if matches!(self.world.entities[*owner].drive, OnDrive::Unknown) {
+            return Some(State::Held(HoldReason::DriveStateUnknown));
+        }
         match self.world.entities[*owner].state {
-            State::Held(HoldReason::AccessLostWithUnsentEdit) => {
-                Some(State::Held(HoldReason::AccessLostWithUnsentEdit))
+            held @ State::Held(HoldReason::AccessLostWithUnsentEdit | HoldReason::Link) => {
+                Some(held)
             }
             State::Held(HoldReason::AnotherFileInItsPlace | HoldReason::KindChanged) => {
                 Some(State::Held(HoldReason::AnotherFileInItsPlace))
@@ -503,6 +569,9 @@ impl<'a> Matcher<'a> {
                 // まだ置いていなかった。前に一致した内容は無いので、PC にあるのは本人の別の内容。
                 record.digest = None;
             }
+        }
+        if self.changed_while_replacing(owner, item.content) {
+            self.world.entities[owner].state = State::Held(HoldReason::ChangedWhileReplacing);
         }
         if self.is_hard_link(node) {
             self.hold_as_link(owner);
@@ -581,6 +650,19 @@ impl<'a> Matcher<'a> {
             }
         }
         found.clear();
+    }
+
+    /// 置き始めたところで止まり、PC にあるのが、置く前の内容でも置く内容でもないか。Drive の今の内容と同じなら、
+    /// どちらを残すかを聞くまでもない。
+    fn changed_while_replacing(&self, owner: usize, content: PcContent) -> bool {
+        let (Some(arriving), PcContent::File(here)) = (self.arriving.get(&owner), content) else {
+            return false;
+        };
+        let known = [arriving.digest, arriving.replaced].contains(&Some(here));
+        match self.world.entities[owner].drive_at().map(|at| at.content) {
+            Some(DriveContent::File { digest, .. }) => !known && digest != here,
+            _ => false,
+        }
     }
 
     /// 初めて置き始めたところで止まり、PC にあるのは本人の別のファイルか。

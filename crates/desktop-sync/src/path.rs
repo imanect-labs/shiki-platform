@@ -54,6 +54,11 @@ impl RelPath {
         self.0.matches('/').count()
     }
 
+    /// この下にあるパスは、並べるとすべてこれ以降に続く（索引の範囲に使う。パスとしては使わない）。
+    pub(crate) fn start_of_contents(&self) -> Self {
+        Self(format!("{}/", self.0).into())
+    }
+
     /// `from` の下にあるパスを、`to` の下に付け替える。`from` の下でなければ `None`。
     pub(crate) fn rebased(&self, from: &RelPath, to: &RelPath) -> Option<Self> {
         let rest = self.0.strip_prefix(from.as_str())?.strip_prefix('/')?;

@@ -4,7 +4,8 @@
 //! 使う側の流れ:
 //!
 //! 1. 台帳・PC の一覧・Drive の一覧をそろえて [`decide`] を呼ぶ。
-//! 2. [`Plan::halt`] があれば、全体を止めて本人に知らせる。
+//! 2. [`Plan::halt`] があれば、全体を止めて本人に知らせる。**そのときも、返された `steps` は 3 のとおり実行する**
+//!    （[`Halt::TooManyDeletions`] では、権限を失ったものを消す操作だけが残っている。やめると、見せてはいけない内容が残る）。
 //! 3. [`Plan::steps`] を上から順に実行する。**実行の直前に、操作が持つ条件を確かめる。** 外れていたら、そこでやめて
 //!    1 に戻る。1 つごとに、実行する前に [`Ledger::prepare`]、終わったら [`Ledger::commit`] で台帳に書いて保存する。
 //! 4. [`Plan::held`] を、理由に応じて画面に出す（[`HoldReason::attention`]）。
@@ -48,7 +49,7 @@ pub use plan::{
 pub fn decide(input: &Input<'_>) -> Plan {
     if let (DriveSnapshot::AccessLost, LedgerSource::Loaded(ledger)) = (input.drive, input.ledger) {
         let gone = ledger
-            .entries
+            .entries()
             .keys()
             .map(|id| (id.clone(), Gone::AccessLost))
             .collect();

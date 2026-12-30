@@ -15,7 +15,7 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// 触らなかったものと、その理由。次に判断しても、状況が変わるまで同じものが返る。
     pub held: Vec<Held>,
-    /// 同期の全体を止める理由。このとき `steps` に、ごみ箱へ入れる削除は 1 件も無い
+    /// 同期の全体を止める理由。**このときも、`steps` に残っているものは実行する。** `steps` に、ごみ箱へ入れる削除は 1 件も無い
     /// （[`Halt::TooManyDeletions`] のときだけ、権限を失ったものを消す操作と、その前の台帳の書き直しが残る）。
     pub halt: Option<Halt>,
 }
@@ -252,8 +252,12 @@ pub enum Action {
         over: PcFile,
         copy: Option<PcFile>,
     },
-    /// PC にフォルダを作る。
-    CreatePcFolder { source: DriveTarget, to: PcVacant },
+    /// PC にフォルダを作る。`with_contents` は、PC で消したフォルダが Drive で変わっていたので、中身ごと戻すとき。
+    CreatePcFolder {
+        source: DriveTarget,
+        to: PcVacant,
+        with_contents: bool,
+    },
     /// PC の中で、別名のコピーを作る（元のファイルは残す）。
     CopyOnPc { source: PcFile, to: PcVacant },
     /// PC の中で改名・移動する。`on_drive` は、Drive で動かした後の姿。
@@ -272,8 +276,9 @@ pub enum Action {
         item: Removal<PcFile, PcFolder>,
         lost: DriveGone,
     },
-    /// 権限を失ったファイルが、PC にはもう無い。アプリが残した前の版の退避だけを消す（§5.4）。
-    PurgeBackups { lost: DriveGone },
+    /// 権限を失ったファイルについて、アプリが残した前の版の退避だけを消す（§5.4）。PC のファイルには触れない。
+    /// `still_held` なら、送っていない編集などが PC に残っているので、台帳の項目は残す。
+    PurgeBackups { lost: DriveGone, still_held: bool },
     /// 両側が一致しているので、台帳だけを今の姿に合わせる。
     RecordInLedger(Record),
     /// どちらの側にも無いので、台帳から外す。
@@ -335,6 +340,8 @@ pub enum HoldReason {
     AnotherFileInItsPlace,
     /// 一方向の間に PC で消えていた。双方向にする前に、本人が [`OldDeletionChoice`] から選ぶ。
     ChooseForOldDeletion,
+    /// PC のファイルを置き換えている途中で止まり、その後に、前でも後でもない内容になっていた（§4.3）。
+    ChangedWhileReplacing,
     /// 権限を失ったが、Drive に送っていない編集か、新しいファイルがある。消さずに残してある。権限が戻れば、ふつうの
     /// 同期に戻る。
     AccessLostWithUnsentEdit,
@@ -347,6 +354,8 @@ pub enum HoldReason {
     ChangedOnDriveFirst,
     /// 一方向: 同じ名前で中身の違うファイルが Drive にある。
     DifferentFileOnDrive,
+    /// PC で拡張子を変えた。Drive は、拡張子の変わる改名を受け付けない。
+    ExtensionChanged,
     /// 閲覧だけできるので、PC の変更を送れない。
     ViewOnly,
     /// 閲覧だけできるファイルへの編集を残したコピー。本人が名前を変えれば、新しいファイルとして送る。
@@ -398,11 +407,13 @@ impl HoldReason {
             | Self::AnotherFileInItsPlace
             | Self::ChooseForOldDeletion
             | Self::AccessLostWithUnsentEdit
+            | Self::ChangedWhileReplacing
             | Self::KindChanged => Attention::Ask,
             Self::DeletionNotSent
             | Self::ChangedOnDriveFirst
             | Self::DifferentFileOnDrive
             | Self::ViewOnly
+            | Self::ExtensionChanged
             | Self::KeptOnPc
             | Self::FolderNotEmpty
             | Self::CannotAddToFolder

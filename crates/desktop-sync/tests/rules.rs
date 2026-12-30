@@ -202,14 +202,16 @@ fn a_file_id_belongs_to_only_one_entry_of_the_ledger() {
     world.pc_move("a.txt", "b.txt");
     world.pc_write("a.txt");
     world.sync();
-    let id = |world: &World, p: &str| world.ledger.entries[&world.drive_id(p).unwrap()].clone();
+    let id = |world: &World, p: &str| world.ledger.entries()[&world.drive_id(p).unwrap()].clone();
     assert_eq!(id(&world, "a.txt").file_id, None);
     assert!(id(&world, "b.txt").file_id.is_some());
 
     // 重なった台帳は、食い違っているとみなす。
     let same = id(&world, "b.txt").file_id;
     let a = world.drive_id("a.txt").unwrap();
-    world.ledger.entries.get_mut(&a).unwrap().file_id = same;
+    let mut entries = world.ledger.entries().clone();
+    entries.get_mut(&a).unwrap().file_id = same;
+    world.ledger = Ledger::from_entries(FileId("root".into()), Mode::OneWay, entries);
     assert_eq!(world.plan().halt, Some(Halt::LedgerBroken));
 }
 
@@ -225,7 +227,7 @@ fn files_being_asked_about_remember_a_one_way_deletion() {
     world.sync();
     assert!(world
         .ledger
-        .entries
+        .entries()
         .values()
         .all(|e| e.missing_since_one_way));
     world.mode = Mode::TwoWay;
@@ -589,6 +591,133 @@ fn edit_of_a_view_only_file_stays_on_pc_even_if_drive_changed_too() {
     }
 }
 
+#[test]
+fn unsent_copy_is_not_sent_even_if_drive_gets_the_same_name() {
+    let mut world = synced();
+    world.drive_at("a.txt").access = Access::ViewOnly;
+    let mine = world.pc_write("a.txt");
+    world.sync();
+    // 同じ名前の編集できるファイルが、別の内容でも同じ内容でも、対応付けない。
+    for same in [false, true] {
+        let mut world = world.clone();
+        if same {
+            world.drive_put(KEPT, mine);
+        } else {
+            world.drive_write(KEPT);
+        }
+        let plan = world.sync();
+        assert_eq!(
+            (plan.steps.len(), held(&plan)),
+            (0, vec![(KEPT, HoldReason::KeptOnPc)])
+        );
+        assert_eq!(world.pc_digest(KEPT), Some(mine));
+    }
+}
+
+#[test]
+fn restored_on_drive_wins_over_an_old_deletion_on_pc() {
+    // PC で消した後、Drive ではごみ箱から戻された。内容も場所も同じで、版だけが進んでいる。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("d");
+    world.pc_write("d/a.txt");
+    world.sync();
+    world.pc_delete("d");
+    world.drive_trash_and_restore("d");
+    let plan = world.sync();
+    assert_eq!(
+        reasons(&plan),
+        [StepReason::RestoredOnPc, StepReason::RestoredOnPc]
+    );
+    world.assert_same_on_both();
+    assert_eq!(world.pc.len(), 2);
+}
+
+#[test]
+fn folder_renamed_on_drive_comes_back_with_its_contents() {
+    // PC でフォルダごと消し、Drive ではそのフォルダが改名されていた。中のファイルの版は進んでいない。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("d");
+    world.pc_mkdir("d/e");
+    world.pc_write("d/a.txt");
+    world.pc_write("d/e/b.txt");
+    world.sync();
+    world.pc_delete("d");
+    world.drive_move("d", "f");
+    let mut stopped = world.clone();
+    let plan = world.sync();
+    assert_eq!(reasons(&plan), [StepReason::RestoredOnPc; 4]);
+    world.assert_same_on_both();
+    assert_eq!(world.pc.len(), 4);
+    // フォルダだけ戻したところで止まっても、中のファイルを消された扱いにしない。
+    let steps = stopped.plan().steps;
+    stopped.run(&steps[..1]);
+    stopped.sync();
+    assert_eq!(stopped.drive_view(), world.drive_view());
+    stopped.assert_same_on_both();
+}
+
+#[test]
+fn extension_change_is_held_and_the_rest_goes_on() {
+    let mut world = synced();
+    world.pc_write("b.txt");
+    world.sync();
+    world.pc_move("a.txt", "a.md");
+    world.pc_move("b.txt", "c.TXT");
+    let new = world.pc_write("new.txt");
+    let plan = world.sync();
+    assert_eq!(held(&plan), [("a.md", HoldReason::ExtensionChanged)]);
+    assert_eq!(world.drive_digest("new.txt"), Some(new));
+    assert!(world.drive_digest("c.TXT").is_some() && world.drive_digest("a.txt").is_some());
+}
+
+#[test]
+fn a_third_content_after_an_interrupted_replacement_asks() {
+    for placing in [false, true] {
+        let mut world = if placing {
+            World::new(Mode::TwoWay)
+        } else {
+            synced()
+        };
+        world.drive_write("a.txt");
+        let steps = world.plan().steps;
+        world.ledger.prepare(&steps[0].action).unwrap();
+        // 置き換える前に止まり、その間に本人が別の内容を保存した。
+        let mine = world.pc_write("a.txt");
+        let theirs = world.drive_digest("a.txt");
+        let plan = world.sync();
+        assert_eq!(plan.steps, []);
+        assert_eq!(held(&plan), [("a.txt", HoldReason::ChangedWhileReplacing)]);
+        assert_eq!(plan.held[0].reason.attention(), Attention::Ask);
+        assert_eq!(
+            (world.pc_digest("a.txt"), world.drive_digest("a.txt")),
+            (Some(mine), theirs)
+        );
+        // 本人が Drive の内容にそろえれば、ふつうの同期に戻る。
+        world.pc_put("a.txt", theirs.unwrap());
+        assert_eq!(world.sync().held, []);
+        world.assert_same_on_both();
+    }
+}
+
+#[test]
+fn one_way_stops_where_drive_restored_the_file() {
+    let mut world = World::new(Mode::OneWay);
+    for name in ["edited", "renamed", "same"] {
+        world.pc_write(name);
+    }
+    world.sync();
+    for name in ["edited", "renamed", "same"] {
+        world.drive_trash_and_restore(name);
+    }
+    world.pc_write("edited");
+    world.pc_move("renamed", "renamed2");
+    let plan = world.sync();
+    // 両側が同じものは、新しい版を台帳に書くだけ。
+    assert_eq!(reasons(&plan), [StepReason::AlreadySame]);
+    let first = HoldReason::ChangedOnDriveFirst;
+    assert_eq!(held(&plan), [("edited", first), ("renamed2", first)]);
+}
+
 // ---- 同期しないもの ----
 
 #[test]
@@ -838,8 +967,9 @@ fn missing_folder_is_never_a_deletion() {
         halt(loaded, &pc, &DriveSnapshot::Listed(list)),
         Some(Halt::ListingBroken)
     );
-    let mut broken = world.ledger.clone();
-    broken.entries.values_mut().next().unwrap().path = RelPath::parse("無い/a.txt").unwrap();
+    let mut entries = world.ledger.entries().clone();
+    entries.values_mut().next().unwrap().path = RelPath::parse("無い/a.txt").unwrap();
+    let broken = Ledger::from_entries(FileId("root".into()), Mode::TwoWay, entries);
     assert_eq!(
         halt(LedgerSource::Loaded(&broken), &pc, &drive),
         Some(Halt::LedgerBroken)
@@ -1015,8 +1145,22 @@ fn lost_access_purges_without_trash_even_when_halted() {
         plan.halt,
         Some(Halt::TooManyDeletions { deletions: 15, .. })
     ));
-    assert_eq!(reasons(&plan), [StepReason::AccessLost]);
-    assert!(matches!(plan.steps[0].action, Action::PurgeFromPc { .. }));
+    // 変えていないファイルは消し、編集したファイルは、前の版の退避だけを消す。
+    assert_eq!(
+        reasons(&plan),
+        [StepReason::AccessLost, StepReason::AccessLost]
+    );
+    let backups = |a: &Action| {
+        matches!(
+            a,
+            Action::PurgeBackups {
+                still_held: true,
+                ..
+            }
+        )
+    };
+    assert_eq!(count(&plan, backups), 1);
+    assert_eq!(count(&plan, |a| matches!(a, Action::PurgeFromPc { .. })), 1);
     world.run(&plan.steps);
     assert_eq!(world.pc_digest("secret/a.txt"), None);
     // 送っていない編集は消さずに知らせる。新しいファイルとして送り直しもしない。
@@ -1032,7 +1176,7 @@ fn lost_access_purges_without_trash_even_when_halted() {
     assert!(!world.pc.contains_key("secret"));
     assert!(world
         .ledger
-        .entries
+        .entries()
         .values()
         .all(|e| !e.path.as_str().starts_with("secret")));
 }
@@ -1067,13 +1211,16 @@ fn losing_access_to_the_whole_folder_purges_everything_but_unsent_work() {
         limits: DeletionLimits::default(),
         naming: &common::naming(),
     });
-    // PC から消えていたものも、前の版の退避を消す。
+    // PC から消えていたもの（2.txt）と、編集を残すもの（1.txt）も、前の版の退避を消す。
+    let backups = |held: bool| {
+        count(
+            &plan,
+            |a| matches!(a, Action::PurgeBackups { still_held, .. } if *still_held == held),
+        )
+    };
+    assert_eq!((backups(false), backups(true)), (1, 1));
     assert_eq!(count(&plan, |a| matches!(a, Action::PurgeFromPc { .. })), 1);
-    assert_eq!(
-        count(&plan, |a| matches!(a, Action::PurgeBackups { .. })),
-        1
-    );
-    assert_eq!((plan.steps.len(), plan.halt), (2, None));
+    assert_eq!((plan.steps.len(), plan.halt), (3, None));
     assert_eq!(
         held(&plan),
         [("1.txt", HoldReason::AccessLostWithUnsentEdit)]
@@ -1134,6 +1281,108 @@ fn file_placed_just_before_stopping_is_never_sent_back_as_new() {
                 (0, 0, 0)
             );
         }
+    }
+}
+
+/// Drive の更新を PC に置いた直後と、次の更新を置き始めたところで、2 回続けて止まった。
+fn stopped_twice(replacing: bool, back: bool) -> World {
+    let mut world = if replacing {
+        synced()
+    } else {
+        World::new(Mode::TwoWay)
+    };
+    let old = world.drive_digest("a.txt");
+    world.drive_write("a.txt");
+    stop_right_after(&mut world, |a| {
+        matches!(a, Action::PlaceOnPc { .. } | Action::ReplaceOnPc { .. })
+    });
+    match old.filter(|_| back) {
+        Some(old) => world.drive_put("a.txt", old),
+        None => drop(world.drive_write("a.txt")),
+    }
+    let steps = world.plan().steps;
+    let next = steps
+        .iter()
+        .find(|s| matches!(s.action, Action::ReplaceOnPc { .. }));
+    world.ledger.prepare(&next.unwrap().action).unwrap();
+    world
+}
+
+#[test]
+fn stopping_twice_does_not_take_a_placed_file_for_an_edit() {
+    for (replacing, back) in [(false, false), (true, false), (true, true)] {
+        let mut world = stopped_twice(replacing, back);
+        let theirs = world.drive_digest("a.txt");
+        let plan = world.sync();
+        assert_eq!(
+            reasons(&plan),
+            [StepReason::ChangedOnDrive],
+            "{replacing} {back}"
+        );
+        assert_eq!(
+            (world.pc_digest("a.txt"), world.drive_digest("a.txt")),
+            (theirs, theirs)
+        );
+
+        let mut world = stopped_twice(replacing, back);
+        world.drive_lose_access("a.txt");
+        assert_eq!(world.sync().held, []);
+        assert!(world.pc.is_empty());
+    }
+}
+
+#[test]
+fn placed_file_renamed_before_it_was_recorded_is_not_sent_after_losing_access() {
+    let mut world = World::new(Mode::TwoWay);
+    world.drive_write("a.txt");
+    stop_right_after(&mut world, |a| matches!(a, Action::PlaceOnPc { .. }));
+    world.pc_move("a.txt", "b.txt");
+    world.drive_lose_access("a.txt");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::SendNew { .. })), 0);
+    assert!(held(&plan).contains(&("b.txt", HoldReason::AccessLostWithUnsentEdit)));
+}
+
+#[test]
+fn file_whose_drive_state_is_unknown_is_not_sent_from_another_place() {
+    let mut world = synced();
+    world.pc_move("a.txt", "q.txt");
+    world.pc_write("q.txt");
+    world.pc_write("a.txt");
+    let (pc, drive) = world.snapshots();
+    let DriveSnapshot::Listed(mut list) = drive else {
+        unreachable!()
+    };
+    list.items.clear();
+    let plan = decide(&Input {
+        ledger: LedgerSource::Loaded(&world.ledger),
+        pc: &pc,
+        drive: &DriveSnapshot::Listed(list),
+        mode: Mode::TwoWay,
+        limits: common::NO_LIMIT,
+        naming: &common::naming(),
+    });
+    let unknown = HoldReason::DriveStateUnknown;
+    assert_eq!(
+        (plan.steps.len(), held(&plan)),
+        (0, vec![("a.txt", unknown), ("q.txt", unknown)])
+    );
+}
+
+#[test]
+fn unsent_edit_under_a_temporary_name_is_still_reported() {
+    for lost in [false, true] {
+        let mut world = synced();
+        world.pc_move("a.txt", "a.tmp");
+        world.pc_write("a.tmp");
+        let want = if lost {
+            world.drive_lose_access("a.txt");
+            HoldReason::AccessLostWithUnsentEdit
+        } else {
+            world.drive_delete("a.txt");
+            HoldReason::ChangedOnPcButDeletedOnDrive
+        };
+        assert_eq!(held(&world.sync()), [("a.tmp", want)]);
     }
 }
 
@@ -1250,6 +1499,45 @@ fn file_being_asked_about_is_not_sent_through_a_conflict() {
     let plan = world.sync();
     assert_eq!(plan.steps, []);
     assert!(held(&plan).contains(&("p/x.txt", HoldReason::AnotherFileInItsPlace)));
+}
+
+#[test]
+fn backups_are_purged_even_if_an_unsent_edit_is_kept() {
+    // Drive の更新で置き換えた（前の版を退避した）後に、PC で編集し、権限を失った。
+    let mut world = synced();
+    world.drive_write("a.txt");
+    world.sync();
+    let id = world.drive_id("a.txt").unwrap();
+    assert!(world.backups.contains(&id));
+    let mine = world.pc_write("a.txt");
+    world.drive_lose_access("a.txt");
+    let plan = world.sync();
+    let [step] = plan.steps.as_slice() else {
+        panic!("{plan:#?}")
+    };
+    assert!(matches!(
+        step.action,
+        Action::PurgeBackups {
+            still_held: true,
+            ..
+        }
+    ));
+    assert!(world.backups.is_empty());
+    // 編集は残し、続きも追える（送り直さない）。
+    assert_eq!(world.pc_digest("a.txt"), Some(mine));
+    assert!(world.ledger.entries().contains_key(&id));
+    let asked = [("a.txt", HoldReason::AccessLostWithUnsentEdit)];
+    assert_eq!(held(&world.sync()), asked);
+
+    // 権限が戻って新しい退避ができ、また失ったら、もう一度消す。
+    world.drive.get_mut(&id).unwrap().hidden = false;
+    world.drive_write("a.txt");
+    world.sync();
+    assert!(world.backups.contains(&id));
+    world.pc_write("a.txt");
+    world.drive_lose_access("a.txt");
+    world.sync();
+    assert!(world.backups.is_empty());
 }
 
 // ---- 台帳への書き込み ----

@@ -4,10 +4,10 @@
 //! 途中まで出して待つと、その先が保留になったときに、半端な状態が残るため。
 
 use crate::input::{Access, Digest, DriveContent, ItemKind, Mode, PcContent};
-use crate::names::is_kept_on_pc;
+use crate::names::{has_same_extension, is_kept_on_pc};
 use crate::plan::{HoldReason, StepReason};
 use crate::planner::{Planner, Side, Wait};
-use crate::world::{DriveAt, OnDrive, OnPc, State};
+use crate::world::{Coming, DriveAt, OnDrive, OnPc, State};
 
 /// 今は決められない。
 pub(crate) enum Stop {
@@ -121,13 +121,15 @@ impl Planner<'_> {
             DriveContent::File { digest, co_editing } => (digest, co_editing),
         };
         let on_pc = readable(pc)?;
+        let record = self.world.entities[index].record.as_ref();
+        let last = record.and_then(|r| r.digest);
+        // 未送信の編集のコピーは、同じ名前のファイルが Drive にできても、対応付けない・送らない。
+        if last.is_none() && is_kept_on_pc(self.world.pc.name(pc.node)) {
+            return Err(HoldReason::KeptOnPc);
+        }
         if on_pc == on_drive {
             return Ok(Content::Same);
         }
-        let last = self.world.entities[index]
-            .record
-            .as_ref()
-            .and_then(|r| r.digest);
         if last != Some(on_drive) {
             // Drive が変わった。PC も変わったかで分かれる。
             return match (self.mode, last) {
@@ -141,7 +143,10 @@ impl Planner<'_> {
                 (Mode::TwoWay, _) => Ok(Content::KeepBoth(StepReason::ChangedOnBoth)),
             };
         }
-        // PC だけが変わった。
+        // PC だけが変わった。一方向では、内容が同じでも、Drive で版が進んでいれば先に変わったとみなす。
+        if self.mode == Mode::OneWay && self.touched_on_drive(index, at) {
+            return Err(HoldReason::ChangedOnDriveFirst);
+        }
         match (at.access, co_editing, self.mode) {
             (Access::Edit, false, _) => Ok(Content::Send),
             (Access::ViewOnly, _, Mode::OneWay) => Err(HoldReason::ViewOnly),
@@ -149,6 +154,14 @@ impl Planner<'_> {
             (Access::ViewOnly, _, Mode::TwoWay) => Ok(Content::KeepBoth(StepReason::ViewOnly)),
             (Access::Edit, true, Mode::TwoWay) => Ok(Content::KeepBoth(StepReason::CoEditing)),
         }
+    }
+
+    /// 内容と場所は台帳のままなのに、Drive で版が進んでいるか（ごみ箱からの復元、元に戻した改名など）。場所が変わって
+    /// いるときは見ない（この部品が Drive で動かした直後に止まった場合と、見分けられない）。
+    fn touched_on_drive(&self, index: usize, at: &DriveAt) -> bool {
+        let record = self.world.entities[index].record.as_ref();
+        record.is_some_and(|r| r.version != at.version)
+            && self.recorded_place(index) == Some(self.place(Side::Drive, at.node))
     }
 
     fn compare_place(&self, index: usize, pc: &OnPc, at: &DriveAt) -> Result<Move, HoldReason> {
@@ -162,6 +175,15 @@ impl Planner<'_> {
             // 両側で違う名前にしたときも、Drive に合わせる。
             (true, _, Mode::TwoWay) => Ok(Move::OnPc(there, StepReason::RenamedOnDrive)),
             (true, _, Mode::OneWay) => Err(HoldReason::ChangedOnDriveFirst),
+            (false, _, Mode::OneWay) if self.touched_on_drive(index, at) => {
+                Err(HoldReason::ChangedOnDriveFirst)
+            }
+            (false, Access::Edit, _)
+                if self.world.entities[index].kind == ItemKind::File
+                    && !has_same_extension(&there.name, &here.name) =>
+            {
+                Err(HoldReason::ExtensionChanged)
+            }
             (false, Access::Edit, _) => Ok(Move::OnDrive(here)),
             (false, Access::ViewOnly, Mode::TwoWay) => Ok(Move::OnPc(there, StepReason::ViewOnly)),
             (false, Access::ViewOnly, Mode::OneWay) => Err(HoldReason::ViewOnly),
@@ -226,11 +248,17 @@ impl Planner<'_> {
         if at.content == DriveContent::Collaborative {
             return Err(Stop::Hold(HoldReason::UnsupportedKind));
         }
-        let entity = &self.world.entities[index];
+        // 一方向で PC に無く、台帳にあるものは、最初に保留にしてある。
+        if self.mode == Mode::OneWay {
+            return Err(Stop::Hold(HoldReason::OnlyOnDrive));
+        }
         let goal = self.place(Side::Drive, at.node);
+        // 入っていたフォルダが Drive で変わっていれば、中身ごと戻す。先にフォルダを決める。
+        self.parent_in_ledger_is_ready(index)?;
+        self.parent_is_ready(goal.parent)?;
+        let entity = &self.world.entities[index];
+        let mut with_contents = false;
         let reason = match &entity.record {
-            // 一方向で PC に無く、台帳にあるものは、最初に保留にしてある。
-            _ if self.mode == Mode::OneWay => return Err(Stop::Hold(HoldReason::OnlyOnDrive)),
             None => StepReason::NewOnDrive,
             Some(record) => {
                 let changed = match at.content {
@@ -239,15 +267,23 @@ impl Planner<'_> {
                     }
                     _ => false,
                 };
-                let moved = self.recorded_place(index).is_none_or(|last| last != goal);
-                if !changed && !moved && !record.arriving && at.access == Access::Edit {
-                    self.parent_is_ready(goal.parent)?;
+                let last = self.recorded_place(index);
+                let moved = last.as_ref() != Some(&goal);
+                // ごみ箱から戻したときなど、内容も場所も同じでも版が進んでいれば、Drive で更新されたとみなす。
+                let touched = record.version != at.version;
+                let folder_restored = last.is_some_and(|last| self.restored.contains(&last.parent));
+                with_contents =
+                    moved || touched || folder_restored || record.coming == Coming::WithFolder;
+                if !changed
+                    && !with_contents
+                    && record.coming == Coming::No
+                    && at.access == Access::Edit
+                {
                     return Ok(State::Removing);
                 }
                 StepReason::RestoredOnPc
             }
         };
-        self.parent_is_ready(goal.parent)?;
         let missing = self.missing_folders(Side::Pc, goal.parent)?;
         if missing.is_empty() {
             self.slot_is_free(Side::Pc, &goal, index)?;
@@ -258,7 +294,7 @@ impl Planner<'_> {
         if self.world.entities[index].kind == ItemKind::File {
             self.place_on_pc(index, reason);
         } else {
-            self.create_pc_folder(index, reason);
+            self.create_pc_folder(index, reason, with_contents);
         }
         Ok(State::Settled)
     }

@@ -1,6 +1,6 @@
 //! 台帳: 最後に PC と Drive が一致したときの記録と、操作が 1 つ終わるたびの書き換え。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::input::{is_tree, Digest, DriveId, FileId, ItemKind, Mode, Version};
@@ -14,7 +14,11 @@ pub struct Ledger {
     pub root_id: FileId,
     /// 最後に判断を終えたときのモード。
     pub mode: Mode,
-    pub entries: BTreeMap<DriveId, LedgerEntry>,
+    entries: BTreeMap<DriveId, LedgerEntry>,
+    /// パスの順の索引。フォルダの中のものを、全体を見ずに探す。
+    by_path: BTreeSet<(RelPath, DriveId)>,
+    /// ファイル ID → それを持つ項目。
+    by_file_id: HashMap<FileId, DriveId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +33,10 @@ pub struct LedgerEntry {
     pub missing_since_one_way: bool,
     /// Drive から PC に置き始めたが、終わったことをまだ書いていない（[`Ledger::prepare`]）。
     pub arriving: Option<Arriving>,
+    /// 権限を失った後、アプリが残した前の版の退避を消してある。新しく置き換えたら（退避ができたら）戻す。
+    pub backups_purged: bool,
+    /// 入っているフォルダごと、PC に戻している途中。PC に無くても、本人が消したとはみなさない。
+    pub restoring: bool,
 }
 
 /// PC に置いている途中のもの。
@@ -38,6 +46,9 @@ pub struct Arriving {
     pub digest: Option<Digest>,
     /// 台帳に無かったものを、初めて置いている（両側が一致したことは、まだ一度も無い）。
     pub first: bool,
+    /// 置き換えるなら、その前に PC にあった内容。止まった後に PC にあるのが、これでも `digest` でもなければ、本人が
+    /// その間に変えたので、進めずに本人に聞く（§4.3）。
+    pub replaced: Option<Digest>,
 }
 
 impl LedgerEntry {
@@ -84,13 +95,34 @@ impl fmt::Display for CommitError {
 impl std::error::Error for CommitError {}
 
 impl Ledger {
-    /// 初めて同期するときの、空の台帳。
+    /// 初めて同期するときの、空の台帳。前の台帳を失って作り直すときは、アプリが残した前の版の退避も、どのファイルの
+    /// ものか分からなくなるので、呼び出し側で片付ける（権限を失っても、ここからは消す操作を出せない）。空の台帳では、PC に
+    /// あるものを全部本人のファイルとみなす。前に Drive から来て権限を失ったものも送ることになるので、本人に確かめてから使う。
     pub fn new(root_id: FileId, mode: Mode) -> Self {
         Self {
             root_id,
             mode,
             entries: BTreeMap::new(),
+            by_path: BTreeSet::new(),
+            by_file_id: HashMap::new(),
         }
+    }
+
+    /// 保存してあった項目から作る。中身の食い違いは、判断のときに見つけて止める（[`crate::Halt::LedgerBroken`]）。
+    pub fn from_entries(
+        root_id: FileId,
+        mode: Mode,
+        entries: impl IntoIterator<Item = (DriveId, LedgerEntry)>,
+    ) -> Self {
+        let mut ledger = Self::new(root_id, mode);
+        for (id, entry) in entries {
+            ledger.insert(id, entry);
+        }
+        ledger
+    }
+
+    pub fn entries(&self) -> &BTreeMap<DriveId, LedgerEntry> {
+        &self.entries
     }
 
     pub(crate) fn is_consistent(&self) -> bool {
@@ -112,13 +144,29 @@ impl Ledger {
             Action::ReplaceOnPc { source, over, .. } => {
                 (&source.target, &over.path, Some(source.digest))
             }
-            Action::CreatePcFolder { source, to } => (source, &to.path, None),
+            Action::CreatePcFolder { source, to, .. } => (source, &to.path, None),
             _ => return Ok(()),
         };
-        let first = self
-            .entries
-            .get(&target.id)
-            .is_none_or(|e| e.arriving.is_some_and(|a| a.first));
+        // 前に置いたものが、書く前に止まっただけで PC に届いていたら、それが最後に一致した内容になる。
+        if let (Action::ReplaceOnPc { over, .. }, Some(entry)) =
+            (action, self.entries.get_mut(&target.id))
+        {
+            if entry
+                .arriving
+                .is_some_and(|a| a.digest == Some(over.digest))
+            {
+                entry.digest = Some(over.digest);
+                entry.arriving = None;
+            }
+        }
+        let replaced = match action {
+            Action::ReplaceOnPc { over, .. } => Some(over.digest),
+            _ => None,
+        };
+        let first = match self.entries.get(&target.id) {
+            Some(entry) => entry.arriving.is_some_and(|a| a.first),
+            None => true,
+        };
         if self.entries.contains_key(&target.id) {
             self.relocate(&target.id, path)?;
         } else {
@@ -127,9 +175,28 @@ impl Ledger {
                 digest,
                 ..folder_entry(path, version, None)
             };
-            self.entries.insert(target.id.clone(), entry);
+            self.insert(target.id.clone(), entry);
         }
-        self.entry(&target.id)?.arriving = Some(Arriving { digest, first });
+        let entry = self.entry(&target.id)?;
+        entry.arriving = Some(Arriving {
+            digest,
+            first,
+            replaced,
+        });
+        entry.backups_purged = false;
+        if matches!(
+            action,
+            Action::CreatePcFolder {
+                with_contents: true,
+                ..
+            }
+        ) {
+            // 途中で止まっても、中のものだけを「PC で消された」とみなさないように、まとめて印を付ける。
+            let path = entry.path.clone();
+            for inner in self.inside(&path) {
+                self.entry(&inner)?.restoring = true;
+            }
+        }
         Ok(())
     }
 
@@ -160,18 +227,19 @@ impl Ledger {
                 Receipt::CreatedDriveFolder { id, version },
             ) => {
                 if let Some(old) = replaces {
-                    self.entries.remove(old).ok_or(CommitError)?;
+                    self.remove(old)?;
                 }
                 let entry = folder_entry(&source.path, *version, Some(&source.file_id));
                 self.put(id.clone(), entry);
             }
             (Action::MoveOnDrive { item, to, on_pc }, Receipt::MovedOnDrive { version }) => {
                 self.relocate(&item.id, &to.path)?;
-                let entry = self.entry(&item.id)?;
+                let mut entry = self.entry(&item.id)?.clone();
                 entry.version = *version;
                 if let PcTarget::Folder(folder) = on_pc {
                     entry.file_id = Some(folder.file_id.clone());
                 }
+                self.put(item.id.clone(), entry);
             }
             (Action::PlaceOnPc { source, to }, Receipt::PutOnPc { file_id }) => {
                 let version = self.version(&source.target.id, source.target.version)?;
@@ -183,7 +251,7 @@ impl Ledger {
                 let entry = file_entry(&over.path, version, file_id, source.digest);
                 self.put(source.target.id.clone(), entry);
             }
-            (Action::CreatePcFolder { source, to }, Receipt::PutOnPc { file_id }) => {
+            (Action::CreatePcFolder { source, to, .. }, Receipt::PutOnPc { file_id }) => {
                 let version = self.version(&source.id, source.version)?;
                 if self.entries.contains_key(&source.id) {
                     self.relocate(&source.id, &to.path)?;
@@ -201,18 +269,30 @@ impl Ledger {
                     Removal::File(file) => &file.target,
                     Removal::EmptyFolder(folder) => folder,
                 };
-                self.entries.remove(&target.id).ok_or(CommitError)?;
+                self.remove(&target.id)?;
             }
             (
                 Action::TrashOnPc { gone, .. }
                 | Action::PurgeFromPc { lost: gone, .. }
-                | Action::PurgeBackups { lost: gone },
+                | Action::PurgeBackups {
+                    lost: gone,
+                    still_held: false,
+                },
                 Receipt::Done,
             ) => {
-                self.entries.remove(&gone.id).ok_or(CommitError)?;
+                self.remove(&gone.id)?;
+            }
+            (
+                Action::PurgeBackups {
+                    lost,
+                    still_held: true,
+                },
+                Receipt::Done,
+            ) => {
+                self.entry(&lost.id)?.backups_purged = true;
             }
             (Action::ForgetInLedger { id }, Receipt::Done) => {
-                self.entries.remove(id).ok_or(CommitError)?;
+                self.remove(id)?;
             }
             (Action::RecordInLedger(record), Receipt::Done) => self.record(record)?,
             (Action::MarkMissingInLedger { id }, Receipt::Done) => {
@@ -242,19 +322,47 @@ impl Ledger {
     /// 項目を書く。ほかの項目が同じファイル ID を持っていたら、そちらは古くなっているので消す（その ID のファイルが
     /// どこにあるかは、今書いたほうが新しい）。残すと、次の判断が 2 つの項目を取り違える。
     fn put(&mut self, id: DriveId, entry: LedgerEntry) {
-        for (other, stale) in &mut self.entries {
-            if *other != id && stale.file_id.is_some() && stale.file_id == entry.file_id {
+        let holder = entry.file_id.as_ref().and_then(|f| self.by_file_id.get(f));
+        if let Some(stale) = holder.filter(|h| **h != id).cloned() {
+            if let Some(stale) = self.entries.get_mut(&stale) {
                 stale.file_id = None;
             }
         }
+        self.insert(id, entry);
+    }
+
+    fn insert(&mut self, id: DriveId, entry: LedgerEntry) {
+        self.unlist(&id);
+        self.by_path.insert((entry.path.clone(), id.clone()));
+        if let Some(file_id) = &entry.file_id {
+            self.by_file_id.insert(file_id.clone(), id.clone());
+        }
         self.entries.insert(id, entry);
+    }
+
+    fn remove(&mut self, id: &DriveId) -> Result<(), CommitError> {
+        self.unlist(id);
+        self.entries.remove(id).map(drop).ok_or(CommitError)
+    }
+
+    /// 索引から外す。
+    fn unlist(&mut self, id: &DriveId) {
+        let Some(entry) = self.entries.get(id) else {
+            return;
+        };
+        self.by_path.remove(&(entry.path.clone(), id.clone()));
+        if let Some(file_id) = &entry.file_id {
+            if self.by_file_id.get(file_id) == Some(id) {
+                self.by_file_id.remove(file_id);
+            }
+        }
     }
 
     fn record(&mut self, record: &Record) -> Result<(), CommitError> {
         let version = self.version(&record.id, record.version)?;
         if let Some(old) = &record.replaces {
             self.relocate(old, &record.path)?;
-            self.entries.remove(old);
+            self.remove(old)?;
         } else if self.entries.contains_key(&record.id) {
             self.relocate(&record.id, &record.path)?;
         }
@@ -265,6 +373,8 @@ impl Ledger {
             digest: record.digest,
             missing_since_one_way: false,
             arriving: None,
+            backups_purged: false,
+            restoring: false,
         };
         self.put(record.id.clone(), entry);
         Ok(())
@@ -274,19 +384,47 @@ impl Ledger {
     fn relocate(&mut self, id: &DriveId, to: &RelPath) -> Result<(), CommitError> {
         let entry = self.entry(id)?;
         entry.missing_since_one_way = false;
+        entry.restoring = false;
+        if entry.kind() == ItemKind::Folder {
+            entry.arriving = None;
+        }
         if entry.path == *to {
             return Ok(());
         }
         let is_folder = entry.kind() == ItemKind::Folder;
-        let from = std::mem::replace(&mut entry.path, to.clone());
+        let from = entry.path.clone();
+        self.set_path(id, to.clone());
         if is_folder {
-            for (other, entry) in &mut self.entries {
-                if let Some(path) = entry.path.rebased(&from, to).filter(|_| other != id) {
-                    entry.path = path;
+            let inside = self.inside(&from);
+            for inner in inside.iter().filter(|inner| *inner != id) {
+                let path = self
+                    .entries
+                    .get(inner)
+                    .and_then(|e| e.path.rebased(&from, to));
+                if let Some(path) = path {
+                    self.set_path(inner, path);
                 }
             }
         }
         Ok(())
+    }
+
+    /// このフォルダの下にある項目の全部。
+    fn inside(&self, folder: &RelPath) -> Vec<DriveId> {
+        let start = folder.start_of_contents();
+        self.by_path
+            .range((start.clone(), DriveId("".into()))..)
+            .take_while(|(path, _)| path.as_str().starts_with(start.as_str()))
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    fn set_path(&mut self, id: &DriveId, path: RelPath) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            let old = std::mem::replace(&mut entry.path, path.clone());
+            self.by_path.remove(&(old, id.clone()));
+            self.by_path.insert((path, id.clone()));
+        }
     }
 }
 
@@ -305,5 +443,7 @@ fn folder_entry(path: &RelPath, version: Version, file_id: Option<&FileId>) -> L
         digest: None,
         missing_since_one_way: false,
         arriving: None,
+        backups_purged: false,
+        restoring: false,
     }
 }

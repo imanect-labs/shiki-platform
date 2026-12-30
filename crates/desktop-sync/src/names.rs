@@ -6,10 +6,14 @@ use unicode_normalization::UnicodeNormalization;
 
 /// 名前の長さの上限（UTF-16 の単位。Windows・macOS と Drive のどれでも入る長さ）。
 const MAX_NAME_UNITS: usize = 255;
-/// 競合のコピーの名前に入れる PC 名の長さの上限（文字）。
-const MAX_PC_NAME_CHARS: usize = 40;
-/// これより長いものは拡張子とみなさない（文字）。
-const MAX_EXTENSION_CHARS: usize = 32;
+/// 別名のコピーの名前の長さの上限（UTF-8 のバイト数。名前をバイト数で数えるファイルシステムでも作れる長さ）。
+const MAX_COPY_BYTES: usize = 255;
+/// 別名のコピーの名前に入れる PC 名の長さの上限（バイト）。
+const MAX_PC_NAME_BYTES: usize = 80;
+/// これより長いものは拡張子とみなさない（バイト）。
+const MAX_EXTENSION_BYTES: usize = 32;
+/// 短くしたコピーの名前にも、元の名前のうち必ず残る長さ（バイト）。「（…）」と拡張子を最大に取っても、これだけは残る。
+const KEPT_HEAD_BYTES: usize = 60;
 
 /// 同期できない名前の理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,6 +86,16 @@ pub fn is_os_managed(name: &str) -> bool {
     [".ds_store", "thumbs.db", "desktop.ini"].contains(&name.to_lowercase().as_str())
 }
 
+/// Drive が受け付ける改名か。Drive は、最後の `.` より後ろが変わる改名を断る（大文字と小文字の違いは同じとみなす）。
+/// 規則の正は storage の `ensure_same_extension`。
+pub(crate) fn has_same_extension(current: &str, new: &str) -> bool {
+    let extension = |name: &str| {
+        let (_, extension) = name.rsplit_once('.')?;
+        (!extension.is_empty()).then(|| extension.to_lowercase())
+    };
+    extension(current) == extension(new)
+}
+
 /// 大文字と小文字、文字の合成と分解の違いを消した形。これが同じ 2 つの名前は、PC で同じフォルダに置けないとみなす。
 pub(crate) fn fold(name: &str) -> String {
     if name.is_ascii() {
@@ -146,13 +160,8 @@ impl CopyNaming {
             self.clean_pc_name(),
             self.date
         );
-        let mut room = MAX_NAME_UNITS.saturating_sub(units(&tail));
-        let fits = |c: &char| {
-            let next = room.checked_sub(c.len_utf16());
-            room = next.unwrap_or(0);
-            next.is_some()
-        };
-        let stem: String = stem.chars().take_while(fits).collect();
+        // バイト数の上限に収まれば、UTF-16 の上限にも収まる（UTF-16 の単位数は、バイト数を超えない）。
+        let stem = head(stem, MAX_COPY_BYTES.saturating_sub(tail.len()));
         format!("{stem}{tail}")
     }
 
@@ -163,13 +172,8 @@ impl CopyNaming {
             c if c.is_control() || r#"<>:"/\|?*"#.contains(c) => '_',
             c => c,
         };
-        let name: String = self
-            .pc_name
-            .trim()
-            .chars()
-            .take(MAX_PC_NAME_CHARS)
-            .map(clean)
-            .collect();
+        let name: String = self.pc_name.trim().chars().map(clean).collect();
+        let name = head(&name, MAX_PC_NAME_BYTES).trim_end().to_owned();
         if name.is_empty() {
             "PC".to_owned()
         } else {
@@ -184,7 +188,7 @@ pub(crate) fn is_copy_of(name: &str, original: &str, kind: CopyKind) -> bool {
     let Some((head, tail)) = name.strip_suffix(extension).and_then(split_tail) else {
         return false;
     };
-    let shortened = stem.starts_with(head) && units(name) + 1 >= MAX_NAME_UNITS;
+    let shortened = stem.starts_with(head) && is_shortened(name);
     tail.contains(kind.mark()) && (head == stem || shortened)
 }
 
@@ -193,9 +197,63 @@ pub(crate) fn is_kept_on_pc(name: &str) -> bool {
     has_mark(name, CopyKind::KeptOnPc)
 }
 
-/// 別名のコピーの名前か（元の名前は問わない）。
-pub(crate) fn is_copy_name(name: &str) -> bool {
-    has_mark(name, CopyKind::KeptOnPc) || has_mark(name, CopyKind::Conflict)
+/// 上限まで使っている名前か。次の 1 文字（最大 4 バイト）が入らなかったところで切るので、上限の手前で終わることがある。
+fn is_shortened(name: &str) -> bool {
+    name.len() + 4 > MAX_COPY_BYTES
+}
+
+/// 先頭から `max` バイトまで（文字の途中では切らない）。
+fn head(name: &str, max: usize) -> &str {
+    if name.len() <= max {
+        return name;
+    }
+    let end = (0..=max).rev().find(|at| name.is_char_boundary(*at));
+    &name[..end.unwrap_or(0)]
+}
+
+/// 別名のコピーを、元の名前から引くための鍵。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum CopyKey {
+    /// 元の名前（種類の語・本体・拡張子）がそのまま入っている。
+    Whole(&'static str, Box<str>, Box<str>),
+    /// 短くしてある。本体は先頭だけを見る。
+    Shortened(&'static str, Box<str>, Box<str>),
+}
+
+/// コピーの名前から、[`keys_of_original`] と合う鍵を作る。コピーの名前でなければ空。
+pub(crate) fn keys_of_copy(name: &str) -> Vec<CopyKey> {
+    let (stem, extension) = split_extension(name);
+    let mut keys = Vec::new();
+    // 拡張子が無い元の名前では、コピーの名前の全体が本体と「（…）」になる。
+    for (stem, extension) in [(stem, extension), (name, "")] {
+        let Some((stem, tail)) = split_tail(stem) else {
+            continue;
+        };
+        for kind in [CopyKind::Conflict, CopyKind::KeptOnPc] {
+            if tail.contains(kind.mark()) {
+                keys.push(CopyKey::Whole(kind.mark(), stem.into(), extension.into()));
+                if is_shortened(name) {
+                    let stem = head(stem, KEPT_HEAD_BYTES).into();
+                    keys.push(CopyKey::Shortened(kind.mark(), stem, extension.into()));
+                }
+            }
+        }
+        if extension.is_empty() {
+            break;
+        }
+    }
+    keys
+}
+
+/// 元の名前から、そのコピーを引く鍵を作る。
+pub(crate) fn keys_of_original(original: &str, kind: CopyKind) -> Vec<CopyKey> {
+    let (stem, extension) = split_extension(original);
+    let mut keys = vec![CopyKey::Whole(kind.mark(), stem.into(), extension.into())];
+    if stem.len() > KEPT_HEAD_BYTES {
+        let stem = head(stem, KEPT_HEAD_BYTES).into();
+        keys.push(CopyKey::Shortened(kind.mark(), stem, extension.into()));
+    }
+    keys
 }
 
 fn has_mark(name: &str, kind: CopyKind) -> bool {
@@ -213,9 +271,7 @@ fn split_tail(name: &str) -> Option<(&str, &str)> {
 /// 名前を、本体と `.` を含む拡張子に分ける。
 fn split_extension(name: &str) -> (&str, &str) {
     match name.rfind('.') {
-        Some(at) if at > 0 && name[at..].chars().count() <= MAX_EXTENSION_CHARS => {
-            name.split_at(at)
-        }
+        Some(at) if at > 0 && name.len() - at <= MAX_EXTENSION_BYTES => name.split_at(at),
         _ => (name, ""),
     }
 }
@@ -286,6 +342,28 @@ mod tests {
     }
 
     #[test]
+    fn 拡張子の規則は_drive_と同じ() {
+        // storage の ensure_same_extension のテストと同じ組。
+        for (a, b) in [
+            ("提案書.docx", "提案書_改訂.docx"),
+            ("提案書.docx", "提案書.DOCX"),
+            ("a.tar.gz", "b.tar.gz"),
+            ("README", "README2"),
+            (".env", "local.env"),
+        ] {
+            assert!(has_same_extension(a, b), "{a} → {b}");
+        }
+        for (a, b) in [
+            ("a.txt", "a.md"),
+            ("README", ".docx"),
+            (".md", ".docx"),
+            (".env", ".env.local"),
+        ] {
+            assert!(!has_same_extension(a, b), "{a} → {b}");
+        }
+    }
+
+    #[test]
     fn 大文字小文字と合成分解の違いを消す() {
         assert_eq!(fold("Report.TXT"), fold("report.txt"));
         assert_eq!(fold("か\u{3099}.txt"), fold("が.txt"));
@@ -336,6 +414,47 @@ mod tests {
             "見積.xlsx",
             Conflict
         ));
+    }
+
+    #[test]
+    fn コピーの名前はバイト数の上限に収まり_短くしても見つかる() {
+        let pcs = ["机", "", &"長".repeat(300), &"𩸽".repeat(100)];
+        let long = [
+            &"あ".repeat(80),
+            &"あ".repeat(251),
+            &"a".repeat(251),
+            &"𩸽".repeat(125),
+        ];
+        for pc in pcs {
+            for stem in long.into_iter().chain([&"見積".to_owned()]) {
+                for extension in [
+                    "",
+                    ".txt",
+                    &format!(".{}", "x".repeat(31)),
+                    &".拡".repeat(9),
+                ] {
+                    for kind in [Conflict, KeptOnPc] {
+                        let original = format!("{stem}{extension}");
+                        let name = naming(pc).name(&original, kind, 123);
+                        assert!(
+                            name.len() <= 255 && units(&name) <= 255,
+                            "{} {name}",
+                            name.len()
+                        );
+                        assert!(is_copy_of(&name, &original, kind), "{original} → {name}");
+                        let keys = keys_of_copy(&name);
+                        assert!(keys_of_original(&original, kind)
+                            .iter()
+                            .any(|k| keys.contains(k)));
+                        assert_eq!(is_kept_on_pc(&name), kind == KeptOnPc);
+                    }
+                }
+            }
+        }
+        // 244 バイトの名前でも、上限を超えない。
+        let name = naming("机").name(&format!("{}.txt", "あ".repeat(80)), Conflict, 1);
+        assert!((250..=255).contains(&name.len()));
+        assert_eq!(keys_of_copy("見積（最終）.xlsx"), []);
     }
 
     #[test]

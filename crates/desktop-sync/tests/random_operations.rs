@@ -47,6 +47,7 @@ enum Op {
     DriveMkdir(usize, usize),
     DriveNote(usize, usize),
     DriveDelete(usize),
+    DriveTrashAndRestore(usize),
     DriveMove(usize, usize, usize),
     DriveSwap(usize, usize),
     DriveViewOnly(usize),
@@ -60,6 +61,8 @@ enum Op {
     /// PC と Drive で同じ改名をする。
     MoveOnBoth(usize, usize, usize),
     SwitchMode,
+    /// 同期の途中で止まる（続きは、ほかの操作の後になる）。
+    StopPartway(usize, bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -79,6 +82,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (n(), n()).prop_map(|(a, b)| Op::DriveMkdir(a, b)),
         1 => (n(), n()).prop_map(|(a, b)| Op::DriveNote(a, b)),
         3 => n().prop_map(Op::DriveDelete),
+        1 => n().prop_map(Op::DriveTrashAndRestore),
         5 => (n(), n(), n()).prop_map(|(a, b, c)| Op::DriveMove(a, b, c)),
         1 => (n(), n()).prop_map(|(a, b)| Op::DriveSwap(a, b)),
         1 => n().prop_map(Op::DriveViewOnly),
@@ -89,6 +93,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => n().prop_map(Op::SameOnBoth),
         2 => (n(), n(), n()).prop_map(|(a, b, c)| Op::MoveOnBoth(a, b, c)),
         1 => Just(Op::SwitchMode),
+        2 => (n(), any::<bool>()).prop_map(|(a, b)| Op::StopPartway(a, b)),
     ]
 }
 
@@ -211,6 +216,10 @@ impl World {
                     return None;
                 }
                 let node = self.pc[&from].clone();
+                // 本人が別の場所に写したものは、権限を失っても回収できない（§5.4）。
+                if let PcContent::File(digest) = node.content {
+                    self.written_on_drive.remove(&digest);
+                }
                 self.pc_free(&to, None).then(|| self.pc.insert(to, node))?;
             }
             Op::PcBusy(n) => {
@@ -239,6 +248,10 @@ impl World {
                 let p = pick(&self.drive_paths(|_| true), n)?;
                 self.drive_delete(&p);
             }
+            Op::DriveTrashAndRestore(n) => {
+                let p = pick(&self.drive_paths(|_| true), n)?;
+                self.drive_trash_and_restore(&p);
+            }
             Op::DriveMove(n, at, name) => {
                 let from = pick(&self.drive_paths(|_| true), n)?;
                 let to = join(&self.drive_folder(at), name);
@@ -265,6 +278,7 @@ impl World {
             }
             Op::DriveLoseOnly(n) => {
                 let p = pick(&self.drive_paths(|_| true), n)?;
+                self.lost_after_plan.extend(self.drive_id(&p));
                 self.drive_at(&p).hidden = true;
             }
             Op::DriveRegainAccess(n) => {
@@ -277,6 +291,7 @@ impl World {
             Op::SameOnBoth(n) => {
                 let p = self.pc_file(n)?;
                 let digest = self.pc_digest(&p)?;
+                self.written_on_drive.remove(&digest);
                 (self.drive_free(&p) || self.drive_digest(&p).is_some())
                     .then(|| self.drive_put(&p, digest))?;
             }
@@ -292,6 +307,7 @@ impl World {
                     self.drive_move(&from, &to);
                 })?;
             }
+            Op::StopPartway(stop, unwritten) => self.run_until(stop, unwritten),
             Op::SwitchMode => {
                 self.mode = match self.mode {
                     Mode::OneWay => Mode::TwoWay,
@@ -318,12 +334,10 @@ impl World {
 
     /// 前に一致した後で、どちらかの側に書かれた内容。
     fn unsynced(&self) -> BTreeSet<Digest> {
-        let synced: BTreeSet<_> = self
-            .ledger
-            .entries
-            .values()
-            .filter_map(|e| e.digest)
-            .collect();
+        // PC に置いた（置き始めた）内容は、Drive から来たもの。
+        let entries = self.ledger.entries().values();
+        let synced = entries.flat_map(|e| [e.digest, e.arriving.and_then(|a| a.digest)]);
+        let synced: BTreeSet<_> = synced.flatten().collect();
         &self.live() - &synced
     }
 
@@ -439,8 +453,14 @@ proptest! {
         'plan: while next.is_some() {
             let mut returned = BTreeMap::new();
             let mut touched = false;
+            world.lost_after_plan.clear();
             for (number, step) in world.plan().steps.iter().enumerate() {
                 if let Some((_, op)) = next.take_if(|(after, _)| *after <= number) {
+                    if matches!(op, Op::StopPartway(..)) {
+                        // ここで止まり、判断からやり直す。
+                        next = meanwhile.next();
+                        continue 'plan;
+                    }
                     world.act(&op);
                     touched = true;
                     next = meanwhile.next();
@@ -543,6 +563,9 @@ proptest! {
     fn starting_over_with_an_empty_ledger_deletes_nothing(rounds in rounds(), mode in mode()) {
         let mut world = World::after(&rounds, mode);
         world.ledger = Ledger::new(world.ledger.root_id.clone(), world.mode);
+        world.backups.clear();
+        // 台帳が無ければ、Drive から来た内容かどうかは分からない。
+        world.written_on_drive.clear();
         let written = world.live();
         let plan = world.sync();
         let deletes = |a: &Action| matches!(

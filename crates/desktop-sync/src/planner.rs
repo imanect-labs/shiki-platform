@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::input::{DeletionLimits, Digest, ItemKind, Mode, PcContent};
-use crate::names::{is_copy_name, CopyNaming};
+use crate::names::{keys_of_copy, keys_of_original, CopyKey, CopyKind, CopyNaming};
 use crate::path::RelPath;
 use crate::plan::{Action, Halt, Held, HoldReason, Plan, Step, StepReason};
 use crate::settle::{Place, Stop};
@@ -31,6 +31,9 @@ pub(crate) enum Wait {
     Slot(Side, usize, Box<str>),
 }
 
+/// 内容・入っているフォルダ・元の名前から引く、別名のコピー。
+type Copies = HashMap<(Digest, usize, CopyKey), Vec<usize>>;
+
 pub(crate) struct Planner<'a> {
     pub(crate) world: World,
     pub(crate) mode: Mode,
@@ -40,8 +43,12 @@ pub(crate) struct Planner<'a> {
     pub(crate) steps: Vec<Step>,
     queue: VecDeque<usize>,
     waiting: HashMap<Wait, Vec<usize>>,
-    /// 内容 → PC にある別名のコピー。競合が 1 件でもあったときに作る。
-    by_digest: Option<HashMap<Digest, Vec<usize>>>,
+    /// 内容・フォルダ・元の名前 → PC にある別名のコピー。競合が 1 件でもあったときに作る。
+    copies: Option<Copies>,
+    /// この計画で、中身ごと PC に戻したフォルダ。
+    pub(crate) restored: HashSet<usize>,
+    /// フォルダと、番号を付けない別名 → 次に試す番号。長い名前を短くすると、別のファイルのコピーと同じ名前になる。
+    pub(crate) next_number: HashMap<(usize, String), usize>,
 }
 
 impl<'a> Planner<'a> {
@@ -67,7 +74,9 @@ impl<'a> Planner<'a> {
             steps: Vec::new(),
             queue: VecDeque::new(),
             waiting: HashMap::new(),
-            by_digest: None,
+            copies: None,
+            restored: HashSet::new(),
+            next_number: HashMap::new(),
         }
     }
 
@@ -169,13 +178,17 @@ impl<'a> Planner<'a> {
                         | HoldReason::AccessLostWithUnsentEdit
                 )
             );
-            if uncertain || !matches!(entity.drive, OnDrive::AccessLost) {
+            if entity.kind != ItemKind::File || !matches!(entity.drive, OnDrive::AccessLost) {
                 continue;
             }
             let last = entity.record.as_ref().and_then(|r| r.digest);
             let here = entity.pc.as_ref().map(|pc| pc.content);
-            if last.is_some_and(|last| here.is_none_or(|here| here == PcContent::File(last))) {
+            let unchanged =
+                last.is_some_and(|last| here.is_none_or(|here| here == PcContent::File(last)));
+            if unchanged && !uncertain {
                 self.remove(index);
+            } else {
+                self.purge_backups(index);
             }
         }
     }
@@ -310,22 +323,38 @@ impl<'a> Planner<'a> {
         held
     }
 
-    /// 一覧にあった PC の別名のコピーのうち、この内容だったもの。
-    pub(crate) fn copies_with(&mut self, digest: Digest) -> &[usize] {
-        let entities = &self.world.entities;
-        let by_digest = self.by_digest.get_or_insert_with(|| {
-            let mut by_digest: HashMap<Digest, Vec<usize>> = HashMap::new();
-            for (index, entity) in entities.iter().enumerate() {
-                let Some(pc) = &entity.pc else { continue };
-                if let (PcContent::File(digest), true) =
-                    (pc.content, is_copy_name(self.world.pc.name(pc.node)))
-                {
-                    by_digest.entry(digest).or_default().push(index);
-                }
+    /// 一覧にあった PC の別名のコピーのうち、`original` のコピーで、この内容でありうるものから、`wanted` が選ぶもの。
+    pub(crate) fn find_in_copies<T>(
+        &mut self,
+        digest: Digest,
+        original: &Place,
+        kind: CopyKind,
+        wanted: impl Fn(&Self, usize) -> Option<T>,
+    ) -> Option<T> {
+        let copies = self.copies.take().unwrap_or_else(|| self.index_copies());
+        let found = keys_of_original(&original.name, kind)
+            .into_iter()
+            .filter_map(|key| copies.get(&(digest, original.parent, key)))
+            .flatten()
+            .find_map(|index| wanted(self, *index));
+        self.copies = Some(copies);
+        found
+    }
+
+    fn index_copies(&self) -> Copies {
+        let world = &self.world;
+        let mut copies = Copies::new();
+        for (index, entity) in world.entities.iter().enumerate() {
+            let Some(pc) = &entity.pc else { continue };
+            let PcContent::File(digest) = pc.content else {
+                continue;
+            };
+            let parent = world.pc.owner(world.pc.parent(pc.node));
+            for key in keys_of_copy(world.pc.name(pc.node)) {
+                copies.entry((digest, parent, key)).or_default().push(index);
             }
-            by_digest
-        });
-        by_digest.get(&digest).map_or(&[], Vec::as_slice)
+        }
+        copies
     }
 
     pub(crate) fn tree(&self, side: Side) -> &Tree {

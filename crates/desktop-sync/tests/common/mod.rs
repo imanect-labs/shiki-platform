@@ -46,6 +46,12 @@ pub(crate) struct World {
     pub(crate) ledger: Ledger,
     pub(crate) mode: Mode,
     pub(crate) limits: DeletionLimits,
+    /// アプリが前の版を退避してある項目。
+    pub(crate) backups: BTreeSet<DriveId>,
+    /// 判断した後で、本人が見る権限を失った項目。
+    pub(crate) lost_after_plan: BTreeSet<DriveId>,
+    /// ほかの人が Drive で書いた内容。
+    pub(crate) written_on_drive: BTreeSet<Digest>,
     /// Drive が一度でも持った内容（前の版とごみ箱に残る）。
     pub(crate) drive_history: BTreeSet<Digest>,
     /// 本人が PC で書き、まだ自分で消しても上書きしてもいない内容。
@@ -99,6 +105,9 @@ impl World {
             ledger: Ledger::new(FileId("root".into()), mode),
             mode,
             limits: NO_LIMIT,
+            backups: BTreeSet::new(),
+            lost_after_plan: BTreeSet::new(),
+            written_on_drive: BTreeSet::new(),
             drive_history: BTreeSet::new(),
             written_on_pc: BTreeSet::new(),
             next: 1,
@@ -255,6 +264,7 @@ impl World {
 
     pub(crate) fn drive_write(&mut self, p: &str) -> Digest {
         let content = digest(self.fresh());
+        self.written_on_drive.insert(content);
         self.drive_put(p, content);
         content
     }
@@ -300,6 +310,15 @@ impl World {
             .retain(|_, n| (n.path != p || n.hidden) && !is_under(&n.path, p));
     }
 
+    /// ごみ箱に入れて、すぐに戻す。内容も場所も同じまま、版だけが進む。
+    pub(crate) fn drive_trash_and_restore(&mut self, p: &str) {
+        for node in self.drive.values_mut() {
+            if (node.path == p && !node.hidden) || is_under(&node.path, p) {
+                node.version += 2;
+            }
+        }
+    }
+
     pub(crate) fn drive_move(&mut self, from: &str, to: &str) {
         assert!(
             self.drive_free(to) && !is_under(to, from),
@@ -317,8 +336,11 @@ impl World {
 
     /// 本人が、これとこの中を見る権限を失う。
     pub(crate) fn drive_lose_access(&mut self, p: &str) {
-        for node in self.drive.values_mut() {
-            node.hidden |= node.path == p || is_under(&node.path, p);
+        for (id, node) in &mut self.drive {
+            if node.path == p || is_under(&node.path, p) {
+                node.hidden = true;
+                self.lost_after_plan.insert(id.clone());
+            }
         }
     }
 
@@ -348,7 +370,7 @@ impl World {
             });
         let gone = self
             .ledger
-            .entries
+            .entries()
             .keys()
             .filter_map(|id| match self.drive.get(id) {
                 None => Some((id.clone(), Gone::Deleted)),
@@ -394,10 +416,17 @@ impl World {
             vec![],
             "2 回目にすることが残った\n1 回目: {plan:#?}\n{self:#?}"
         );
+        // 権限を失ったファイルの前の版は、退避にも残さない。
+        let kept = self
+            .backups
+            .iter()
+            .find(|id| self.drive.get(id).is_some_and(|n| n.hidden));
+        assert_eq!(kept, None, "退避が残った\n{plan:#?}\n{self:#?}");
         plan
     }
 
     pub(crate) fn run(&mut self, steps: &[Step]) {
+        self.lost_after_plan.clear();
         let mut returned = BTreeMap::new();
         for (number, step) in steps.iter().enumerate() {
             let receipt = self
@@ -441,6 +470,7 @@ impl World {
         Ok(receipt)
     }
 
+    #[allow(clippy::too_many_lines)] // 操作ごとの短い分岐が並ぶだけ。
     fn apply(
         &mut self,
         action: &Action,
@@ -450,6 +480,7 @@ impl World {
             Action::SendNew { source, to } => {
                 let file_id = self.check_pc_file(source.path(), source.digest())?;
                 self.check_can_add(to.path().as_str())?;
+                self.check_not_lost(source.digest());
                 let (id, version) = self.drive_add(to.path().as_str(), file(source.digest()));
                 Ok(Receipt::SentNew {
                     id,
@@ -477,6 +508,14 @@ impl World {
                 self.check_drive(item, returned)?;
                 self.check_editable(item.id())?;
                 self.check_pc(on_pc)?;
+                // Drive は、拡張子の変わる改名を断る。
+                let extension = |p: &RelPath| {
+                    let ext = p.name().rsplit_once('.').map(|(_, e)| e.to_lowercase());
+                    ext.filter(|e| !e.is_empty())
+                };
+                if item.kind() == ItemKind::File && extension(item.path()) != extension(to.path()) {
+                    return Err("拡張子は変えられない".into());
+                }
                 self.check_can_add(to.path().as_str())?;
                 if is_under(to.path().as_str(), item.path().as_str()) {
                     return Err("自分の中へは動かせない".into());
@@ -522,9 +561,10 @@ impl World {
                 }
                 self.check_drive_file(source, returned)?;
                 self.check_pc_file(over.path(), over.digest())?;
+                self.backups.insert(source.target().id().clone());
                 Ok(self.put_on_pc(over.path().as_str(), PcContent::File(source.digest())))
             }
-            Action::CreatePcFolder { source, to } => {
+            Action::CreatePcFolder { source, to, .. } => {
                 self.check_drive(source, returned)?;
                 self.check_pc_free(to.path().as_str(), None)?;
                 Ok(self.put_on_pc(to.path().as_str(), PcContent::Folder))
@@ -555,9 +595,11 @@ impl World {
                 if !self.drive.get(lost.id()).is_some_and(|n| n.hidden) {
                     return Err("権限を失っていない".into());
                 }
+                self.backups.remove(lost.id());
                 self.remove_from_pc(item)
             }
-            Action::PurgeBackups { lost } => {
+            Action::PurgeBackups { lost, .. } => {
+                self.backups.remove(lost.id());
                 let lost = self.drive.get(lost.id()).is_some_and(|n| n.hidden);
                 lost.then_some(Receipt::Done)
                     .ok_or("権限を失っていない".into())
@@ -567,6 +609,19 @@ impl World {
             | Action::MarkMissingInLedger { .. }
             | Action::SetLedgerMode { .. } => Ok(Receipt::Done),
         }
+    }
+
+    /// ほかの人が書き、本人が見る権限を失った内容を、本人のファイルとして送り返さない。
+    fn check_not_lost(&self, sent: Digest) {
+        let mut holders = self.drive.iter().filter(
+            |(_, n)| matches!(n.content, DriveContent::File { digest, .. } if digest == sent),
+        );
+        let lost = holders.clone().count() > 0
+            && holders.all(|(id, n)| n.hidden && !self.lost_after_plan.contains(id));
+        assert!(
+            !(lost && self.written_on_drive.contains(&sent)),
+            "送り返した: {sent:?}\n{self:#?}"
+        );
     }
 
     fn remove_from_pc(
@@ -593,6 +648,16 @@ impl World {
     }
 
     fn put_on_pc(&mut self, p: &str, content: PcContent) -> Receipt {
+        // 同じ内容がすでに別の場所にあれば、本人が動かしたか写したもの。権限を失っても回収できない（§5.4）。
+        if let PcContent::File(digest) = content {
+            if self
+                .pc
+                .iter()
+                .any(|(other, n)| other != p && n.content == content)
+            {
+                self.written_on_drive.remove(&digest);
+            }
+        }
         let file_id = self.fresh();
         self.pc.insert(p.into(), PcNode { file_id, content });
         Receipt::PutOnPc {
