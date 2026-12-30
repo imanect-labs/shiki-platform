@@ -762,18 +762,26 @@ async fn closed_by_server(ws: &mut Ws) -> bool {
         .is_ok()
 }
 
-/// `clients` 件の状態を持つ awareness。
-fn awareness_of(clients: usize) -> yrs::sync::Message {
-    let clients = (1..=clients as u64)
+/// `ids` の client の状態を持つ awareness。
+fn awareness_of(ids: std::ops::RangeInclusive<usize>) -> yrs::sync::Message {
+    let clients = ids
         .map(|id| {
             let entry = yrs::sync::awareness::AwarenessUpdateEntry {
                 clock: 1,
                 json: "{}".into(),
             };
-            (yrs::block::ClientID::new(id), entry)
+            (yrs::block::ClientID::new(id as u64), entry)
         })
         .collect();
     yrs::sync::Message::Awareness(yrs::sync::AwarenessUpdate { clients })
+}
+
+/// `clients` 件の state vector で差分を求めるメッセージ。
+fn sync_step1_of(clients: usize) -> yrs::sync::Message {
+    let sv: yrs::StateVector = (1..=clients as u64)
+        .map(|id| (yrs::block::ClientID::new(id), 1))
+        .collect();
+    yrs::sync::Message::Sync(yrs::sync::SyncMessage::SyncStep1(sv))
 }
 
 /// 値を `depth` 段に入れ子にした update。
@@ -806,21 +814,26 @@ async fn messages_over_the_limit_close_only_their_own_connection() {
     edit_and_send(&mut ws1, &doc1, 0, "本文").await;
     assert!(pump_until(&mut ws2, &doc2, |d| text_of(d) == "本文").await);
 
-    let awareness = collab::MAX_AWARENESS_CLIENTS;
+    let clients = collab::MAX_AWARENESS_CLIENTS;
+    let vector = collab::MAX_STATE_VECTOR_CLIENTS;
     let depth = collab::MAX_VALUE_DEPTH;
-    let cases = [
-        (
-            "sid-alice",
-            awareness_of(awareness),
-            awareness_of(awareness + 1),
-        ),
-        (
-            "sid-bob",
-            awareness_of(awareness),
-            awareness_of(awareness + 1),
-        ),
-        ("sid-alice", nested_update(depth), nested_update(depth + 1)),
-    ];
+    let mut cases = vec![("sid-alice", nested_update(depth), nested_update(depth + 1))];
+    for sid in ["sid-alice", "sid-bob"] {
+        cases.extend([
+            (
+                sid,
+                awareness_of(1..=clients),
+                awareness_of(1..=clients + 1),
+            ),
+            // 1 通ずつは上限の中でも、接続の累計で超える。
+            (
+                sid,
+                awareness_of(1..=clients),
+                awareness_of(clients + 1..=clients + 1),
+            ),
+            (sid, sync_step1_of(vector), sync_step1_of(vector + 1)),
+        ]);
+    }
     for (i, (sid, at_limit, over)) in cases.into_iter().enumerate() {
         let mut ws = connect_ws(&h, sid).await.unwrap();
         await_server_ready(&mut ws).await;
@@ -841,6 +854,51 @@ async fn messages_over_the_limit_close_only_their_own_connection() {
         assert!(
             pump_until(&mut ws2, &doc2, |d| text_of(d) == expected).await,
             "{i}: ほかの人に編集が届く"
+        );
+    }
+}
+
+/// 累計の上限で切れた接続が名乗っていた client は、ほかの接続に削除が届き、文書にも残らない。
+#[tokio::test]
+async fn presence_of_a_closed_connection_is_cleaned_up() {
+    use yrs::sync::Message;
+    let Some(h) = setup().await else { return };
+    h.authz.grant(&subject_of("alice"), Relation::Editor);
+    h.authz.grant(&subject_of("alice"), Relation::Viewer);
+    h.authz.grant(&subject_of("bob"), Relation::Viewer);
+    let clients = collab::MAX_AWARENESS_CLIENTS;
+
+    for sid in ["sid-alice", "sid-bob"] {
+        let mut watcher = connect_ws(&h, "sid-alice").await.unwrap();
+        await_server_ready(&mut watcher).await;
+        let mut ws = connect_ws(&h, sid).await.unwrap();
+        await_server_ready(&mut ws).await;
+        send_msg(&mut ws, awareness_of(1..=clients)).await;
+        send_msg(&mut ws, awareness_of(clients + 1..=clients + 1)).await;
+        assert!(closed_by_server(&mut ws).await, "{sid}: 送った接続は切れる");
+
+        let (mut joined, mut removed) = (0, 0);
+        while removed == 0 {
+            let msg = tokio::time::timeout(Duration::from_secs(5), watcher.next()).await;
+            let Ok(Some(Ok(TgMessage::Binary(bytes)))) = msg else {
+                panic!("{sid}: awareness が届かない");
+            };
+            if let Ok(Message::Awareness(update)) = Message::decode_v1(&bytes) {
+                let gone = update.clients.values().filter(|e| &*e.json == "null");
+                removed = gone.count();
+                joined += update.clients.len() - removed;
+            }
+        }
+        assert_eq!((joined, removed), (clients, clients), "{sid}");
+
+        // 状態が残っていれば、初期の配信に awareness が入る。
+        let mut late = connect_ws(&h, "sid-alice").await.unwrap();
+        await_server_ready(&mut late).await;
+        request_sync(&mut late, &Doc::new()).await;
+        let next = late.next().await.unwrap().unwrap().into_data();
+        assert!(
+            matches!(Message::decode_v1(&next), Ok(Message::Sync(_))),
+            "{sid}: 切れた接続の状態が残っていない"
         );
     }
 }

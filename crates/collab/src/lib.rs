@@ -41,4 +41,4 @@ pub use error::CollabError;
 pub use hub::{AccessMode, CollabHub};
 pub use session::run_session;
 pub use store::{DocStore, PersistedDoc};
-pub use wire::{MAX_AWARENESS_CLIENTS, MAX_VALUE_DEPTH};
+pub use wire::{MAX_AWARENESS_CLIENTS, MAX_STATE_VECTOR_CLIENTS, MAX_VALUE_DEPTH};

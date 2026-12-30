@@ -33,7 +33,10 @@ pub const MAX_VALUE_DEPTH: usize = 128;
 pub const MAX_AWARENESS_CLIENTS: usize = 1024;
 
 /// state vector の client 数の上限。文書を編集したことのある client の数なので大きめに取る。
-const MAX_STATE_VECTOR_CLIENTS: usize = 1_000_000;
+pub const MAX_STATE_VECTOR_CLIENTS: usize = 1_000_000;
+
+/// クライアント ID の上限（JS の安全な整数。yrs の `ClientID` が表せる範囲）。
+const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
 
 type Check<T = ()> = Result<T, CollabError>;
 
@@ -55,8 +58,8 @@ pub(crate) fn check_message(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-/// update（v1）を確かめる。
-pub(crate) fn check_update(bytes: &[u8]) -> Check {
+/// update（v1）を確かめる。BigInt の値を含むなら `true`（yrs は読んだ後に Number と区別しない）。
+pub(crate) fn check_update(bytes: &[u8]) -> Check<bool> {
     skip_update(&mut Cursor::new(bytes))
 }
 
@@ -83,28 +86,32 @@ fn check_awareness(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-fn skip_update(cur: &mut Cursor<'_>) -> Check {
+/// 以下の `skip_*` のうち真偽値を返すものは、読み飛ばした値に BigInt があったかを返す。
+fn skip_update(cur: &mut Cursor<'_>) -> Check<bool> {
+    let mut bigint = false;
     for _ in 0..read_count(cur, 3)? {
         let blocks: u32 = cur.read_var().map_err(unreadable)?;
         skip_id(cur)?; // client と開始 clock
         for _ in 0..fitting(cur, blocks as usize, 2)? {
-            skip_block(cur)?;
+            bigint |= skip_block(cur)?;
         }
     }
     // 削除された範囲（client ごとの clock と長さの列）。
     for _ in 0..read_count(cur, 2)? {
-        skip_var(cur)?;
+        skip_client(cur)?;
         for _ in 0..read_count(cur, 2)? {
-            skip_id(cur)?;
+            skip_var(cur)?;
+            skip_var(cur)?;
         }
     }
-    Ok(())
+    Ok(bigint)
 }
 
-fn skip_block(cur: &mut Cursor<'_>) -> Check {
+fn skip_block(cur: &mut Cursor<'_>) -> Check<bool> {
     let info = cur.read_u8().map_err(unreadable)?;
     if info == BLOCK_GC_REF_NUMBER || info == BLOCK_SKIP_REF_NUMBER {
-        return skip_var(cur);
+        skip_var(cur)?;
+        return Ok(false);
     }
     if info & HAS_ORIGIN != 0 {
         skip_id(cur)?;
@@ -127,27 +134,26 @@ fn skip_block(cur: &mut Cursor<'_>) -> Check {
     skip_content(cur, info & 0b1111)
 }
 
-fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check {
+fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check<bool> {
     match kind {
-        BLOCK_ITEM_DELETED_REF_NUMBER => skip_var(cur),
+        BLOCK_ITEM_DELETED_REF_NUMBER => skip_var(cur)?,
         BLOCK_ITEM_JSON_REF_NUMBER => {
             // yrs は書かれた件数より 1 つ多く読む（旧形式。揃えないと読む位置がずれる）。
             let strings = read_count(cur, 1)?;
             for _ in 0..=strings {
                 skip_buf(cur)?;
             }
-            Ok(())
         }
         // Embed は JSON の文字列で、入れ子は serde_json の上限が断る。
         BLOCK_ITEM_BINARY_REF_NUMBER
         | BLOCK_ITEM_STRING_REF_NUMBER
-        | BLOCK_ITEM_EMBED_REF_NUMBER => skip_buf(cur),
+        | BLOCK_ITEM_EMBED_REF_NUMBER => skip_buf(cur)?,
         BLOCK_ITEM_FORMAT_REF_NUMBER => {
             skip_buf(cur)?;
-            skip_buf(cur)
+            skip_buf(cur)?;
         }
         BLOCK_ITEM_TYPE_REF_NUMBER => match cur.read_u8().map_err(unreadable)? {
-            TYPE_REFS_XML_ELEMENT => skip_buf(cur),
+            TYPE_REFS_XML_ELEMENT => skip_buf(cur)?,
             TYPE_REFS_ARRAY
             | TYPE_REFS_MAP
             | TYPE_REFS_TEXT
@@ -155,21 +161,23 @@ fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check {
             | TYPE_REFS_XML_HOOK
             | TYPE_REFS_XML_TEXT
             | TYPE_REFS_DOC
-            | TYPE_REFS_UNDEFINED => Ok(()),
-            _ => Err(rejected("未知の型")),
+            | TYPE_REFS_UNDEFINED => {}
+            _ => return Err(rejected("未知の型")),
         },
         BLOCK_ITEM_ANY_REF_NUMBER => {
+            let mut bigint = false;
             for _ in 0..read_count(cur, 1)? {
-                skip_value(cur)?;
+                bigint |= skip_value(cur)?;
             }
-            Ok(())
+            return Ok(bigint);
         }
         BLOCK_ITEM_DOC_REF_NUMBER => {
             skip_buf(cur)?;
-            skip_value(cur)
+            return skip_value(cur);
         }
-        _ => Err(rejected("未知のブロック")),
+        _ => return Err(rejected("未知のブロック")),
     }
+    Ok(false)
 }
 
 /// 読みかけの配列・Map。
@@ -179,7 +187,8 @@ struct Open {
 }
 
 /// 値を 1 つ読み飛ばす。入れ子は積んだ [`Open`] で数え、上限を超えたら断る。
-fn skip_value(cur: &mut Cursor<'_>) -> Check {
+fn skip_value(cur: &mut Cursor<'_>) -> Check<bool> {
+    let mut bigint = false;
     let mut open: Vec<Open> = Vec::new();
     loop {
         // 種別の番号は lib0 の Any（yrs の `Any::decode` と同じ表）。
@@ -200,7 +209,8 @@ fn skip_value(cur: &mut Cursor<'_>) -> Check {
                 cur.read_exact(4).map_err(unreadable)?;
                 None
             }
-            122 | 123 => {
+            kind @ (122 | 123) => {
+                bigint |= kind == 122;
                 cur.read_exact(8).map_err(unreadable)?;
                 None
             }
@@ -223,7 +233,7 @@ fn skip_value(cur: &mut Cursor<'_>) -> Check {
             open.pop();
         }
         let Some(current) = open.last_mut() else {
-            return Ok(());
+            return Ok(bigint);
         };
         current.remaining -= 1;
         if current.is_map {
@@ -256,9 +266,18 @@ fn skip_var(cur: &mut Cursor<'_>) -> Check {
     Ok(())
 }
 
-/// 可変長の整数 2 つ（client と clock、clock と長さ）。
+/// クライアント ID を 1 つ読み飛ばす。
+fn skip_client(cur: &mut Cursor<'_>) -> Check {
+    let client: u64 = cur.read_var().map_err(unreadable)?;
+    if client > MAX_CLIENT_ID {
+        return Err(rejected("クライアント ID が範囲の外"));
+    }
+    Ok(())
+}
+
+/// ID（client と clock）を 1 つ読み飛ばす。
 fn skip_id(cur: &mut Cursor<'_>) -> Check {
-    skip_var(cur)?;
+    skip_client(cur)?;
     skip_var(cur)
 }
 

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use yrs::types::Attrs;
 use yrs::{
-    Any, Text, TransactionMut, Xml, XmlElementPrelim, XmlElementRef, XmlFragment, XmlFragmentRef,
-    XmlOut, XmlTextPrelim,
+    Any, Number, Text, TransactionMut, Xml, XmlElementPrelim, XmlElementRef, XmlFragment,
+    XmlFragmentRef, XmlOut, XmlTextPrelim,
 };
 
 use super::ast::{Block, Inline, Marks, Table};
@@ -50,6 +50,32 @@ pub fn insert_blocks_at(
             }
         }
     }
+}
+
+/// 以前の書き込みが BigInt で残した数値の属性（見出しの level・番号付きリストの start）を
+/// Number で書き直す（#886）。書き直した要素の数を返す（0 なら何も書かない）。
+pub fn repair_number_attrs<F: XmlFragment>(txn: &mut TransactionMut<'_>, parent: &F) -> usize {
+    let children: Vec<XmlOut> = parent.children(txn).collect();
+    let mut fixed = 0;
+    for child in children {
+        let XmlOut::Element(el) = child else {
+            continue;
+        };
+        let key = match &**el.tag() {
+            "heading" => Some("level"),
+            "orderedList" => Some("start"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            // yrs は BigInt と Number を読み分けないので、整数なら書き直す（どちらでも値は同じ）。
+            if let Some(yrs::Out::Any(Any::Number(Number::Int(n)))) = el.get_attribute(txn, key) {
+                el.insert_attribute(txn, key, Any::from(n));
+                fixed += 1;
+            }
+        }
+        fixed += repair_number_attrs(txn, &el);
+    }
+    fixed
 }
 
 /// 要素配下の全テキストに `aiSuggestion` フォーマット属性を付ける（提案マーク）。

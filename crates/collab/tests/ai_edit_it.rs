@@ -528,3 +528,69 @@ fn ai_edit_produces_applicable_update() {
     );
     assert!(md.contains("人間の段落"), "人間の内容も保持される");
 }
+
+/// 以前の書き込みが見出しの段を BigInt で残したノートは、ロード時に Number で書き直されて
+/// update log に残る。古い値を持ったまま再接続したクライアントにも差分で届く（#886）。
+#[tokio::test]
+async fn bigint_heading_levels_are_repaired_on_load() {
+    // yrs 0.27.2 で書いた見本（`stored_format.rs` と同じもの）。
+    const SNAPSHOT: &[u8] = include_bytes!("fixtures/note_snapshot.bin");
+    const LEGACY_LEVEL: &[u8] = include_bytes!("fixtures/note_update_1.bin");
+    /// 値 1 つの列に入った、整数の Number の 2（節の見出しの段）。
+    const LEVEL_2: &[u8] = &[1, 125, 2];
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let node = create_note(&env, &alice, "仮の本文\n").await;
+    // 1 度開いて Yjs へ取り込む（以後は Yjs が正本）。
+    env.hub
+        .read_note_markdown(&alice, &node)
+        .await
+        .expect("read");
+    let store = env.hub.store();
+    let seq = store.load(node.id, "default").await.unwrap().next_seq - 1;
+    store
+        .overwrite_snapshot(node.id, "default", SNAPSHOT, seq)
+        .await
+        .expect("snapshot");
+    store
+        .append_update(node.id, "default", LEGACY_LEVEL, "test:legacy")
+        .await
+        .expect("append");
+
+    let apply = |doc: &Doc, bytes: &[u8]| {
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(bytes).unwrap())
+            .unwrap();
+    };
+    // 修復の前の内容を持ったまま切断しているクライアント。
+    let client = Doc::new();
+    apply(&client, SNAPSHOT);
+    apply(&client, LEGACY_LEVEL);
+    let known = client.transact().state_vector();
+
+    let md = env
+        .hub
+        .read_note_markdown(&alice, &node)
+        .await
+        .expect("read");
+    assert!(md.contains("\n## 節\n"), "{md}");
+
+    let repaired = store.load(node.id, "default").await.unwrap();
+    let server = Doc::new();
+    for bytes in repaired.snapshot.iter().chain(&repaired.updates) {
+        apply(&server, bytes);
+    }
+    let diff = server.transact().encode_state_as_update_v1(&known);
+    assert!(
+        diff.windows(LEVEL_2.len()).any(|w| w == LEVEL_2),
+        "再接続の差分に書き直した段が入る"
+    );
+
+    // 直した後は、開き直しても書き直さない。
+    env.hub
+        .read_note_markdown(&alice, &node)
+        .await
+        .expect("read");
+    let again = store.load(node.id, "default").await.unwrap();
+    assert_eq!(again.next_seq, repaired.next_seq);
+}

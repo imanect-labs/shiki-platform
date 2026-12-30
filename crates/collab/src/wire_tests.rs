@@ -230,7 +230,7 @@ fn 件数は中身に合うものだけ通る() {
             if i < 2 {
                 check_message(&bytes)
             } else {
-                check_update(&[&bytes, tail].concat())
+                check_update(&[&bytes, tail].concat()).map(drop)
             }
         };
         assert!(check(build(list(2, 2, item))).is_ok(), "{i}: 件数どおり");
@@ -301,5 +301,57 @@ fn 知らない種別は断る() {
         map_entry(BLOCK_ITEM_ANY_REF_NUMBER, &[1, 1]),
     ] {
         check_update(&single_block(&block)).expect_err("未知の種別");
+    }
+}
+
+#[test]
+fn クライアント_id_は表せる範囲だけ通る() {
+    let block = |head: &[u8], id: &[u8]| {
+        // 中身は長さ 1 の削除済み。
+        single_block(&[head, id, &[0, BLOCK_ITEM_DELETED_REF_NUMBER]].concat())
+    };
+    let positions = |client: u64| {
+        let id = var(client);
+        [
+            check_message(&framed(
+                &[MSG_SYNC, MSG_SYNC_STEP_1],
+                &[&[1], &id[..], &[0]].concat(),
+            )),
+            check_message(&framed(
+                &[MSG_AWARENESS],
+                &[&[1], &id[..], &[0, 0]].concat(),
+            )),
+            // ブロックの持ち主
+            check_update(&[&[1, 1], &id[..], &[0, BLOCK_GC_REF_NUMBER, 1, 0]].concat()).map(drop),
+            // 左右の参照先と、親の要素
+            check_update(&block(&[HAS_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER], &id)).map(drop),
+            check_update(&block(
+                &[HAS_RIGHT_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER],
+                &id,
+            ))
+            .map(drop),
+            check_update(&block(&[BLOCK_ITEM_DELETED_REF_NUMBER, 0], &id)).map(drop),
+            // 削除された範囲の持ち主
+            check_update(&[&[0, 1], &id[..], &[1, 0, 1]].concat()).map(drop),
+        ]
+    };
+    for (i, result) in positions(MAX_CLIENT_ID).into_iter().enumerate() {
+        assert!(result.is_ok(), "{i}: 上限ちょうど {result:?}");
+    }
+    for (i, result) in positions(MAX_CLIENT_ID + 1).into_iter().enumerate() {
+        assert!(result.is_err(), "{i}: 上限を 1 つ超える");
+    }
+}
+
+#[test]
+fn bigint_の値の有無が分かる() {
+    let array = |value| Any::Array(Arc::from([Any::Null, value]));
+    for (value, expected) in [
+        (Any::from(i64::MAX - 1), true), // yrs が BigInt で書く大きさ
+        (Any::from(2), false),
+        (Any::from(0.1), false),
+    ] {
+        assert_eq!(check_update(&update_with(value.clone())).unwrap(), expected);
+        assert_eq!(check_update(&update_with(array(value))).unwrap(), expected);
     }
 }
