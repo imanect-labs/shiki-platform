@@ -539,7 +539,8 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
         aria-labelledby={figure.title ? titleId : undefined}
         aria-label={figure.title ? undefined : "地図"}
         className={cn(
-          "flex overflow-hidden bg-background",
+          // isolate: 札・カードの重なりの順（z-index は 1000 を超える）を枠の中に閉じ、入力欄などの上に出さない。
+          "isolate flex overflow-hidden bg-background",
           fullscreen
             ? "h-screen w-screen"
             : "flex-col rounded-2xl border border-border/50 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_4px_16px_rgba(0,0,0,0.04)]",

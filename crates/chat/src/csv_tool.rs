@@ -135,7 +135,13 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          全部の件数と出せる件数は、行を目で数えず SQL で数えてから回答に書く（出せない件数は 2 つの差）: \
          SELECT count(*) AS 全件, count(*) FILTER (WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0) AS 出せる件数 \
          FROM (SELECT TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data)。\
-         地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。";
+         地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。\
+         同じ場所の行をまとめて数える（「多い場所の上位」など）ときは、場所の番号か名前の列だけで GROUP BY し、緯度・経度は AVG で出す: \
+         SELECT \"場所名\", ROUND(AVG(lat), 6) AS lat, ROUND(AVG(lng), 6) AS lng, count(*) AS 件数 \
+         FROM (SELECT \"場所名\", TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data) \
+         WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0 GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20。\
+         緯度・経度を GROUP BY に入れない（わずかな違いで 1 件ずつに割れる）。MAX・MIN で出さない（点がずれる）。\
+         番号の列があれば名前より番号でまとめる（同じ名前の別の場所が混ざらない）。地点数は count(DISTINCT \"場所名\") で、件数（行の数）とは別に数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -544,6 +550,17 @@ mod tests {
             .expect("例がある");
         let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
         assert!(example.ends_with("FROM data)"), "{example}");
+        tabular::validate_read_only(example).expect("検査を通る");
+
+        // 場所ごとにまとめる例は、場所の列だけで GROUP BY する。
+        let start = QUERY_DESCRIPTION
+            .find("SELECT \"場所名\", ROUND(")
+            .expect("まとめ方の例がある");
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(
+            example.ends_with("GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20"),
+            "{example}"
+        );
         tabular::validate_read_only(example).expect("検査を通る");
     }
 

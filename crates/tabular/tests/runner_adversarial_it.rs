@@ -794,3 +794,28 @@ async fn coordinate_count_example_matches_the_values_it_returns() {
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.rows[0], vec![Some("2".into()), Some("0".into())]);
 }
+
+/// csv.query の説明に載せた「場所ごとにまとめる」例は、座標がわずかに違う行も 1 か所にまとめ、多い順に返す。
+#[tokio::test]
+async fn place_ranking_example_groups_rows_of_one_place() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let csv = write_csv(
+        "場所名,緯度,経度\n甲,35.5001,139.5\n甲,35.5003,139.5\n甲,35.5002,139.5\n乙,34.7,135.5\n乙,不明,135.5\n",
+    );
+    let sql = "SELECT \"場所名\", ROUND(AVG(lat), 6) AS lat, ROUND(AVG(lng), 6) AS lng, count(*) AS 件数 \
+        FROM (SELECT \"場所名\", TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data) \
+        WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0 GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20";
+    let r = run(&csv, RunnerOp::Query { sql: sql.into() }).await;
+    assert!(r.ok, "{:?}", r.error);
+    let row = |v: [&str; 4]| v.map(|c| Some(c.to_string())).to_vec();
+    assert_eq!(
+        r.rows,
+        vec![
+            row(["甲", "35.5002", "139.5", "3"]),
+            row(["乙", "34.7", "135.5", "1"])
+        ]
+    );
+}

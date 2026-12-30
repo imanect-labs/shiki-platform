@@ -390,6 +390,33 @@ test.describe("背景地図（map の renderMap）", () => {
     expect(await legend.evaluate((el) => el.scrollLeft)).toBeLessThan(5);
   });
 
+  test("地図の札・カード・ボタンが、ページに重ねた入力欄より前に出ない", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-at-limit");
+    const figure = section.getByTestId("basemap-figure");
+    await section.scrollIntoViewIfNeeded();
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await expect(figure.getByTestId("basemap-tag").first()).toBeVisible();
+    // 地図の全体を、チャットで会話に重ねる物のうち一番低い重なりの順（z-10。入力欄は z-20）の箱で覆い、箱より前に出ている地図の部品を探す。
+    const above = await figure.getByRole("region").first().evaluate((frame) => {
+      frame.scrollIntoView({ block: "center" });
+      const r = frame.getBoundingClientRect();
+      const cover = document.createElement("div");
+      cover.style.cssText = `position:fixed;z-index:10;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+      document.body.append(cover);
+      const found = new Set<string>();
+      for (let x = r.left + 4; x < r.right; x += 8)
+        for (let y = Math.max(r.top, 0) + 4; y < Math.min(r.bottom, innerHeight); y += 8) {
+          const el = document.elementFromPoint(x, y);
+          if (el && frame.contains(el)) found.add((el.textContent || el.tagName).slice(0, 20));
+        }
+      cover.remove();
+      return [...found];
+    });
+    expect(above).toEqual([]);
+  });
+
   test("地図データの最初の取得が応答しなければ待つのをやめ、次に開いた図で取り直す", async ({ page }) => {
     await mockMapApi(page, true);
     let calls = 0;
