@@ -219,6 +219,7 @@ mod share_link_ratelimit;
 mod share_link_reconcile;
 mod share_link_redeem;
 mod share_link_util;
+mod share_state;
 mod shared_list;
 mod sharing;
 mod trash;
@@ -229,7 +230,7 @@ mod workspace_io;
 
 pub use direct_share_backfill::{
     backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
-    DirectShareBackfill,
+    sync_direct_shares, DirectShareBackfill,
 };
 pub use folder_changes::{
     note_editor_change, ChangesFrom, FolderChange, FolderChangeKind, FolderChangesPage,
