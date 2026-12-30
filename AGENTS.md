@@ -87,6 +87,7 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 | 構造化データ基盤（テーブル／行 authz／クエリ／ビュー／リンク・数式／リアルタイム） | `docs/data-platform.md` |
 | 実装順・フェーズ・依存関係 | `docs/roadmap.md` ＋ `docs/roadmap/phase-*.md` |
 | 実装前に潰すべき落とし穴（PIT-*） | `docs/design-caveats.md` |
+| 画面の見た目の決まり（作る・変える前に「画面を作る前に」を読む） | `docs/guides/design-system.md` |
 | 用語・セキュリティモデル入門 | `docs/guides/mini-app-onboarding.md` |
 
 ## スキル（`.claude/skills/`）
