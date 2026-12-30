@@ -419,15 +419,15 @@ pub enum PrincipalKind { User, Workflow }   // context.rs:18
 pub enum Consistency { MinimizeLatency, HigherConsistency }   // client.rs:24
 ```
 
-- `MinimizeLatency`（既定・結果整合・高速）: 通常の書込・管理系の check。多少の反映遅延を許容できる経路。
-- `HigherConsistency`（強整合・レイテンシ代償）: **共有解除を即座に反映させたい read**。書込直後の付与/剥奪を確実に見る。
+- `MinimizeLatency`（既定・結果整合・高速）: 表示だけの判定など、多少の反映遅延を許容できる経路。
+- `HigherConsistency`（強整合・レイテンシ代償）: **共有解除・権限の引き下げを即座に反映させたい read と書込**。書込直後の付与/剥奪を確実に見る。
 
 原則: **「読めなくなったことを即座に効かせたい」経路は `HigherConsistency`**。全 check を一律強整合にすると性能が落ちるので、
 必要な経路だけ明示する。
 
 | 経路 | Consistency | 理由 |
 |---|---|---|
-| ストレージ書込/管理系 `require`（`admin.rs:240`） | MinimizeLatency | 反映遅延を許容 |
+| ストレージ書込/管理系 `require`（`admin.rs`） | **HigherConsistency** | 権限を外した・下げた直後の書き込みを断る |
 | ストレージ読取 `require_read`（`admin.rs:280`） | **HigherConsistency** | 共有解除の即時反映（存在秘匿と対） |
 | RAG post-filter（`authz_filter.rs:101`） | **HigherConsistency** | 剥奪の即時反映（正しさクリティカル） |
 | chat/artifact/secret の `require`（後述） | **HigherConsistency** | 同上 |
@@ -557,7 +557,7 @@ if let Some(p) = parent_id {
 ```mermaid
 flowchart TB
   op[操作] --> kind{読取 or 書込?}
-  kind -->|書込・管理| req["require(ctx, relation, obj, ...)<br/>check MinimizeLatency<br/>deny → Forbidden（403）"]
+  kind -->|書込・管理| req["require(ctx, relation, obj, ...)<br/>check HigherConsistency<br/>deny → Forbidden（403）"]
   kind -->|読取 viewer| reqr["require_read(ctx, obj, ...)<br/>check Viewer HigherConsistency<br/>deny → NotFound（404）"]
 ```
 

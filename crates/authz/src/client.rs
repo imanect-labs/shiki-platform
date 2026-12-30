@@ -21,7 +21,7 @@ pub use crate::fga_http::ReadTupleKey;
 /// OpenFGA `check` の整合性モード（PIT-11）。
 ///
 /// ホットパス（通常の read 認可）は `MinimizeLatency`（既定・結果整合で高速）。共有解除を
-/// **即時**に反映させたい read だけ `HigherConsistency` を使う（強整合・レイテンシ代償）。
+/// **即時**に反映させたい read と、ストレージの書込は `HigherConsistency` を使う（強整合・レイテンシ代償）。
 /// 全 check を一律強整合にすると性能が劣化するため、必要な経路のみで明示的に選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Consistency {
@@ -58,7 +58,7 @@ pub struct CheckTuple {
 pub trait AuthzClient: Send + Sync {
     /// `subject` が `object` に対して `relation` を持つか判定する。
     ///
-    /// `consistency` で整合性モードを選ぶ（共有解除の即時反映が要る read は
+    /// `consistency` で整合性モードを選ぶ（共有解除・引き下げの即時反映が要る read と書込は
     /// [`Consistency::HigherConsistency`]、それ以外は [`Consistency::MinimizeLatency`]）。
     async fn check(
         &self,

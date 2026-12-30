@@ -34,7 +34,7 @@ use llm_gateway::{
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::model::{ShareRole, ShareTarget};
-use storage::{object_store::S3Config, ObjectStore, S3ObjectStore, StorageService};
+use storage::{object_store::S3Config, ObjectStore, S3ObjectStore, StorageError, StorageService};
 use uuid::Uuid;
 
 /// 指定したタプルの操作を失敗させる OpenFGA（ほかは本物に渡す）。
@@ -44,6 +44,8 @@ struct Faulty {
     fail: Mutex<Option<(&'static str, Relation, &'static str)>>,
     /// 会話のタプルの**次の 1 回の**読み取りを、読んだ後で止める。
     slow_next_read: AtomicBool,
+    /// キャッシュの古い答えを返す OpenFGA のまね。最新の状態を求めない判定には、いつも「許可」と答える。
+    stale_cache: AtomicBool,
 }
 
 impl Faulty {
@@ -75,6 +77,9 @@ impl AuthzClient for Faulty {
         o: &FgaObject,
         c: Consistency,
     ) -> Result<bool, AuthzError> {
+        if c == Consistency::MinimizeLatency && self.stale_cache.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
         self.inner.check(s, r, o, c).await
     }
     async fn write_tuple(
@@ -174,6 +179,7 @@ impl Env {
             inner,
             fail: Mutex::new(None),
             slow_next_read: AtomicBool::new(false),
+            stale_cache: AtomicBool::new(false),
         });
         let endpoint = shiki_testenv::var("STORAGE_TEST_S3_ENDPOINT")
             .unwrap_or_else(|_| "http://localhost:9000".into());
@@ -1411,6 +1417,71 @@ async fn interrupted_delete_does_not_revive_the_editor_permission() {
     env.write_as("alice", thread).await.unwrap();
     let folder = env.folder_of(thread).await.unwrap();
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+}
+
+/// OpenFGA のキャッシュに古い許可が残っていても、閲覧に戻した直後から、ドライブの更新・作成・移動・削除は通らない。
+#[tokio::test]
+async fn drive_writes_ignore_a_stale_permission() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    env.write_as("alice", thread).await.unwrap();
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let node = env
+        .storage
+        .resolve_child_file(&alice, folder, "alice.txt", None)
+        .await
+        .unwrap()
+        .unwrap();
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    env.storage
+        .write_file_at(&bob, folder, "alice.txt", b"y", "text/plain", None)
+        .await
+        .unwrap();
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+        .await;
+
+    env.authz.stale_cache.store(true, Ordering::SeqCst);
+    let s = &env.storage;
+    let denied = |what: &str, forbidden: bool| assert!(forbidden, "{what} が断られること");
+    denied(
+        "上書き",
+        matches!(
+            s.write_file_at(&bob, folder, "alice.txt", b"z", "text/plain", None)
+                .await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
+        "作成",
+        matches!(
+            s.write_file_internal(&bob, Some(folder), "new.txt", b"z", "text/plain", None)
+                .await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
+        "フォルダ作成",
+        matches!(
+            s.create_folder(&bob, Some(folder), "sub", None).await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
+        "名前の変更",
+        matches!(
+            s.rename_file(&bob, node, "b.txt", None).await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
+        "削除",
+        matches!(
+            s.soft_delete_file(&bob, node, None).await,
+            Err(StorageError::Forbidden)
+        ),
+    );
 }
 
 /// 途中で失敗した削除の後、会話には閲覧だけが残り、許可の行は編集のまま・フォルダには反映済みになった状態。

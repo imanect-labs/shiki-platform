@@ -116,7 +116,8 @@
 - **決定（実装済み・human 合意）**: design.md §4.1 のストレージ ReBAC 図に合わせ、共有 relation は **viewer/editor のみ**
   （commenter は thread 専用＝Phase 3。files のコメント機能実装時に再検討）。共有先は **user のみ**。
   共有の付与/解除/一覧管理は **owner 権限**（editor の再共有による権限横展開＝confused-deputy を防ぐ）。
-  剥奪の即時反映は **read 認可の HIGHER_CONSISTENCY**（PIT-11）。書込/管理系の check は MINIMIZE_LATENCY。
+  剥奪の即時反映は **read 認可の HIGHER_CONSISTENCY**（PIT-11）。書込/管理系の check も
+  HIGHER_CONSISTENCY（2026-12-30 に変更。権限を外した・閲覧に下げた直後の書き込みを断るため）。
 - **role/部署共有（#76・実装済み）**: SAAS.1（#84・識別子の tenant 名前空間化）で越境が構造的に不能化されたため
   有効化した。`ShareTarget::Role` を追加し、FGA モデルの folder/file editor/viewer へ `role#member` を再付与。
   role メンバーシップは Keycloak claim（roles ＋ groups＝AD 部署）由来のタプルをログイン時に冪等同期する

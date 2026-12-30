@@ -343,14 +343,15 @@ impl StorageService {
         object_id: &str,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        // 書込/管理系の権限判定。即時剥奪反映は不要なので低レイテンシ既定で問い合わせる。
+        // 書込/管理系の権限判定。共有を外した・閲覧に下げた直後の書き込みを断るため、読み取りと同じく最新の状態で確かめる
+        // （PIT-11）。
         let allowed = self
             .authz
             .check(
                 &ctx.subject(),
                 relation,
                 object,
-                Consistency::MinimizeLatency,
+                Consistency::HigherConsistency,
             )
             .await?;
         if !allowed {
