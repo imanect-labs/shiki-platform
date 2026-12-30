@@ -20,6 +20,11 @@ create function shiki_committed_between(row_xid xid, after pg_snapshot, upto pg_
     return pg_visible_in_snapshot(shiki_full_xid(row_xid, upto), upto)
         and not pg_visible_in_snapshot(shiki_full_xid(row_xid, upto), after);
 
+-- 実行の失敗を、失敗のたびに 1 行だけ積まれる run.failed から、起きた順に引く（積むだけの表・失敗の分だけの部分索引）。
+create index if not exists run_event_failed_idx
+    on run_event (tenant_id, created_at, run_id)
+    where kind = 'run.failed';
+
 -- 本人が頼んだ回答のうち、終わったものを終わった順に引く（止めた回答は知らせないので載せない）。
 -- updated_at を索引に入れるので、run のステップごとの保存（checkpoint）は HOT 更新でなくなる。ハートビートは索引の
 -- ある lease_until を書くのでもともと HOT ではなく、増える分はステップの数だけなので受け入れる。

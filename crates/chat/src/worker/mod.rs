@@ -642,6 +642,9 @@ impl ChatWorker {
         // 本文が途中なので、検索の回だけ付ける。
         if finalized {
             self.mark_answer_searches(&ctx, &run, &content, !cancelled, searches_since);
+        } else {
+            // 止まっている間に別のワーカーが取り直したか、孤児回収が失敗で終わらせた。作った本文は残らない。
+            tracing::warn!(%run_id, "run を確定できなかった（リース喪失か、既に終わっている）");
         }
         // 取りこぼし信号（#40）は done で確定した回答だけ（停止した回答は本文が途中）。書き込みは待たない。
         self.leave_retrieval_signal(finalized && !cancelled, &ctx, &run, &worker_sink, &content);

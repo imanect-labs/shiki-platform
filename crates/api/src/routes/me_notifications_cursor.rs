@@ -1,10 +1,11 @@
 //! 本人への知らせの「続きの位置」（[`super::me_notifications`]）。
 //!
 //! サーバーは既読を持たず、どこまで聞いたかは呼び出し側がこの文字列で持つ。中身は DB の時点（トランザクションの
-//! 見え方）と、知らせ済みのチャットの承認待ちの指紋だけで、権限も中身も持たない。署名はしない: 書き換えても、
-//! 範囲が変わるだけで、返すのは常に呼んだ本人に見えるものに限る。
+//! 見え方）、ページの位置、チャットの承認待ちの指紋。ページの位置と指紋は**本人に見えない候補のものでもあり得る**ので、
+//! 外へ出すときは本人（テナント・組織・id）に束縛して暗号化する（[`seal`]・`data::DataStore::seal_list_cursor`）。
+//! 別の人の続き・改竄・別の鍵の続きは読めない（400）。
 //!
-//! 形は `1.<本人>.<前の時点>.<今の時点>.<ページの位置>.<指紋の並び>`（後ろの 3 つは空があり得る）。
+//! 封の中の形は `2.<前の時点>.<今の時点>.<ページの位置>.<指紋の並び>`（後ろの 3 つは空があり得る）。
 
 use authz::AuthContext;
 use chrono::{DateTime, Duration, Utc};
@@ -12,13 +13,15 @@ use sha2::{Digest, Sha256};
 use storage::{CommitPoint, TxSnapshot};
 use uuid::Uuid;
 
-const VERSION: &str = "1";
+use crate::error::ApiError;
+
+const VERSION: &str = "2";
 /// 続きを使える期間（日）。過ぎたら初めて聞いたときと同じに扱う。
 const MAX_AGE_DAYS: i64 = 7;
 /// 覚えておくチャットの承認待ちの数（候補の上限 50 より多く取り、待ちを抜けた直後のものも残す）。
 const MAX_SEEN: usize = 64;
-/// 受け取る長さの上限。
-const MAX_LEN: usize = 8 * 1024;
+/// 封をする前の長さの上限（封をした後の上限 4,096 字に収まる長さ）。
+const MAX_LEN: usize = 3_000;
 /// 時刻として受け取る範囲（マイクロ秒・1970〜2100 年）。
 const MAX_MICROS: i64 = 4_102_444_800_000_000;
 
@@ -44,7 +47,6 @@ impl EventPos {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Cursor {
-    who: String,
     /// ここまでは知らせた。
     pub after: CommitPoint,
     /// 読みかけのページ（範囲の終わりと、その中の位置）。
@@ -68,8 +70,45 @@ fn digest(parts: &[&str]) -> String {
     })
 }
 
-fn holder(ctx: &AuthContext) -> String {
-    digest(&[ctx.tenant_id(), ctx.org(), &ctx.principal().id])
+/// 続きを使ってよい人（封の束縛）。長さで区切るので、組織と id の境目をずらしても同じにならない。
+fn scope(ctx: &AuthContext) -> String {
+    format!("{}:{}:{}", ctx.org().len(), ctx.org(), ctx.principal().id)
+}
+
+/// 本人に束縛して暗号化する。
+pub(super) fn seal(
+    data: &data::DataStore,
+    ctx: &AuthContext,
+    cursor: &Cursor,
+) -> Result<String, ApiError> {
+    let raw = cursor.encode();
+    // 実行中の Tx が極端に多いときだけ起きる。読めない続きを渡すと間のできごとを失うので、渡さずに聞き直してもらう。
+    if raw.len() > MAX_LEN {
+        return Err(ApiError::ServiceUnavailable(
+            "notifications: 続きの位置が長すぎます".into(),
+        ));
+    }
+    Ok(data.seal_list_cursor(
+        data::ListCursorKind::Notifications,
+        ctx.tenant_id(),
+        &scope(ctx),
+        &raw,
+    )?)
+}
+
+/// [`seal`] の逆。読めない続きは 400（`cursor_invalid`）。
+pub(super) fn open(
+    data: &data::DataStore,
+    ctx: &AuthContext,
+    token: &str,
+) -> Result<Cursor, ApiError> {
+    let raw = data.open_list_cursor(
+        data::ListCursorKind::Notifications,
+        ctx.tenant_id(),
+        &scope(ctx),
+        token,
+    )?;
+    Cursor::decode(&raw).ok_or_else(|| ApiError::invalid_input("cursor が不正です"))
 }
 
 /// チャットの承認待ちの指紋（同じ呼び出しは、ワーカーが取り直して待ち直しても同じ）。
@@ -89,18 +128,24 @@ fn is_mark(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `<時刻>-<xmin>-<xmax の差>-<実行中の差>_<…>`（差は xmin から）。
+/// `<時刻>-<下限>-<xmin>-<xmax の差>-<実行中の差>_<…>`（xmax の差は xmin から、実行中の差は 1 つ前から）。
 fn point_text(p: &CommitPoint) -> String {
     let base = p.snapshot.xmin();
+    let mut before = base;
     let running: Vec<String> = p
         .snapshot
         .running()
         .iter()
-        .map(|x| (x - base).to_string())
+        .map(|x| {
+            let gap = x - before;
+            before = *x;
+            gap.to_string()
+        })
         .collect();
     format!(
-        "{}-{base}-{}-{}",
+        "{}-{}-{base}-{}-{}",
         p.at.timestamp_micros(),
+        p.floor.timestamp_micros(),
         p.snapshot.xmax() - base,
         running.join("_")
     )
@@ -109,14 +154,18 @@ fn point_text(p: &CommitPoint) -> String {
 fn parse_point(text: &str) -> Option<CommitPoint> {
     let mut parts = text.split('-');
     let at = micros(parts.next()?)?;
+    let floor = micros(parts.next()?)?;
     let base: i64 = parts.next()?.parse().ok()?;
-    let add = |s: &str| base.checked_add(s.parse().ok()?);
-    let xmax = add(parts.next()?)?;
+    let xmax = base.checked_add(parts.next()?.parse().ok()?)?;
+    let mut before = base;
     let running = parts
         .next()?
         .split('_')
         .filter(|s| !s.is_empty())
-        .map(add)
+        .map(|s| {
+            before = before.checked_add(s.parse().ok()?)?;
+            Some(before)
+        })
         .collect::<Option<Vec<i64>>>()?;
     if parts.next().is_some() {
         return None;
@@ -124,6 +173,7 @@ fn parse_point(text: &str) -> Option<CommitPoint> {
     Some(CommitPoint {
         snapshot: TxSnapshot::new(base, xmax, running)?,
         at,
+        floor,
     })
 }
 
@@ -139,9 +189,8 @@ fn parse_pos(text: &str) -> Option<EventPos> {
 
 impl Cursor {
     /// `now` までを知らせた位置。
-    pub(super) fn start(ctx: &AuthContext, now: CommitPoint) -> Self {
+    pub(super) fn start(now: CommitPoint) -> Self {
         Cursor {
-            who: holder(ctx),
             after: now,
             page: None,
             seen: Vec::new(),
@@ -149,12 +198,12 @@ impl Cursor {
     }
 
     /// 形が合わなければ `None`（呼び出し側は 400）。
-    pub(super) fn decode(text: &str) -> Option<Self> {
+    fn decode(text: &str) -> Option<Self> {
         if text.len() > MAX_LEN {
             return None;
         }
         let parts: Vec<&str> = text.split('.').collect();
-        let [VERSION, who, after, upto, pos, seen] = parts[..] else {
+        let [VERSION, after, upto, pos, seen] = parts[..] else {
             return None;
         };
         let page = match (upto, pos) {
@@ -166,17 +215,15 @@ impl Cursor {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        (is_mark(who) && seen.len() <= MAX_SEEN && seen.iter().all(|s| is_mark(s))).then_some(
-            Cursor {
-                who: who.to_string(),
-                after: parse_point(after)?,
-                page,
-                seen,
-            },
-        )
+        let after = parse_point(after)?;
+        (seen.len() <= MAX_SEEN && seen.iter().all(|s| is_mark(s))).then_some(Cursor {
+            after,
+            page,
+            seen,
+        })
     }
 
-    pub(super) fn encode(&self) -> String {
+    fn encode(&self) -> String {
         let (upto, pos) = self.page.as_ref().map_or_else(
             || (String::new(), String::new()),
             |(p, e)| {
@@ -187,18 +234,16 @@ impl Cursor {
             },
         );
         format!(
-            "{VERSION}.{}.{}.{upto}.{pos}.{}",
-            self.who,
+            "{VERSION}.{}.{upto}.{pos}.{}",
             point_text(&self.after),
             self.seen.join("-")
         )
     }
 
-    /// 続きとして使えるか。別の人の続き・古すぎる続き・DB が今より先の位置（復元で位置が戻った）は使えない。
-    pub(super) fn usable(&self, ctx: &AuthContext, now: &CommitPoint) -> bool {
+    /// 続きとして使えるか。古すぎる続き・DB が今より先の位置（復元で位置が戻った）は使えない。
+    pub(super) fn usable(&self, now: &CommitPoint) -> bool {
         let reached = |p: &CommitPoint| p.snapshot.xmax() <= now.snapshot.xmax();
-        self.who == holder(ctx)
-            && self.after.at >= now.at - Duration::days(MAX_AGE_DAYS)
+        self.after.at >= now.at - Duration::days(MAX_AGE_DAYS)
             && reached(&self.after)
             && self.page.as_ref().is_none_or(|(p, _)| reached(p))
     }
@@ -223,30 +268,13 @@ mod tests {
         CommitPoint {
             snapshot: TxSnapshot::new(xmin, xmax, running).unwrap(),
             at: DateTime::from_timestamp_micros(at).unwrap(),
+            floor: DateTime::from_timestamp_micros(at / 2).unwrap(),
         }
-    }
-
-    fn ctx(id: &str) -> AuthContext {
-        AuthContext::new(
-            authz::Principal {
-                kind: authz::PrincipalKind::User,
-                id: id.into(),
-                email: None,
-                groups: vec![],
-                roles: vec![],
-                tenant_id: None,
-            },
-            "acme".into(),
-            authz::TenantId::parse("default").unwrap(),
-        )
     }
 
     #[test]
     fn round_trips_with_and_without_a_page() {
-        let mut c = Cursor::start(
-            &ctx("alice"),
-            point(1_700_000_000_000_001, 100, 120, vec![100, 111]),
-        );
+        let mut c = Cursor::start(point(1_700_000_000_000_001, 100, 120, vec![100, 111, 119]));
         assert_eq!(Cursor::decode(&c.encode()), Some(c.clone()));
         c.remember(vec![approval_mark(Uuid::nil(), "tc-1")]);
         c.page = Some((
@@ -257,48 +285,68 @@ mod tests {
                 id: Uuid::from_u128(7),
             },
         ));
+        assert_eq!(Cursor::decode(&c.encode()), Some(c));
+    }
+
+    /// 書き込み中の Tx が 200 ずつあり、指紋が上限まで並んでも、封をした後に読める長さに収まる。
+    #[test]
+    fn a_crowded_cursor_still_fits() {
+        let base = 9_000_000_000;
+        let running: Vec<i64> = (0..200).map(|i| base + i * 7).collect();
+        let busy = || point(1_700_000_000_000_001, base, base + 5_000, running.clone());
+        let mut c = Cursor::start(busy());
+        c.remember((0..MAX_SEEN).map(|i| format!("{i:016x}")).collect());
+        c.page = Some((
+            busy(),
+            EventPos {
+                at: DateTime::from_timestamp_micros(1_700_000_000_000_005).unwrap(),
+                rank: 2,
+                id: Uuid::max(),
+            },
+        ));
         let text = c.encode();
+        assert!(text.len() <= MAX_LEN, "{}", text.len());
         assert_eq!(Cursor::decode(&text), Some(c));
-        // URL の値にそのまま載る字だけ。
-        assert!(text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')));
     }
 
     #[test]
     fn malformed_text_is_refused() {
-        let good = Cursor::start(&ctx("alice"), point(1, 100, 120, vec![100])).encode();
-        let huge = format!("{good}{}", "a".repeat(MAX_LEN));
+        let good = Cursor::start(point(2, 100, 120, vec![100])).encode();
+        assert_eq!(good, "2.2-1-100-20-0...");
         for text in [
             "",
             "x",
-            "1.....",
-            &good.replacen('1', "2", 1),
-            &good.replace("-100-", "-0-"),
-            &good.replace("-20-0", "-20-99"),
-            &good.replace("1-100-", "9223372036854775807-100-"),
-            &good.replace("-20-", "-9223372036854775807-"),
-            &format!("{good}zz"),
-            &huge,
+            "2....",
+            "1.2-1-100-20-0...",
+            "2.2-1-0-20-0...",
+            "2.2-1-100-20-99...",
+            "2.2-1-9223372036854775807-20-0...",
+            "2.2-1-100-20-0-1...",
+            "2.-1-1-100-20-0...",
+            "2.2-1-100-20-0...zz",
+            "2.2-1-100-20-0.2-1-100-20-..",
         ] {
             assert_eq!(Cursor::decode(text), None, "{text}");
         }
+        assert_eq!(
+            Cursor::decode(&format!("{good}{}", "a".repeat(MAX_LEN))),
+            None
+        );
     }
 
     #[test]
-    fn foreign_stale_and_future_positions_are_not_resumed() {
+    fn stale_and_future_positions_are_not_resumed() {
         let day = 86_400_000_000;
         let now = point(100 * day, 500, 500, vec![]);
-        let at = |days: i64, x: i64| Cursor::start(&ctx("alice"), point(days * day, x, x, vec![]));
-        assert!(at(99, 400).usable(&ctx("alice"), &now));
-        assert!(!at(99, 400).usable(&ctx("bob"), &now));
-        assert!(!at(92, 400).usable(&ctx("alice"), &now));
-        assert!(!at(99, 501).usable(&ctx("alice"), &now));
+        let at = |days: i64, x: i64| Cursor::start(point(days * day, x, x, vec![]));
+        assert!(at(99, 400).usable(&now));
+        assert!(!at(92, 400).usable(&now));
+        assert!(!at(99, 501).usable(&now));
     }
 
     #[test]
     fn remembers_current_marks_first_within_the_limit() {
-        let mut c = Cursor::start(&ctx("alice"), point(1, 1, 1, vec![]));
+        let mut c = Cursor::start(point(1, 1, 1, vec![]));
         let marks = |r: std::ops::Range<usize>| r.map(|i| format!("{i:016x}")).collect::<Vec<_>>();
         c.remember(marks(0..50));
         c.remember(marks(40..90));

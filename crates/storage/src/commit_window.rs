@@ -11,8 +11,9 @@ use std::fmt;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 
-/// 範囲の下限の時刻の余裕。Tx の開始（行の時刻）から確定までがこれより長い行は索引の範囲から外れる。
-const MAX_TX_MINUTES: i64 = 60;
+/// 時刻の下限に取る余裕（[`CommitPoint::floor`]）。下限は実行中の Tx の開始時刻から決めるので、これは開始時刻が
+/// 見えない別のロールのセッションと、DB の時計の戻りに備える分。
+const FLOOR_MARGIN_MINUTES: i64 = 60;
 
 /// `pg_snapshot`（実行中の最小の xid・次に払い出す xid・実行中の xid の昇順）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,18 +80,37 @@ impl fmt::Display for TxSnapshot {
 pub struct CommitPoint {
     pub snapshot: TxSnapshot,
     pub at: DateTime<Utc>,
+    /// この時点より後に確定する行の時刻（`now()` = Tx の開始）の下限。このとき実行中だった Tx のうち、いちばん
+    /// 先に始まったものの開始時刻まで下げてあるので、どれだけ長い Tx の行も索引の範囲から外れない。
+    pub floor: DateTime<Utc>,
 }
 
 impl CommitPoint {
     /// いまの時点を読む（行は読まない）。
     pub async fn now(db: &PgPool) -> Result<Self, sqlx::Error> {
+        Self::read(db, Duration::minutes(FLOOR_MARGIN_MINUTES)).await
+    }
+
+    async fn read(db: &PgPool, margin: Duration) -> Result<Self, sqlx::Error> {
+        // 順番が要る: 先に実行中の Tx の開始時刻、後からスナップショット。スナップショットで実行中の Tx は、先の文の
+        // ときに始まっていれば開始時刻に入り、まだなら先の文の時刻より後に始まっている。
+        let oldest: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT least(clock_timestamp(), min(xact_start)) FROM pg_stat_activity \
+             WHERE datname = current_database()",
+        )
+        .fetch_one(db)
+        .await?;
         let (text, at): (String, DateTime<Utc>) =
             sqlx::query_as("SELECT pg_current_snapshot()::text, now()")
                 .fetch_one(db)
                 .await?;
         let snapshot = TxSnapshot::parse(&text)
             .ok_or_else(|| sqlx::Error::Protocol(format!("pg_snapshot の形ではない: {text}")))?;
-        Ok(CommitPoint { snapshot, at })
+        Ok(CommitPoint {
+            snapshot,
+            at,
+            floor: oldest - margin,
+        })
     }
 }
 
@@ -111,7 +131,7 @@ impl CommitWindow {
         CommitWindow {
             after: after.snapshot.to_string(),
             upto: upto.snapshot.to_string(),
-            since: after.at - Duration::minutes(MAX_TX_MINUTES),
+            since: after.floor,
         }
     }
 }
@@ -157,6 +177,28 @@ mod tests {
             .unwrap();
             assert_eq!(got, want, "{xid} in {after} .. {upto}");
         }
+    }
+
+    /// 前の時点で実行中だった Tx の行は、どれだけ前に始まっていても範囲の時刻に入る（余裕に頼らない）。
+    #[tokio::test]
+    async fn the_floor_reaches_back_to_the_oldest_running_transaction() {
+        let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return;
+        };
+        let db = PgPool::connect(&url).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let started: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let point = CommitPoint::read(&db, Duration::zero()).await.unwrap();
+        assert!(point.floor <= started, "{point:?} / {started}");
+        assert!(point.at > started);
+        let window = CommitWindow::between(&point, &point);
+        assert_eq!(window.since, point.floor);
+        tx.rollback().await.unwrap();
     }
 
     #[test]

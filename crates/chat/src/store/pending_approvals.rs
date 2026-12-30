@@ -8,7 +8,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-use authz::{AuthContext, CheckTuple, Consistency, Relation};
+use authz::{AuthContext, Relation};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -21,6 +21,21 @@ const MAX_PENDING: i64 = 20;
 /// 多めに引く（1 ユーザーの承認待ちは保留の上限で数件に収まる・batch_check 1 往復の 50 件）。
 pub const PENDING_CANDIDATES: i64 = 50;
 
+/// 承認待ちとみなす条件と並び（一覧と本人への知らせで同じ）。$1 = テナント・$2 = 組織・$3 = 本人・$4 = 件数。
+///
+/// pending_approval は status を waiting_approval にする直前に書かれる（sink → approver）。両方そろった run だけを
+/// 「承認待ち」とみなす。並びは承認を求めた時刻（run の updated_at は待機中もハートビートで進むので使わない）。
+/// 読めない旧形式は run の作成時刻で代える（[`REQUESTED_AT`]）。
+const WAITING: &str = "FROM generation_run r \
+     JOIN thread t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id \
+                      AND t.org = r.org AND t.deleted_at IS NULL \
+     WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
+       AND r.status = 'waiting_approval' AND r.pending_approval IS NOT NULL \
+       AND r.pending_approval ? 'tool_call_id' AND r.pending_approval ? 'tool_name' \
+     ORDER BY requested_at DESC, r.run_id DESC LIMIT $4";
+const REQUESTED_AT: &str = "COALESCE((r.pending_approval->>'requested_at')::timestamptz, \
+     r.created_at) AS requested_at";
+
 #[derive(sqlx::FromRow)]
 struct PendingRow {
     thread_id: Uuid,
@@ -30,6 +45,14 @@ struct PendingRow {
     run_id: Uuid,
     tool_call_id: String,
     tool_name: String,
+    requested_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PendingKeyRow {
+    thread_id: Uuid,
+    run_id: Uuid,
+    tool_call_id: String,
     requested_at: DateTime<Utc>,
 }
 
@@ -52,10 +75,20 @@ impl ChatStore {
         limit: i64,
     ) -> Result<Vec<PendingApproval>, ChatError> {
         let limit = limit.clamp(1, MAX_PENDING);
-        Ok(self
-            .pending_candidates(ctx)
-            .await?
+        // ツールの入力・理由は引かない（ホームでは出さない。中身は会話の承認カードで確かめる）。
+        let rows: Vec<PendingRow> = self
+            .pending_candidates(
+                ctx,
+                "r.thread_id, t.title AS thread_title, t.origin_note_id, t.origin_note_name, \
+                 r.run_id, r.pending_approval->>'tool_call_id' AS tool_call_id, \
+                 r.pending_approval->>'tool_name' AS tool_name",
+            )
+            .await?;
+        let threads: Vec<Uuid> = rows.iter().map(|r| r.thread_id).collect();
+        let allowed = self.approvable(ctx, &threads).await?;
+        Ok(rows
             .into_iter()
+            .zip(allowed)
             .filter_map(|(r, ok)| ok.then_some(r))
             .take(usize::try_from(limit).unwrap_or(1))
             .map(|r| PendingApproval {
@@ -71,15 +104,23 @@ impl ChatStore {
             .collect())
     }
 
-    /// [`Self::list_pending_approvals`] と同じ候補と同じ確認の、中身を持たない形（件数と知らせの材料）。
+    /// [`Self::list_pending_approvals`] と同じ候補と同じ確認の、id と日時だけの形（件数と知らせの材料）。
+    /// 会話の題名・元のノート・ツール名は DB からも引かない。
     pub async fn pending_approval_keys(
         &self,
         ctx: &AuthContext,
     ) -> Result<Vec<PendingApprovalKey>, ChatError> {
-        Ok(self
-            .pending_candidates(ctx)
-            .await?
+        let rows: Vec<PendingKeyRow> = self
+            .pending_candidates(
+                ctx,
+                "r.thread_id, r.run_id, r.pending_approval->>'tool_call_id' AS tool_call_id",
+            )
+            .await?;
+        let threads: Vec<Uuid> = rows.iter().map(|r| r.thread_id).collect();
+        let allowed = self.approvable(ctx, &threads).await?;
+        Ok(rows
             .into_iter()
+            .zip(allowed)
             .map(|(r, allowed)| PendingApprovalKey {
                 thread_id: r.thread_id,
                 run_id: r.run_id,
@@ -90,56 +131,34 @@ impl ChatStore {
             .collect())
     }
 
-    /// 承認待ちの候補（新しい順・[`PENDING_CANDIDATES`] 件まで）と、本人がいまも会話の editor か。
-    async fn pending_candidates(
+    /// 承認待ちの候補の、`columns` の列（新しい順・[`PENDING_CANDIDATES`] 件まで・**認可の前**）。
+    async fn pending_candidates<R>(
         &self,
         ctx: &AuthContext,
-    ) -> Result<Vec<(PendingRow, bool)>, ChatError> {
-        // pending_approval は status を waiting_approval にする直前に書かれる（sink → approver）。
-        // 両方そろった run だけを「承認待ち」とみなす。並びは承認を求めた時刻（run の updated_at は
-        // 待機中もハートビートで進むので使わない）。読めない旧形式は run の作成時刻で代える。
-        // ツールの入力・理由は引かない（ホームでは出さない。中身は会話の承認カードで確かめる）。
-        let rows: Vec<PendingRow> = sqlx::query_as(
-            "SELECT r.thread_id, t.title AS thread_title, t.origin_note_id, t.origin_note_name, \
-                    r.run_id, r.pending_approval->>'tool_call_id' AS tool_call_id, \
-                    r.pending_approval->>'tool_name' AS tool_name, \
-                    COALESCE((r.pending_approval->>'requested_at')::timestamptz, r.created_at) \
-                      AS requested_at \
-             FROM generation_run r \
-             JOIN thread t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id \
-                          AND t.deleted_at IS NULL \
-             WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
-               AND r.status = 'waiting_approval' AND r.pending_approval IS NOT NULL \
-               AND r.pending_approval ? 'tool_call_id' AND r.pending_approval ? 'tool_name' \
-             ORDER BY requested_at DESC, r.run_id DESC \
-             LIMIT $4",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(&ctx.principal().id)
-        .bind(PENDING_CANDIDATES)
-        .fetch_all(&self.db)
-        .await
-        .map_err(|e| ChatError::Internal(format!("db: {e}")))?;
-        if rows.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // post-filter: 承認 API と同じく thread の editor を要る（共有の剥奪は即時に効かせる）。
-        let checks: Vec<CheckTuple> = rows
-            .iter()
-            .map(|r| CheckTuple {
-                subject: ctx.subject(),
-                relation: Relation::Editor,
-                object: ctx.ns().thread(&r.thread_id.to_string()),
-            })
-            .collect();
-        let allowed = self
-            .authz
-            .batch_check(&checks, Consistency::HigherConsistency)
+        columns: &'static str,
+    ) -> Result<Vec<R>, ChatError>
+    where
+        R: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
+        let sql = format!("SELECT {columns}, {REQUESTED_AT} {WAITING}");
+        // querylint: allow(injection/format-sql) 差し込むのはこのファイルの定数の列名と条件だけ
+        sqlx::query_as(&sql)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(&ctx.principal().id)
+            .bind(PENDING_CANDIDATES)
+            .fetch_all(&self.db)
             .await
-            .map_err(|e| ChatError::Unavailable(format!("authz: {e}")))?;
+            .map_err(|e| ChatError::Internal(format!("db: {e}")))
+    }
 
-        Ok(rows.into_iter().zip(allowed).collect())
+    /// 会話のそれぞれで、本人がいま承認できるか（入力順）。post-filter: 承認 API と同じく thread の editor を
+    /// 要る（共有の剥奪は即時に効かせる）。候補が無ければ OpenFGA に聞かない。
+    async fn approvable(
+        &self,
+        ctx: &AuthContext,
+        threads: &[Uuid],
+    ) -> Result<Vec<bool>, ChatError> {
+        self.holds_on_threads(ctx, Relation::Editor, threads).await
     }
 }

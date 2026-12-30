@@ -135,12 +135,32 @@ impl Env {
             .unwrap());
     }
 
+    /// 実行を失敗で終わらせる（行の更新と `run.failed` の追記を 1 つの Tx で・本番の失敗の経路と同じ書き方）。
+    async fn fail_run(&self, run: Uuid) {
+        self.exec(
+            "WITH r AS (UPDATE workflow_run SET status = 'failed', finished_at = now() \
+                        WHERE run_id = $1 RETURNING tenant_id, run_id) \
+             INSERT INTO run_event (tenant_id, run_id, seq, kind) \
+             SELECT r.tenant_id, r.run_id, \
+                    (SELECT coalesce(max(seq), 0) + 1 FROM run_event e WHERE e.run_id = $1), \
+                    'run.failed' FROM r",
+            run,
+        )
+        .await;
+    }
+
+    fn set_fga_down(&self, down: bool) {
+        self.fga_calls
+            .down
+            .store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// 承認待ちの run を写して、失敗で終わった実行を作る。
     async fn failed_run(&self, from: Uuid) -> Uuid {
-        sqlx::query_scalar(
+        let run = sqlx::query_scalar(
             "INSERT INTO workflow_run \
              SELECT (jsonb_populate_record(NULL::workflow_run, to_jsonb(r) || jsonb_build_object( \
-                     'run_id', gen_random_uuid(), 'status', 'failed', 'finished_at', now(), \
+                     'run_id', gen_random_uuid(), 'status', 'running', \
                      'fail_reason', $3::text, 'trigger_id', NULL))).* \
              FROM workflow_run r WHERE r.tenant_id = $1 AND r.run_id = $2 RETURNING run_id",
         )
@@ -149,7 +169,9 @@ impl Env {
         .bind(SECRET)
         .fetch_one(&self.pool)
         .await
-        .unwrap()
+        .unwrap();
+        self.fail_run(run).await;
+        run
     }
 
     async fn share_workflow(&self, wf: Uuid, who: &AuthContext) {
@@ -519,18 +541,25 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
     assert_eq!(got.count("chat_approval"), 0);
     assert_eq!(got.count("workflow_approval"), 0);
 
-    // 別の人の続き: dave の分も bob の過去の分も出ない。
+    // 別の人の続きは読めない（400）。
     let dave_start = env.poll(&env.dave, None).await;
     env.finish(foreign, RunStatus::Done).await;
-    let stolen = env.poll(bob, Some(&dave_start.cursor())).await;
-    assert_eq!(stolen.body["resumed"], false);
-    assert!(stolen.events().is_empty(), "{}", stolen.body);
+    let (st, body) = env
+        .get(
+            bob,
+            &format!("/me/notifications?cursor={}", dave_start.cursor()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     // 本人の続きなら届く。
     let own = env.poll(bob, Some(&got.cursor())).await;
     assert_eq!(own.runs(), [foreign], "{}", own.body);
 
     // 壊れた続きは 400、未認証は 401。
-    for bad in ["x", "1.....", "1.zz.0-1-0-..."] {
+    let mut tampered = got.cursor();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    for bad in ["x", "2.2-1-100-20-0...", tampered.as_str()] {
         let (st, body) = env
             .get(bob, &format!("/me/notifications?cursor={bad}"))
             .await;
@@ -574,10 +603,12 @@ async fn pages_across_kinds_and_a_run_ends_only_once() {
     let mut tx = env.pool.begin().await.unwrap();
     for sql in [
         "UPDATE workflow_approval SET created_at = $2 WHERE run_id = $1",
-        "INSERT INTO workflow_run SELECT (jsonb_populate_record(NULL::workflow_run, to_jsonb(r) \
-           || jsonb_build_object('run_id', gen_random_uuid(), 'status', 'failed', 'finished_at', $2, \
-                                 'trigger_id', NULL))).* \
-         FROM workflow_run r, generate_series(1, 70) WHERE r.run_id = $1",
+        "WITH n AS (INSERT INTO workflow_run \
+           SELECT (jsonb_populate_record(NULL::workflow_run, to_jsonb(r) || jsonb_build_object( \
+             'run_id', gen_random_uuid(), 'status', 'failed', 'finished_at', $2, 'trigger_id', NULL))).* \
+           FROM workflow_run r, generate_series(1, 70) WHERE r.run_id = $1 RETURNING tenant_id, run_id) \
+         INSERT INTO run_event (tenant_id, run_id, seq, kind, created_at) \
+           SELECT tenant_id, run_id, 1, 'run.failed', $2 FROM n",
     ] {
         sqlx::query(sql).bind(run).bind(at).execute(&mut *tx).await.unwrap();
     }
@@ -653,26 +684,232 @@ async fn pages_across_kinds_and_a_run_ends_only_once() {
     env.cleanup().await;
 }
 
-/// 認可の確認ができないときは 503。続きは進まず、同じ位置で聞き直せば届く。
+/// 認可の確認ができないときは 503。続きは進まず、同じ位置で聞き直せば届く。回答・チャットの承認・ワークフローの失敗と、
+/// 本人宛ての業務の承認（行の見え方の確認）のどれが候補でも同じ。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_authz_outage_does_not_lose_events() {
     let _serial = SERIAL.lock().await;
     let Some(env) = setup().await else { return };
     let bob = &env.bob;
     let thread = env.thread(bob).await;
+    let (run, waiting) = (
+        env.running(bob, thread).await,
+        env.running(bob, thread).await,
+    );
+    let table = env.expense_table().await;
+    let wf = env.enable(table, None).await;
+    env.share_workflow(wf, bob).await;
+    let mut cursor = env.poll(bob, None).await.cursor();
+    for kind in [
+        "answer_ready",
+        "chat_approval",
+        "workflow_approval",
+        "workflow_failed",
+    ] {
+        match kind {
+            "answer_ready" => env.finish(run, RunStatus::Done).await,
+            "chat_approval" => env.wait_for_approval(waiting, "tc-1").await,
+            "workflow_approval" => {
+                // 前のチャットの承認で止まらないように片付ける。
+                env.finish(waiting, RunStatus::Cancelled).await;
+                let record = env.submit(table, SECRET, bob).await;
+                env.settle().await;
+                // 担当を本人だけにする（部署の確認ではなく、行の見え方の確認で止まることを確かめる）。
+                sqlx::query(
+                    "DELETE FROM workflow_approval_assignee WHERE tenant_id = $1 AND kind = 'role'",
+                )
+                .bind(&env.tenant)
+                .execute(&env.pool)
+                .await
+                .unwrap();
+                assert!(env.item_for(bob, record).await.is_some());
+            }
+            _ => {
+                let from: Uuid = sqlx::query_scalar(
+                    "SELECT run_id FROM workflow_run WHERE tenant_id = $1 LIMIT 1",
+                )
+                .bind(&env.tenant)
+                .fetch_one(&env.pool)
+                .await
+                .unwrap();
+                // 承認の実行ごと失敗で終わらせ、候補をワークフローの失敗だけにする。
+                env.fail_run(from).await;
+            }
+        }
+        env.set_fga_down(true);
+        let (st, body) = env
+            .get(bob, &format!("/me/notifications?cursor={cursor}"))
+            .await;
+        env.set_fga_down(false);
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{kind}: {body}");
+        let got = env.poll(bob, Some(&cursor)).await;
+        assert_eq!(got.kinds(), [kind], "{}", got.body);
+        cursor = got.cursor();
+    }
+    env.cleanup().await;
+}
+
+/// 見えない候補がページの境目に来ても、その id と日時は応答のどこにも出ない（続きの位置は暗号文）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hidden_candidates_at_a_page_boundary_do_not_leak() {
+    use base64::Engine as _;
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let table = env.expense_table().await;
+    let wf = env.enable(table, None).await;
+    let hidden = env.submit(table, SECRET, &env.dave).await;
+    env.settle().await;
+    let start = env.poll(bob, None).await;
+    // 見える回答 1 件の後に、bob 宛てだが行が見えない承認 120 件（100 件目がページの境目）と、共有を外された会話の
+    // 承認待ち。
+    let open = env.thread(bob).await;
+    let answer = env.running(bob, open).await;
+    env.finish(answer, RunStatus::Done).await;
+    let run = env.run_of(wf, hidden).await;
+    env.clone_approvals(run, bob, 1, 120).await;
+    let thread = env.thread(bob).await;
+    let waiting = env.running(bob, thread).await;
+    env.wait_for_approval(waiting, "tc-hidden").await;
+    env.fga
+        .delete_tuple(
+            &bob.subject(),
+            Relation::Owner,
+            &bob.ns().thread(&thread.to_string()),
+        )
+        .await
+        .unwrap();
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT approval_id FROM workflow_approval WHERE tenant_id = $1")
+            .bind(&env.tenant)
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    assert!(ids.len() > 120);
+    let page = env.poll(bob, Some(&start.cursor())).await;
+    assert_eq!(page.body["has_more"], true);
+    assert_eq!(page.runs(), [answer], "{}", page.body);
+    let sealed = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(page.cursor())
+        .unwrap();
+    let mut shown = page.body.to_string();
+    shown.push_str(&String::from_utf8_lossy(&sealed));
+    for id in ids.iter().chain([&waiting, &thread]) {
+        assert!(!shown.contains(&id.to_string()) && !shown.contains(&id.simple().to_string()));
+    }
+    let end = env.poll(bob, Some(&page.cursor())).await;
+    assert_eq!(end.body["has_more"], false);
+    assert!(end.events().is_empty(), "{}", end.body);
+    // 見えないものだけが 1 ページを超えて並んでも、空の応答を繰り返さずに読み切る（見えない数を推せない）。
+    env.clone_approvals(run, bob, 121, 370).await;
+    let quiet = env.poll(bob, Some(&end.cursor())).await;
+    assert!(quiet.events().is_empty(), "{}", quiet.body);
+    assert_eq!(quiet.body["has_more"], false);
+    env.cleanup().await;
+}
+
+/// 失敗は起きた回数だけ届く: 聞く前に再開しても抜けず、後から実行の行が書き換わっても増えない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_failures_survive_resume_and_later_writes() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let table = env.expense_table().await;
+    let wf = env.enable(table, None).await;
+    let record = env.submit(table, SECRET, &env.dave).await;
+    env.settle().await;
+    env.share_workflow(wf, bob).await;
+    let from = env.run_of(wf, record).await;
+    let start = env.poll(bob, None).await;
+    let run = env.failed_run(from).await;
+    // 聞く前に再開した（`resume_failed` と同じく、同じ行を実行中に戻す）。
+    env.exec(
+        "UPDATE workflow_run SET status = 'running', finished_at = NULL WHERE run_id = $1",
+        run,
+    )
+    .await;
+    let first = env.poll(bob, Some(&start.cursor())).await;
+    assert_eq!(first.kinds(), ["workflow_failed"], "{}", first.body);
+    assert_eq!(first.runs(), [run]);
+    // 起動元の情報の追記（発火の記録）が後から確定しても、もう一度は届かない。
+    env.exec(
+        "UPDATE workflow_run SET cause_run_id = run_id WHERE run_id = $1",
+        run,
+    )
+    .await;
+    let quiet = env.poll(bob, Some(&first.cursor())).await;
+    assert!(quiet.events().is_empty(), "{}", quiet.body);
+    // 再開した実行がまた失敗したら、新しいできごと。
+    env.fail_run(run).await;
+    let again = env.poll(bob, Some(&quiet.cursor())).await;
+    assert_eq!(again.runs(), [run], "{}", again.body);
+    env.cleanup().await;
+}
+
+/// ミニアプリの通知は、100 件を超えても数を落とさない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn app_notifications_are_counted_in_full() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let app = env.install_app().await;
+    let mut cursor = env.poll(bob, None).await.cursor();
+    let mut total = 0;
+    for n in [130, 1] {
+        for _ in 0..n {
+            env.notify(app, bob).await;
+        }
+        let got = env.poll(bob, Some(&cursor)).await;
+        assert_eq!(got.kinds(), ["app_notification"], "{}", got.body);
+        total += got.events()[0]["count"].as_u64().unwrap();
+        cursor = got.cursor();
+    }
+    assert_eq!(total, 131);
+    assert!(env.poll(bob, Some(&cursor)).await.events().is_empty());
+    env.cleanup().await;
+}
+
+/// 孤児回収が待つ間に元のワーカーが完了を確定したら、回収は見送り、失敗のイベントも残さない（購読が「失敗」で閉じない）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reaper_that_loses_the_race_leaves_no_error_event() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let thread = env.thread(bob).await;
     let run = env.running(bob, thread).await;
     let start = env.poll(bob, None).await;
-    env.finish(run, RunStatus::Done).await;
-    env.fga_calls
-        .down
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let path = format!("/me/notifications?cursor={}", start.cursor());
-    let (st, body) = env.get(bob, &path).await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    env.fga_calls
-        .down
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(env.poll(bob, Some(&start.cursor())).await.runs(), [run]);
+    let errors = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM generation_event WHERE run_id = $1 AND type = 'error'",
+        )
+        .bind(run)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap()
+    };
+    // 元のワーカーの確定（thread → run の順にロックする）の途中で、孤児回収が始まる。
+    let mut worker = env.pool.begin().await.unwrap();
+    for sql in [
+        "UPDATE thread SET updated_at = now() WHERE id = \
+           (SELECT thread_id FROM generation_run WHERE run_id = $1)",
+        "UPDATE generation_run SET status = 'done', updated_at = now() WHERE run_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(run)
+            .execute(&mut *worker)
+            .await
+            .unwrap();
+    }
+    let chat = Arc::clone(&env.chat);
+    let reaper = tokio::spawn(async move { chat.force_fail_run(run, "x", SECRET).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!reaper.is_finished());
+    assert_eq!(errors().await, 0, "確定の前に失敗のイベントを見せない");
+    worker.commit().await.unwrap();
+    assert!(!reaper.await.unwrap().unwrap());
+    assert_eq!(errors().await, 0);
+    let got = env.poll(bob, Some(&start.cursor())).await;
+    assert_eq!(got.kinds(), ["answer_ready"], "{}", got.body);
     env.cleanup().await;
 }
 

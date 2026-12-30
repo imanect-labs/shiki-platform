@@ -57,12 +57,12 @@ pub struct WorkflowRunCount {
     pub failed: i64,
 }
 
-/// 失敗した実行 1 件の見分け（名前も理由も持たない・本人への知らせ）。
+/// 実行の失敗 1 回の見分け（名前も理由も持たない・本人への知らせ）。
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct FailedRunKey {
     pub run_id: Uuid,
     pub workflow_id: Uuid,
-    pub finished_at: DateTime<Utc>,
+    pub failed_at: DateTime<Utc>,
 }
 
 /// 失敗した実行 1 件（どのワークフローの・いつの・なぜ）。
@@ -378,56 +378,30 @@ impl WorkflowSummaryStore {
         .await
     }
 
-    /// 範囲の中で実行が失敗したワークフロー（重ねない・**認可の前の候補**。返した id を権限で確かめてから
-    /// [`Self::failures_in`] に渡す）。削除済みのワークフローは載せない。`from` は続きのページの位置の時刻
-    /// （それより前の失敗しか無いワークフローを、ページごとに確かめ直さない）。
-    pub async fn failed_workflows_in(
-        &self,
-        ctx: &authz::AuthContext,
-        window: &storage::CommitWindow,
-        from: Option<DateTime<Utc>>,
-    ) -> Result<Vec<Uuid>, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT DISTINCT r.workflow_id FROM workflow_run r \
-             JOIN artifact a \
-               ON a.tenant_id = r.tenant_id AND a.id = r.workflow_id \
-              AND a.org = $2 AND a.deleted_at IS NULL \
-             WHERE r.tenant_id = $1 AND r.org = $2 AND r.status = 'failed' AND r.finished_at >= $3 \
-               AND shiki_committed_between(r.xmin, $4::pg_snapshot, $5::pg_snapshot)",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(from.map_or(window.since, |f| f.max(window.since)))
-        .bind(&window.after)
-        .bind(&window.upto)
-        .fetch_all(&self.db)
-        .await
-    }
-
-    /// 認可済みのワークフローの、範囲の中で失敗した実行（（終了時刻, 実行）の順・`after` より後・本人への知らせ）。
-    /// 名前と失敗の理由は引かない。
+    /// 範囲の中で起きた実行の失敗（（時刻, 実行）の順・`after` より後から `limit` 件・**認可の前の候補**。本人への
+    /// 知らせ）。名前と失敗の理由は引かない。削除済みのワークフローは載せない。
+    ///
+    /// 実行の行（`workflow_run`）は、失敗の後も再開や起動元の追記で書き換わるので見ない。失敗のたびに 1 行だけ積まれ、
+    /// その後は書き換わらない `run_event` の `run.failed` を起点にする（再開して再び失敗したら、別のできごと）。
     pub async fn failures_in(
         &self,
         ctx: &authz::AuthContext,
-        ids: &[Uuid],
         window: &storage::CommitWindow,
         after: Option<(DateTime<Utc>, Uuid)>,
         limit: i64,
     ) -> Result<Vec<FailedRunKey>, sqlx::Error> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
         sqlx::query_as(
-            "SELECT r.run_id, r.workflow_id, r.finished_at FROM workflow_run r \
-             WHERE r.tenant_id = $1 AND r.org = $2 AND r.workflow_id = ANY($3) \
-               AND r.status = 'failed' AND r.finished_at >= $4 \
-               AND shiki_committed_between(r.xmin, $5::pg_snapshot, $6::pg_snapshot) \
-               AND ($7::timestamptz IS NULL OR (r.finished_at, r.run_id) > ($7, $8)) \
-             ORDER BY r.finished_at, r.run_id LIMIT $9",
+            "SELECT e.run_id, r.workflow_id, e.created_at AS failed_at FROM run_event e \
+             JOIN workflow_run r ON r.tenant_id = $1 AND r.run_id = e.run_id AND r.org = $2 \
+             JOIN artifact a ON a.tenant_id = $1 AND a.id = r.workflow_id \
+                            AND a.org = $2 AND a.deleted_at IS NULL \
+             WHERE e.tenant_id = $1 AND e.kind = 'run.failed' AND e.created_at >= $3 \
+               AND shiki_committed_between(e.xmin, $4::pg_snapshot, $5::pg_snapshot) \
+               AND ($6::timestamptz IS NULL OR (e.created_at, e.run_id) > ($6, $7)) \
+             ORDER BY e.created_at, e.run_id LIMIT $8",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .bind(ids)
         .bind(window.since)
         .bind(&window.after)
         .bind(&window.upto)

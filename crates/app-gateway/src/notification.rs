@@ -101,23 +101,20 @@ impl NotificationStore {
         Ok(rows)
     }
 
-    /// 範囲の中で本人に届いた通知の数（`cap` で打ち切り）と、その中で最後の時刻。中身と送り元は引かない。
+    /// 範囲の中で本人に届いた通知の数（打ち切らない）と、その中で最後の時刻。中身と送り元は引かない。
     ///
     /// 数えるのは、本人の組織でいま有効なアプリからのものだけ（外したアプリの通知は数えない）。
     pub async fn arrived(
         &self,
         ctx: &AuthContext,
         window: &storage::CommitWindow,
-        cap: i64,
     ) -> Result<(i64, Option<DateTime<Utc>>), GatewayError> {
         sqlx::query_as(
-            "SELECT count(*), max(x.created_at) FROM ( \
-                 SELECT n.created_at FROM app_notification n \
-                 JOIN app_installation i ON i.tenant_id = n.tenant_id AND i.app_id = n.app_id \
-                                        AND i.org = $2 AND i.status = 'active' \
-                 WHERE n.tenant_id = $1 AND n.org = $2 AND n.recipient = $3 AND n.created_at >= $4 \
-                   AND shiki_committed_between(n.xmin, $5::pg_snapshot, $6::pg_snapshot) \
-                 ORDER BY n.created_at DESC LIMIT $7) x",
+            "SELECT count(*), max(n.created_at) FROM app_notification n \
+             JOIN app_installation i ON i.tenant_id = n.tenant_id AND i.app_id = n.app_id \
+                                    AND i.org = $2 AND i.status = 'active' \
+             WHERE n.tenant_id = $1 AND n.org = $2 AND n.recipient = $3 AND n.created_at >= $4 \
+               AND shiki_committed_between(n.xmin, $5::pg_snapshot, $6::pg_snapshot)",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -125,7 +122,6 @@ impl NotificationStore {
         .bind(window.since)
         .bind(&window.after)
         .bind(&window.upto)
-        .bind(cap)
         .fetch_one(&self.db)
         .await
         .map_err(map_db)

@@ -82,6 +82,10 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_waiting_actor_idx
 CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_finished_actor_idx
     ON generation_run (tenant_id, actor, updated_at)
     WHERE status IN ('done', 'failed');
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS run_event_failed_idx
+    ON run_event (tenant_id, created_at, run_id)
+    WHERE kind = 'run.failed';
 ```
 
 停止時間を取れる環境なら、事前作成せずにそのまま migration に任せてもよい（通常の

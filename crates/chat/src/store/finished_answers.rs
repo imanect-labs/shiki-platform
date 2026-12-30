@@ -68,6 +68,16 @@ impl ChatStore {
         ctx: &AuthContext,
         threads: &[Uuid],
     ) -> Result<Vec<bool>, ChatError> {
+        self.holds_on_threads(ctx, Relation::Viewer, threads).await
+    }
+
+    /// 会話のそれぞれに本人が `relation` を持つか（入力順・剥奪を即時に効かせる・確かめられなければ `Unavailable`）。
+    pub(super) async fn holds_on_threads(
+        &self,
+        ctx: &AuthContext,
+        relation: Relation,
+        threads: &[Uuid],
+    ) -> Result<Vec<bool>, ChatError> {
         let objects: Vec<_> = threads
             .iter()
             .map(|id| ctx.ns().thread(&id.to_string()))
@@ -75,7 +85,7 @@ impl ChatStore {
         authz::visible::holds_any(
             self.authz.as_ref(),
             &ctx.subject(),
-            &[Relation::Viewer],
+            &[relation],
             &objects,
             Consistency::HigherConsistency,
         )

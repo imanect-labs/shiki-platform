@@ -25,11 +25,13 @@ use uuid::Uuid;
 use workflow_engine::InboxCursor;
 
 use super::approvals_inbox;
-use super::me_notifications_cursor::{approval_mark, Cursor, EventPos};
+use super::me_notifications_cursor::{self as position, approval_mark, Cursor, EventPos};
 use crate::{error::ApiError, extract::AuthContextExt, state::AppState};
 
 /// 1 回に読むできごとの候補の数（ページ）。
 const PAGE: usize = 100;
+/// 見えるできごとが出るまで、1 回の応答で読み進めるページの数の上限。
+const MAX_PAGES: usize = 5;
 /// 件数の打ち切り（バッジは 99+）。
 const COUNT_CAP: u32 = 99;
 
@@ -92,7 +94,7 @@ pub struct NotificationEvent {
     /// 開く先（無い種類もある）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<NotificationTarget>,
-    /// まとめた件数（`app_notification` は届いた数・99 で打ち切り。ほかは 1）。
+    /// まとめた件数（`app_notification` は届いた数。ほかは 1）。
     pub count: u32,
     /// 起きた日時。承認が再実行で待ち直したときは、その承認が最初に始まった日時のまま。
     pub at: DateTime<Utc>,
@@ -109,7 +111,7 @@ pub struct NotificationsResponse {
     pub cursor: String,
     /// まだ続きがある（`events` が空でも、すぐに `cursor` で聞き直す）。
     pub has_more: bool,
-    /// 渡された続きから読めたか。false なら、過去のできごとは返していない（初めて・7 日より古い・別の人の続きなど）。
+    /// 渡された続きから読めたか。false なら、過去のできごとは返していない（初めて・7 日より古い続きなど）。
     pub resumed: bool,
 }
 
@@ -129,7 +131,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
     params(NotificationsQuery),
     responses(
         (status = 200, description = "待っているものの数と、前に聞いた後のできごと", body = NotificationsResponse),
-        (status = 400, description = "続きの位置の形が不正"),
+        (status = 400, description = "続きの位置が読めない（壊れた・別の人の続きなど。付けずに聞き直す）"),
         (status = 401, description = "未認証"),
         (status = 503, description = "認可の確認ができない（続きは進まない・同じ位置で聞き直す）"),
     ),
@@ -142,15 +144,13 @@ pub async fn list_notifications(
 ) -> Result<Json<NotificationsResponse>, ApiError> {
     let given = match q.cursor.as_deref() {
         None | Some("") => None,
-        Some(c) => {
-            Some(Cursor::decode(c).ok_or_else(|| ApiError::invalid_input("cursor が不正です"))?)
-        }
+        Some(c) => Some(position::open(&state.data, &ctx, c)?),
     };
     // 範囲の終わりを先に決める。この後に確定した行は、次に聞いたときの範囲に入る。
     let now = state.db.commit_point().await.map_err(internal)?;
-    let given = given.filter(|c| c.usable(&ctx, &now));
+    let given = given.filter(|c| c.usable(&now));
     let resumed = given.is_some();
-    let mut cursor = given.unwrap_or_else(|| Cursor::start(&ctx, now.clone()));
+    let mut cursor = given.unwrap_or_else(|| Cursor::start(now.clone()));
 
     let mut events = Vec::new();
     let chat_approvals = chat_approvals(&state, &ctx, &mut cursor, resumed, &mut events).await?;
@@ -158,7 +158,15 @@ pub async fn list_notifications(
     let inbox = approvals_inbox::count_for(&state, &ctx, &roles).await?;
     let mut has_more = false;
     if resumed {
-        has_more = finished_events(&state, &ctx, &roles, &mut cursor, now, &mut events).await?;
+        // 見えない候補だけのページは、呼び出し側へ返さずに読み進める（空の応答の回数から、見えないものの数を
+        // 細かく推せないように・往復も減らす）。1 回に読む量には上限を置く。
+        for _ in 0..MAX_PAGES {
+            has_more =
+                finished_events(&state, &ctx, &roles, &mut cursor, &now, &mut events).await?;
+            if !has_more || !events.is_empty() {
+                break;
+            }
+        }
     }
     Ok(Json(NotificationsResponse {
         counts: vec![
@@ -170,7 +178,7 @@ pub async fn list_notifications(
             },
         ],
         events,
-        cursor: cursor.encode(),
+        cursor: position::seal(&state.data, &ctx, &cursor)?,
         has_more,
         resumed,
     }))
@@ -209,6 +217,8 @@ async fn chat_approvals(
         }
         marks.push(mark);
     }
+    // 覚えるのは新しい順（溢れたら古いものから落とす）。
+    marks.reverse();
     cursor.remember(marks);
     Ok(NotificationCount {
         kind: NotificationKind::ChatApproval,
@@ -238,12 +248,12 @@ async fn finished_events(
     ctx: &AuthContext,
     roles: &[String],
     cursor: &mut Cursor,
-    now: CommitPoint,
+    now: &CommitPoint,
     events: &mut Vec<NotificationEvent>,
 ) -> Result<bool, ApiError> {
     let (upto, pos) = match cursor.page.take() {
         Some((upto, pos)) => (upto, Some(pos)),
-        None => (now, None),
+        None => (now.clone(), None),
     };
     let window = CommitWindow::between(&cursor.after, &upto);
     // まとめて 1 件にする種類は、最初のページだけに載せる。
@@ -262,7 +272,7 @@ async fn finished_events(
         _ => cursor.after = upto,
     }
 
-    // post-filter: このページに載る分だけを確かめる（ワークフローは候補を引く前に確かめてある）。
+    // post-filter: このページに載る分だけを確かめる（1 回に聞く数は、どの種類もページの件数まで）。
     let of = |t: NotificationTargetType| {
         let ids: HashSet<Uuid> = found
             .iter()
@@ -279,6 +289,8 @@ async fn finished_events(
         }
         _ => HashMap::new(),
     };
+    let workflows: Vec<Uuid> = of(NotificationTargetType::Workflow).into_iter().collect();
+    let seen_workflows = readable_workflows(state, ctx, workflows).await?;
     let wanted = of(NotificationTargetType::Approval);
     let keys: Vec<_> = approval_keys
         .into_iter()
@@ -293,7 +305,7 @@ async fn finished_events(
                     seen_threads.get(&c.target.id).copied().unwrap_or(false)
                 }
                 NotificationTargetType::Approval => seen_approvals.contains(&c.target.id),
-                NotificationTargetType::Workflow => true,
+                NotificationTargetType::Workflow => seen_workflows.contains(&c.target.id),
             })
             .map(|c| NotificationEvent {
                 kind: c.kind,
@@ -384,49 +396,24 @@ async fn approvals(
     Ok((candidates, keys))
 }
 
-/// 本人に見えるワークフローの、失敗した実行。
-///
-/// 失敗はテナント・組織の全員の分が候補になるので、先に失敗のあったワークフローだけを viewer で確かめ、残った分の
-/// 実行だけを引く（ホームの集計と同じ考え方。失敗が無ければ OpenFGA に聞かない）。
+/// 組織のワークフローの実行の失敗（全員の分が候補になる。見えるかは [`readable_workflows`] で確かめる）。
 async fn workflow_failures(
     state: &AppState,
     ctx: &AuthContext,
     window: &CommitWindow,
     pos: Option<EventPos>,
 ) -> Result<Vec<Candidate>, ApiError> {
-    let summaries = &state.workflow_summaries;
-    let ids = summaries
-        .failed_workflows_in(ctx, window, pos.map(|p| p.at))
-        .await
-        .map_err(internal)?;
-    let objects: Vec<_> = ids
-        .iter()
-        .map(|id| ctx.ns().artifact(&id.to_string()))
-        .collect();
-    let allowed = authz::visible::holds_any(
-        state.authz.as_ref(),
-        &ctx.subject(),
-        &[Relation::Viewer],
-        &objects,
-        Consistency::HigherConsistency,
-    )
-    .await
-    .map_err(|e| ApiError::ServiceUnavailable(format!("authz: {e}")))?;
-    let readable: Vec<Uuid> = ids
-        .into_iter()
-        .zip(allowed)
-        .filter_map(|(id, ok)| ok.then_some(id))
-        .collect();
     let after = pos.map(|p| p.for_rank(RANK_WORKFLOW));
-    let rows = summaries
-        .failures_in(ctx, &readable, window, after, fetch_limit())
+    let rows = state
+        .workflow_summaries
+        .failures_in(ctx, window, after, fetch_limit())
         .await
         .map_err(internal)?;
     Ok(rows
         .into_iter()
         .map(|r| Candidate {
             pos: EventPos {
-                at: r.finished_at,
+                at: r.failed_at,
                 rank: RANK_WORKFLOW,
                 id: r.run_id,
             },
@@ -440,6 +427,32 @@ async fn workflow_failures(
         .collect())
 }
 
+/// 本人がいま見られるワークフロー（無ければ OpenFGA に聞かない）。
+async fn readable_workflows(
+    state: &AppState,
+    ctx: &AuthContext,
+    ids: Vec<Uuid>,
+) -> Result<HashSet<Uuid>, ApiError> {
+    let objects: Vec<_> = ids
+        .iter()
+        .map(|id| ctx.ns().artifact(&id.to_string()))
+        .collect();
+    let allowed = authz::visible::holds_any(
+        state.authz.as_ref(),
+        &ctx.subject(),
+        &[Relation::Viewer],
+        &objects,
+        Consistency::HigherConsistency,
+    )
+    .await
+    .map_err(|e| ApiError::ServiceUnavailable(format!("authz: {e}")))?;
+    Ok(ids
+        .into_iter()
+        .zip(allowed)
+        .filter_map(|(id, ok)| ok.then_some(id))
+        .collect())
+}
+
 /// ミニアプリからの通知（範囲の中の分を 1 件にまとめる）。
 async fn app_notifications(
     state: &AppState,
@@ -449,13 +462,13 @@ async fn app_notifications(
     let (n, last) = state
         .installs
         .notifications()
-        .arrived(ctx, window, i64::from(COUNT_CAP))
+        .arrived(ctx, window)
         .await
         .map_err(internal)?;
     Ok(last.map(|at| NotificationEvent {
         kind: NotificationKind::AppNotification,
         target: None,
-        count: u32::try_from(n).unwrap_or(COUNT_CAP),
+        count: u32::try_from(n).unwrap_or(u32::MAX),
         at,
     }))
 }
