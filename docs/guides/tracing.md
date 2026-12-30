@@ -3,7 +3,12 @@
 「〇〇が遅い」と言われたとき、Tempo のトレースからどこを順に見るか。
 
 > 方針の正本は [design.md](../design.md) §4.9（トレースの URL 情報と trace_id の出どころ）。本書はその運用手順。
-> 起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+> 初回の起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+> 監視を起動したことがある環境では、これを流す前に [db-observability.md](./db-observability.md) の
+> 「稼働中の環境に設定を反映する」に従う（先に移さないと、以前の版の Loki のログが消える）。その手順は監視のサービスだけを
+> 作り直すので、api のトレースの送信先が未設定なら、続けて下の「確認手順」1 の「api の送信先」を行う。
+> Tempo は Grafana（`http://localhost:3001`）の Explore から見る。ログインの設定・別の端末から見る手順は
+> [db-observability.md](./db-observability.md) の「起動」。
 
 ## 前提: トレースに何が載り、何が載らないか
 
@@ -50,9 +55,23 @@
 破棄・上流への `traceparent`・span の中身を確かめる。compose は不要）。実環境（プレビュー）では次の順に確かめる。
 利用者のデータではなく、テスト用のアカウントと合成データを使う。
 
-1. **起動。** compose を observability profile で起動し（冒頭の起動コマンド）、web の起動時に collector の OTLP/HTTP
+1. **起動。** compose を observability profile で起動し（初回と、起動したことがある環境とで手順が違う。冒頭の案内に従う）、web の起動時に collector の OTLP/HTTP
    （`OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318`）を渡す。api の `telemetry.trust_incoming_trace_context` は、
-   まず `false` のまま。
+   まず `false` のまま。`<collector>` は web を動かす場所で決まる:
+   - compose と同じホストで直接動かす: `127.0.0.1`（既定のままで届く）。
+   - 同じホストの別のコンテナで動かす: web を compose のネットワーク（`shiki_default`）に入れ、`otel-collector` を指定する。
+   - 別の端末で動かす: collector は平文で受けるので、暗号化された経路で送る。SSH の転送（web の端末で
+     `ssh -L 4318:127.0.0.1:4318 <compose のホスト>`）なら、設定を変えずに `127.0.0.1` を指定できる。常に送る配備では、接続元の
+     制限を設定してから、`deploy/compose/.env` の `OTEL_COLLECTOR_BIND` を暗号化された VPN の番地にし、監視が稼働中の状態で
+     `docker compose --profile observability up -d --no-deps otel-collector` を流して作り直し、その番地を指定する。
+   **api の送信先。** `OTLP_ENDPOINT` を渡さずに監視を起動した環境（DB の観測だけに使っていた環境など）では、api の span が
+   出ない。監視のサービスを反映した後に、`deploy/compose` で送信先を確かめ、空なら `.env` に書いて反映する。
+   ```sh
+   docker compose exec shiki-server printenv SHIKI__TELEMETRY__OTLP_ENDPOINT   # 空なら未設定
+   # .env: OTLP_ENDPOINT=http://otel-collector:4317
+   docker compose up -d --no-deps shiki-server   # api が作り直される（数秒〜数十秒、応答が止まる）
+   ```
+   取り込み（ingestion-worker）のトレースも見るなら、同じように `ingestion-worker` も反映する。
 2. **外部ヘッダが引き継がれないこと。** 外部の値を付けて web にリクエストを送る。
    ```sh
    curl -s -o /dev/null -H 'traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' \
@@ -175,7 +194,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 | `status` | 応答の status（`api_5xx` だけ） |
 | `inquiry_id` | 問い合わせ番号（`api_5xx` だけ）。中継（`/api/[...path]`）を通らない応答（CSV の取り込みなど）には付かない |
 | `route` | 画面のひな形（`/drive/[id]` の形）。分からないとき（土台のレイアウトごと落ちた・実在しない画面など）は付かない |
-| `file`・`line`・`column` | 起きた位置。`/_next/static/` 以下のファイル名と、圧縮後の行・列（ブラウザの記録だけ）。受けた web のビルドに実在するファイルのときだけ付く（更新の直後に、前の版を開いたままの画面で起きたものには付かない）。JS を取得できたことをブラウザの履歴で確かめられないとき（取得の結果を返さないブラウザなど）も付かない |
+| `file`・`line`・`column` | 起きた位置。`/_next/static/` 以下のファイル名と、圧縮後の行・列（ブラウザの記録だけ。`api_*` には付かない）。受けた web のビルドに実在するファイルのときだけ付く（更新の直後に、前の版を開いたままの画面で起きたもののうち、その JS が新しい版に無いものには付かない。同じ名前の JS が残っていれば付く）。JS を取得できたことをブラウザの履歴で確かめられないとき（取得の結果を返さないブラウザなど）も付かない |
+| `src_file`・`src_line`・`src_column` | 上の位置を、ビルドの対応表（source map）で元に戻したもの。`src/` で始まる web/ からのパスと、行・列（1 から）。戻せないとき（下の「元の行が付かないとき」）は付かない |
 | `digest` | Next.js が付けた番号（`server_render` だけ） |
 | `release` | Web のコミット（イメージのビルドで `SHIKI_BUILD_COMMIT` を渡したときだけ） |
 | `tab_id` | タブごとの使い捨ての番号（ブラウザの記録だけ）。同じタブで続けて起きたかを見る。利用者とは結び付かない |
@@ -194,10 +214,25 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
    `| route="/drive"`。リポジトリの Compose の監視構成（otel-collector）は OTLP で届いたログだけを Loki に送るので、
    標準出力を集める仕組みが別に要る。アプリ全体が落ちたときは `route` が付かないので、件数を見るときは画面で絞らない。
    新しい版で増えたかは `release` か `file`（名前にビルドのハッシュが付く）で分ける。
-2. **位置を見る。** `file` が `chunks/app/` で始まれば、その画面のコード。`file`・`line`・`column` から元の行へ戻す仕組みは
-   まだ無いので、同じ版のビルドの該当の列の前後を読む。
+2. **位置を見る。** `src_file`・`src_line` が、落ちた元のファイルと行（`release` のコミットで開く。新しい main では行がずれる）。
+   同じ場所で絞るなら `| json | src_file="src/components/…"`。付いていなければ `file`・`line`・`column` を見る
+   （`chunks/app/` で始まれば、その画面のコード）。
 3. **`server_render` は `digest` で引く。** Next.js 自身が同じ番号でエラーを標準エラー出力に書く（こちらには**例外の文言が
    入りうる**ので、写すときは中身を確かめる）。
+
+### 元の行が付かないとき
+
+対応表は web のビルドが `.next/source-maps`（イメージでは `/app/.next/source-maps`）に作り、受け口だけが読む
+（`web/src/lib/source-position.ts`）。`/_next/static` の外なのでブラウザからは取れず、ソースの中身も入れていない。
+次のときは `src_*` が付かない。記録そのものは落ちず、圧縮後の位置も、受け口の検査を通っていれば残る。
+
+- 起きた場所が `src/` の外（`node_modules` の部品や Next.js の中）。画面のコードが渡した値が原因のこともあるので、`route` と
+  `error_type` から当たりを付ける。
+- `file` も付いていない（上の表のとおり。前の版の画面で起き、その JS が新しい版に無いときなど）。
+- 画面と受け口の版（`release`）が違う（更新の直後に、前の版を開いたままの画面など）。改行やコメントだけの変更では JS の名前が変わらず、別の版の行が付いてしまうため戻さない。
+  `SHIKI_BUILD_COMMIT` を渡さないビルドでは版を見分けられないので、更新の直後の記録では行がずれていることがある。
+- 対応表が無い。`next dev` と、`SHIKI_SOURCE_MAPS=0` でのビルド（イメージなら同じ名前の `--build-arg`）では作らない。
+- 対応表が壊れているか、読む上限（1 つの大きさ・1 分間に新しく読む数・読み込みを待つ数と時間）を超えた。
 
 ### API の失敗を、画面の記録から辿る
 

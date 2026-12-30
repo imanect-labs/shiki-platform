@@ -303,6 +303,17 @@ async fn retenant(args: &[String]) -> anyhow::Result<()> {
         orgs.len()
     );
 
+    // サーバーの起動時の埋め戻し（0181）は旧識別子のタプルを読まないので、移した共有は一覧用の写しに無い。タプルを
+    // 移し終えたここでやり直す（後の手順が失敗しても写しは揃う。再実行でも冪等）。
+    if execute && matches!(from, FromNs::Legacy) {
+        match storage::redo_direct_share_backfill(&db, &fga).await {
+            Ok(r) => println!("直接の共有の写し: {r:?}"),
+            Err(e) => eprintln!(
+                "警告: 直接の共有の写しを埋め戻せませんでした（このコマンドをもう一度実行してください）: {e}"
+            ),
+        }
+    }
+
     // --- 2. オブジェクトの移行（blob.object_key を正として copy のみ・旧キーは残す） ---
     // 旧キーの削除は **DB 書き換え（手順3）の commit 後**に行う（#91 M-5）: ここで削除すると
     // 手順3 の txn が失敗した場合に DB の object_key は旧キーを指すのに実体が無い

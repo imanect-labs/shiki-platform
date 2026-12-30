@@ -20,6 +20,9 @@
 #   PGURL=postgres://postgres:postgres@localhost:5432/shiki_818 \
 #     bash docs/events/bench/outbox-pool-bench.sh {scan|jobs|emit|mixed RATE SECS|all} > results.txt
 #
+# results-2026-10-22.txt は、claim が `FOR UPDATE` だった版（#2095 より前）の計測。今のスクリプトは本番と同じ
+# `FOR NO KEY UPDATE` で claim する。
+#
 # 絶対値は機材と同居負荷に依存する。**N・T・RATE に対する増え方**を見るための測定である。
 set -euo pipefail
 
@@ -128,12 +131,12 @@ SQL
 CLAIM_RELAY="SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id,
   o.payload, o.created_at, coalesce(n.system, false) AS system
   FROM storage_event_outbox o LEFT JOIN node n ON n.id = o.node_id
-  WHERE o.processed_at IS NULL ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 64"
+  WHERE o.processed_at IS NULL ORDER BY o.id FOR NO KEY UPDATE OF o SKIP LOCKED LIMIT 64"
 CLAIM_LEDGER="SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id,
   o.payload, o.created_at, coalesce(n.system, false) AS system
   FROM storage_event_outbox o LEFT JOIN node n ON n.id = o.node_id
   WHERE NOT EXISTS (SELECT 1 FROM outbox_delivery d WHERE d.consumer = 'workflow' AND d.event_id = o.id)
-  ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 64"
+  ORDER BY o.id FOR NO KEY UPDATE OF o SKIP LOCKED LIMIT 64"
 GC_BATCH="DELETE FROM storage_event_outbox WHERE id IN (
   SELECT o.id FROM storage_event_outbox o
   WHERE o.processed_at IS NOT NULL

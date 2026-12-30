@@ -5,7 +5,7 @@ WITH c AS (
     SELECT o.id, o.tenant_id, o.created_at, coalesce(n.system, false) AS system
     FROM storage_event_outbox o LEFT JOIN node n ON n.id = o.node_id
     WHERE NOT EXISTS (SELECT 1 FROM outbox_delivery d WHERE d.consumer = '@CONSUMER@' AND d.event_id = o.id)
-    ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 64
+    ORDER BY o.id FOR NO KEY UPDATE OF o SKIP LOCKED LIMIT 64
 ), l AS (
     INSERT INTO bench_latency (consumer, lat_ms)
     SELECT '@CONSUMER@', extract(epoch FROM clock_timestamp() - created_at) * 1000 FROM c
