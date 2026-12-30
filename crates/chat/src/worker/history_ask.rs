@@ -11,7 +11,7 @@
 //!   発話が最初に履歴へ入る時点で決まっているので、以後どの回に組み直しても同じ文になる
 //!   （既に送った部分が書き換わると、プロンプトキャッシュが効かなくなる）。押した記録
 //!   （`invoked_actions`）は後から増えるので見ない。
-//! - カードの答えと読めない発話（自由に書いた・後から押した）は、そのまま渡す。
+//! - カードの答えと読めない発話（自由に書いた・後から押した・自由記述のせいで区切りが決まらない）は、そのまま渡す。
 
 use yui::{AskQuestion, Figure};
 
@@ -73,7 +73,7 @@ fn heading(q: &AskQuestion) -> String {
 }
 
 /// 送った回答の本文を、質問ごとの値に読み戻す（答えなかった任意の質問は `None`）。
-/// 形が 1 つでも合わなければ全体を `None` にする（カードの答えではない）。
+/// 形が合わない（カードの答えではない）か、区切りを 1 通りに決められなければ `None`。
 fn read_answers<'a>(questions: &[AskQuestion], text: &'a str) -> Option<Vec<Option<&'a str>>> {
     let mut out = vec![None; questions.len()];
     // 最初に答えた質問。それより前は、答えなくてよい質問だけ。
@@ -102,6 +102,13 @@ fn read_answers<'a>(questions: &[AskQuestion], text: &'a str) -> Option<Vec<Opti
         let Some((j, _, start)) = next else {
             return Some(out);
         };
+        // 自由記述が次の質問の見出しを引用していると、そこを答えの区切りと取り違える。
+        // 必ず答える質問の見出しが 1 つだけあるときのほかは、区切りを決められない。
+        let q = &questions[j];
+        let quoted = !q.required || rest[start..].contains(&format!("\n\n{}", heading(q)));
+        if quoted && !only_options(&questions[at], value) {
+            return None;
+        }
         at = j;
         rest = &rest[start..];
     }
@@ -174,7 +181,7 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    const CARD: &str = "確認させてください。\n\n```ui\nask 調べ方\n? 地域: どこまで調べるかを先に決めます\n- 東日本だけ: 早く終わる\n- 全国\n- その他\n? 重視する点 multi 任意\n- 費用\n- 速さ\n- その他\n? 目的を教えてください 任意\n```";
+    const CARD: &str = "確認させてください。\n\n```ui\nask 調べ方\n? 地域: どこまで調べるかを先に決めます\n- 東日本だけ: 早く終わる\n- 全国\n- その他\n? 重視する点 multi 任意\n- 費用\n- 速さ\n- その他\n? 目的を教えてください\n```";
 
     fn msg(role: Role, text: &str) -> Message {
         Message {
@@ -233,6 +240,27 @@ mod tests {
         assert_eq!(
             short(CARD, &json!({ "q1": free, "q3": "未定" })).unwrap(),
             format!("[質問 2 問に回答] 地域=「{free}」 / 重視する点=回答なし / 目的を教えてください=「未定」")
+        );
+    }
+
+    /// 自由記述が後ろの質問の見出しを引用していて、答えの区切りが決まらないときは短くしない。
+    #[test]
+    fn quoted_headings_in_free_text_are_not_taken_as_answers() {
+        let optional = "```ui\nask 確認\n? 補足\n? 時期 任意\n- 今年\n- 来年\n```";
+        assert_eq!(
+            short(optional, &json!({ "q1": "引用例\n\n時期\n→ 来年" })),
+            None
+        );
+        assert_eq!(
+            short(optional, &json!({ "q1": "引用例" })).unwrap(),
+            "[質問 1 問に回答] 補足=「引用例」 / 時期=回答なし"
+        );
+        let required = "```ui\nask 確認\n? 補足\n? 感想\n```";
+        let quoted = json!({ "q1": "引用例\n\n感想\n→ 良い", "q2": "普通" });
+        assert_eq!(short(required, &quoted), None);
+        assert_eq!(
+            short(required, &json!({ "q1": "引用例", "q2": "普通" })).unwrap(),
+            "[質問 2 問に回答] 補足=「引用例」 / 感想=「普通」"
         );
     }
 
@@ -304,7 +332,7 @@ mod tests {
     /// すぐ次の発話だけを短くする。会話が伸びても、押した記録が増えても、前に渡した分は変わらない。
     #[test]
     fn the_form_is_fixed_when_it_first_enters_the_history() {
-        let answer = sent(CARD, &json!({ "q1": "東日本だけ" }));
+        let answer = sent(CARD, &json!({ "q1": "東日本だけ", "q3": "未定" }));
         let mut placeholder = msg(Role::Assistant, "");
         placeholder.content.clear();
         let all = [
@@ -330,7 +358,7 @@ mod tests {
             let texts: Vec<String> = msgs.iter().map(|m| text_of(m).to_string()).collect();
             assert_eq!(texts[..before.len()], before[..]);
             assert_eq!(texts[1], CARD, "カードはそのまま");
-            assert!(texts[2].starts_with("[質問 1 問に回答] 地域=東日本だけ"));
+            assert!(texts[2].starts_with("[質問 2 問に回答] 地域=東日本だけ"));
             before = texts;
         }
         assert_eq!(before[4], "先に費用だけ教えて");
@@ -340,7 +368,7 @@ mod tests {
     /// 要約が覆ったカードへの答えは、カードが履歴に無いので全文のまま渡す。
     #[test]
     fn answers_to_a_compacted_card_stay_whole() {
-        let answer = sent(CARD, &json!({ "q1": "東日本だけ" }));
+        let answer = sent(CARD, &json!({ "q1": "東日本だけ", "q3": "未定" }));
         let mut msgs = vec![msg(Role::Assistant, CARD), msg(Role::User, &answer)];
         assert_eq!(shorten_answers(&mut msgs, Some(0), Uuid::nil()), None);
         assert_eq!(text_of(&msgs[1]), answer);
