@@ -39,6 +39,8 @@ fn check(seeds: std::ops::Range<u64>) {
                 .unwrap_or_else(|e| panic!("種 {seed} {a:?}: {e}"));
             let bad = inspect::problems(&d, &sizes, &options, &l);
             assert!(bad.is_empty(), "種 {seed} {a:?}: {bad:?}");
+            // 版面に余裕があれば、枠の名前に線は重ならない。
+            assert_eq!(inspect::looks(&l).name_hits, 0, "種 {seed} {a:?}");
         }
     }
 }

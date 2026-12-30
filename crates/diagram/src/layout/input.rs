@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{LayoutError, LayoutOptions, Size, Sized, Sizes};
+use super::{LayoutError, LayoutOptions, Size, SizeTarget, Sizes};
 use crate::check::CheckedDiagram;
 use crate::model::Direction;
 use crate::text::id_order;
@@ -54,7 +54,7 @@ impl Graph {
         if max.width.max(max.height) > options.gap * LayoutOptions::MOST_GAPS {
             return Err(LayoutError::InvalidOptions);
         }
-        let size_of = |what: Sized, from: &BTreeMap<String, Size>, id: &str| {
+        let size_of = |what: SizeTarget, from: &BTreeMap<String, Size>, id: &str| {
             let id = || id.to_owned();
             let Some(&size) = from.get(&id()) else {
                 return Err(LayoutError::MissingSize { what, id: id() });
@@ -99,7 +99,7 @@ impl Graph {
             }
             frames.push(Frame {
                 id: g.id.clone(),
-                name: size_of(Sized::GroupName, &sizes.group_names, &g.id)?,
+                name: size_of(SizeTarget::GroupName, &sizes.group_names, &g.id)?,
                 members,
             });
         }
@@ -121,7 +121,7 @@ impl Graph {
                 text: if text.text.is_empty() {
                     None
                 } else {
-                    Some(size_of(Sized::EdgeText, &sizes.edge_texts, &e.id)?)
+                    Some(size_of(SizeTarget::EdgeText, &sizes.edge_texts, &e.id)?)
                 },
             });
         }
@@ -137,7 +137,7 @@ impl Graph {
         Ok(Self {
             sizes: nodes
                 .iter()
-                .map(|n| size_of(Sized::Node, &sizes.nodes, &n.id))
+                .map(|n| size_of(SizeTarget::Node, &sizes.nodes, &n.id))
                 .collect::<Result<_, _>>()?,
             ids: nodes.iter().map(|n| n.id.clone()).collect(),
             frame_of,

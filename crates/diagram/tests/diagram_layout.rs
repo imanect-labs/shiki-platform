@@ -14,8 +14,8 @@ mod figures;
 mod inspect;
 
 use diagram::{
-    Arrangement, CheckedDiagram, Direction, Layout, LayoutError, LayoutOptions, Side, Size, Sized,
-    Sizes,
+    Arrangement, CheckedDiagram, Direction, Layout, LayoutError, LayoutOptions, Side, Size,
+    SizeTarget, Sizes,
 };
 use figures::{edge, examples, shapes, sizes, Figure, GAP};
 use inspect::{looks, problems};
@@ -33,6 +33,10 @@ fn lay(name: &str, d: &CheckedDiagram, sizes: &Sizes, options: &LayoutOptions) -
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let bad = problems(d, sizes, options, &l);
     assert!(bad.is_empty(), "{name} {:?}: {bad:?}", options.arrangement);
+    // 版面に余裕があれば、枠の名前に線は重ならない。
+    if options.max == LayoutOptions::new(options.arrangement, options.gap).max {
+        assert_eq!(looks(&l).name_hits, 0, "{name} {:?}", options.arrangement);
+    }
     l
 }
 
@@ -340,10 +344,10 @@ fn unusable_sizes_are_rejected() {
     let options = LayoutOptions::new(Arrangement::Free, GAP);
     let good = sizes(&d);
     type Pick = fn(&mut Sizes) -> &mut std::collections::BTreeMap<String, Size>;
-    let kinds: [(Sized, &str, Pick); 3] = [
-        (Sized::Node, "n3", |s| &mut s.nodes),
-        (Sized::EdgeText, "e5", |s| &mut s.edge_texts),
-        (Sized::GroupName, "g2", |s| &mut s.group_names),
+    let kinds: [(SizeTarget, &str, Pick); 3] = [
+        (SizeTarget::Node, "n3", |s| &mut s.nodes),
+        (SizeTarget::EdgeText, "e5", |s| &mut s.edge_texts),
+        (SizeTarget::GroupName, "g2", |s| &mut s.group_names),
     ];
     for (what, id, of) in kinds {
         let mut s = good.clone();
@@ -520,6 +524,26 @@ fn other_routes_and_places_are_tried_before_giving_up() {
         options.max = max;
         lay("2 個", &d, &s, &options);
     }
+}
+
+/// 枠の名前を置く所が線でふさがっていれば、場所を足して、線と重ならないようにする。
+#[test]
+fn frame_names_get_their_own_room_when_lines_are_in_the_way() {
+    // 枠の中の 1 個の箱に、上から 6 本の線が入る。名前は箱より長い。
+    let links: Vec<_> = (1..7).map(|i| (i, 0)).collect();
+    let f = Figure::new("名前の場所", 7, &links)
+        .one_way()
+        .without_texts()
+        .grouped(&[("箱より長い名前の付いた枠", vec![0])]);
+    let d = f.checked();
+    let s = sizes(&d);
+    let mut options = LayoutOptions::new(Arrangement::TopToBottom, GAP);
+    let l = lay(&f.name, &d, &s, &options);
+    assert!(l.groups[0].name.width > s.nodes["n1"].width);
+    // 場所を足す余裕が無ければ、断らずに、足さない配置を返す。
+    options.max.width = l.size.width - 1.0;
+    let tight = lay(&f.name, &d, &s, &options);
+    assert!(tight.size.width < l.size.width);
 }
 
 /// 小数の単位（インチなど）でも、要る大きさと上限を、表示で見分けられる。

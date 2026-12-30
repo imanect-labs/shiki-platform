@@ -96,10 +96,11 @@ impl Fitting<'_> {
     fn weigh(&mut self, p: &Placement, routes: &[Route], ports: &Ports) -> (f64, usize) {
         let max = self.options.max;
         let crowded = ports.crowded.len();
-        match assemble::assemble(self.g, p, routes, ports, max) {
-            Ok(layout) => {
+        // 枠の名前の場所を足すのは、候補として残すときだけでよい。
+        match assemble::once(self.g, p, routes, ports, max, &[]) {
+            Ok(_) => {
                 if self.best.as_ref().is_none_or(|b| crowded < b.crowded.len()) {
-                    self.best = Some(layout);
+                    self.best = assemble::assemble(self.g, p, routes, ports, max).ok();
                 }
                 (0.0, crowded)
             }

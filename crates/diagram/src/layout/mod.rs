@@ -159,7 +159,7 @@ pub struct PlacedEdge {
 pub struct PlacedGroup {
     pub id: String,
     pub rect: Rect,
-    /// 名前の場所。
+    /// 名前の場所。線が通らない所に置く。版面の上限に余裕が無いときだけ、線が重なることがあるので、下地を塗って描く。
     pub name: Rect,
 }
 
@@ -189,15 +189,15 @@ pub struct Layout {
     pub crowded: Vec<CrowdedSide>,
 }
 
-/// 大きさを渡すもの。
+/// 大きさを渡すものの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sized {
+pub enum SizeTarget {
     Node,
     EdgeText,
     GroupName,
 }
 
-impl Sized {
+impl SizeTarget {
     fn label(self) -> &'static str {
         match self {
             Self::Node => "箱",
@@ -211,9 +211,13 @@ impl Sized {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutError {
     /// 大きさが渡されていない。
-    MissingSize { what: Sized, id: String },
+    MissingSize { what: SizeTarget, id: String },
     /// 大きさが、正の有限の数でないか、版面の上限より大きい。
-    InvalidSize { what: Sized, id: String, size: Size },
+    InvalidSize {
+        what: SizeTarget,
+        id: String,
+        size: Size,
+    },
     /// 間隔か版面の上限が、正の有限の数でない。または、版面の上限が間隔に比べて大きすぎる
     /// （[`LayoutOptions::MOST_GAPS`]）。
     InvalidOptions,

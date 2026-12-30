@@ -109,6 +109,10 @@ struct Assembler<'a> {
     y: Axis,
 }
 
+/// 座標にする。版面の上限を超えたら断る。
+///
+/// 枠の名前を置く所に線が通っていたら、枠の左の縁の内側に名前の幅だけ場所を足して、計算し直す。そこには縦の線が
+/// 通らないので、名前に線が重ならない。足すと版面の上限を超えるときだけ、足さずに返す。
 pub(super) fn assemble(
     g: &Graph,
     p: &Placement,
@@ -116,7 +120,31 @@ pub(super) fn assemble(
     ports: &Ports,
     max: Size,
 ) -> Result<Layout, LayoutError> {
-    let mut a = Assembler::new(g, p, routes, ports);
+    let (mut best, mut hidden) = once(g, p, routes, ports, max, &[])?;
+    let mut roomy = vec![false; g.frames.len()];
+    // 足した枠は次から重ならないので、多くても枠の数だけくり返せば終わる。
+    while !hidden.is_empty() {
+        for f in hidden {
+            roomy[f] = true;
+        }
+        match once(g, p, routes, ports, max, &roomy) {
+            Ok(next) => (best, hidden) = next,
+            Err(_) => break,
+        }
+    }
+    Ok(best)
+}
+
+/// 1 回だけ座標にする。`roomy` は、名前だけの場所を取る枠（足りない分は取らない）。名前に線が重なった枠の番号も返す。
+pub(super) fn once(
+    g: &Graph,
+    p: &Placement,
+    routes: &[Route],
+    ports: &Ports,
+    max: Size,
+    roomy: &[bool],
+) -> Result<(Layout, Vec<usize>), LayoutError> {
+    let mut a = Assembler::new(g, p, routes, ports, roomy);
     a.settle_columns();
     let width = a.x.settle();
     a.settle_rows();
@@ -139,7 +167,14 @@ fn far(side: Side) -> usize {
 }
 
 impl<'a> Assembler<'a> {
-    fn new(g: &'a Graph, p: &'a Placement, routes: &'a [Route], ports: &'a Ports) -> Self {
+    /// `roomy` は、左の縁の内側に、名前だけの場所を取る枠。
+    fn new(
+        g: &'a Graph,
+        p: &'a Placement,
+        routes: &'a [Route],
+        ports: &'a Ports,
+        roomy: &[bool],
+    ) -> Self {
         let pad = g.gap / 2.0;
         let mut x = Axis {
             bands: vec![Band::default(); p.cols + 1],
@@ -172,9 +207,11 @@ impl<'a> Assembler<'a> {
             }
             lanes[label.lane] = lanes[label.lane].max(thick + pad);
         }
-        for (f, r) in g.frames.iter().zip(&p.regions) {
+        for (i, (f, r)) in g.frames.iter().zip(&p.regions).enumerate() {
             let edge = |v: &mut f64, w: f64| *v = v.max(w);
-            edge(&mut x.bands[r.left].frames[1], pad);
+            let roomy = roomy.get(i) == Some(&true);
+            let name = if roomy { f.name.width + pad } else { 0.0 };
+            edge(&mut x.bands[r.left].frames[1], pad + name);
             edge(&mut x.bands[r.right + 1].frames[0], pad);
             edge(&mut y.bands[r.top].frames[1], f.name.height + pad * 1.5);
             edge(&mut y.bands[r.bottom + 1].frames[0], pad);
@@ -384,7 +421,8 @@ impl<'a> Assembler<'a> {
         }
     }
 
-    fn finish(self, size: Size) -> Layout {
+    /// 座標と、名前に線が重なった枠の番号。
+    fn finish(self, size: Size) -> (Layout, Vec<usize>) {
         let g = self.g;
         let edges: Vec<PlacedEdge> = (0..g.lines.len())
             .map(|l| {
@@ -400,8 +438,16 @@ impl<'a> Assembler<'a> {
                 }
             })
             .collect();
-        let groups = (0..g.frames.len()).map(|f| self.group(f, &edges)).collect();
-        Layout {
+        let mut hidden = Vec::new();
+        let mut groups = Vec::new();
+        for f in 0..g.frames.len() {
+            let (group, clear) = self.group(f, &edges);
+            groups.push(group);
+            if !clear {
+                hidden.push(f);
+            }
+        }
+        let layout = Layout {
             size,
             nodes: (0..g.ids.len())
                 .map(|v| PlacedNode {
@@ -419,10 +465,12 @@ impl<'a> Assembler<'a> {
                 .collect(),
             crowded: self.ports.crowded.clone(),
             edges,
-        }
+        };
+        (layout, hidden)
     }
 
-    fn group(&self, f: usize, edges: &[PlacedEdge]) -> PlacedGroup {
+    /// 置いた枠と、名前に線が重ならないか。
+    fn group(&self, f: usize, edges: &[PlacedEdge]) -> (PlacedGroup, bool) {
         let (frame, r) = (&self.g.frames[f], self.p.regions[f]);
         let (left, right) = (
             self.x.bands[r.left].frame_start(),
@@ -455,7 +503,7 @@ impl<'a> Assembler<'a> {
             .chain(crossing.iter().map(|c| c + pad / 2.0))
             .filter(|&x| x >= start && clear(x))
             .fold(f64::INFINITY, f64::min);
-        PlacedGroup {
+        let group = PlacedGroup {
             id: frame.id.clone(),
             rect: Rect {
                 x: left,
@@ -469,7 +517,8 @@ impl<'a> Assembler<'a> {
                 width: frame.name.width,
                 height: frame.name.height,
             },
-        }
+        };
+        (group, x.is_finite())
     }
 }
 

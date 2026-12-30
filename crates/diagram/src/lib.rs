@@ -36,7 +36,7 @@ pub use focus::{LimitTooSmall, Part, PartLimit};
 pub use issue::{Issue, IssueKind, Issues};
 pub use layout::{
     Arrangement, CrowdedSide, Layout, LayoutError, LayoutOptions, PlacedEdge, PlacedGroup,
-    PlacedNode, Point, Port, Rect, Side, Size, Sized, Sizes,
+    PlacedNode, Point, Port, Rect, Side, Size, SizeTarget, Sizes,
 };
 pub use model::{AliasCandidate, Attribute, Diagram, Direction, Edge, Evidence, Group, Node};
 pub use schema::json_schema;
