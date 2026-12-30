@@ -11,6 +11,13 @@ version = "0.0.0"
 name = "device"
 
 [dependencies]
+shiki-authz.workspace = true
+shiki-secrets.workspace = true
+shiki-storage.workspace = true
+
+chrono.workspace = true
+rand.workspace = true
+sqlx.workspace = true
 base64.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true
@@ -23,8 +30,15 @@ uuid.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
+futures.workspace = true
 # 試験の中で端末の鍵を作る（jsonwebtoken が使うのと同じ版）。
 ring = "0.17"
+shiki-testenv.workspace = true
+tokio.workspace = true
+
+# lib 名 authz/secrets/storage で参照するため machete が誤検出する。
+[package.metadata.cargo-machete]
+ignored = ["shiki-authz", "shiki-secrets", "shiki-storage"]
 
 [lints]
 workspace = true
