@@ -131,7 +131,7 @@ pub struct DriveListing {
 /// 同期の向き。既定は一方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// PC から Drive への一方向。PC の削除は伝えず、Drive が先に変わっていたら触らずに知らせる。
+    /// PC から Drive への一方向。PC の削除は送らない。Drive 側にも変更があるものは保留にする。
     #[default]
     OneWay,
     /// 双方向。

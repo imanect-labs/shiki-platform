@@ -116,8 +116,8 @@ struct Matcher<'a> {
     ledger_owner: HashMap<&'a FileId, usize>,
     /// PC に置いている途中だった項目と、その内容。
     arriving: HashMap<usize, Arriving>,
-    /// 権限を失ったファイルの、PC に置いた直後に止まり、その後に動かされたかもしれない内容。
-    strayed: HashSet<Digest>,
+    /// 権限を失った（かもしれない）ファイルが、動かされたものかもしれない内容と、保留の理由。
+    strayed: HashMap<Digest, HoldReason>,
 }
 
 impl World {
@@ -169,7 +169,7 @@ impl World {
             by_file_id,
             ledger_owner,
             arriving,
-            strayed: HashSet::new(),
+            strayed: HashMap::new(),
         };
         matcher.add_ledger_entries(&entries, drive);
         matcher.match_pc_with_ledger(&entries);
@@ -473,21 +473,26 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// 権限を失ったファイルを、PC に置いた直後に止まり、ファイル ID を台帳に書けていない。元の場所に無ければ、同じ内容の
-    /// ものが、動かされたそれかもしれない。消しも送りもせず、本人に知らせる。
+    /// 権限を失った（かもしれない）ファイルが台帳の場所に無いのに、同じ内容のものが別の場所にあれば、動かされたそれかも
+    /// しれない。置いた直後やファイル ID を書き直した直後に止まると、ファイル ID では追えない。消しも送りもせず、本人に
+    /// 知らせる。
     fn find_strayed_files(&mut self) {
-        let world = &self.world;
-        let waiting: Vec<_> = self
-            .arriving
-            .iter()
-            .filter_map(|(owner, arriving)| Some((*owner, arriving.digest?)))
-            .filter(|(owner, digest)| {
-                let entity = &world.entities[*owner];
-                let here = entity.pc.as_ref().map(|pc| pc.content);
-                matches!(entity.drive, OnDrive::AccessLost | OnDrive::Unknown)
-                    && here != Some(PcContent::File(*digest))
-            })
-            .collect();
+        let mut waiting = Vec::new();
+        for (owner, entity) in self.world.entities.iter().enumerate() {
+            let reason = match entity.drive {
+                OnDrive::AccessLost => HoldReason::AccessLostWithUnsentEdit,
+                OnDrive::Unknown => HoldReason::DriveStateUnknown,
+                _ => continue,
+            };
+            let here = entity.pc.as_ref().map(|pc| pc.content);
+            let agreed = entity.record.as_ref().and_then(|r| r.digest);
+            let arriving = self.arriving.get(&owner).and_then(|a| a.digest);
+            for digest in [agreed, arriving].into_iter().flatten() {
+                if here != Some(PcContent::File(digest)) {
+                    waiting.push((owner, digest, reason));
+                }
+            }
+        }
         if waiting.is_empty() {
             return;
         }
@@ -497,7 +502,7 @@ impl<'a> Matcher<'a> {
                 places.entry(digest).or_default().push(index + 1);
             }
         }
-        for (owner, digest) in waiting {
+        for (owner, digest, reason) in waiting {
             let mut found = false;
             for node in places.get(&digest).into_iter().flatten() {
                 let holder = self.world.pc.owner(*node);
@@ -506,14 +511,12 @@ impl<'a> Matcher<'a> {
                 } else if self.would_send(holder, digest) {
                     // 台帳の別のファイルの場所へ動かされている。その更新として送らない。
                     found = true;
-                    self.world.entities[holder].state =
-                        State::Held(HoldReason::AccessLostWithUnsentEdit);
+                    self.world.entities[holder].state = State::Held(reason);
                 }
             }
             if found {
-                self.strayed.insert(digest);
-                self.world.entities[owner].state =
-                    State::Held(HoldReason::AccessLostWithUnsentEdit);
+                self.strayed.insert(digest, reason);
+                self.world.entities[owner].state = State::Held(reason);
             }
         }
     }
@@ -546,8 +549,10 @@ impl<'a> Matcher<'a> {
     /// 本人に聞いている項目のファイル ID を持つか。答えが出るまで、新しいファイルとしても競合としても送らない。
     fn asked(&self, node: usize) -> Option<State> {
         let item = self.pc_items[node - 1];
-        if matches!(item.content, PcContent::File(d) if self.strayed.contains(&d)) {
-            return Some(State::Held(HoldReason::AccessLostWithUnsentEdit));
+        if let PcContent::File(digest) = item.content {
+            if let Some(reason) = self.strayed.get(&digest) {
+                return Some(State::Held(*reason));
+            }
         }
         let owner = self.ledger_owner.get(&item.file_id)?;
         if matches!(self.world.entities[*owner].drive, OnDrive::Unknown) {

@@ -1031,6 +1031,17 @@ fn missing_folder_is_never_a_deletion() {
     let want = Some(Halt::DriveListingIncomplete);
     assert_eq!(halt(loaded, &pc, &DriveSnapshot::Listed(list)), want);
 
+    // 台帳に同じ Drive の ID が 2 つある。後のもので上書きして、続けたりしない。
+    let mut twice: Vec<_> = world.ledger.entries().clone().into_iter().collect();
+    let (id, mut entry) = twice[0].clone();
+    entry.path = RelPath::parse("別の名前.txt").unwrap();
+    twice.push((id, entry));
+    let twice = Ledger::from_entries(FileId("root".into()), Mode::TwoWay, twice);
+    assert_eq!(
+        halt(LedgerSource::Loaded(&twice), &pc, &drive),
+        Some(Halt::LedgerBroken)
+    );
+
     // 食い違った一覧や台帳も、推測で進めない。
     let mut list = pc_list.clone();
     list.items.push(list.items[0].clone());
@@ -1418,6 +1429,25 @@ fn placed_file_renamed_before_it_was_recorded_is_not_sent_after_losing_access() 
     let plan = world.sync();
     assert_eq!(count(&plan, |a| matches!(a, Action::SendNew { .. })), 0);
     assert!(held(&plan).contains(&("b.txt", HoldReason::AccessLostWithUnsentEdit)));
+}
+
+#[test]
+fn original_moved_away_is_not_sent_after_its_file_id_was_rewritten() {
+    // 本人が a.txt を q.txt に動かし、a.txt を新しく作った。計画の途中で、台帳のファイル ID が新しい a.txt のものに
+    // 変わったところで止まり、権限を失った。q.txt の中身は、権限を失った内容のまま。
+    let mut world = synced();
+    world.pc_move("a.txt", "q.txt");
+    world.pc_write("a.txt");
+    let id = world.drive_id("a.txt").unwrap();
+    let mut entries = world.ledger.entries().clone();
+    let new = FileId(world.pc["a.txt"].file_id.to_string().into());
+    entries.get_mut(&id).unwrap().file_id = Some(new);
+    world.ledger = Ledger::from_entries(FileId("root".into()), Mode::TwoWay, entries);
+    world.drive_lose_access("a.txt");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::SendNew { .. })), 0);
+    let asked = HoldReason::AccessLostWithUnsentEdit;
+    assert_eq!(held(&plan), [("a.txt", asked), ("q.txt", asked)]);
 }
 
 #[test]

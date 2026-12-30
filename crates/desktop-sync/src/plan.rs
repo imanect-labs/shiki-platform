@@ -1,6 +1,6 @@
 //! 判断の結果: 順番つきの「すること」、触らずに知らせるもの、全体を止める理由。
 //!
-//! 上書き・削除・移動の操作は、実行の直前に確かめ直す条件（[`PcFile`]・[`DriveTarget`] など）を値として必ず持つ。
+//! 上書き・削除・移動の操作は、その操作が前提にしている状態（[`PcFile`]・[`DriveTarget`] など）を値として必ず持つ。
 //! 条件はこのクレートの判断だけが作り、外からは読むことしかできない。
 
 use crate::input::{Digest, DriveId, FileId, ItemKind, Mode, Version};
@@ -350,7 +350,7 @@ pub enum HoldReason {
 
     /// 一方向: PC の削除は Drive に伝えない。
     DeletionNotSent,
-    /// 一方向: Drive が先に変わっている。
+    /// 一方向: 前に一致した後で、Drive 側に変更がある。
     ChangedOnDriveFirst,
     /// 一方向: 同じ名前で中身の違うファイルが Drive にある。
     DifferentFileOnDrive,
@@ -453,7 +453,7 @@ impl OldDeletionChoice {
 pub enum Halt {
     LedgerMissing,
     LedgerUnreadable,
-    /// 台帳の中身が食い違っている（同じパスが 2 つある、親が無い）。
+    /// 台帳の中身が食い違っている（同じパスや ID が 2 つある、親が無い）。
     LedgerBroken,
     PcFolderMissing,
     /// 同じ場所に、別のフォルダがある。

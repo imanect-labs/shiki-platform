@@ -411,7 +411,7 @@ fn config() -> ProptestConfig {
 proptest! {
     #![proptest_config(config())]
 
-    /// 書いた内容は、PC か Drive に、今のファイルの中身として残る。（条件が全部そろっていることは `run` が、
+    /// 同期の前にどちらかの側にあった新しい内容は、同期の後も、いずれかのファイルの中身になっている。（条件が全部そろっていることは `run` が、
     /// 実行した後にすることが 0 件になることは `sync` が確かめる。）
     #[test]
     fn written_content_survives_and_second_plan_is_empty(rounds in rounds(), mode in mode()) {
@@ -422,7 +422,7 @@ proptest! {
         prop_assert!(lost.is_empty(), "消えた: {lost:?}\n{world:#?}");
     }
 
-    /// どこで止まっても、やり直すと、止まらなかったときと同じ姿になる。
+    /// 中断と再開を挟んだ世界と、挟まない世界が、同じ姿に行き着く。
     #[test]
     fn stopping_anywhere_and_retrying_gives_the_same_result(
         rounds in rounds(),
@@ -482,7 +482,7 @@ proptest! {
         world.sync();
     }
 
-    /// 一方向では、Drive の削除が 1 件も出ない。PC は、権限を失ったもののほかは変わらない。
+    /// 一方向の計画は、Drive のものを消さず、PC にも手を付けない（権限を失ったものを除く）。
     #[test]
     fn one_way_never_deletes_on_drive(rounds in rounds()) {
         let mut world = World::after(&rounds, Mode::TwoWay);

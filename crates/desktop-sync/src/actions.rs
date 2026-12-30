@@ -285,7 +285,7 @@ impl Planner<'_> {
         })
     }
 
-    /// 同じパスでファイル ID だけが変わったものは、PC で動かす・消す前に、新しいファイル ID を台帳に書く。直後に
+    /// 台帳と違うファイル ID になっているものは、PC で動かす・消す前に、今のファイル ID を台帳に書く。直後に
     /// 止まっても、次の判断が、動かした先を追え、前のファイル ID を持つ別のものを取り違えないように。
     pub(crate) fn refresh_file_id(&mut self, index: usize) {
         let entity = &self.world.entities[index];

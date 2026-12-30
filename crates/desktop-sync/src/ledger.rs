@@ -19,6 +19,8 @@ pub struct Ledger {
     by_path: BTreeSet<(RelPath, DriveId)>,
     /// ファイル ID → それを持つ項目。
     by_file_id: HashMap<FileId, DriveId>,
+    /// 読み込んだ項目に、同じ Drive の ID が 2 つ以上あった。どちらが正しいか分からないので、判断に使わない。
+    has_duplicate_ids: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +107,7 @@ impl Ledger {
             entries: BTreeMap::new(),
             by_path: BTreeSet::new(),
             by_file_id: HashMap::new(),
+            has_duplicate_ids: false,
         }
     }
 
@@ -116,6 +119,7 @@ impl Ledger {
     ) -> Self {
         let mut ledger = Self::new(root_id, mode);
         for (id, entry) in entries {
+            ledger.has_duplicate_ids |= ledger.entries.contains_key(&id);
             ledger.insert(id, entry);
         }
         ledger
@@ -127,7 +131,8 @@ impl Ledger {
 
     pub(crate) fn is_consistent(&self) -> bool {
         let mut file_ids = BTreeSet::new();
-        is_tree(self.entries.values().map(|e| (&e.path, e.kind())))
+        !self.has_duplicate_ids
+            && is_tree(self.entries.values().map(|e| (&e.path, e.kind())))
             && self
                 .entries
                 .values()

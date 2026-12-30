@@ -114,7 +114,7 @@ fn measure(name: &str, listings: Listings) -> Plan {
     let time = start.elapsed();
     let memory = peak_memory()
         .zip(before)
-        .map(|(after, before)| after - before);
+        .map(|(after, before)| after.saturating_sub(before)); // 並べて動く別のテストが記録を戻すと、減ることがある。
     eprintln!(
         "{name}: {time:.1?}、増えたメモリの最大 {memory:?} KiB（戻せた: {reset}）、すること {} 件",
         plan.steps.len()
