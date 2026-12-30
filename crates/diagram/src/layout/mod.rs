@@ -87,8 +87,8 @@ pub struct LayoutOptions {
     pub arrangement: Arrangement,
     /// 並んだ線どうし・つなぎ口どうしに空ける、最小の間隔。ほかの余白もこれを基準にする。
     pub gap: f64,
-    /// 中心にする箱の ID。自由では版面の中ほどに置く。向きを選んだときは、段は線の向きで決め、段の中の
-    /// 並びだけを真ん中に寄せる。
+    /// 中心にする箱の ID。自由では版面の中ほどに寄せる。向きを選んだときは、段は線の向きで決め、段の中の
+    /// 並びだけを真ん中に寄せる。線の短さとの兼ね合いで決めるので、ぴったり真ん中とは限らない。
     pub center: Option<String>,
     /// 版面の上限。超えたら [`LayoutError::TooLarge`] を返し、縮めない。
     pub max: Size,
@@ -111,6 +111,9 @@ impl LayoutOptions {
 
     /// 版面の上限の既定値（`gap` の何倍か）。`gap` が 12 なら 1 辺 12,000。
     pub const DEFAULT_MAX_GAPS: f64 = 1000.0;
+
+    /// 版面の上限にできる、いちばん大きい値（`gap` の何倍か）。これより大きいと、間隔が小数の誤差に埋もれる。
+    pub const MOST_GAPS: f64 = 1_000_000.0;
 }
 
 /// 箱の辺。
@@ -158,7 +161,10 @@ pub struct PlacedGroup {
     pub name: Rect,
 }
 
-/// つなぎ口の間隔が、指定の最小の間隔を割った辺。箱を大きくして計算し直すと広がる。
+/// つなぎ口の間隔が、指定の最小の間隔を割った辺。箱を大きくして計算し直すと、広がることが多い。
+///
+/// 通路をはさんで向かい合う箱のつなぎ口とも互いにずらすので、向かいの箱が小さくて詰まることもある。大きくして
+/// 計算し直すなら、回数を決めて打ち切る。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrowdedSide {
     pub node_id: String,
@@ -206,7 +212,8 @@ pub enum LayoutError {
     MissingSize { what: Sized, id: String },
     /// 大きさが、正の有限の数でないか、版面の上限より大きい。
     InvalidSize { what: Sized, id: String, size: Size },
-    /// 間隔か版面の上限が、正の有限の数でない。
+    /// 間隔か版面の上限が、正の有限の数でない。または、版面の上限が間隔に比べて大きすぎる
+    /// （[`LayoutOptions::MOST_GAPS`]）。
     InvalidOptions,
     /// 中心にする箱が図に無い。
     UnknownCenter { id: String },
@@ -233,7 +240,7 @@ impl fmt::Display for LayoutError {
                 size.width,
                 size.height
             ),
-            Self::InvalidOptions => write!(f, "間隔と版面の上限は、正の有限の数にする"),
+            Self::InvalidOptions => write!(f, "間隔と版面の上限は、正の有限の数にし、版面の上限を間隔の 100 万倍までにする"),
             Self::UnknownCenter { id } => write!(f, "中心にする箱（ID「{id}」）が図に無い"),
             Self::TooLarge {
                 nodes,
@@ -242,7 +249,7 @@ impl fmt::Display for LayoutError {
                 max,
             } => write!(
                 f,
-                "箱 {nodes} 個・線 {edges} 本は多すぎて収まらない（幅 {:.0}・高さ {:.0} が要る。上限は幅 {:.0}・高さ {:.0}）。図を分けるか絞る",
+                "箱 {nodes} 個・線 {edges} 本は多すぎて収まらない（幅 {:.0}・高さ {:.0} が要る。上限は幅 {:.0}・高さ {:.0}）。図を分けるか絞る。箱や文字そのものが大きいなら、上限を広げる",
                 needed.width, needed.height, max.width, max.height
             ),
         }

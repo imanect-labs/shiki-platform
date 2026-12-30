@@ -244,8 +244,9 @@ impl<'g> Board<'g> {
         } else if self.directed {
             far * 0.06
         } else {
-            // 遠いほど強く引き、細長い版面にしない。
-            far * far * 0.04
+            // 遠いほど強く引き、細長い版面にしない。中心の箱があれば、まわりを均等に囲むよう、さらに強く引く。
+            let weight = if self.g.center.is_some() { 0.4 } else { 0.04 };
+            far * far * weight
         }
     }
 

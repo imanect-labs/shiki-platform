@@ -439,7 +439,7 @@ impl CheckedDiagram {
                 let (from, to) = (names.get(e.from.as_str())?, names.get(e.to.as_str())?);
                 Some(EdgeSentence {
                     edge_id: &e.id,
-                    text: fill_sentence(&name_ends(&e.sentence, from, to), from, to)?,
+                    text: fill_sentence(&e.sentence, from, to)?,
                 })
             })
             .collect()

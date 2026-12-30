@@ -55,6 +55,9 @@ impl Graph {
         {
             return Err(LayoutError::InvalidOptions);
         }
+        if max.width.max(max.height) > options.gap * LayoutOptions::MOST_GAPS {
+            return Err(LayoutError::InvalidOptions);
+        }
         let size_of = |what: Sized, from: &BTreeMap<String, Size>, id: &str| {
             let id = || id.to_owned();
             let Some(&size) = from.get(&id()) else {

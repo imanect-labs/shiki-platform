@@ -46,8 +46,17 @@ impl CheckedDiagram {
             .iter()
             .map(|e| [e.from.as_str(), e.to.as_str()])
             .collect();
-        let whole = ends.len() <= max_edges;
+        if d.nodes.is_empty() {
+            return Vec::new();
+        }
         let mut left: BTreeSet<usize> = (0..ends.len()).collect();
+        if ends.len() <= max_edges {
+            let hub = next_hub(&ends, &left, &BTreeSet::new(), 0);
+            return vec![Part {
+                center: hub.map(|(id, _)| id.to_owned()),
+                diagram: self.clone(),
+            }];
+        }
         let mut parts = Vec::new();
         while !left.is_empty() {
             let mut lines: BTreeSet<usize> = BTreeSet::new();
@@ -66,12 +75,12 @@ impl CheckedDiagram {
             }
             parts.push(Part {
                 center: center.map(str::to_owned),
-                diagram: self.keep(|n| whole || nodes.contains(n), |l| lines.contains(&l)),
+                diagram: self.keep(|n| nodes.contains(n), |l| lines.contains(&l)),
             });
         }
         let linked: BTreeSet<&str> = ends.iter().flatten().copied().collect();
         let alone = |n: &str| !linked.contains(n);
-        if (!whole || parts.is_empty()) && d.nodes.iter().any(|n| alone(&n.id)) {
+        if d.nodes.iter().any(|n| alone(&n.id)) {
             parts.push(Part {
                 center: None,
                 diagram: self.keep(alone, |_| false),

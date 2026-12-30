@@ -97,12 +97,16 @@ fn small_figures_are_not_split() {
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].diagram, d);
     assert_eq!(parts[0].center.as_deref(), Some("n1"));
+    // 離れた固まりがあっても、線の無い箱があっても、本数が収まれば分けない。
+    let islands = Figure::new("離れた固まり", 5, &[(0, 1), (2, 3)]).checked();
+    let parts = islands.split(10);
+    assert_eq!((parts.len(), &parts[0].diagram), (1, &islands));
     let alone = Figure::new("線が無い", 3, &[]).checked().split(5);
     assert_eq!((alone.len(), &alone[0].center), (1, &None));
     assert!(Figure::new("空", 0, &[]).checked().split(5).is_empty());
 }
 
-/// 箱 15・線 27 の図を分けると、どの 1 枚でも線の交差は 3 つまでで、線の文字を横切る線は無い。
+/// 箱 15・線 27 の図を分けると、どの 1 枚でも線の交差は 1 つまでで、線の文字を横切る線は無い。
 #[test]
 fn split_parts_of_a_busy_figure_are_easy_to_follow() {
     let d = busy().checked();
@@ -117,7 +121,7 @@ fn split_parts_of_a_busy_figure_are_easy_to_follow() {
         let bad = inspect::problems(&p.diagram, &s, &options, &l);
         assert!(bad.is_empty(), "{bad:?}");
         let looks = inspect::looks(&l);
-        assert!(looks.crossings <= 3 && looks.text_hits == 0, "{looks:?}");
+        assert!(looks.crossings <= 1 && looks.text_hits == 0, "{looks:?}");
     }
 }
 
@@ -153,6 +157,31 @@ fn words_for_the_ends_are_replaced_with_box_names() {
     );
     let sentence = &d.sentences()[0].text;
     assert_eq!(sentence, "「始点『甲』」（『始点『甲』』）が「乙」に貸した");
+
+    // ほかの語の一部は変えない。
+    f.d.edges = vec![edge(
+        1,
+        1,
+        2,
+        Direction::OneWay,
+        "最終点検・開始点・終点検査、終点",
+    )];
+    f.d.edges[0].sentence = "{from}の後に{to}で最終点検を行う".into();
+    let d = f.checked();
+    assert_eq!(d.edge_texts()[0].text, "最終点検・開始点・終点検査、『乙』");
+    assert_eq!(
+        d.sentences()[0].text,
+        "「始点『甲』」の後に「乙」で最終点検を行う"
+    );
+
+    // 名前に文の形の印が書かれていても、文は落ちない。
+    f.d.nodes[1].name = "乙{to}{from}".into();
+    f.d.edges[0].sentence = "{from}が{to}（終点）に貸した".into();
+    let sentence = &f.checked().sentences()[0].text.clone();
+    assert_eq!(
+        sentence,
+        "「始点『甲』」が「乙{to}{from}」（『乙{to}{from}』）に貸した"
+    );
 
     // 題材の図を描いた SVG にも残らない。
     for f in examples() {

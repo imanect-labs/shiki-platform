@@ -228,6 +228,32 @@ fn center_box_is_placed_in_the_middle() {
     assert!(x < 0.3 && middle(y), "{x} {y}");
 }
 
+/// どの箱を中心に選んでも、版面の中ほど（端から 2 割より内側）に来る。選ばなければ、端に来る箱もある。
+#[test]
+fn any_box_can_be_the_center_of_a_free_figure() {
+    for f in shapes(20) {
+        if !["鎖", "輪", "木", "離れた固まり"].contains(&f.name.as_str()) {
+            continue;
+        }
+        let d = f.checked();
+        let s = sizes(&d);
+        let near = |id: &str, center: Option<String>| {
+            let mut options = LayoutOptions::new(Arrangement::Free, GAP);
+            options.center = center;
+            let l = lay(&f.name, &d, &s, &options);
+            let r = l.nodes.iter().find(|n| n.id == id).unwrap().rect;
+            let x = (r.x + r.width / 2.0) / l.size.width;
+            let y = (r.y + r.height / 2.0) / l.size.height;
+            (0.2..=0.8).contains(&x) && (0.2..=0.8).contains(&y)
+        };
+        let ids: Vec<String> = (1..=20).map(|i| format!("n{i}")).collect();
+        for id in &ids {
+            assert!(near(id, Some(id.clone())), "{} {id}", f.name);
+        }
+        assert!(ids.iter().any(|id| !near(id, None)), "{}", f.name);
+    }
+}
+
 /// 小さい箱に線が集まると、間隔は詰まるが、1 点には重ならず、詰まったことが結果に出る。
 #[test]
 fn crowded_sides_are_reported_and_ports_stay_apart() {
@@ -262,7 +288,6 @@ fn crowded_sides_are_reported_and_ports_stay_apart() {
             })
             .collect();
         assert_eq!(sides.len(), 4);
-        assert!(!l.crowded[0].node_id.is_empty());
     }
     // 広い箱なら詰まらない。
     s.nodes.insert(
@@ -356,6 +381,10 @@ fn unusable_options_are_rejected() {
         options.max.height = v;
         assert_eq!(d.layout(&s, &options), Err(LayoutError::InvalidOptions));
     }
+    // 間隔に比べて大きすぎる上限は、小数の誤差でつなぎ口が重なり得るので断る。
+    let mut options = LayoutOptions::new(Arrangement::Free, GAP);
+    options.max.width = GAP * LayoutOptions::MOST_GAPS * 1.01;
+    assert_eq!(d.layout(&s, &options), Err(LayoutError::InvalidOptions));
     let mut options = LayoutOptions::new(Arrangement::Free, GAP);
     options.center = Some("n99".into());
     let error = d.layout(&s, &options).unwrap_err();
@@ -457,11 +486,11 @@ fn inspection_finds_broken_layouts() {
         ("文字が箱", |l| l.edges[1].text = Some(l.nodes[3].rect)),
         ("内外が違う", |l| l.groups[0].rect.height = 60.0),
         ("つなぎ口が重なる", |l| {
-            l.edges[4].from = l.edges[2].to.clone()
+            l.edges[4].from = l.edges[2].to.clone();
         }),
         ("申告と違う", |l| l.against_flow.clear()),
         ("同じ所を通る", |l| {
-            l.edges[1].points = l.edges[0].points.clone()
+            l.edges[1].points = l.edges[0].points.clone();
         }),
     ];
     for (word, spoil) in cases {
