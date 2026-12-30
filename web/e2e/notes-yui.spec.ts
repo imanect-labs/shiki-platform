@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { mockMapApi } from "./basemap-mock";
 import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
 
 // 画面から作ったもの（ドライブのトップのノート・スライド・文書・CSV・アップロードしたファイルなど）を、テストの後に
@@ -362,4 +363,34 @@ test("種類付きの言語は分かる種類だけ ui:<種類>（小文字）�
   });
   expect(html).toContain('class="language-ui:bar"');
   expect(html).not.toContain('class="language-ui bar"');
+});
+
+/// 背景地図つきの図では、地図の素早い 2 回押し（拡大など）を「ダブルクリックで記述を開く」に渡さない。
+test("編集できるノートで地図をダブルクリックしても、記述の表示に切り替わらない", async ({ page }) => {
+  await loginViaKeycloak(page);
+  await mockMapApi(page, true);
+  await page.goto("/drive");
+  const nodeId = await createNoteViaApi(page, uniqueName("note-map"));
+  await openNote(page, nodeId);
+  const editor = page.getByTestId("note-editor");
+  await editor.click();
+  await editor.pressSequentially("```ui ");
+  await editor.pressSequentially("map 行程");
+  await editor.press("Enter");
+  await editor.pressSequentially("大阪駅 | 34.7025 | 135.4959");
+  await editor.press("Enter");
+  await editor.pressSequentially("本社 | 34.6937 | 135.5023");
+  const block = editor.getByTestId("note-yui-block").first();
+  await expect(block).toHaveAttribute("data-state", "ok");
+  await block.getByRole("button", { name: "図", exact: true }).click();
+  await expect(block).toHaveAttribute("data-mode", "figure");
+  const figure = block.getByTestId("basemap-figure");
+  await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await figure.locator("canvas.maplibregl-canvas").dblclick({ position: { x: 60, y: 200 } });
+  await figure.getByRole("button", { name: "拡大", exact: true }).dblclick();
+  await expect(block).toHaveAttribute("data-mode", "figure");
+  await expect(figure).toHaveAttribute("data-state", "ready");
+  // 「ソース」ボタンでは今までどおり記述を開ける。
+  await block.getByRole("button", { name: "図の記述（ソース）を編集" }).click();
+  await expect(block).toHaveAttribute("data-mode", "source");
 });
