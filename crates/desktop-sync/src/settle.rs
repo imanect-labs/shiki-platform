@@ -134,6 +134,10 @@ impl Planner<'_> {
                 (Mode::OneWay, Some(_)) => Err(HoldReason::ChangedOnDriveFirst),
                 (Mode::OneWay, None) => Err(HoldReason::DifferentFileOnDrive),
                 (Mode::TwoWay, _) if last == Some(on_pc) => Ok(Content::Replace),
+                // 閲覧だけのファイルへの編集は、Drive も変わっていても送らない。
+                (Mode::TwoWay, _) if at.access == Access::ViewOnly => {
+                    Ok(Content::KeepBoth(StepReason::ViewOnly))
+                }
                 (Mode::TwoWay, _) => Ok(Content::KeepBoth(StepReason::ChangedOnBoth)),
             };
         }

@@ -568,6 +568,27 @@ fn view_only_file_flows_to_pc_only() {
     assert_eq!(world.pc_digest("a.txt"), theirs);
 }
 
+#[test]
+fn edit_of_a_view_only_file_stays_on_pc_even_if_drive_changed_too() {
+    // 台帳にあるファイルの両側が変わった場合と、初めての照合で同じ名前の別の内容があった場合。
+    for first_time in [false, true] {
+        let mut world = if first_time {
+            World::new(Mode::TwoWay)
+        } else {
+            synced()
+        };
+        let mine = world.pc_write("a.txt");
+        let theirs = world.drive_write("a.txt");
+        world.drive_at("a.txt").access = Access::ViewOnly;
+        let plan = world.sync();
+        assert_eq!(count(&plan, |a| matches!(a, Action::SendNew { .. })), 0);
+        assert_eq!(held(&plan), [(KEPT, HoldReason::KeptOnPc)]);
+        assert_eq!(world.pc_digest(KEPT), Some(mine));
+        assert_eq!(world.pc_digest("a.txt"), Some(theirs));
+        assert_eq!(world.drive_view().len(), 1);
+    }
+}
+
 // ---- 同期しないもの ----
 
 #[test]
