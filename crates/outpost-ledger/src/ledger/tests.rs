@@ -265,8 +265,14 @@ fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
     assert_eq!(ledger.record(b"added").unwrap(), None);
     drop(ledger);
 
-    // 前の写しが残っていても上げられる。
+    // 前の写しが残っていても上げられる。写しも本人だけが読める。
     assert!(copy.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let ledger = open_steps(&path, &binding(), &[step]).unwrap();
     assert!(ledger.record(b"added").unwrap().is_some());
     assert_eq!(ledger.unsettled().unwrap().len(), 1);
@@ -281,44 +287,63 @@ fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
     assert_eq!(old.record(b"added").unwrap(), None);
 }
 
+/// 決着した操作を `PRUNE_WHEN_OVER` より多く残し、それより小さい上限で開き直す。まだ期間は過ぎていない。
+fn over_limit(limits: Limits) -> (tempfile::TempDir, Ledger) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+    let count = PRUNE_WHEN_OVER + 1_000;
+    ledger
+        .update(|tx| {
+            for n in 0..count {
+                let id = id(&n.to_string());
+                assert_eq!(tx.begin(&id, &kind(), &digest())?, Begin::New);
+                tx.finish(&id, Outcome::Done, None)?;
+            }
+            tx.put_record(b"kept", &[0; 2_000])
+        })
+        .unwrap();
+    drop(ledger);
+    let ledger = Ledger::open(&path, &binding(), limits).unwrap();
+    assert_eq!(ledger.usage().unwrap().operations, count as u64);
+    (dir, ledger)
+}
+
 /// 上限を下げて、期間を過ぎた記録が一度に消せる件数を超えて残っていても、断り続けない。
 #[test]
 fn expired_operations_never_block_new_ones() {
-    let count = PRUNE_ON_OPEN + 5_000;
-    let fill = |limits| {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ledger");
-        let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
-        ledger
-            .update_at(DAY, |tx| {
-                for n in 0..count {
-                    let id = id(&n.to_string());
-                    assert_eq!(tx.begin(&id, &kind(), &digest())?, Begin::New);
-                    tx.finish(&id, Outcome::Done, None)?;
-                }
-                Ok::<_, Error>(())
-            })
-            .unwrap();
-        drop(ledger);
-        let ledger = Ledger::open(&path, &binding(), limits).unwrap();
-        assert_eq!(ledger.usage().unwrap().operations, 5_000);
-        (dir, ledger)
-    };
+    let later = now_ms() + 31 * DAY;
     let few = Limits {
         max_operations: 10,
         ..Limits::default()
     };
-    let (_dir, ledger) = fill(few);
-    let begun = ledger.begin(&id("new"), &kind(), &digest());
+    let (_dir, ledger) = over_limit(few);
+    let begun = ledger.update_at(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
     assert_eq!(begun, Ok(Begin::New));
 
+    let small = Limits {
+        max_bytes: 3_000,
+        ..Limits::default()
+    };
+    let (_dir, ledger) = over_limit(small);
+    ledger
+        .update_at(later, |tx| tx.put_record(b"k", b"v"))
+        .unwrap();
+    assert!(ledger.usage().unwrap().bytes <= 3_000);
+}
+
+/// 製品ごとの記録だけで上限を超えていて断るときも、期間を過ぎた操作の掃除は残り、やり直しにならない。
+#[test]
+fn cleaning_up_survives_a_refusal() {
+    let later = now_ms() + 31 * DAY;
     let small = Limits {
         max_bytes: 1_000,
         ..Limits::default()
     };
-    let (_dir, ledger) = fill(small);
-    ledger.update(|tx| tx.put_record(b"k", b"v")).unwrap();
-    assert!(ledger.usage().unwrap().bytes < 1_000);
+    let (_dir, ledger) = over_limit(small);
+    let begun = ledger.update_at(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
+    assert_eq!(begun, Err(Error::Full(Bound::Bytes)));
+    assert_eq!(ledger.usage().unwrap().operations, 0);
 }
 
 /// 上限に達していなくても、操作を足すたびに少しずつ消える。

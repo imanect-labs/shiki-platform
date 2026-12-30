@@ -164,6 +164,29 @@ fn an_operation_killed_before_its_end_is_seen_as_interrupted() {
     assert_eq!(op.state, State::Interrupted);
 }
 
+/// 「始めた」と返した直後に落とし、どちらの状態が最新かを選ぶビットだけを壊す。このビットには検査の値が無い。
+#[test]
+fn a_begin_survives_a_kill_and_a_flipped_primary_bit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    drop(Ledger::create(&path, &binding(), Limits::default()).unwrap());
+    let mut child = spawn("hold", &path);
+    wait_for(&mut child, "begun held");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[9] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+
+    match open(&path) {
+        Ok(ledger) => assert!(matches!(
+            begin(&ledger, "held").unwrap(),
+            Begin::Unsettled(_)
+        )),
+        Err(e) => assert!(matches!(e, Error::Damaged(_)), "{e:?}"),
+    }
+}
+
 /// 落とす時点を少しずつずらして繰り返す。同じ台帳を使い続けるので、前の回の記録が消えないことも見る。
 #[test]
 fn killing_at_any_moment_never_forgets_a_begin_or_an_end() {

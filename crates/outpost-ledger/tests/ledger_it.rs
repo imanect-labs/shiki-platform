@@ -250,14 +250,20 @@ fn an_update_is_all_or_nothing() {
         .update(|tx| {
             assert_eq!(tx.begin(&id("a"), &kind(), &digest())?, Begin::New);
             tx.put_record(b"k", b"v")?;
-            assert_eq!(tx.record(b"k")?.as_deref(), Some(&b"v"[..]));
+            assert_eq!(
+                tx.record(b"k")?.map(|r| r.value).as_deref(),
+                Some(&b"v"[..])
+            );
             Ok::<_, Error>(())
         })
         .unwrap();
     drop(ledger);
     let ledger = open(&p.path);
     assert_eq!(state(&ledger, "a"), Some(State::Interrupted));
-    assert_eq!(ledger.record(b"k").unwrap().as_deref(), Some(&b"v"[..]));
+    assert_eq!(
+        ledger.record(b"k").unwrap().map(|r| r.value).as_deref(),
+        Some(&b"v"[..])
+    );
 }
 
 #[test]
@@ -379,10 +385,14 @@ fn nothing_private_is_displayed() {
         .unwrap();
     let put = |tx: &mut outpost_ledger::Tx<'_>| tx.put_record(secret.as_bytes(), b"v");
     ledger.update(put).unwrap();
+    let one = ledger.record(secret.as_bytes()).unwrap().unwrap();
+    let in_tx = ledger.update(|tx| tx.record(secret.as_bytes())).unwrap();
+    assert_eq!(in_tx.as_ref(), Some(&one));
     let records = ledger.records(b"", None, 1).unwrap();
     assert_eq!(records[0].value, b"v");
     let errors = [conflict, in_use, missing.unwrap_err(), bad_id].map(|e| format!("{e} {e:?}"));
-    let shown = format!("{ledger:?} {bound:?} {settled:?} {tx} {errors:?} {records:?}");
+    let shown =
+        format!("{ledger:?} {bound:?} {settled:?} {tx} {errors:?} {records:?} {one:?} {in_tx:?}");
     assert!(!shown.contains(secret), "{shown}");
     let first_byte = format!("{}, {}", digest().as_bytes()[0], digest().as_bytes()[1]);
     let key_bytes = format!("{}, {}", secret.as_bytes()[0], secret.as_bytes()[1]);
@@ -408,4 +418,30 @@ fn the_file_is_readable_only_by_its_owner() {
         .unwrap()
         .collect();
     assert_eq!(left.len(), 1, "一時ファイルが残っている");
+}
+
+/// ほかの人にも読み取りを許したフォルダに置いても、台帳は本人しか読めない。
+#[cfg(windows)]
+#[test]
+fn the_file_is_readable_only_by_its_owner() {
+    use std::process::Command;
+    let run = |program: &str, args: &[&std::ffi::OsStr]| {
+        let output = Command::new(program).args(args).output().unwrap();
+        assert!(output.status.success(), "{program}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let p = place();
+    let dir = p.path.parent().unwrap();
+    let everyone = ["/grant".as_ref(), "*S-1-1-0:(OI)(CI)R".as_ref()];
+    run("icacls", &[dir.as_os_str(), everyone[0], everyone[1]]);
+    drop(create(&p.path, Limits::default()));
+
+    let entries = run("icacls", &[p.path.as_os_str()]);
+    let entries: Vec<_> = entries.lines().filter(|l| l.contains(":(")).collect();
+    let me = run("whoami", &[]).trim().to_lowercase();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(
+        entries[0].to_lowercase().contains(&format!("{me}:(f)")),
+        "{entries:?} {me}"
+    );
 }

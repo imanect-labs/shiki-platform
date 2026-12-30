@@ -181,7 +181,7 @@ impl Default for Limits {
     }
 }
 
-/// 製品ごとの記録 1 件。
+/// 製品ごとの記録 1 件。`Debug` には鍵も値も出さない。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Record {
     pub key: Vec<u8>,

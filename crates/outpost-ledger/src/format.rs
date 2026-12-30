@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 
 use crate::error::{Damage, Error, Result};
+use crate::private_file;
 use crate::types::Binding;
 
 /// 操作 1 件。順に、種類・内容の digest・状態（[`raw`]）・始めた時刻・始めた起動の番号・決着した時刻・
@@ -70,10 +71,21 @@ fn version_of(steps: &[Step]) -> u64 {
 ///
 /// 2 段階の確定にする理由: redb の既定（1 段階）は、最新の記録が検査に通らないと 1 つ前の状態へ黙って戻る。
 /// 台帳でそれが起きると「始めた」を忘れるので、戻らずに壊れていると返る方を使う。
+/// 応答する書き込みは、これに加えて [`commit_twice`] で確定する。
 pub(crate) fn begin_write(db: &redb::Database) -> Result<WriteTransaction> {
     let mut txn = db.begin_write()?;
     txn.set_two_phase_commit(true);
     Ok(txn)
+}
+
+/// 確定し、中身の変わらない確定をもう 1 回重ねる。
+///
+/// redb は最新の 2 つの状態を持ち、どちらが最新かを、検査の値の無い 1 ビットで選ぶ。落ちた後にそのビットが壊れると、
+/// 1 つ前の状態で開いてしまう。重ねておけば、どちらを選んでも、応答した書き込みが入っている。
+pub(crate) fn commit_twice(db: &redb::Database, txn: WriteTransaction) -> Result<()> {
+    txn.commit()?;
+    begin_write(db)?.commit()?;
+    Ok(())
 }
 
 /// 開こうとしている台帳の場所と、排他を共有するファイル。
@@ -168,11 +180,11 @@ fn backup(place: &Place<'_>, version: u64) -> Result<()> {
     sync_dir(dir)
 }
 
-/// 置き場所と同じフォルダの一時ファイル。Unix では本人だけが読み書きできる。Windows ではフォルダの権限を継ぐ。
+/// 置き場所と同じフォルダの、本人だけが読み書きできる一時ファイル。
 pub(crate) fn temp_file(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
     tempfile::Builder::new()
         .prefix(".outpost-ledger-")
-        .tempfile_in(dir)
+        .make_in(dir, private_file::create_new)
 }
 
 pub(crate) fn parent(path: &Path) -> &Path {

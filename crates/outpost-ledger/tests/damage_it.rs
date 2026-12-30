@@ -70,13 +70,9 @@ fn undamaged_samples_open() {
     }
 }
 
-/// どちらの見出しが最新かを示す印。redb はこの 1 バイトに検査の値を持たない。
-const PRIMARY_MARK: usize = 9;
-
 /// どこを 1 バイト壊しても、断るか、記録が全部そろって開くかのどちらか。
 ///
-/// 例外が 1 つある。落ちた後のファイルで [`PRIMARY_MARK`] が壊れると、1 つ前の書き込みの状態で開くことがある。
-/// 書き込みの途中で落ちたときの正しい形と同じなので、見分けられない（docs/outpost-ledger-evidence.md）。
+/// どちらの状態が最新かを選ぶビット（9 番目のバイト）には検査の値が無いので、そこも含めて確かめる。
 #[test]
 fn a_damaged_byte_never_loses_a_record() {
     const WORKERS: usize = 8;
@@ -112,11 +108,6 @@ fn refuses(path: &Path, name: &str, bytes: &[u8], at: usize, flip: u8) -> bool {
     damaged[at] ^= flip;
     fs::write(path, damaged).unwrap();
     match open(path) {
-        Ok(ledger) if name == "落ちた後" && at == PRIMARY_MARK => {
-            let last = STARTED - 1;
-            assert!((0..last).all(|n| ledger.operation(&id(n)).unwrap().is_some()));
-            false
-        }
         Ok(ledger) => {
             assert!(is_intact(&ledger), "{name}: {at} 番目 ^{flip:#x}");
             false
@@ -182,24 +173,34 @@ fn empty_foreign_and_missing_files_are_refused_and_left_alone() {
     );
 }
 
-/// 開いている間に消された・置き換えられたら、「始める」は成功と返らない。
+/// 開いている間に消された・置き換えられたら、どの時点でも成功と返らない。
 #[test]
-fn a_ledger_removed_while_open_refuses_new_operations() {
+fn a_ledger_replaced_while_open_never_reports_success() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger");
-    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
-    fs::rename(&path, dir.path().join("moved")).unwrap();
     let kind = Kind::new("k").unwrap();
-    assert_eq!(
-        ledger.begin(&id(0), &kind, &Digest::of(b"x")).unwrap_err(),
-        Error::Missing
-    );
-    #[cfg(unix)]
-    {
-        fs::write(&path, b"other").unwrap();
-        assert_eq!(
-            ledger.begin(&id(0), &kind, &Digest::of(b"x")).unwrap_err(),
-            Error::Missing
-        );
+    let replace = |with_other: bool| {
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        if with_other {
+            drop(Ledger::create(&path, &binding(), Limits::default()).unwrap());
+        }
+    };
+    for with_other in [false, true] {
+        for during in [false, true] {
+            let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+            if !during {
+                replace(with_other);
+            }
+            let begun = ledger.update(|tx| {
+                let begun = tx.begin(&id(0), &kind, &Digest::of(b"x"))?;
+                if during {
+                    replace(with_other);
+                }
+                Ok::<_, Error>(begun)
+            });
+            assert_eq!(begun, Err(Error::Missing), "{with_other} {during}");
+            drop(ledger);
+            let _ = fs::remove_file(&path);
+        }
     }
 }

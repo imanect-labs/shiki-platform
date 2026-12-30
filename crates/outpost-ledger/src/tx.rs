@@ -11,10 +11,9 @@ const MAX_RECORD_VALUE: usize = 4096;
 /// 操作 1 件の、ID と種類を除いた大きさの見積もり（固定の欄と索引）。
 const OPERATION_BYTES: u64 = 160;
 /// 操作を足すたびに消す、期間を過ぎた記録の件数。1 回の書き込みを長くしない。
+///
+/// これだけ消せば、操作 1 件・記録 1 件の分は必ず空く（64 × 160 > 1024 + 4096）。
 const PRUNE_PER_ADD: usize = 64;
-/// 上限に当たったとき、空きができるまで 1 回ごとに消す件数。
-const PRUNE_WHEN_FULL: usize = 4096;
-
 /// 1 回にまとめた書き込み。[`crate::Ledger::update`] の中で使う。
 pub struct Tx<'a> {
     txn: &'a WriteTransaction,
@@ -100,12 +99,8 @@ impl<'a> Tx<'a> {
         }
         let size = operation_bytes(id.as_str(), kind.as_str());
         self.prune(PRUNE_PER_ADD)?;
-        while let Some(bound) = self.operation_room(size, state)? {
-            // 期間を過ぎた記録が残っているうちは断らない。上限を下げた直後だけ、何度も回る。
-            let frees = matches!(bound, Bound::Operations | Bound::Bytes);
-            if !frees || self.prune(PRUNE_WHEN_FULL)? == 0 {
-                return Err(Error::Full(bound));
-            }
+        if let Some(bound) = self.operation_room(size, state)? {
+            return Err(Error::Full(bound));
         }
         let seq = self.next_seq;
         if state == raw::QUEUED {
@@ -129,6 +124,12 @@ impl<'a> Tx<'a> {
         self.bytes += size;
         self.changed = true;
         Ok(Begin::New)
+    }
+
+    /// 件数か大きさが上限を超えているか。足すときに断るので、上限を下げた後だけ起きる。
+    pub(crate) fn is_over_limit(&self) -> Result<bool> {
+        Ok(self.bytes > self.limits.max_bytes
+            || self.txn.open_table(OPERATIONS)?.len()? > self.limits.max_operations)
     }
 
     fn operation_room(&self, size: u64, state: u8) -> Result<Option<Bound>> {
@@ -270,10 +271,13 @@ impl<'a> Tx<'a> {
             return Err(Error::Full(Bound::Records));
         }
         // 上限に達していても、大きくならない置き換えは受け付ける。
-        while added > removed && self.bytes - removed + added > self.limits.max_bytes {
-            if self.prune(PRUNE_WHEN_FULL)? == 0 {
-                return Err(Error::Full(Bound::Bytes));
-            }
+        let grows = added > removed;
+        let is_over = |tx: &Self| grows && tx.bytes - removed + added > tx.limits.max_bytes;
+        if is_over(self) {
+            self.prune(PRUNE_PER_ADD)?;
+        }
+        if is_over(self) {
+            return Err(Error::Full(Bound::Bytes));
         }
         records.insert(key, value)?;
         self.bytes = self.bytes - removed + added;
@@ -291,7 +295,7 @@ impl<'a> Tx<'a> {
     }
 
     /// 製品ごとの記録を 1 つ返す。
-    pub fn record(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    pub fn record(&self, key: &[u8]) -> Result<Option<Record>> {
         record(&self.txn.open_table(RECORDS)?, key)
     }
 
@@ -372,8 +376,11 @@ pub(crate) fn unsettled(
 pub(crate) fn record(
     records: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: &[u8],
-) -> Result<Option<Vec<u8>>> {
-    Ok(records.get(key)?.map(|v| v.value().to_vec()))
+) -> Result<Option<Record>> {
+    Ok(records.get(key)?.map(|value| Record {
+        key: key.to_vec(),
+        value: value.value().to_vec(),
+    }))
 }
 
 pub(crate) fn records(

@@ -17,6 +17,8 @@ use crate::types::{Begin, Binding, Digest, Kind, Limits, Operation, OperationId,
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// 開くときに消す、期間を過ぎた記録の上限。残りは操作を足すたびに消す。
 const PRUNE_ON_OPEN: usize = 10_000;
+/// 上限を超えているとき、1 回の書き込みで消す件数。空きができるまで繰り返す。
+const PRUNE_WHEN_OVER: usize = 4096;
 
 /// 開いている台帳。同時に開けるのは 1 つだけ。複数のスレッドから使ってよく、書き込みは 1 つずつ順に行う。
 pub struct Ledger {
@@ -100,7 +102,7 @@ impl Ledger {
         let mut ledger = Self {
             db,
             path: place.path.to_owned(),
-            identity: Identity::of(&place.file.metadata()?),
+            identity: Identity::of(&place.file)?,
             limits,
             run: 0,
             failed: AtomicBool::new(false),
@@ -167,27 +169,43 @@ impl Ledger {
         now: u64,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let txn = format::begin_write(&self.db)?;
+        let mut txn = format::begin_write(&self.db)?;
         // 順番を待つ間に前の書き込みが失敗したかもしれないので、始めた後に見る。
         if self.failed.load(Ordering::Acquire) {
             return Err(Error::ReopenRequired.into());
         }
         self.check_present()?;
+        // 上限を下げた後などで超えていたら、先に別の書き込みで少しずつ消す。`f` が断っても、やり直しにならない。
+        loop {
+            let mut tx = Tx::new(&txn, &self.limits, self.run, now)?;
+            if !tx.is_over_limit()? || tx.prune(PRUNE_WHEN_OVER)? == 0 {
+                break;
+            }
+            tx.flush()?;
+            self.commit(txn)?;
+            txn = format::begin_write(&self.db)?;
+        }
         let mut tx = Tx::new(&txn, &self.limits, self.run, now)?;
         let value = f(&mut tx)?;
+        let changed = tx.flush()?;
+        self.check_present()?;
         // 何も変えていなければ、ディスクを待たない。
-        if tx.flush()? {
-            txn.commit().map_err(|e| {
-                self.failed.store(true, Ordering::Release);
-                Error::from(e)
-            })?;
+        if changed {
+            self.commit(txn)?;
+            self.check_present()?;
         }
         Ok(value)
     }
 
+    fn commit(&self, txn: redb::WriteTransaction) -> Result<()> {
+        format::commit_twice(&self.db, txn).inspect_err(|_| {
+            self.failed.store(true, Ordering::Release);
+        })
+    }
+
     /// 開いている間にファイルが消された・置き換えられたら、書いても次に開いたときに残っていない。
     fn check_present(&self) -> Result<()> {
-        if Identity::of(&fs::metadata(&self.path)?) == self.identity {
+        if Identity::at(&self.path)? == self.identity {
             Ok(())
         } else {
             Err(Error::Missing)
@@ -211,7 +229,7 @@ impl Ledger {
     }
 
     /// 製品ごとの記録を 1 つ返す。
-    pub fn record(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    pub fn record(&self, key: &[u8]) -> Result<Option<Record>> {
         let txn = self.db.begin_read()?;
         tx::record(&txn.open_table(format::RECORDS)?, key)
     }
@@ -264,20 +282,38 @@ fn database(backend: impl StorageBackend) -> Result<redb::Database> {
 }
 
 /// 開いたファイルと、今その場所にあるファイルが同じかを比べるための印。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Identity(#[cfg(unix)] (u64, u64));
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct Identity(u64, u64);
 
+#[cfg(unix)]
 impl Identity {
-    #[cfg(unix)]
-    fn of(meta: &fs::Metadata) -> Self {
+    fn new(meta: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        Self((meta.dev(), meta.ino()))
+        Self(meta.dev(), meta.ino())
     }
 
-    /// 標準の関数では番号を取れないので、あるかどうかだけを見る。
-    #[cfg(not(unix))]
-    fn of(_meta: &fs::Metadata) -> Self {
-        Self()
+    fn of(file: &File) -> Result<Self> {
+        Ok(Self::new(&file.metadata()?))
+    }
+
+    fn at(path: &Path) -> Result<Self> {
+        Ok(Self::new(&fs::metadata(path)?))
+    }
+}
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct Identity(same_file::Handle);
+
+#[cfg(windows)]
+impl Identity {
+    fn of(file: &File) -> Result<Self> {
+        Ok(Self(same_file::Handle::from_file(file.try_clone()?)?))
+    }
+
+    fn at(path: &Path) -> Result<Self> {
+        Ok(Self(same_file::Handle::from_path(path)?))
     }
 }
 
