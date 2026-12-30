@@ -153,7 +153,7 @@ impl BindingField {
 /// 台帳の上限。達したら新しい操作・記録を断る。終わりの記録は、達していても受け付ける。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// 決着した記録を残す期間。過ぎたものは、次に開いたとき・操作を足したときに消える。消えた操作 ID は、
+    /// 決着した記録を残す期間。過ぎたものは、次に開いたとき・操作を足したとき・大きさの上限に当たったときに消える。消えた操作 ID は、
     /// もう一度来ると「新しい」になる。
     pub keep_settled: Duration,
     /// 操作の件数（決着したものも含む）。
@@ -178,6 +178,19 @@ impl Default for Limits {
             max_records: 500_000,
             max_bytes: 256 * 1024 * 1024,
         }
+    }
+}
+
+/// 製品ごとの記録 1 件。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Record {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Record(..)")
     }
 }
 

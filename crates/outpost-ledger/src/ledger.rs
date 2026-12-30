@@ -9,9 +9,9 @@ use redb::backends::FileBackend;
 use redb::{ReadableDatabase, ReadableTableMetadata, StorageBackend};
 
 use crate::error::{Damage, Error, Result};
-use crate::format::{self, Step};
+use crate::format::{self, Place, Step};
 use crate::tx::{self, Tx};
-use crate::types::{Begin, Binding, Digest, Kind, Limits, Operation, OperationId, Outcome};
+use crate::types::{Begin, Binding, Digest, Kind, Limits, Operation, OperationId, Outcome, Record};
 
 /// redb が中身を覚えておく量の上限。常駐するアプリの中で動くので小さくする。
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -49,7 +49,9 @@ pub struct Usage {
 impl Ledger {
     /// 新しい台帳を作って開く。同じ場所に何かあれば [`Error::AlreadyExists`]。
     ///
-    /// 作りかけのファイルが `path` に現れることは無い。途中で落ちたら、何も作られていない。
+    /// 作りかけの台帳が `path` に現れることは無い。途中で落ちたら、何も無いか、空の台帳ができているかのどちらか。
+    /// 作ろうとして [`Error::AlreadyExists`] なら [`Ledger::open`] を使う。落ちた時点によっては、一時ファイル
+    /// （`.outpost-ledger-` で始まる名前）が隣に残る。
     pub fn create(path: &Path, binding: &Binding, limits: Limits) -> Result<Self> {
         Self::create_with(path, binding, format::STEPS)?;
         Self::open(path, binding, limits)
@@ -71,10 +73,13 @@ impl Ledger {
     /// 全体を検査するので、大きさに応じた時間がかかる。
     pub fn open(path: &Path, binding: &Binding, limits: Limits) -> Result<Self> {
         let file = open_file(path)?;
-        let identity = Identity::of(&file.metadata()?);
+        let place = Place {
+            path,
+            file: file.try_clone()?,
+        };
         Self::open_with(
             FileBackend::new(file),
-            (path, identity),
+            &place,
             binding,
             limits,
             format::STEPS,
@@ -84,18 +89,18 @@ impl Ledger {
 
     fn open_with(
         backend: impl StorageBackend,
-        (path, identity): (&Path, Identity),
+        place: &Place<'_>,
         binding: &Binding,
         limits: Limits,
         steps: &[Step],
         now: u64,
     ) -> Result<Self> {
         let db = database(backend)?;
-        format::verify(&db, path, binding, steps)?;
+        format::verify(&db, place, binding, steps)?;
         let mut ledger = Self {
             db,
-            path: path.to_owned(),
-            identity,
+            path: place.path.to_owned(),
+            identity: Identity::of(&place.file.metadata()?),
             limits,
             run: 0,
             failed: AtomicBool::new(false),
@@ -138,8 +143,12 @@ impl Ledger {
     }
 
     /// 送ったが届いたと分かっていないものを、もう一度最初から送るようにする。つなぎ直したときに呼ぶ。
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "関数の名前で渡すと、寿命の型が合わずコンパイルできない"
+    )]
     pub fn resend_unacknowledged(&self) -> Result<()> {
-        self.update(Tx::resend_unacknowledged)
+        self.update(|tx| tx.resend_unacknowledged())
     }
 
     /// 複数の書き込みを、全部残るか全部残らないかの 1 回にまとめる。`f` がエラーを返せば何も残らない。
@@ -213,7 +222,7 @@ impl Ledger {
         prefix: &[u8],
         after: Option<&[u8]>,
         limit: usize,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    ) -> Result<Vec<Record>> {
         let txn = self.db.begin_read()?;
         tx::records(&txn.open_table(format::RECORDS)?, prefix, after, limit)
     }

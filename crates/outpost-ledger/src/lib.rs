@@ -22,7 +22,8 @@
 //!
 //! # 守らないこと
 //! - 台帳と、ファイルやサーバーへの効果を、まとめて 1 回だけにする保証はしない。
-//! - 端末の時計を信じる。時計が先へ飛ぶと、決着した記録が早く消える。
+//! - 端末の時計を信じる。時計が先へ飛ぶと、決着した記録が早く消える。飛んでいる間に決着した記録は、
+//!   時計が戻った後も、その時刻を過ぎるまで残る。
 //! - 台帳はローカルのディスクに置く。ネットワークのドライブでは、排他も書き込みの完了も当てにできない。
 //! - 非同期の関数は持たない。書き込みはディスクを待つので、呼ぶ側で別のスレッドに移す。
 //!
@@ -38,5 +39,6 @@ pub use error::{Bound, Damage, Error, Invalid, Result};
 pub use ledger::{Ledger, Usage};
 pub use tx::Tx;
 pub use types::{
-    Begin, Binding, BindingField, Digest, Kind, Limits, Operation, OperationId, Outcome, State,
+    Begin, Binding, BindingField, Digest, Kind, Limits, Operation, OperationId, Outcome, Record,
+    State,
 };

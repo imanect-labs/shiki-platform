@@ -1,7 +1,7 @@
 //! 台帳のファイルの形と版。
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
@@ -76,6 +76,12 @@ pub(crate) fn begin_write(db: &redb::Database) -> Result<WriteTransaction> {
     Ok(txn)
 }
 
+/// 開こうとしている台帳の場所と、排他を共有するファイル。
+pub(crate) struct Place<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) file: File,
+}
+
 /// 新しいファイルに、空の台帳を書く。
 pub(crate) fn initialize(db: &redb::Database, binding: &Binding, steps: &[Step]) -> Result<()> {
     let txn = begin_write(db)?;
@@ -102,7 +108,7 @@ pub(crate) fn initialize(db: &redb::Database, binding: &Binding, steps: &[Step])
 /// 版と束ねた相手を確かめ、古ければ写しを残してから上げる。
 pub(crate) fn verify(
     db: &redb::Database,
-    path: &Path,
+    place: &Place<'_>,
     binding: &Binding,
     steps: &[Step],
 ) -> Result<()> {
@@ -129,7 +135,7 @@ pub(crate) fn verify(
     if pending.is_empty() {
         return Ok(());
     }
-    backup(path, version)?;
+    backup(place, version)?;
     let txn = begin_write(db)?;
     for step in pending {
         step(&txn)?;
@@ -148,12 +154,16 @@ pub(crate) fn backup_path(path: &Path, version: u64) -> PathBuf {
 
 /// 版を上げる前の写しを、隣に残す。上げる途中で落ちて写しだけが残っていたら、今の中身で置き換える
 /// （版がまだ古いので、今のファイルの方が新しいか同じ）。
-fn backup(path: &Path, version: u64) -> Result<()> {
-    let dir = parent(path);
+///
+/// 開いたのと同じファイルから読む。Windows では redb の排他が効いていて、別に開き直すと読めない。
+fn backup(place: &Place<'_>, version: u64) -> Result<()> {
+    let dir = parent(place.path);
     let mut copy = temp_file(dir)?;
-    io::copy(&mut File::open(path)?, &mut copy)?;
+    let mut file = &place.file;
+    file.seek(SeekFrom::Start(0))?;
+    io::copy(&mut file, &mut copy)?;
     copy.as_file().sync_all()?;
-    copy.persist(backup_path(path, version))
+    copy.persist(backup_path(place.path, version))
         .map_err(|e| e.error)?;
     sync_dir(dir)
 }

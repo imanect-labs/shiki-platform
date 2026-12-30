@@ -1,1 +1,370 @@
+//! 書き込みの失敗・時間の経過・版上げ。外からは起こせないので、ここで試す。
 
+#![allow(clippy::panic)]
+
+use std::io;
+use std::ops::Bound as Range;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::time::Duration;
+
+use redb::BackendError;
+
+use super::*;
+use crate::error::Bound;
+use crate::types::State;
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+fn binding() -> Binding {
+    Binding::new("desktop", "env", "device", Some("root")).unwrap()
+}
+
+fn id(name: &str) -> OperationId {
+    OperationId::new(name).unwrap()
+}
+
+fn kind() -> Kind {
+    Kind::new("k").unwrap()
+}
+
+fn digest() -> Digest {
+    Digest::of(b"x")
+}
+
+/// 残りの回数を使い切ると、書き込み・伸長・同期が「空きが無い」で失敗し続けるファイル。
+#[derive(Debug)]
+struct Failing {
+    file: FileBackend,
+    left: Arc<AtomicU64>,
+}
+
+impl Failing {
+    fn spend(&self) -> std::result::Result<(), BackendError> {
+        self.left
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .map(|_| ())
+            .map_err(|_| io::Error::from(io::ErrorKind::StorageFull).into())
+    }
+}
+
+impl StorageBackend for Failing {
+    fn len(&self) -> std::result::Result<u64, BackendError> {
+        self.file.len()
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
+        self.file.read(offset, out)
+    }
+    fn set_len(&self, len: u64) -> std::result::Result<(), BackendError> {
+        self.spend()?;
+        self.file.set_len(len)
+    }
+    fn sync_data(&self) -> std::result::Result<(), BackendError> {
+        self.spend()?;
+        self.file.sync_data()
+    }
+    fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
+        self.spend()?;
+        self.file.write(offset, data)
+    }
+    fn close(&self) -> std::result::Result<(), BackendError> {
+        self.file.close()
+    }
+    fn try_lock_range(
+        &self,
+        start: Range<u64>,
+        end: Range<u64>,
+    ) -> std::result::Result<bool, BackendError> {
+        self.file.try_lock_range(start, end)
+    }
+    fn unlock_range(
+        &self,
+        start: Range<u64>,
+        end: Range<u64>,
+    ) -> std::result::Result<(), BackendError> {
+        self.file.unlock_range(start, end)
+    }
+}
+
+/// 「始める」の書き込みを、何回目で失敗させても成功と返らず、前の記録も失わない。
+#[test]
+fn begin_fails_when_any_write_fails() {
+    for allowed in 0.. {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+        assert_eq!(
+            ledger.begin(&id("before"), &kind(), &digest()).unwrap(),
+            Begin::New
+        );
+        ledger.close().unwrap();
+
+        let file = open_file(&path).unwrap();
+        let place = Place {
+            path: &path,
+            file: file.try_clone().unwrap(),
+        };
+        let left = Arc::new(AtomicU64::new(u64::MAX));
+        let failing = Failing {
+            file: FileBackend::new(file),
+            left: left.clone(),
+        };
+        let ledger = Ledger::open_with(
+            failing,
+            &place,
+            &binding(),
+            Limits::default(),
+            format::STEPS,
+            now_ms(),
+        )
+        .unwrap();
+        left.store(allowed, Ordering::SeqCst);
+        let begun = ledger.begin(&id("a"), &kind(), &digest());
+        if begun.is_ok() {
+            assert!(allowed >= 4, "失敗を試せていない（{allowed}）");
+            return;
+        }
+        assert_eq!(begun, Err(Error::DiskFull), "{allowed} 回目");
+        // 空きができても、開き直すまでは書かせない。
+        left.store(u64::MAX, Ordering::SeqCst);
+        let next = ledger.begin(&id("b"), &kind(), &digest());
+        assert_eq!(next, Err(Error::ReopenRequired), "{allowed} 回目");
+        drop(ledger);
+
+        let ledger = Ledger::open(&path, &binding(), Limits::default()).unwrap();
+        let state = |name| ledger.operation(&id(name)).unwrap().map(|o| o.state);
+        assert_eq!(state("before"), Some(State::Interrupted), "{allowed} 回目");
+        assert!(
+            matches!(state("a"), None | Some(State::Interrupted)),
+            "{allowed} 回目"
+        );
+        assert_eq!(state("b"), None);
+    }
+}
+
+#[test]
+fn only_settled_operations_expire() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let limits = Limits {
+        max_operations: 5,
+        ..Limits::default()
+    };
+    let ledger = Ledger::create(&path, &binding(), limits).unwrap();
+    let start = 100 * DAY;
+    ledger
+        .update_at(start, |tx| {
+            for name in ["done", "not-done", "unknown", "running"] {
+                assert_eq!(tx.begin(&id(name), &kind(), &digest())?, Begin::New);
+            }
+            assert_eq!(tx.enqueue(&id("queued"), &kind(), &digest())?, Begin::New);
+            tx.finish(&id("done"), Outcome::Done, None)?;
+            tx.finish(&id("not-done"), Outcome::NotDone, None)?;
+            tx.finish(&id("unknown"), Outcome::Unknown, None)
+        })
+        .unwrap();
+    let add = |at, name: &str| ledger.update_at(at, |tx| tx.begin(&id(name), &kind(), &digest()));
+    // 期間のうちは、上限に達しても消さずに断る。
+    assert_eq!(
+        add(start + 30 * DAY, "new"),
+        Err(Error::Full(Bound::Operations))
+    );
+    // 過ぎたら、決着したものだけが消えて空きができる。
+    assert_eq!(add(start + 31 * DAY, "new"), Ok(Begin::New));
+    let state = |name| ledger.operation(&id(name)).unwrap().map(|o| o.state);
+    assert_eq!((state("done"), state("not-done")), (None, None));
+    assert_eq!(state("unknown"), Some(State::Unknown));
+    assert_eq!(state("running"), Some(State::Running));
+    assert_eq!(state("queued"), Some(State::Queued));
+    // 何十年たっても、決着していないものは消えない。
+    assert_eq!(add(start + 20_000 * DAY, "newer"), Ok(Begin::New));
+    assert_eq!(
+        add(start + 20_000 * DAY, "newest"),
+        Err(Error::Full(Bound::Operations))
+    );
+    assert_eq!(state("running"), Some(State::Running));
+    assert_eq!(state("queued"), Some(State::Queued));
+
+    // 消した分だけ、大きさの見積もりも戻る。
+    let usage = ledger.usage().unwrap();
+    assert_eq!((usage.operations, usage.unsettled, usage.queued), (5, 4, 1));
+    let names = ["unknown", "running", "new", "newer", "queued"];
+    let expected: usize = names.iter().map(|n| n.len() * 2 + 1 + 160).sum();
+    assert_eq!(usage.bytes, expected as u64);
+}
+
+#[test]
+fn opening_prunes_and_the_period_can_be_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+    ledger
+        .update_at(now_ms() - 2 * DAY, |tx| {
+            assert_eq!(tx.begin(&id("a"), &kind(), &digest())?, Begin::New);
+            tx.finish(&id("a"), Outcome::Done, None)
+        })
+        .unwrap();
+    drop(ledger);
+    let ledger = Ledger::open(&path, &binding(), Limits::default()).unwrap();
+    assert_eq!(ledger.usage().unwrap().operations, 1);
+    drop(ledger);
+    let limits = Limits {
+        keep_settled: Duration::from_hours(24),
+        ..Limits::default()
+    };
+    let ledger = Ledger::open(&path, &binding(), limits).unwrap();
+    assert_eq!(ledger.usage().unwrap().operations, 0);
+}
+
+fn open_steps(path: &Path, binding: &Binding, steps: &[Step]) -> Result<Ledger> {
+    let file = open_file(path)?;
+    let place = Place {
+        path,
+        file: file.try_clone()?,
+    };
+    Ledger::open_with(
+        FileBackend::new(file),
+        &place,
+        binding,
+        Limits::default(),
+        steps,
+        now_ms(),
+    )
+}
+
+#[test]
+fn a_newer_version_is_refused_and_an_older_one_is_upgraded_after_a_copy() {
+    fn step(txn: &redb::WriteTransaction) -> Result<()> {
+        txn.open_table(format::RECORDS)?
+            .insert(&b"added"[..], &b"by step"[..])?;
+        Ok(())
+    }
+    fn broken(txn: &redb::WriteTransaction) -> Result<()> {
+        step(txn)?;
+        Err(Error::DiskFull)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let copy = format::backup_path(&path, 1);
+    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+    assert_eq!(
+        ledger.begin(&id("a"), &kind(), &digest()).unwrap(),
+        Begin::New
+    );
+    drop(ledger);
+
+    // 束ねた相手が違えば、写しも作らずに断る。
+    let other = Binding::new("other", "env", "device", Some("root")).unwrap();
+    assert!(open_steps(&path, &other, &[step]).is_err());
+    assert!(!copy.exists());
+
+    // 途中で失敗したら、元の版のまま残る。
+    let failed = open_steps(&path, &binding(), &[step, broken]);
+    assert_eq!(failed.unwrap_err(), Error::DiskFull);
+    let ledger = Ledger::open(&path, &binding(), Limits::default()).unwrap();
+    assert_eq!(ledger.record(b"added").unwrap(), None);
+    drop(ledger);
+
+    // 前の写しが残っていても上げられる。
+    assert!(copy.exists());
+    let ledger = open_steps(&path, &binding(), &[step]).unwrap();
+    assert!(ledger.record(b"added").unwrap().is_some());
+    assert_eq!(ledger.unsettled().unwrap().len(), 1);
+    drop(ledger);
+
+    // 上げた後は、今の版のアプリからは開けない。
+    let refused = Ledger::open(&path, &binding(), Limits::default());
+    assert_eq!(refused.unwrap_err(), Error::TooNew { found: 2 });
+    // 写しは古い版のまま開ける。
+    let old = Ledger::open(&copy, &binding(), Limits::default()).unwrap();
+    assert_eq!(old.unsettled().unwrap().len(), 1);
+    assert_eq!(old.record(b"added").unwrap(), None);
+}
+
+/// 上限を下げて、期間を過ぎた記録が一度に消せる件数を超えて残っていても、断り続けない。
+#[test]
+fn expired_operations_never_block_new_ones() {
+    let count = PRUNE_ON_OPEN + 5_000;
+    let fill = |limits| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+        ledger
+            .update_at(DAY, |tx| {
+                for n in 0..count {
+                    let id = id(&n.to_string());
+                    assert_eq!(tx.begin(&id, &kind(), &digest())?, Begin::New);
+                    tx.finish(&id, Outcome::Done, None)?;
+                }
+                Ok::<_, Error>(())
+            })
+            .unwrap();
+        drop(ledger);
+        let ledger = Ledger::open(&path, &binding(), limits).unwrap();
+        assert_eq!(ledger.usage().unwrap().operations, 5_000);
+        (dir, ledger)
+    };
+    let few = Limits {
+        max_operations: 10,
+        ..Limits::default()
+    };
+    let (_dir, ledger) = fill(few);
+    let begun = ledger.begin(&id("new"), &kind(), &digest());
+    assert_eq!(begun, Ok(Begin::New));
+
+    let small = Limits {
+        max_bytes: 1_000,
+        ..Limits::default()
+    };
+    let (_dir, ledger) = fill(small);
+    ledger.update(|tx| tx.put_record(b"k", b"v")).unwrap();
+    assert!(ledger.usage().unwrap().bytes < 1_000);
+}
+
+/// 上限に達していなくても、操作を足すたびに少しずつ消える。
+#[test]
+fn adding_an_operation_prunes_expired_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+    let add = |at, name: &str| {
+        ledger
+            .update_at(at, |tx| {
+                assert_eq!(tx.begin(&id(name), &kind(), &digest())?, Begin::New);
+                tx.finish(&id(name), Outcome::Done, None)
+            })
+            .unwrap();
+    };
+    add(DAY, "old");
+    add(40 * DAY, "new");
+    assert_eq!(ledger.operation(&id("old")).unwrap(), None);
+    assert_eq!(ledger.usage().unwrap().operations, 1);
+}
+
+/// 開く途中で redb が panic しても、アプリを落とさず「壊れている」と返す。
+#[test]
+fn a_panic_while_opening_is_reported_as_damage() {
+    #[derive(Debug)]
+    struct Panicking;
+    impl StorageBackend for Panicking {
+        fn len(&self) -> std::result::Result<u64, BackendError> {
+            panic!("試験用")
+        }
+        fn read(&self, _: u64, _: &mut [u8]) -> std::result::Result<(), BackendError> {
+            Err(BackendError::Unsupported)
+        }
+        fn set_len(&self, _: u64) -> std::result::Result<(), BackendError> {
+            Err(BackendError::Unsupported)
+        }
+        fn sync_data(&self) -> std::result::Result<(), BackendError> {
+            Err(BackendError::Unsupported)
+        }
+        fn write(&self, _: u64, _: &[u8]) -> std::result::Result<(), BackendError> {
+            Err(BackendError::Unsupported)
+        }
+    }
+    assert_eq!(
+        database(Panicking).unwrap_err(),
+        Error::Damaged(Damage::Corrupted)
+    );
+}

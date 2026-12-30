@@ -4,7 +4,7 @@ use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::error::{Bound, Damage, Error, Invalid, Result};
 use crate::format::{self, raw, Row, OPERATIONS, QUEUE, RECORDS, SETTLED, UNSETTLED};
-use crate::types::{Begin, Digest, Kind, Limits, Operation, OperationId, Outcome, State};
+use crate::types::{Begin, Digest, Kind, Limits, Operation, OperationId, Outcome, Record, State};
 
 const MAX_RECORD_KEY: usize = 1024;
 const MAX_RECORD_VALUE: usize = 4096;
@@ -12,7 +12,7 @@ const MAX_RECORD_VALUE: usize = 4096;
 const OPERATION_BYTES: u64 = 160;
 /// 操作を足すたびに消す、期間を過ぎた記録の件数。1 回の書き込みを長くしない。
 const PRUNE_PER_ADD: usize = 64;
-/// 上限に当たったときに消す件数。
+/// 上限に当たったとき、空きができるまで 1 回ごとに消す件数。
 const PRUNE_WHEN_FULL: usize = 4096;
 
 /// 1 回にまとめた書き込み。[`crate::Ledger::update`] の中で使う。
@@ -100,9 +100,10 @@ impl<'a> Tx<'a> {
         }
         let size = operation_bytes(id.as_str(), kind.as_str());
         self.prune(PRUNE_PER_ADD)?;
-        if self.operation_room(size, state)?.is_some() {
-            self.prune(PRUNE_WHEN_FULL)?;
-            if let Some(bound) = self.operation_room(size, state)? {
+        while let Some(bound) = self.operation_room(size, state)? {
+            // 期間を過ぎた記録が残っているうちは断らない。上限を下げた直後だけ、何度も回る。
+            let frees = matches!(bound, Bound::Operations | Bound::Bytes);
+            if !frees || self.prune(PRUNE_WHEN_FULL)? == 0 {
                 return Err(Error::Full(bound));
             }
         }
@@ -185,9 +186,7 @@ impl<'a> Tx<'a> {
             } else {
                 self.txn.open_table(UNSETTLED)?.remove(id)?;
             }
-            self.txn
-                .open_table(SETTLED)?
-                .insert((self.now, id), ())?;
+            self.txn.open_table(SETTLED)?.insert((self.now, id), ())?;
             self.now
         };
         let row: Row<'_> = (
@@ -264,22 +263,20 @@ impl<'a> Tx<'a> {
             return Err(Error::Invalid(Invalid::RecordValue));
         }
         let mut records = self.txn.open_table(RECORDS)?;
-        let old = records.insert(key, value)?.map(|v| v.value().len() as u64);
-        let base = self.bytes - old.map_or(0, |len| key.len() as u64 + len);
-        let new = base + key.len() as u64 + value.len() as u64;
-        // 上限に達していても、大きくならない置き換えは受け付ける。エラーなら呼ぶ側の更新ごと取り消されるとは
-        // 限らないので、書いた分を戻す。
-        let over = if old.is_none() && records.len()? > self.limits.max_records {
-            Some(Bound::Records)
-        } else if new > self.bytes && new > self.limits.max_bytes {
-            Some(Bound::Bytes)
-        } else {
-            None
-        };
-        if let Some(bound) = over {
-            return Err(Error::Full(bound));
+        let old = records.get(key)?.map(|v| v.value().len());
+        let size = |len: usize| (key.len() + len) as u64;
+        let (removed, added) = (old.map_or(0, size), size(value.len()));
+        if old.is_none() && records.len()? >= self.limits.max_records {
+            return Err(Error::Full(Bound::Records));
         }
-        self.bytes = new;
+        // 上限に達していても、大きくならない置き換えは受け付ける。
+        while added > removed && self.bytes - removed + added > self.limits.max_bytes {
+            if self.prune(PRUNE_WHEN_FULL)? == 0 {
+                return Err(Error::Full(Bound::Bytes));
+            }
+        }
+        records.insert(key, value)?;
+        self.bytes = self.bytes - removed + added;
         self.changed = true;
         Ok(())
     }
@@ -298,21 +295,22 @@ impl<'a> Tx<'a> {
         record(&self.txn.open_table(RECORDS)?, key)
     }
 
-    /// 期間を過ぎた、決着した記録を古い順に最大 `limit` 件消す。
-    pub(crate) fn prune(&mut self, limit: usize) -> Result<()> {
+    /// 期間を過ぎた、決着した記録を古い順に最大 `limit` 件消し、消した件数を返す。
+    pub(crate) fn prune(&mut self, limit: usize) -> Result<usize> {
         let keep = u64::try_from(self.limits.keep_settled.as_millis()).unwrap_or(u64::MAX);
         let Some(expired) = self.now.checked_sub(keep) else {
-            return Ok(());
+            return Ok(0);
         };
         let mut settled = self.txn.open_table(SETTLED)?;
         let ids = settled
             .range(..(expired, ""))?
             .take(limit)
-            .map(|entry| entry.map(|(key, ())| (key.value().0, key.value().1.to_owned())))
+            .map(|entry| entry.map(|(key, _)| (key.value().0, key.value().1.to_owned())))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if ids.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
+        let count = ids.len();
         let mut operations = self.txn.open_table(OPERATIONS)?;
         for (at, id) in ids {
             settled.remove((at, id.as_str()))?;
@@ -320,7 +318,7 @@ impl<'a> Tx<'a> {
             self.bytes -= operation_bytes(&id, row.value().0);
         }
         self.changed = true;
-        Ok(())
+        Ok(count)
     }
 }
 
@@ -383,7 +381,7 @@ pub(crate) fn records(
     prefix: &[u8],
     after: Option<&[u8]>,
     limit: usize,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+) -> Result<Vec<Record>> {
     let start = match after {
         Some(after) if after >= prefix => RangeBound::Excluded(after),
         _ => RangeBound::Included(prefix),
@@ -394,7 +392,10 @@ pub(crate) fn records(
         if !key.value().starts_with(prefix) {
             break;
         }
-        found.push((key.value().to_vec(), value.value().to_vec()));
+        found.push(Record {
+            key: key.value().to_vec(),
+            value: value.value().to_vec(),
+        });
     }
     Ok(found)
 }
