@@ -21,7 +21,7 @@ use crate::query::ir::{
     CondOp, Condition, DataQuery, GroupSortKey, HavingCmp, HavingCond, JoinSpec, Metric,
     MetricSpec, SortKey, MAX_GROUP_LIMIT, MAX_LIMIT,
 };
-use crate::query::limits::charge;
+use crate::query::limits::{charge, QueryLimits};
 use crate::query::reject::{NameKind, QueryRejection, RejectCode};
 
 type R<T> = Result<T, QueryRejection>;
@@ -168,16 +168,9 @@ impl Resolver<'_> {
 
 /// `SELECT` を IR へ変換する（`tables[0]` は FROM・`tables[i]` は `joins[i-1]`）。
 #[allow(clippy::too_many_lines)] // 句ごとの変換を 1 か所で読めるようにする。
-pub(crate) fn compile(
-    sel: &Select,
-    tables: &[TableInfo<'_>],
-    max_join_depth: usize,
-) -> R<Compiled> {
-    if sel.joins.len() > max_join_depth {
-        return Err(QueryRejection::limit(
-            "max_join_depth",
-            max_join_depth as u64,
-        ));
+pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimits) -> R<Compiled> {
+    if sel.joins.len() > limits.max_join_depth {
+        return Err(limits.joins());
     }
     let mut quals: Vec<String> = Vec::with_capacity(tables.len());
     quals.push(sel.from.qualifier().to_string());
@@ -269,6 +262,7 @@ pub(crate) fn compile(
 
     // WHERE: 最上位の AND を表ごとに振り分け、3 値論理 → 2 値論理へ翻訳する。
     let mut per_table: Vec<Vec<Condition>> = vec![Vec::new(); tables.len()];
+    let mut nodes_left = limits.max_ast_nodes;
     if let Some(f) = &sel.filter {
         let conj: Vec<&BExpr> = match f {
             BExpr::And(v) => v.iter().collect(),
@@ -308,6 +302,8 @@ pub(crate) fn compile(
             };
             let translated = Translator {
                 resolve: &mut resolve,
+                nodes_left: &mut nodes_left,
+                limits,
             }
             .tr(c, true)?;
             per_table[src].push(translated);
