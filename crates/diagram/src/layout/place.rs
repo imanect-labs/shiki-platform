@@ -71,10 +71,11 @@ pub(super) struct Placement {
     pub(super) against: Vec<bool>,
 }
 
-pub(super) fn place(g: &Graph, arrangement: Arrangement) -> Placement {
+/// `unit` は、横のマス 1 つの、縦に対する遠さ。`None` なら箱の大きさから決める。
+pub(super) fn place(g: &Graph, arrangement: Arrangement, unit: Option<f64>) -> Placement {
     let n = g.ids.len();
     let sideways = arrangement == Arrangement::LeftToRight;
-    let unit = unit(g, sideways);
+    let unit = unit.unwrap_or_else(|| natural_unit(g, sideways));
     let flow = match arrangement {
         Arrangement::Free => None,
         Arrangement::TopToBottom | Arrangement::LeftToRight => Some(flow(g)),
@@ -106,7 +107,7 @@ pub(super) fn place(g: &Graph, arrangement: Arrangement) -> Placement {
 }
 
 /// マス 1 つ分の幅の、高さに対する比（行と列を入れ替えて計算するときは逆）。
-fn unit(g: &Graph, sideways: bool) -> f64 {
+fn natural_unit(g: &Graph, sideways: bool) -> f64 {
     let n = real(g.sizes.len().max(1));
     let width = g.sizes.iter().map(|s| s.width / n).sum::<f64>() + g.gap * 4.0;
     let height = g.sizes.iter().map(|s| s.height / n).sum::<f64>() + g.gap * 4.0;

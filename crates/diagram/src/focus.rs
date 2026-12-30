@@ -4,8 +4,10 @@
 //! 線の多い箱を中心に選び、そのまわりの線ごとに 1 枚にする。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use crate::check::CheckedDiagram;
+use crate::text::id_order;
 
 /// 分けた図の 1 枚の上限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +15,25 @@ pub struct PartLimit {
     pub nodes: usize,
     pub edges: usize,
 }
+
+/// 1 枚の上限が小さすぎて、箱と線の全部を残せない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitTooSmall {
+    /// この図を分けるのに要る、いちばん小さい上限。
+    pub least: PartLimit,
+}
+
+impl fmt::Display for LimitTooSmall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let PartLimit { nodes, edges } = self.least;
+        write!(
+            f,
+            "分けた図の 1 枚の上限が小さすぎる。箱 {nodes} 個・線 {edges} 本以上にする"
+        )
+    }
+}
+
+impl std::error::Error for LimitTooSmall {}
 
 /// 分けた図の 1 枚。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,24 +67,37 @@ impl CheckedDiagram {
     /// 1 つの箱の線が 1 枚に入りきらなければ、同じ箱を中心に何枚かに分ける。線の無い箱は、最後にまとめる。
     /// もともと上限以内なら分けない。
     ///
-    /// 線は箱 2 個と線 1 本が無いと描けないので、それより小さい上限は、箱 2 個・線 1 本とみなす。
-    pub fn split(&self, max: PartLimit) -> Vec<Part> {
-        let (max_nodes, max_edges) = (max.nodes.max(2), max.edges.max(1));
+    /// 分け方は ID だけで決まり、箱と線の順番にはよらない。上限が小さすぎて、箱と線の全部を残せないときは断る（別の箱を結ぶ線を描くには、箱 2 個と線 1 本が要る）。
+    pub fn split(&self, max: PartLimit) -> Result<Vec<Part>, LimitTooSmall> {
+        let (max_nodes, max_edges) = (max.nodes, max.edges);
         let d = self.diagram();
-        let ends: Vec<[&str; 2]> = d
-            .edges
+        // 線は ID の順の番号で扱う。
+        let mut edges: Vec<_> = d.edges.iter().collect();
+        edges.sort_by_key(|e| id_order(&e.id));
+        let ends: Vec<[&str; 2]> = edges
             .iter()
             .map(|e| [e.from.as_str(), e.to.as_str()])
             .collect();
         if d.nodes.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
+        }
+        let least = PartLimit {
+            nodes: if ends.iter().any(|[a, b]| a != b) {
+                2
+            } else {
+                1
+            },
+            edges: usize::from(!ends.is_empty()),
+        };
+        if max_nodes < least.nodes || max_edges < least.edges {
+            return Err(LimitTooSmall { least });
         }
         let mut left: BTreeSet<usize> = (0..ends.len()).collect();
         if ends.len() <= max_edges && d.nodes.len() <= max_nodes {
-            return vec![Part {
+            return Ok(vec![Part {
                 center: hubs(&ends, &left).first().map(|(id, _)| (*id).to_owned()),
                 diagram: self.clone(),
-            }];
+            }]);
         }
         let mut parts = Vec::new();
         while !left.is_empty() {
@@ -102,21 +136,26 @@ impl CheckedDiagram {
                     break;
                 }
             }
+            let ids: BTreeSet<&str> = lines.iter().map(|&l| edges[l].id.as_str()).collect();
             parts.push(Part {
                 center: center.map(str::to_owned),
-                diagram: self.keep(|n| nodes.contains(n), |l| lines.contains(&l)),
+                diagram: self.keep(
+                    |n| nodes.contains(n),
+                    |l| ids.contains(d.edges[l].id.as_str()),
+                ),
             });
         }
         let linked: BTreeSet<&str> = ends.iter().flatten().copied().collect();
         let ids = d.nodes.iter().map(|n| n.id.as_str());
-        let alone: Vec<&str> = ids.filter(|id| !linked.contains(id)).collect();
+        let mut alone: Vec<&str> = ids.filter(|id| !linked.contains(id)).collect();
+        alone.sort_by_key(|id| id_order(id));
         for some in alone.chunks(max_nodes) {
             parts.push(Part {
                 center: None,
                 diagram: self.keep(|n| some.contains(&n), |_| false),
             });
         }
-        parts
+        Ok(parts)
     }
 }
 

@@ -28,24 +28,30 @@ pub(crate) fn is_form(form: &str) -> bool {
 ///
 /// どちらもデータの項目の言葉で、図を読む人には、どの箱のことか分からないため。
 ///
-/// ほかの語の一部は変えない。語の一部とみなすのは、次のとき:
-/// - すぐ後ろに漢字・カタカナ・英数字が続く（「終点駅」「始点データ」「最終点検」）。ただし「側」「間」と、続けて書いた
-///   「始点」「終点」（「始点終点間」）は、端を指しているので替える。
-/// - すぐ前が「最」か「開」（「最終点」「開始点」）。それ以外の漢字の後ろ（「確認後終点まで」）は替える。
+/// 替えるのは、前後の両方で語が切れているときだけ。ほかの語の一部かもしれない分は、意味を壊さないよう変えない。
+/// - 前: 文の始まり、ひらがな・記号・空白の後ろ、または「後」の後ろ（「確認後終点まで」）。漢字・カタカナ・英数字の
+///   後ろは語の一部とみなす（「起終点」「路線終点」「最終点検」「バス終点」）。
+/// - 後ろ: 文の終わり、ひらがな・記号・空白の前。または、そこで切れる言葉の前（「終点側へ」
+///   「始点及び終点」）。ほかの漢字・カタカナ・英数字の前は語の一部とみなす（「終点駅」「終点間隔」）。
+/// - 続けて書いた「始点終点」は、両方を替える。
 ///
-/// 「終点まで運ぶ」のように単独で使った語は、駅の終点のような意味でも替わる（文だけからは見分けられない）。
+/// 「終点まで運ぶ」のように切れている語は、駅の終点のような意味でも替わる（文だけからは見分けられない）。
 pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
+    /// 漢字で始まっても、「始点」「終点」とは別の語になる言葉。
+    const AND: [&str; 4] = ["及び", "並びに", "又は", "若しくは"];
+    /// すぐ後ろで語が切れるときだけ、端を指す言葉（「終点間隔」「終点側面」は別の語）。
+    const PLACE: [&str; 2] = ["側", "間"];
     let ends = [("始点", from), ("終点", to)];
-    let is_end = |s: &str| ends.iter().any(|(word, _)| s.starts_with(word));
-    let joins = |c: char| {
-        c.is_ascii_alphanumeric()
-            || matches!(c, '々' | 'ー' | '\u{30A1}'..='\u{30FA}' | '\u{3400}'..='\u{4DBF}'
-                | '\u{4E00}'..='\u{9FFF}' | '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
-    };
-    let stands_alone = |before: Option<char>, after: &str| {
-        let next = after.chars().next();
-        !matches!(before, Some('最' | '開'))
-            && (matches!(next, Some('側' | '間')) || is_end(after) || !next.is_some_and(joins))
+    // 漢字・カタカナ・英数字（ひらがな以外の、語を作る文字）。
+    let joins = |c: char| c.is_alphanumeric() && !matches!(c, '\u{3041}'..='\u{309F}');
+    let cut = |rest: &str| !rest.chars().next().is_some_and(joins);
+    let cut_before = |before: Option<char>| !before.is_some_and(|c| joins(c) && c != '後');
+    let cut_after = |after: &str| {
+        cut(after)
+            || AND.iter().any(|w| after.starts_with(w))
+            || PLACE.iter().filter_map(|w| after.strip_prefix(w)).any(cut)
+            || after.strip_prefix("終点").is_some_and(cut)
+            || after.strip_prefix("終点間").is_some_and(cut)
     };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -54,7 +60,7 @@ pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
         let word = ends
             .iter()
             .find_map(|(word, name)| Some((rest.strip_prefix(word)?, name)))
-            .filter(|(after, _)| stands_alone(before, after));
+            .filter(|(after, _)| cut_before(before) && cut_after(after));
         if let Some((after, name)) = word {
             out.extend(["『", &inner_quotes(&clean(name)), "』"]);
             rest = after;

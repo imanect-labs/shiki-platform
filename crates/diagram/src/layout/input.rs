@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::{LayoutError, LayoutOptions, Size, Sized, Sizes};
 use crate::check::CheckedDiagram;
 use crate::model::Direction;
+use crate::text::id_order;
 
 pub(super) struct Line {
     pub(super) id: String,
@@ -31,11 +32,6 @@ pub(super) struct Graph {
     pub(super) frames: Vec<Frame>,
     pub(super) center: Option<usize>,
     pub(super) gap: f64,
-}
-
-/// 短い順、同じ長さなら文字の順（`n2` が `n10` より先になる）。
-pub(super) fn id_order(id: &str) -> (usize, &str) {
-    (id.len(), id)
 }
 
 fn is_length(v: f64) -> bool {

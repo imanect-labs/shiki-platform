@@ -12,8 +12,6 @@ const CROSSING: f64 = 2.0;
 const TURN: f64 = 0.6;
 /// 同じ通路に並ぶ線 1 本ごと。
 const SHARING: f64 = 0.12;
-/// いっぱいの辺に線を足すとき。遠回り・曲がり・辺の好みを合わせたものより大きくする。
-const FULL: f64 = 40.0;
 /// さらに、1 辺に入りきらない線 1 本ごと。
 const CROWDING: f64 = 2.5;
 /// 関係のない枠の中を通る 1 目盛りごと。
@@ -149,11 +147,41 @@ impl Traffic {
     }
 }
 
+/// 線を出す辺の好み。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Taste {
+    /// いっぱいの辺に線を足すときの費用。
+    full: f64,
+    /// 上下の辺・左右の辺を使うときに足す費用。
+    sides: [f64; 2],
+}
+
+impl Taste {
+    /// ふつうは、いっぱいの辺を、遠回り・曲がり・辺の好みを合わせたものより強く避ける。
+    pub(super) const USUAL: Self = Self {
+        full: 40.0,
+        sides: [0.0; 2],
+    };
+    /// 版面に入らないときに試すもの。線の文字は、上下の辺では列の幅を、左右の辺では通路の幅を広げる。
+    pub(super) const OTHERS: [Self; 5] = [
+        Self::with(40.0, [15.0, 0.0]),
+        Self::with(40.0, [0.0, 15.0]),
+        Self::with(0.0, [0.0, 0.0]),
+        Self::with(0.0, [15.0, 0.0]),
+        Self::with(0.0, [0.0, 15.0]),
+    ];
+
+    const fn with(full: f64, sides: [f64; 2]) -> Self {
+        Self { full, sides }
+    }
+}
+
 /// 線の通り道を選ぶもの。
 pub(super) struct Router<'a> {
     g: &'a Graph,
     p: &'a Placement,
     arrangement: Arrangement,
+    taste: Taste,
     /// 横・縦の 1 目盛りの距離。
     unit: (f64, f64),
     /// 線ごとの候補。
@@ -177,17 +205,30 @@ impl<'a> Router<'a> {
             g,
             p,
             arrangement,
+            taste: Taste::USUAL,
             unit: (width / scale, height / scale),
             options: Vec::new(),
             chosen: vec![None; g.lines.len()],
             traffic: Traffic::new(p.rows, p.cols),
             used: vec![[0; 4]; g.ids.len()],
-            room: (0..g.ids.len())
-                .map(|v| SIDES.map(|side| ports::capacity(g, v, side)))
-                .collect(),
+            room: rooms(g),
         };
         router.options = (0..g.lines.len()).map(|l| router.options(l)).collect();
         router
+    }
+
+    /// 選んだものを忘れて、好みを変える。
+    pub(super) fn restart(&mut self, taste: Taste) {
+        self.taste = taste;
+        self.chosen.fill(None);
+        self.traffic = Traffic::new(self.p.rows, self.p.cols);
+        self.used.fill([0; 4]);
+        self.room = rooms(self.g);
+    }
+
+    /// 線 `l` の通り道の候補の全部。
+    pub(super) fn choices(&self, l: usize) -> impl Iterator<Item = Route> + '_ {
+        self.options[l].iter().map(|c| c.route.clone())
     }
 
     /// 全部の線の通り道を選ぶ。2 回目からは、前に選んだものから始める。
@@ -234,6 +275,12 @@ impl<'a> Router<'a> {
         }
         changed
     }
+}
+
+fn rooms(g: &Graph) -> Vec<[usize; 4]> {
+    (0..g.ids.len())
+        .map(|v| SIDES.map(|side| ports::capacity(g, v, side)))
+        .collect()
 }
 
 /// 通り道の候補。
@@ -333,9 +380,10 @@ impl Router<'_> {
             let over = count.saturating_sub(self.room[v][side as usize]);
             if over > 0 {
                 // 空いた辺があれば、遠回りでもそちらへ回す。どの辺もいっぱいなら、均等に詰める。
-                cost += FULL + real(over) * CROWDING;
+                cost += self.taste.full + real(over) * CROWDING;
             }
             cost += real(count - 1) * 0.1;
+            cost += self.taste.sides[usize::from(matches!(side, Side::Left | Side::Right))];
         }
         let (start, end) = match self.arrangement {
             Arrangement::Free => return cost,

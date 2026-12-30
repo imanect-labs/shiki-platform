@@ -3,7 +3,7 @@
 //! # 方式: 格子＋通路
 //!
 //! 箱を格子のマスに置き、線は箱と箱の間の通路だけを通す（[`place`] → [`route`] → [`ports`] → [`tracks`] →
-//! [`assemble`]）。通路の中では線ごとに段を割り当て、線の文字と枠の名前の場所も通路に先に取って、通路を必要な分だけ
+//! [`assemble`]）。版面の上限に入らなければ、置き方と通り道を変えて試す（[`fit`]）。通路の中では線ごとに段を割り当て、線の文字と枠の名前の場所も通路に先に取って、通路を必要な分だけ
 //! 広げる。だから箱の重なり・箱の上を通る線・文字の重なりは、作り方で起きない。
 //!
 //! 並べる向き（[`Arrangement`]）で変わるのは、マスへの置き方と、線を出す辺の好みだけ。
@@ -14,6 +14,7 @@
 #![allow(clippy::many_single_char_names, clippy::similar_names)]
 
 mod assemble;
+mod fit;
 mod flow;
 mod input;
 mod place;
@@ -218,7 +219,8 @@ pub enum LayoutError {
     InvalidOptions,
     /// 中心にする箱が図に無い。`id` は渡された値のままなので、見せるときは `Display` を使う（1 行に短く整える）。
     UnknownCenter { id: String },
-    /// 図が多すぎて、版面の上限に収まらない。図を分けるか絞る（[`CheckedDiagram::split`]・
+    /// 図が多すぎて、版面の上限に収まらない（置き方と通り道を変えても収まらなかった）。`needed` は、最初の置き方で要る
+    /// 大きさ。図を分けるか絞る（[`CheckedDiagram::split`]・
     /// [`CheckedDiagram::around`]）。
     TooLarge {
         nodes: usize,
@@ -263,46 +265,8 @@ impl CheckedDiagram {
     /// 箱の位置と線の通り道を計算する。
     pub fn layout(&self, sizes: &Sizes, options: &LayoutOptions) -> Result<Layout, LayoutError> {
         let graph = input::Graph::new(self, sizes, options)?;
-        let placement = place::place(&graph, options.arrangement);
-        let (routes, ports) = roomy(&graph, &placement, options.arrangement);
-        assemble::assemble(&graph, &placement, &routes, &ports, options.max)
+        fit::arrange(&graph, options)
     }
-}
-
-/// 線の通り道とつなぎ口を決める。つなぎ口が詰まった辺があれば、空いている辺へ線を移して、決め直す。
-fn roomy(
-    g: &input::Graph,
-    p: &place::Placement,
-    arrangement: Arrangement,
-) -> (Vec<route::Route>, ports::Ports) {
-    /// 決め直しの回数。
-    const RETRIES: usize = 6;
-    // 詰まった辺の数と、いちばん狭い間隔（狭いほど悪い）。
-    let badness = |ports: &ports::Ports| {
-        let least = ports
-            .crowded
-            .iter()
-            .map(|c| c.gap)
-            .fold(f64::INFINITY, f64::min);
-        (ports.crowded.len(), -least)
-    };
-    let mut router = route::Router::new(g, p, arrangement);
-    let routes = router.solve();
-    let ports = ports::assign(g, p, &routes);
-    let mut last = ports.crowded.clone();
-    let mut best = (routes, ports);
-    for _ in 0..RETRIES {
-        if last.is_empty() || !router.relieve(&last) {
-            break;
-        }
-        let routes = router.solve();
-        let ports = ports::assign(g, p, &routes);
-        last.clone_from(&ports.crowded);
-        if badness(&ports) < badness(&best.1) {
-            best = (routes, ports);
-        }
-    }
-    best
 }
 
 /// 件数を小数にする（上限は [`crate::limits`] で小さい）。

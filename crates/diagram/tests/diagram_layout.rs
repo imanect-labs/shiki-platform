@@ -447,7 +447,8 @@ fn too_large_figures_are_refused_with_counts_and_never_shrunk() {
         let l = lay(&f.name, &d, &s, &options);
         options.max = l.size;
         assert_eq!(lay(&f.name, &d, &s, &options), l);
-        options.max.width = l.size.width - 1.0;
+        // 通り道を変えても入らない狭さにする（少しだけ狭いなら、変えて収めることがある）。
+        options.max.width = l.size.width / 3.0;
         let error = d.layout(&s, &options).unwrap_err();
         assert_eq!(
             error,
@@ -459,6 +460,33 @@ fn too_large_figures_are_refused_with_counts_and_never_shrunk() {
             }
         );
         assert!(error.to_string().contains("箱 40 個・線 80 本は多すぎて"));
+    }
+}
+
+/// 版面に入らなければ、線を出す辺や箱の並べ方を変えて収める。
+#[test]
+fn other_routes_and_places_are_tried_before_giving_up() {
+    let size = |width, height| Size { width, height };
+    // 箱より長い文字の付いた、自分への線。上下の辺から出すと列が広がり、左右から出せば収まる。
+    let mut f = Figure::new("自分への線", 1, &[]);
+    f.d.edges = vec![edge(1, 1, 1, Direction::TwoWay, "長い文字")];
+    let d = f.checked();
+    let mut s = Sizes::default();
+    s.nodes.insert("n1".into(), size(32.0, 48.0));
+    s.edge_texts.insert("e1".into(), size(158.0, 14.3));
+    for a in ALL {
+        let mut options = LayoutOptions::new(a, GAP);
+        options.max = size(280.0, 160.0);
+        let l = lay(&f.name, &d, &s, &options);
+        assert!(l.crowded.is_empty(), "{a:?}: {:?}", l.crowded);
+    }
+    // 箱 2 個を結ぶ線。横長の版面でも縦長の版面でも収まる。
+    let d = Figure::new("2 個", 2, &[(0, 1)]).without_texts().checked();
+    let s = sizes(&d);
+    for max in [size(350.0, 100.0), size(200.0, 180.0)] {
+        let mut options = LayoutOptions::new(Arrangement::Free, GAP);
+        options.max = max;
+        lay("2 個", &d, &s, &options);
     }
 }
 

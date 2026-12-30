@@ -70,6 +70,11 @@ pub(crate) fn is_blank(s: &str) -> bool {
     })
 }
 
+/// ID を並べる順。短い順、同じ長さなら文字の順（`n2` が `n10` より先になる）。
+pub(crate) fn id_order(id: &str) -> (usize, &str) {
+    (id.len(), id)
+}
+
 /// 箱・線・枠の ID に使える文字だけか。見た目が同じ別の ID を作らせないため、半角の英数字と `_` `-` に絞る
 /// （スキーマの `pattern` と同じ規則）。
 pub(crate) fn is_id(s: &str) -> bool {
