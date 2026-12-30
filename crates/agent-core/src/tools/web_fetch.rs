@@ -54,6 +54,7 @@ pub const PAGE_CLOSE: &str = envelope::CLOSE;
 mod extract;
 mod extract_dom;
 mod extract_limits;
+mod extract_sink;
 mod input;
 mod render;
 mod sections;

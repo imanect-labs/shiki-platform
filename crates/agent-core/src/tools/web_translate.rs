@@ -726,17 +726,16 @@ fn summary(
              次にユーザーが続きを求めたら web_translate を url={url}・target_lang={lang}・part={} で 1 回だけ呼ぶ。",
             part + 1
         );
-    } else {
-        if source_capped {
-            content.push_str(
-                "ページが非常に長く、取得できた範囲の最後まで訳した（それより後ろは取得していない）。",
-            );
-        }
-        if clipped {
-            content.push_str(
-                "ページの構造が複雑で、原文の一部を取り出せていない（取り出せた範囲の最後まで訳した）。",
-            );
-        }
+    } else if source_capped {
+        content.push_str(
+            "ページが非常に長く、取得できた範囲の最後まで訳した（それより後ろは取得していない）。",
+        );
+    }
+    if clipped {
+        // 続きの部とは別の話なので、どの部でも伝える。
+        content.push_str(
+            "ページの構造が複雑で、原文の一部を取り出せていない（続きを訳しても出てこない。表示に注記あり）。",
+        );
     }
     content
 }

@@ -2,18 +2,19 @@
 //!
 //! - 解析の前: [`browser::text::clip_depth`]（エージェントブラウザと同じ関数）で、上限を超える手前まで残す。
 //! - 解析の後と Markdown 化の直前: 実際の木の深さを上限に収める。
-//! - 解析で作るノードの数と、本文特定に掛かる手間にも上限を置く。
+//! - 解析で作る要素の数と、本文特定に掛かる手間にも上限を置く。
 
 use std::rc::Rc;
-use std::sync::LazyLock;
 
-use dom_query::{Document, NodeData, NodeId, NodeRef, Tree};
+use dom_query::{Document, NodeData, NodeRef, Tree};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::TreeBuilderOpts;
 use html5ever::{parse_document, ParseOpts};
 
+use super::extract_sink::CountingSink;
+
 /// Markdown に変える木の深さの上限（`html`・`body` と文字を含む）。ブラウザの上限とは別の値。
-const MAX_TREE_DEPTH: usize = 128;
+const MAX_TREE_DEPTH: usize = 96;
 
 /// 本文特定と正規化が包む要素（`div`・`p`・`code`）のために空けておく段数。
 const WRAPPER_DEPTH: usize = 8;
@@ -27,13 +28,10 @@ const MAX_PARSED_DEPTH: usize = MAX_TREE_DEPTH - WRAPPER_DEPTH;
 /// 次の 2 つの上限を決めるときの基準の長さ（`web_fetch` の取得の上限）。長いページは長さに比例して広げる。
 const BASE_BYTES: usize = 256 * 1024;
 
-/// 解析で作るノードの数の上限（[`BASE_BYTES`] まで）。1 ノード 5 バイトほどで、実在のページは届かない。
-const MAX_NODES: usize = 50_000;
+/// 解析で作る要素の数の上限（[`BASE_BYTES`] まで）。1 要素 6 バイトほどで、実在のページは届かない。
+const MAX_PARSED_ELEMENTS: usize = 40_000;
 
-/// [`MAX_NODES`] 番目のノードの ID。`dom_query` は番号から ID を作る手段を公開していないので、一度だけ数えて作る。
-static LAST_NODE: LazyLock<NodeId> = LazyLock::new(|| nth_node(MAX_NODES));
-
-/// 解析器へ一度に渡すバイト数。渡すたびにノードの数を確かめる。
+/// 解析器へ一度に渡すバイト数。渡すたびに要素の数を確かめる。
 const FEED_BYTES: usize = 64;
 
 /// 本文特定に掛けてよい手間の上限（[`scoring_cost`]・[`BASE_BYTES`] まで）。
@@ -42,7 +40,7 @@ const MAX_SCORING_COST: usize = 200_000_000;
 /// 上限を掛けて解析する。2 つ目は、上限で一部を切ったか。
 pub(super) fn parse(html: &str) -> (Document, bool) {
     let (html, clipped) = browser::text::clip_depth(html, MAX_DEPTH);
-    let (doc, full) = parse_nodes(html, scaled(MAX_NODES, html.len()));
+    let (doc, full) = parse_limited(html, scaled(MAX_PARSED_ELEMENTS, html.len()));
     let pruned = prune(&doc);
     (doc, clipped || full || pruned)
 }
@@ -52,15 +50,9 @@ fn scaled(limit: usize, bytes: usize) -> usize {
     limit.saturating_mul(bytes.max(BASE_BYTES)) / BASE_BYTES
 }
 
-/// `n` 番目に作られるノードの ID（根は 0 番目）。
-fn nth_node(n: usize) -> NodeId {
-    let tree = Tree::new(NodeData::Document);
-    (0..n).fold(tree.root().id, |_, _| tree.create_node(NodeData::Document))
-}
-
-/// `max_nodes` 番目のノードまで作るか、上限より深い要素ができたら、そこで読むのをやめる。
+/// 要素を `max_elements` 個まで作るか、上限より深い要素ができたら、そこで読むのをやめる。
 /// 解析の設定は `Document::from` と同じ。
-fn parse_nodes(html: &str, max_nodes: usize) -> (Document, bool) {
+fn parse_limited(html: &str, max_elements: usize) -> (Document, bool) {
     let opts = ParseOpts {
         tree_builder: TreeBuilderOpts {
             scripting_enabled: false,
@@ -68,25 +60,14 @@ fn parse_nodes(html: &str, max_nodes: usize) -> (Document, bool) {
         },
         ..ParseOpts::default()
     };
-    // 上限のノードの ID は、手前の目安を超えたページでだけ作る（長いページの上限は大きい）。
-    let mut last = if max_nodes >= MAX_NODES {
-        *LAST_NODE
-    } else {
-        nth_node(max_nodes)
-    };
-    let mut exact = max_nodes <= MAX_NODES;
-    let mut parser = parse_document(Document::default(), opts);
+    let mut parser = parse_document(CountingSink::default(), opts);
     let mut rest = html;
     while !rest.is_empty() {
         let (chunk, tail) = rest.split_at(rest.ceil_char_boundary(FEED_BYTES));
         parser.process(StrTendril::from_slice(chunk));
         rest = tail;
-        let tree = &parser.tokenizer.sink.sink.tree;
-        if !exact && tree.get(&last).is_some() {
-            last = nth_node(max_nodes);
-            exact = true;
-        }
-        if !rest.is_empty() && (tree.get(&last).is_some() || depth_exceeds(tree)) {
+        let sink = &parser.tokenizer.sink.sink;
+        if !rest.is_empty() && (sink.created() >= max_elements || depth_exceeds(&sink.doc.tree)) {
             return (parser.finish(), true);
         }
     }
@@ -286,27 +267,30 @@ mod tests {
     }
 
     #[test]
-    fn node_count_is_limited() {
+    fn element_count_is_limited() {
         let html = "<p>段落</p>".repeat(1_000);
-        let (doc, full) = parse_nodes(&html, MAX_NODES);
+        let (doc, full) = parse_limited(&html, MAX_PARSED_ELEMENTS);
         assert!(!full);
         assert_eq!(doc.select("p").length(), 1_000);
-        let (doc, full) = parse_nodes(&html, 500);
+        let (doc, full) = parse_limited(&html, 500);
         assert!(full);
         // 上限を確かめるのは渡した塊ごとなので、塊ひとつぶんは超えてよい。
-        assert!((200..300).contains(&doc.select("p").length()));
+        assert!((490..510).contains(&doc.select("p").length()));
     }
 
     /// 翻訳が読む長いページでは、量の上限も長さに比例して広がる。
     #[test]
     fn volume_limits_grow_with_the_page() {
-        assert_eq!(scaled(MAX_NODES, 10), MAX_NODES);
-        assert_eq!(scaled(MAX_NODES, BASE_BYTES), MAX_NODES);
-        assert_eq!(scaled(MAX_NODES, BASE_BYTES * 8), MAX_NODES * 8);
+        assert_eq!(scaled(MAX_PARSED_ELEMENTS, 10), MAX_PARSED_ELEMENTS);
+        assert_eq!(scaled(MAX_PARSED_ELEMENTS, BASE_BYTES), MAX_PARSED_ELEMENTS);
+        assert_eq!(
+            scaled(MAX_PARSED_ELEMENTS, BASE_BYTES * 8),
+            MAX_PARSED_ELEMENTS * 8
+        );
         // 基準の数を超えても、広げた上限までは読む。
-        let html = "<p>段落</p>".repeat(MAX_NODES / 2 + 1_000);
-        assert!(parse_nodes(&html, MAX_NODES).1);
-        assert!(!parse_nodes(&html, MAX_NODES * 2).1);
+        let html = "<p>段落</p>".repeat(MAX_PARSED_ELEMENTS + 1_000);
+        assert!(parse_limited(&html, MAX_PARSED_ELEMENTS).1);
+        assert!(!parse_limited(&html, MAX_PARSED_ELEMENTS * 2).1);
     }
 
     /// 解析を小分けにしても、まとめて解析したときと同じ DOM になる。
@@ -345,7 +329,20 @@ mod tests {
         assert_eq!(article.markdown.matches("ふつうの段落").count(), 1_000);
     }
 
-    /// 取得の上限いっぱいの、上限の深さのページを 1 秒以内に抽出する。最適化したビルドで回す:
+    /// `BASE_BYTES` ちょうどの長さのページ（余りは文字で埋める）。
+    fn full_size_page(open: &str, unit: &str, close: &str) -> String {
+        let (head, tail) = (format!("<body>{open}"), format!("{close}</body>"));
+        let room = BASE_BYTES - head.len() - tail.len();
+        let html = format!(
+            "{head}{}{}{tail}",
+            unit.repeat(room / unit.len()),
+            "x".repeat(room % unit.len())
+        );
+        assert_eq!(html.len(), BASE_BYTES);
+        html
+    }
+
+    /// 取得の上限ちょうどの長さで、上限までの深さのページを 1 秒以内に抽出する。最適化したビルドで回す:
     /// `cargo test --release -p shiki-agent-core --lib extraction_time -- --ignored --nocapture`
     #[test]
     #[ignore = "最適化したビルドで計測する"]
@@ -367,25 +364,21 @@ mod tests {
                 MAX_DEPTH / 2,
                 MAX_DEPTH - levels,
             ] {
+                let name = open;
                 let (open, close) = (open.repeat(depth / levels), close.repeat(depth / levels));
                 // 本文の置き方を変えた 3 通り。Markdown 化まで含めて測る。
-                let gathered = format!(
-                    "{open}{}{close}",
-                    paragraph.repeat(BASE_BYTES / paragraph.len())
-                );
                 let branch = format!("{open}{paragraph}{close}");
-                let spread = branch.repeat(BASE_BYTES / branch.len());
-                let lines = "<h2>x</h2>x";
-                let lines = format!("{open}{}{close}", lines.repeat(BASE_BYTES / lines.len()));
-                for (shape, body) in [("gathered", gathered), ("spread", spread), ("lines", lines)]
-                {
+                for (shape, html) in [
+                    ("gathered", full_size_page(&open, paragraph, &close)),
+                    ("spread", full_size_page("", &branch, "")),
+                    ("lines", full_size_page(&open, "<h2>x</h2>x", &close)),
+                ] {
                     let started = std::time::Instant::now();
-                    let article = extract(&format!("<body>{body}</body>"));
+                    let article = extract(&html);
                     let elapsed = started.elapsed();
                     println!(
-                        "{elapsed:>12.1?} {shape} {depth} {} {}",
-                        article.extractor,
-                        &open[..5]
+                        "{elapsed:>12.1?} {shape} {depth} {} {name}",
+                        article.extractor
                     );
                     assert!(elapsed.as_secs_f64() < 1.0, "{shape} {depth}: {elapsed:?}");
                 }

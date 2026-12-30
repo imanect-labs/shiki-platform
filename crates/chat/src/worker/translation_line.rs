@@ -36,9 +36,19 @@ pub(super) fn line(translation: &serde_json::Value) -> String {
         ),
         _ => String::new(),
     };
+    let clipped = translation
+        .get("source_clipped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    // 抽出で欠けた原文は、続きの部にも読み直しにも出てこない。
+    let missing = if clipped {
+        "ページの構造が複雑なため原文の一部は取り出せていない（続きの部にも web_fetch の結果にも出てこない）。"
+    } else {
+        ""
+    };
     format!(
         "[翻訳済みのページ: {url}（{lang}・訳文 {chars} 文字を会話に表示済み。訳文は履歴に含めていない。\
-         {rest}内容を問われたら web_fetch で原文を読む）]"
+         {rest}{missing}内容を問われたら web_fetch で原文を読む）]"
     )
 }
 
@@ -75,6 +85,14 @@ mod tests {
             "part": 3, "parts": 3,
         }));
         assert!(!last.contains("part="), "{last}");
+        assert!(!last.contains("取り出せていない"), "{last}");
+        // 抽出で原文の一部が欠けたことは、途中の部でも次のターンへ伝える。
+        let clipped = super::line(&serde_json::json!({
+            "source_url": "https://example.com/a", "target_lang": "ja", "markdown": "訳",
+            "part": 1, "parts": 3, "source_clipped": true,
+        }));
+        assert!(clipped.contains("part=2"), "{clipped}");
+        assert!(clipped.contains("取り出せていない"), "{clipped}");
         let mut tools = Vec::new();
         super::super::history::tools_in_use(&blocks, &mut tools);
         assert_eq!(tools, vec!["web_translate".to_string()]);

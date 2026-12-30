@@ -98,10 +98,23 @@ test.describe("書き出しに Web ページの訳文が入る（#1161）", () =
     expectPageRules(md, 2);
   });
 
-  test("原文の一部を取り出せなかったことを、画面と書き出しの両方で伝える", async ({ page }) => {
+  test("原文の一部を取り出せなかったことを、途中の部でも画面・コピー・書き出しで伝える", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        configurable: true,
+        value: async (text: string) => {
+          (window as unknown as { copied?: string }).copied = text;
+        },
+      });
+    });
     const notice = "ページの構造が複雑なため、原文の一部は取り出せていません。";
-    const exportButton = await askWithTranslation(page, { ...TRANSLATION, part: 2, source_clipped: true });
+    const exportButton = await askWithTranslation(page, { ...TRANSLATION, source_clipped: true });
     await expect(page.getByTestId("translation-notice")).toHaveText(notice);
+    await expect(page.getByTestId("translation-more")).toBeVisible();
+    await page.getByRole("button", { name: "訳文をコピー" }).click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied))
+      .toContain(notice);
     await exportButton.click();
     expect(await download(page, "message-export-md")).toContain(notice);
   });

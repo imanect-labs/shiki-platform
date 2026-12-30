@@ -15,13 +15,20 @@ import { Check, Copy, ExternalLink, Languages, TriangleAlert } from "lucide-reac
 import { Markdown } from "@/components/prompt-kit/markdown";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { collectImageSources, type ImageProxy } from "@/lib/answer-images";
-import { langLabel, parseTranslation, translationTitle, type Translation } from "@/lib/translation";
+import {
+  langLabel,
+  parseTranslation,
+  SOURCE_CLIPPED_NOTE,
+  translationTitle,
+  type Translation,
+} from "@/lib/translation";
 
 /// コピーする本文（見出し・出典・機械翻訳の注記を添える）。
 function copyText(t: Translation): string {
   const title = translationTitle(t);
   const head = title ? `# ${title}\n\n` : "";
-  return `${head}出典: ${t.sourceUrl}（機械翻訳）\n\n${t.markdown}\n`;
+  const note = t.sourceClipped ? `。${SOURCE_CLIPPED_NOTE}` : "";
+  return `${head}出典: ${t.sourceUrl}（機械翻訳）${note}\n\n${t.markdown}\n`;
 }
 
 /// `print` は書き出しの印刷（PDF）用: コピーの操作と「続けて」の案内を出さない（紙面では押せない）。
@@ -47,7 +54,7 @@ export function TranslationBlock({
   const notices = [
     t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま表示しています。" : null,
     t.sourceTruncated && !more ? "ページが非常に長いため、取得できた範囲までを訳しています。" : null,
-    t.sourceClipped && !more ? "ページの構造が複雑なため、原文の一部は取り出せていません。" : null,
+    t.sourceClipped ? SOURCE_CLIPPED_NOTE : null,
   ].filter(Boolean);
 
   return (

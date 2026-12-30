@@ -21,6 +21,9 @@ export type Translation = {
   parts: number;
 };
 
+/// 抽出で原文の一部が欠けたときの注記（画面・印刷・コピー・書き出しで共用）。続きの部にも出てこないので、どの部にも出す。
+export const SOURCE_CLIPPED_NOTE = "ページの構造が複雑なため、原文の一部は取り出せていません。";
+
 const LANG_LABELS: Record<string, string> = {
   ja: "日本語",
   en: "英語",
