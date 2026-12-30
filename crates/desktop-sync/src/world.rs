@@ -491,23 +491,41 @@ impl<'a> Matcher<'a> {
         if waiting.is_empty() {
             return;
         }
-        let new_on_pc: HashSet<Digest> = self
-            .pc_items
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| world.pc.owner(index + 1) == UNOWNED)
-            .filter_map(|(_, item)| match item.content {
-                PcContent::File(digest) => Some(digest),
-                _ => None,
-            })
-            .collect();
+        let mut places: HashMap<Digest, Vec<usize>> = HashMap::new();
+        for (index, item) in self.pc_items.iter().enumerate() {
+            if let PcContent::File(digest) = item.content {
+                places.entry(digest).or_default().push(index + 1);
+            }
+        }
         for (owner, digest) in waiting {
-            if new_on_pc.contains(&digest) {
+            let mut found = false;
+            for node in places.get(&digest).into_iter().flatten() {
+                let holder = self.world.pc.owner(*node);
+                if holder == UNOWNED {
+                    found = true;
+                } else if self.would_send(holder, digest) {
+                    // 台帳の別のファイルの場所へ動かされている。その更新として送らない。
+                    found = true;
+                    self.world.entities[holder].state =
+                        State::Held(HoldReason::AccessLostWithUnsentEdit);
+                }
+            }
+            if found {
                 self.strayed.insert(digest);
                 self.world.entities[owner].state =
                     State::Held(HoldReason::AccessLostWithUnsentEdit);
             }
         }
+    }
+
+    /// 台帳の項目 `index` の場所にあるこの内容が、本人の編集として送られうるか（最後に一致した内容でも、Drive の今の
+    /// 内容でもない）。
+    fn would_send(&self, index: usize, digest: Digest) -> bool {
+        let entity = &self.world.entities[index];
+        let agreed = entity.record.as_ref().and_then(|r| r.digest);
+        let on_drive = entity.drive_at().map(|at| at.content);
+        agreed != Some(digest)
+            && !matches!(on_drive, Some(DriveContent::File { digest: d, .. }) if d == digest)
     }
 
     /// 権限を失って消す `index` の元の場所へ、改名で来ていたもの。場所が空くので、もう聞かなくてよい。
@@ -659,8 +677,12 @@ impl<'a> Matcher<'a> {
             return false;
         };
         let known = [arriving.digest, arriving.replaced].contains(&Some(here));
-        match self.world.entities[owner].drive_at().map(|at| at.content) {
-            Some(DriveContent::File { digest, .. }) => !known && digest != here,
+        match &self.world.entities[owner].drive {
+            OnDrive::At(at) => {
+                matches!(at.content, DriveContent::File { digest, .. } if !known && digest != here)
+            }
+            // Drive で消えていても、PC のものをごみ箱へ移す前に聞く。
+            OnDrive::Deleted => !known,
             _ => false,
         }
     }

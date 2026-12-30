@@ -8,7 +8,6 @@ use crate::plan::{
 };
 use crate::planner::{Planner, Side};
 use crate::settle::Place;
-use crate::tree::ROOT;
 use crate::world::{Coming, DriveAt, Entity, OnDrive, OnPc, Recorded, State};
 
 // 下の `else { return }` は、どれも起きない。一覧から来た項目は ID を必ず持ち、この計画の中で作った項目には
@@ -218,6 +217,7 @@ impl Planner<'_> {
             });
         }
         let first = (place.parent, self.naming.name(&place.name, kind, 1));
+        // このファイル自身の、台帳に残った前の場所は、空いているとみなす（このあと書き直す）。
         let mut number = self.next_number.get(&first).copied().unwrap_or(1);
         let name = loop {
             let name = self.naming.name(&place.name, kind, number);
@@ -227,7 +227,7 @@ impl Planner<'_> {
             };
             let free = [Side::Pc, Side::Drive, Side::Ledger]
                 .iter()
-                .all(|side| self.slot_is_free(*side, &at, ROOT).is_ok());
+                .all(|side| self.slot_is_free(*side, &at, index).is_ok());
             if free {
                 break name;
             }
@@ -259,6 +259,7 @@ impl Planner<'_> {
             state: State::Pending,
         });
         self.enqueue(copy);
+        self.remember_copy(copy);
         Some(PcFile { path, digest })
     }
 

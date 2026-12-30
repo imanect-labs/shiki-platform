@@ -507,6 +507,42 @@ fn stopping_after_the_copy_does_not_make_a_second_one() {
 }
 
 #[test]
+fn files_shortened_to_the_same_copy_name_share_one_copy() {
+    // 長い名前のコピーは短くなって同じ名前になる。同じ内容なら 1 つで足り、途中で止まっても数は変わらない。
+    let mut world = World::new(Mode::TwoWay);
+    let same = common::digest(1_000);
+    for n in 0..3 {
+        let name = format!("{}{n}.txt", "長".repeat(80));
+        world.pc_put(&name, same);
+        world.drive_write(&name);
+    }
+    let mut stopped = world.clone();
+    let copies = |plan: &Plan| count(plan, |a| matches!(a, Action::CopyOnPc { .. }));
+    assert_eq!(copies(&world.sync()), 1);
+    assert_eq!(world.pc.len(), 4);
+    let steps = stopped.plan().steps;
+    stopped.run(&steps[..2]);
+    assert_eq!(copies(&stopped.sync()), 0);
+    assert_eq!(stopped.pc_view(), world.pc_view());
+}
+
+#[test]
+fn copy_name_left_in_the_ledger_by_the_same_file_is_reused() {
+    // 前のコピーが Drive で元の名前に戻され、PC でも動かした直後に止まった。台帳にはコピーの名前が残っている。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_write(COPY);
+    world.sync();
+    world.drive_move(COPY, "a.txt");
+    world.drive_write("a.txt");
+    world.pc_write(COPY);
+    stop_right_after(&mut world, |a| matches!(a, Action::MoveOnPc { .. }));
+    let mine = world.pc_digest("a.txt");
+    world.sync();
+    assert_eq!(world.pc_digest(COPY), mine);
+    assert_eq!(world.pc.len(), 2);
+}
+
+#[test]
 fn original_is_not_replaced_once_its_copy_was_rewritten() {
     let mut world = synced();
     let mine = world.pc_write("a.txt");
@@ -697,6 +733,47 @@ fn a_third_content_after_an_interrupted_replacement_asks() {
         assert_eq!(world.sync().held, []);
         world.assert_same_on_both();
     }
+}
+
+#[test]
+fn a_third_content_after_an_interrupted_replacement_is_not_trashed_with_drive() {
+    // 競合で置き換え始めたところで止まり、本人が PC を前に一致した内容に戻し、Drive では消された。
+    let mut world = synced();
+    let agreed = world.pc_digest("a.txt").unwrap();
+    world.pc_write("a.txt");
+    world.drive_write("a.txt");
+    let steps = world.plan().steps;
+    let replace = steps
+        .iter()
+        .position(|s| matches!(s.action, Action::ReplaceOnPc { .. }));
+    let replace = replace.unwrap();
+    world.run(&steps[..replace]);
+    world.ledger.prepare(&steps[replace].action).unwrap();
+    world.pc_put("a.txt", agreed);
+    world.drive_delete("a.txt");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::TrashOnPc { .. })), 0);
+    assert!(held(&plan).contains(&("a.txt", HoldReason::ChangedWhileReplacing)));
+    assert_eq!(world.pc_digest("a.txt"), Some(agreed));
+}
+
+#[test]
+fn placed_file_moved_over_another_is_not_sent_as_its_update_after_losing_access() {
+    // 置いた直後に止まり、本人がそれを、同期済みの別のファイルの場所へ動かした。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("shared");
+    world.pc_write("shared/b.txt");
+    world.sync();
+    let before = world.drive_digest("shared/b.txt");
+    world.drive_write("a.txt");
+    stop_right_after(&mut world, |a| matches!(a, Action::PlaceOnPc { .. }));
+    world.pc_delete("shared/b.txt");
+    world.pc_move("a.txt", "shared/b.txt");
+    world.drive_lose_access("a.txt");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::SendUpdate { .. })), 0);
+    assert_eq!(world.drive_digest("shared/b.txt"), before);
+    assert!(held(&plan).contains(&("shared/b.txt", HoldReason::AccessLostWithUnsentEdit)));
 }
 
 #[test]

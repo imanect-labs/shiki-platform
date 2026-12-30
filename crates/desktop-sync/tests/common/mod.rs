@@ -491,6 +491,7 @@ impl World {
             Action::SendUpdate { source, onto } => {
                 let file_id = self.check_pc_file(source.path(), source.digest())?;
                 self.check_idle(onto, returned)?;
+                self.check_not_lost(source.digest());
                 self.check_editable(onto.target().id())?;
                 self.drive_put(onto.target().path().as_str(), source.digest());
                 Ok(Receipt::SentUpdate {

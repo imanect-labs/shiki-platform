@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use crate::input::{DeletionLimits, Digest, ItemKind, Mode, PcContent};
+use crate::input::{DeletionLimits, Digest, DriveContent, ItemKind, Mode, PcContent};
 use crate::names::{keys_of_copy, keys_of_original, CopyKey, CopyKind, CopyNaming};
 use crate::path::RelPath;
 use crate::plan::{Action, Halt, Held, HoldReason, Plan, Step, StepReason};
@@ -32,7 +32,12 @@ pub(crate) enum Wait {
 }
 
 /// 内容・入っているフォルダ・元の名前から引く、別名のコピー。
-type Copies = HashMap<(Digest, usize, CopyKey), Vec<usize>>;
+#[derive(Default)]
+struct Copies {
+    by_key: HashMap<(Digest, usize, CopyKey), Vec<usize>>,
+    /// 短くしてあるコピーの、本体の長さ。
+    shortened: BTreeSet<usize>,
+}
 
 pub(crate) struct Planner<'a> {
     pub(crate) world: World,
@@ -323,7 +328,8 @@ impl<'a> Planner<'a> {
         held
     }
 
-    /// 一覧にあった PC の別名のコピーのうち、`original` のコピーで、この内容でありうるものから、`wanted` が選ぶもの。
+    /// PC の別名のコピー（この計画で作るものを含む）のうち、`original` のコピーで、この内容でありうるものから、`wanted` が
+    /// 選ぶもの。
     pub(crate) fn find_in_copies<T>(
         &mut self,
         digest: Digest,
@@ -332,9 +338,9 @@ impl<'a> Planner<'a> {
         wanted: impl Fn(&Self, usize) -> Option<T>,
     ) -> Option<T> {
         let copies = self.copies.take().unwrap_or_else(|| self.index_copies());
-        let found = keys_of_original(&original.name, kind)
+        let found = keys_of_original(&original.name, kind, copies.shortened.iter().copied())
             .into_iter()
-            .filter_map(|key| copies.get(&(digest, original.parent, key)))
+            .filter_map(|key| copies.by_key.get(&(digest, original.parent, key)))
             .flatten()
             .find_map(|index| wanted(self, *index));
         self.copies = Some(copies);
@@ -342,19 +348,47 @@ impl<'a> Planner<'a> {
     }
 
     fn index_copies(&self) -> Copies {
-        let world = &self.world;
-        let mut copies = Copies::new();
-        for (index, entity) in world.entities.iter().enumerate() {
-            let Some(pc) = &entity.pc else { continue };
-            let PcContent::File(digest) = pc.content else {
-                continue;
-            };
-            let parent = world.pc.owner(world.pc.parent(pc.node));
-            for key in keys_of_copy(world.pc.name(pc.node)) {
-                copies.entry((digest, parent, key)).or_default().push(index);
-            }
+        let mut copies = Copies::default();
+        for index in 1..self.world.entities.len() {
+            self.add_to(&mut copies, index);
         }
         copies
+    }
+
+    /// この計画で作ったコピーも、同じ内容で同じ名前に短くなるほかのファイルから使えるようにする（途中で止まって、
+    /// やり直したときと、作るコピーの数が変わらないように）。
+    pub(crate) fn remember_copy(&mut self, index: usize) {
+        if let Some(mut copies) = self.copies.take() {
+            self.add_to(&mut copies, index);
+            self.copies = Some(copies);
+        }
+    }
+
+    fn add_to(&self, copies: &mut Copies, index: usize) {
+        let entity = &self.world.entities[index];
+        let Some((pc, PcContent::File(digest))) = entity.pc.as_ref().map(|pc| (pc, pc.content))
+        else {
+            return;
+        };
+        // 使えないと分かっているものは入れない（使えない候補ばかりを、競合のたびに見直さないように）。
+        let usable = match &entity.drive {
+            OnDrive::Never => true,
+            OnDrive::At(at) => {
+                matches!(at.content, DriveContent::File { digest: d, .. } if d == digest)
+            }
+            _ => false,
+        };
+        if !usable {
+            return;
+        }
+        let parent = self.world.pc.owner(self.world.pc.parent(pc.node));
+        for key in keys_of_copy(self.world.pc.name(pc.node)) {
+            if key.shortened {
+                copies.shortened.insert(key.head_len());
+            }
+            let place = (digest, parent, key);
+            copies.by_key.entry(place).or_default().push(index);
+        }
     }
 
     pub(crate) fn tree(&self, side: Side) -> &Tree {

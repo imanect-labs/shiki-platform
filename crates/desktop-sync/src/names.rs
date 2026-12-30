@@ -12,8 +12,6 @@ const MAX_COPY_BYTES: usize = 255;
 const MAX_PC_NAME_BYTES: usize = 80;
 /// これより長いものは拡張子とみなさない（バイト）。
 const MAX_EXTENSION_BYTES: usize = 32;
-/// 短くしたコピーの名前にも、元の名前のうち必ず残る長さ（バイト）。「（…）」と拡張子を最大に取っても、これだけは残る。
-const KEPT_HEAD_BYTES: usize = 60;
 
 /// 同期できない名前の理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -213,11 +211,19 @@ fn head(name: &str, max: usize) -> &str {
 
 /// 別名のコピーを、元の名前から引くための鍵。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum CopyKey {
-    /// 元の名前（種類の語・本体・拡張子）がそのまま入っている。
-    Whole(&'static str, Box<str>, Box<str>),
-    /// 短くしてある。本体は先頭だけを見る。
-    Shortened(&'static str, Box<str>, Box<str>),
+pub(crate) struct CopyKey {
+    mark: &'static str,
+    /// コピーの名前に残っている、元の名前の本体。
+    head: Box<str>,
+    extension: Box<str>,
+    /// 名前の長さの上限のために、`head` が短くしてあるかもしれない。
+    pub(crate) shortened: bool,
+}
+
+impl CopyKey {
+    pub(crate) fn head_len(&self) -> usize {
+        self.head.len()
+    }
 }
 
 /// コピーの名前から、[`keys_of_original`] と合う鍵を作る。コピーの名前でなければ空。
@@ -226,16 +232,22 @@ pub(crate) fn keys_of_copy(name: &str) -> Vec<CopyKey> {
     let mut keys = Vec::new();
     // 拡張子が無い元の名前では、コピーの名前の全体が本体と「（…）」になる。
     for (stem, extension) in [(stem, extension), (name, "")] {
-        let Some((stem, tail)) = split_tail(stem) else {
+        let Some((head, tail)) = split_tail(stem) else {
             continue;
         };
         for kind in [CopyKind::Conflict, CopyKind::KeptOnPc] {
-            if tail.contains(kind.mark()) {
-                keys.push(CopyKey::Whole(kind.mark(), stem.into(), extension.into()));
-                if is_shortened(name) {
-                    let stem = head(stem, KEPT_HEAD_BYTES).into();
-                    keys.push(CopyKey::Shortened(kind.mark(), stem, extension.into()));
-                }
+            if !tail.contains(kind.mark()) {
+                continue;
+            }
+            let key = |shortened| CopyKey {
+                mark: kind.mark(),
+                head: head.into(),
+                extension: extension.into(),
+                shortened,
+            };
+            keys.push(key(false));
+            if is_shortened(name) {
+                keys.push(key(true));
             }
         }
         if extension.is_empty() {
@@ -245,14 +257,22 @@ pub(crate) fn keys_of_copy(name: &str) -> Vec<CopyKey> {
     keys
 }
 
-/// 元の名前から、そのコピーを引く鍵を作る。
-pub(crate) fn keys_of_original(original: &str, kind: CopyKind) -> Vec<CopyKey> {
+/// 元の名前から、そのコピーを引く鍵を作る。`lengths` は、短くしてあるコピーの本体の長さ（バイト）として実際にあるもの。
+/// PC 名・日付・番号の長さで決まるので、種類は少ない。
+pub(crate) fn keys_of_original(
+    original: &str,
+    kind: CopyKind,
+    lengths: impl Iterator<Item = usize>,
+) -> Vec<CopyKey> {
     let (stem, extension) = split_extension(original);
-    let mut keys = vec![CopyKey::Whole(kind.mark(), stem.into(), extension.into())];
-    if stem.len() > KEPT_HEAD_BYTES {
-        let stem = head(stem, KEPT_HEAD_BYTES).into();
-        keys.push(CopyKey::Shortened(kind.mark(), stem, extension.into()));
-    }
+    let key = |head: &str, shortened| CopyKey {
+        mark: kind.mark(),
+        head: head.into(),
+        extension: extension.into(),
+        shortened,
+    };
+    let mut keys = vec![key(stem, false)];
+    keys.extend(lengths.filter_map(|length| Some(key(stem.get(..length)?, true))));
     keys
 }
 
@@ -443,9 +463,9 @@ mod tests {
                         );
                         assert!(is_copy_of(&name, &original, kind), "{original} → {name}");
                         let keys = keys_of_copy(&name);
-                        assert!(keys_of_original(&original, kind)
-                            .iter()
-                            .any(|k| keys.contains(k)));
+                        let lengths = keys.iter().filter(|k| k.shortened).map(CopyKey::head_len);
+                        let wanted = keys_of_original(&original, kind, lengths);
+                        assert!(wanted.iter().any(|k| keys.contains(k)));
                         assert_eq!(is_kept_on_pc(&name), kind == KeptOnPc);
                     }
                 }

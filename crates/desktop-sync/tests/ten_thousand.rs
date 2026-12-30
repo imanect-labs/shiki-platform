@@ -19,6 +19,7 @@ use desktop_sync::{
 const FOLDERS: usize = 200;
 const FILES: usize = 9_800;
 
+#[derive(Clone)]
 struct Listings {
     entries: BTreeMap<DriveId, LedgerEntry>,
     pc: PcListing,
@@ -249,6 +250,46 @@ fn resuming_after_half_of_the_copies_were_made() {
     assert_eq!(
         (plan.steps.len(), plan.held.len()),
         (FOLDERS + FILES * 3 - made, 0)
+    );
+}
+
+#[test]
+fn resuming_with_long_names_and_the_same_content() {
+    // 共通のひな形の長い名前で、見分ける番号は名前の途中にある。半分のコピーを作ったところからやり直す。
+    let mut listings = synced();
+    listings.entries.clear();
+    let items = listings
+        .pc
+        .items
+        .iter_mut()
+        .zip(&mut listings.drive.items)
+        .enumerate();
+    for (n, (pc, drive)) in items.skip(FOLDERS) {
+        let (before, after) = ("共通のひな形の名前".repeat(3), "後ろの長い説明".repeat(9));
+        let long = path(&format!("部署000/{before}{n:05}{after}.txt"));
+        (pc.path, drive.path) = (long.clone(), long);
+        pc.content = PcContent::File(digest(9_999_999));
+    }
+    let first = measure("長い名前・同じ内容で競合", listings.clone());
+    let copies = first.steps.iter().filter_map(|s| match &s.action {
+        Action::CopyOnPc { to, .. } => Some(to.path().clone()),
+        _ => None,
+    });
+    let copies: Vec<_> = copies.step_by(2).collect();
+    assert_eq!(copies.len(), FILES / 2);
+    for (n, path) in copies.into_iter().enumerate() {
+        let file_id = FileId(format!("copy:{n:016x}").into());
+        let content = PcContent::File(digest(9_999_999));
+        listings.pc.items.push(PcItem {
+            path,
+            file_id,
+            content,
+        });
+    }
+    let plan = measure("長い名前・同じ内容での再開", listings);
+    assert_eq!(
+        (plan.steps.len(), plan.held.len()),
+        (FOLDERS + FILES * 3 - FILES / 2, 0)
     );
 }
 
