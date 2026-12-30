@@ -1,0 +1,20 @@
+[package]
+name = "shiki-ja-tokenizer"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+[lib]
+name = "ja_tokenizer"
+
+[dependencies]
+lindera = { version = "4.0", features = ["embed-ipadic"] }
+lindera-tantivy = { version = "4.0", features = ["embed-ipadic"] }
+tantivy-tokenizer-api = "0.6"
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

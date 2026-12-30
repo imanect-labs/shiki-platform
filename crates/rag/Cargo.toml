@@ -46,8 +46,7 @@ unicode-normalization = "0.1"
 
 # 全文検索（Task 2.5）: BM25 + 日本語形態素。lindera-tantivy 4.x は tantivy 0.25 系と対。
 tantivy = "0.25"
-lindera = { version = "4.0", features = ["embed-ipadic"] }
-lindera-tantivy = { version = "4.0", features = ["embed-ipadic"] }
+shiki-ja-tokenizer.workspace = true
 
 [dev-dependencies]
 shiki-testenv.workspace = true

@@ -28,15 +28,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use authz::AuthContext;
-use lindera::dictionary::load_dictionary;
-use lindera::mode::Mode;
-use lindera::segmenter::Segmenter;
-use lindera::tokenizer::Tokenizer as LTokenizer;
-use lindera_tantivy::stream::LinderaTokenStream;
+use ja_tokenizer::SharedJaTokenizer;
 use tantivy::collector::TopDocs;
 use tantivy::indexer::IndexWriterOptions;
 use tantivy::query::{BooleanQuery, Occur, Query, TermSetQuery};
@@ -57,57 +53,6 @@ const WRITER_HEAP_BYTES: usize = 20 * 1024 * 1024;
 /// writer 1 本あたりのマージスレッド数。既定（4）だと 1 writer で 6 スレッドになる
 /// （索引 1・segment updater 1・マージ 4）。小さなテナント索引のマージは 1 本で足りる。
 const WRITER_MERGE_THREADS: usize = 1;
-
-/// プロセスで 1 部だけ持つ形態素解析器（#816）。
-///
-/// `LinderaTokenizer` は辞書ごと**深く複製**される（IPADIC の double-array だけで約 16MB を
-/// deserialize / コピー）ので、索引ごとに作ると「開いている索引数 × 辞書」のメモリになり、
-/// LRU・アイドル解放で索引を開き直すたびに読み直しも走る。辞書は読取専用なので `Arc` で共有する。
-static JA_TOKENIZER: OnceLock<Result<Arc<LTokenizer>, String>> = OnceLock::new();
-
-/// [`JA_TOKENIZER`] を共有する Tantivy トークナイザ。複製は `Arc` の参照を増やすだけ。
-#[derive(Clone)]
-pub(crate) struct SharedJaTokenizer {
-    inner: Arc<LTokenizer>,
-    token: tantivy::tokenizer::Token,
-}
-
-impl SharedJaTokenizer {
-    pub(crate) fn new() -> Result<Self, RagError> {
-        let inner = JA_TOKENIZER
-            .get_or_init(|| {
-                let dictionary = load_dictionary("embedded://ipadic")
-                    .map_err(|e| format!("Lindera 辞書のロードに失敗: {e}"))?;
-                let segmenter = Segmenter::new(Mode::Normal, dictionary, None);
-                Ok(Arc::new(LTokenizer::new(segmenter)))
-            })
-            .clone()
-            .map_err(RagError::Fulltext)?;
-        Ok(SharedJaTokenizer {
-            inner,
-            token: tantivy::tokenizer::Token::default(),
-        })
-    }
-}
-
-impl tantivy::tokenizer::Tokenizer for SharedJaTokenizer {
-    type TokenStream<'a> = LinderaTokenStream<'a>;
-
-    fn token_stream<'a>(&'a mut self, text: &'a str) -> LinderaTokenStream<'a> {
-        self.token.reset();
-        // 上流（lindera-tantivy）は失敗で panic するが、ここではトークン 0 個として続ける
-        // （埋め込み辞書の形態素解析は入力によらず失敗しない想定・失敗は記録する）。
-        let tokens = self.inner.tokenize(text).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "Lindera の形態素解析に失敗（トークン 0 個として扱う）");
-            Vec::new()
-        });
-        LinderaTokenStream {
-            tokens,
-            token: &mut self.token,
-            current_index: 0,
-        }
-    }
-}
 
 /// 常駐資源の上限（#816・モジュール冒頭）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
