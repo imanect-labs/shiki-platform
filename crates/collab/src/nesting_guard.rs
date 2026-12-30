@@ -17,6 +17,8 @@ use yrs::{Any, Array, ArrayRef, Doc, Map, MapRef, Out, ReadTxn, Text, Transact, 
 
 use crate::error::CollabError;
 
+/// 別スレッドでの実行がこの回数続いたら数え直す（消して浅くなった分を見積もりに反映する）。
+const RECOUNT_EVERY: u32 = 64;
 /// その場で実行する段数の上限。
 const INLINE_DEPTH: usize = 256;
 /// 受け付ける段数の上限（見積もり）。見積もりは共有型の数まで膨らむので、浅くて大きい表の
@@ -41,6 +43,8 @@ struct Estimate {
     upper: usize,
     /// 最後に数えた段数。
     counted: usize,
+    /// 数え直してから、別スレッドで実行した回数。
+    threaded: u32,
 }
 
 impl NestingGuard {
@@ -72,7 +76,7 @@ impl NestingGuard {
         if depth <= INLINE_DEPTH {
             return Ok(f());
         }
-        std::thread::scope(|scope| {
+        let result = std::thread::scope(|scope| -> Result<R, CollabError> {
             let worker = std::thread::Builder::new()
                 .name("collab-nesting".into())
                 .stack_size(BASE_BYTES + depth * BYTES_PER_LEVEL)
@@ -82,7 +86,19 @@ impl NestingGuard {
                 Ok(result) => Ok(result),
                 Err(panic) => std::panic::resume_unwind(panic),
             }
-        })
+        })?;
+        // 浅い文書に要素をまとめて足しただけなら、ここで数え直して、次からその場での実行に戻す。
+        est.threaded += 1;
+        if est.counted <= INLINE_DEPTH || est.threaded >= RECOUNT_EVERY {
+            if let Some(counted) = count_depth(doc) {
+                *est = Estimate {
+                    upper: counted,
+                    counted,
+                    threaded: 0,
+                };
+            }
+        }
+        Ok(result)
     }
 
     /// 浅くなったはずなので、次に必要になったら数え直す。
@@ -299,8 +315,8 @@ mod tests {
                 .run(&doc, added, || std::thread::current().id())
                 .unwrap()
         };
-        assert_eq!(at(1), here);
-        assert_ne!(at(INLINE_DEPTH), here);
+        assert_ne!(at(INLINE_DEPTH + 10), here);
+        assert_ne!(at(0), here);
         // 浅くしたあとに数え直すと、その場での実行に戻る。
         guard
             .run(&doc, 0, || {
@@ -310,6 +326,53 @@ mod tests {
             .unwrap();
         guard.recount();
         assert_eq!(at(0), here);
+    }
+
+    /// 浅い文書に要素をまとめて足したあとの、文字だけの変更はその場で実行する。
+    #[test]
+    fn text_changes_after_a_large_shallow_change_run_in_place() {
+        let doc = Doc::new();
+        let guard = NestingGuard::default();
+        let fragment = doc.get_or_insert_xml_fragment("default");
+        let here = std::thread::current().id();
+        for _ in 0..2 {
+            let ran = guard
+                .run(&doc, INLINE_DEPTH + 1, || {
+                    let mut txn = doc.transact_mut();
+                    for _ in 0..=INLINE_DEPTH {
+                        fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+                    }
+                    std::thread::current().id()
+                })
+                .unwrap();
+            assert_ne!(ran, here);
+            for _ in 0..3 {
+                let ran = guard.run(&doc, 0, || std::thread::current().id()).unwrap();
+                assert_eq!(ran, here);
+            }
+        }
+    }
+
+    /// 深い所を消したあとも、しばらくすればその場での実行に戻る。
+    #[test]
+    fn the_estimate_follows_removals() {
+        let doc = quotes(INLINE_DEPTH * 2);
+        let guard = NestingGuard::default();
+        let fragment = doc.get_or_insert_xml_fragment("default");
+        guard.run(&doc, INLINE_DEPTH * 2, || ()).unwrap();
+        guard
+            .run(&doc, 0, || {
+                fragment.remove_range(&mut doc.transact_mut(), 0, 1);
+            })
+            .unwrap();
+        for _ in 0..RECOUNT_EVERY {
+            guard.run(&doc, 0, || ()).unwrap();
+        }
+        let here = std::thread::current().id();
+        assert_eq!(
+            guard.run(&doc, 0, || std::thread::current().id()).unwrap(),
+            here
+        );
     }
 
     #[test]

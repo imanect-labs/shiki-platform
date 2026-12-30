@@ -189,13 +189,28 @@ fn nesting_beyond_the_limit_is_flattened_without_losing_text() {
 /// 平らにした形は、もう一度正規化しても変わらない。
 #[test]
 fn flattened_markdown_is_stable() {
-    for kinds in &KINDS[..3] {
-        let once = normalize_markdown(&nested_md(kinds, MAX_NESTING * 2));
+    for kinds in KINDS {
+        // 平らになる所に、段落をまたぐ書式も置く。
+        let last = text(MAX_NESTING * 2);
+        let md = nested_md(kinds, MAX_NESTING * 2).replace(&last, &format!("**{last}**"));
+        let once = normalize_markdown(&md);
+        assert!(once.contains(&format!("**{last}**")), "{kinds:?}");
         assert_eq!(normalize_markdown(&once), once, "{kinds:?}");
         let doc = Doc::new();
         import_markdown(&doc, &once);
         assert_eq!(doc_to_markdown(&doc), once, "{kinds:?}");
     }
+}
+
+/// チェックリストの中のリストや段落も、書き出して読み直すと同じ形になる。
+#[test]
+fn blocks_inside_checklists_survive_the_round_trip() {
+    let md = "- [ ] 親\n  - [x] 子\n    - 孫\n\n  **続き**の段落\n";
+    let blocks = parse_markdown(md);
+    assert_eq!(depth(&blocks), 3);
+    let out = render_markdown(&blocks);
+    assert_eq!(out, md);
+    assert_eq!(parse_markdown(&out), blocks);
 }
 
 /// 上限を超えた項目のチェックが、外側の項目のチェックを書き換えない。

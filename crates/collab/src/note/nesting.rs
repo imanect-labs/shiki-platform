@@ -18,6 +18,14 @@ use super::yjs_map::is_on;
 /// 引用・リストの入れ子の上限（段）。リストは「リスト＋項目」で 1 段と数える。
 pub const MAX_NESTING: usize = 64;
 
+/// 記録された Yjs をそのままにしておく要素の段数の上限。
+///
+/// これ以下なら記録には手を付けず、読むときにだけ平らにする。要素を置き直すと、切断中の
+/// 利用者が元の要素に加えた編集の行き先が無くなるため。エディタで編集できる
+/// 深さ（実測で 1,000 要素前後）を超える記録には、送られていない編集も無いので、開けるように
+/// 直す。
+pub const MAX_STORED_DEPTH: usize = 1000;
+
 /// 1 回の書き込みで増えうる要素の段数の上限。1 段は最大 2 要素（リストと項目）で、
 /// 一番内側に表（表・行・セル・段落・改行）が入る。
 pub(crate) const MAX_WRITTEN_DEPTH: usize = 2 * MAX_NESTING + 8;
@@ -73,12 +81,35 @@ impl<'a, T: ReadTxn> Walk<'a, T> {
     }
 }
 
+/// 要素の段数が [`MAX_STORED_DEPTH`] を超える記録を、エディタで開ける形に直す。直した要素の
+/// 数を返す（0 なら何も書かない）。
+pub(crate) fn repair_depth(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
+    if is_deeper_than(txn, fragment, MAX_STORED_DEPTH) {
+        flatten_deep(txn, fragment)
+    } else {
+        0
+    }
+}
+
+fn is_deeper_than<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef, limit: usize) -> bool {
+    let mut stack: Vec<(XmlOut, usize)> = fragment.children(txn).map(|c| (c, 1)).collect();
+    while let Some((node, depth)) = stack.pop() {
+        if let XmlOut::Element(el) = node {
+            if depth > limit {
+                return true;
+            }
+            stack.extend(el.children(txn).map(|c| (c, depth + 1)));
+        }
+    }
+    false
+}
+
 /// 上限より深い引用・リスト（と、表の中の表）を、Yjs の上で上限の段に平らに置き直す。
 /// 直した要素の数を返す（0 なら何も書かない）。
 ///
 /// AST を経由せず要素ごと写すので、提案の印・書式・要素の属性は残る（ほどいた入れ物に付いて
 /// いた提案の印は、中のブロックへ移す）。
-pub(crate) fn flatten_deep(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
+fn flatten_deep(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
     let holders = deep_holders(txn, fragment);
     let mut fixed = 0;
     for (holder, in_table) in holders {
@@ -288,6 +319,19 @@ mod tests {
         let before = txn.state_vector();
         assert_eq!(flatten_deep(&mut txn, &fragment), 0);
         assert_eq!(txn.state_vector(), before);
+    }
+
+    /// 編集できる深さの記録には手を付けず、それより深い記録だけを直す。
+    #[test]
+    fn only_records_too_deep_to_edit_are_rewritten() {
+        for (levels, rewritten) in [(MAX_STORED_DEPTH, 0), (MAX_STORED_DEPTH + 1, 1)] {
+            let doc = Doc::new();
+            let fragment = doc.get_or_insert_xml_fragment(FRAGMENT_NAME);
+            let mut txn = doc.transact_mut();
+            nest(&mut txn, &fragment, &["blockquote"], levels);
+            assert_eq!(repair_depth(&mut txn, &fragment), rewritten, "{levels}");
+            assert_eq!(repair_depth(&mut txn, &fragment), 0, "{levels}");
+        }
     }
 
     #[test]

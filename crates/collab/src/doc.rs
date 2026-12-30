@@ -17,7 +17,7 @@ use yrs::{Doc, ReadTxn, StateVector, Transact};
 use crate::doc_kind::DocKind;
 use crate::error::CollabError;
 use crate::nesting_guard::{decode_update, NestingGuard};
-use crate::note::nesting::{flatten_deep, MAX_WRITTEN_DEPTH};
+use crate::note::nesting::{repair_depth, MAX_WRITTEN_DEPTH};
 use crate::store::{DocStore, PersistedDoc, COMPACT_EVERY};
 
 /// ブロードキャスト 1 フレーム。`from` は送信元接続 id（自己エコーの抑制に使う）。
@@ -443,49 +443,41 @@ impl LiveDoc {
         Ok(())
     }
 
-    /// ノートの Yjs を今の決まりに揃え、その update を記録する（ロード時に 1 度）。直すのは、
-    /// 以前の書き込みが残した BigInt の数値属性（#886）と、上限より深い引用・リスト。
-    /// 本文の文字は変わらないので、保存の契機にはしない（ファイルは次の編集で保存される）。
+    /// ノートの Yjs を今の決まりに揃え、その update を記録する（ロード時に 1 度・共有する前）。
+    /// 直すのは、以前の書き込みが残した BigInt の数値属性（#886）と、エディタで開けない深さの
+    /// 引用・リスト。本文の文字は変わらないので、保存の契機にはしない（ファイルは次の編集で
+    /// 保存される）。
     ///
-    /// 追記に失敗したら全状態の snapshot へ圧縮して残す（[`Self::persist_ai_update`] と同じ）。
-    /// 記録されない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
-    pub async fn repair_note(&self, store: &DocStore) -> Result<usize, CollabError> {
-        let (update, fixed) = {
+    /// 記録できたことを確かめられなければ `Err`、ロード後に他のプロセスが追記していたら
+    /// `Ok(false)` を返す。どちらの場合も、呼び出し側はこのドキュメントを共有しない。記録されて
+    /// いない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
+    pub async fn repair_note(&self, store: &DocStore) -> Result<bool, CollabError> {
+        let update = {
             let awareness = self.read_awareness()?;
             let doc = awareness.doc();
             let fragment = doc.get_or_insert_xml_fragment(crate::note::yjs_map::FRAGMENT_NAME);
             let before = doc.transact().state_vector();
             let fixed = self.nesting.run(doc, 0, || {
                 let mut txn = doc.transact_mut();
-                flatten_deep(&mut txn, &fragment)
+                repair_depth(&mut txn, &fragment)
                     + crate::note::yjs_write::repair_number_attrs(&mut txn, &fragment)
             })?;
             self.nesting.recount();
             if fixed == 0 {
-                return Ok(0);
+                return Ok(true);
             }
             let update = doc.transact().encode_state_as_update_v1(&before);
-            (update, fixed)
+            update
         };
-        match store
-            .append_update(self.node_id, &self.tenant_id, &update, "system:repair")
-            .await
-        {
-            Ok(seq) => {
-                self.last_persisted_seq.store(seq, Ordering::SeqCst);
-                self.appended_since_compact.fetch_add(1, Ordering::SeqCst);
-            }
-            Err(e) => {
-                let upto = self.last_persisted_seq.load(Ordering::SeqCst);
-                let snapshot = self.full_state()?;
-                store
-                    .compact(self.node_id, &self.tenant_id, &snapshot, upto)
-                    .await
-                    .map_err(|_| e)?;
-                self.appended_since_compact.store(0, Ordering::SeqCst);
-            }
+        let seq = self.last_persisted_seq.load(Ordering::SeqCst) + 1;
+        let recorded = store
+            .append_update_at(self.node_id, &self.tenant_id, &update, "system:repair", seq)
+            .await?;
+        if recorded {
+            self.last_persisted_seq.store(seq, Ordering::SeqCst);
+            self.appended_since_compact.fetch_add(1, Ordering::SeqCst);
         }
-        Ok(fixed)
+        Ok(recorded)
     }
 
     /// md 全文を全置換で取り込む（外部書込のインポート・Task 11P.2 単方向規約）。

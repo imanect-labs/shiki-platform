@@ -147,19 +147,20 @@ fn render_block(out: &mut String, block: &Block, prefix: &str) {
         }
         Block::BulletList(items) => {
             for item in items {
-                render_list_item(out, prefix, "- ", item);
+                render_list_item(out, prefix, "- ", 2, item);
             }
         }
         Block::OrderedList { start, items } => {
             for (i, item) in items.iter().enumerate() {
                 let marker = format!("{}. ", start + i as u64);
-                render_list_item(out, prefix, &marker, item);
+                render_list_item(out, prefix, &marker, marker.len(), item);
             }
         }
         Block::TaskList(items) => {
             for item in items {
                 let marker = if item.checked { "- [x] " } else { "- [ ] " };
-                render_list_item(out, prefix, marker, &item.content);
+                // チェックの `[x] ` は本文の側なので、継続行は箇条書きの記号 `- ` の幅に揃える。
+                render_list_item(out, prefix, marker, 2, &item.content);
             }
         }
         Block::Table(table) => {
@@ -192,9 +193,9 @@ fn render_block(out: &mut String, block: &Block, prefix: &str) {
 }
 
 /// リスト 1 項目（複数ブロック可・ネスト可）を描画する。
-/// 継続行はマーカー幅ぶんインデントする（CommonMark 準拠）。
-fn render_list_item(out: &mut String, prefix: &str, marker: &str, item: &[Block]) {
-    let cont = format!("{prefix}{}", " ".repeat(marker.len()));
+/// 継続行は `indent`（リストの記号の幅）ぶんインデントする（CommonMark 準拠）。
+fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize, item: &[Block]) {
+    let cont = format!("{prefix}{}", " ".repeat(indent));
     let mut inner = String::new();
     for (i, b) in item.iter().enumerate() {
         // 段落直後のネストリストは tight（空行なし）で続ける（正規形）。
