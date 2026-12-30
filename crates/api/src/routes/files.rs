@@ -41,6 +41,10 @@ pub struct NodeResponse {
     /// subject（AI エージェント等）や未解決時は `null`＝クライアント側でフォールバック。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by_name: Option<String>,
+    /// 共有の状態。フォルダの中身・最上位の一覧（`GET /nodes`・名前の検索を除く）だけが返す。ほかの API と、
+    /// 状態を引けなかったときは項目ごと無い（無いことを「共有していない」と読まない）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_state: Option<storage::ShareState>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -58,6 +62,7 @@ impl From<Node> for NodeResponse {
             created_by: n.created_by,
             updated_by: n.updated_by,
             updated_by_name: None,
+            share_state: None,
             created_at: n.created_at,
             updated_at: n.updated_at,
         }
