@@ -19,6 +19,7 @@
     clippy::cognitive_complexity
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,6 +77,8 @@ struct Gated {
     gate: Mutex<Option<Gate>>,
     /// 次の check を 1 回だけ、本物の答えを得た後で止める。
     check_gate: Mutex<Option<CheckGate>>,
+    /// 書き込みをすべて、本物へ渡さずに `Err` で返す（認可のサーバが落ちている形）。
+    fail_writes: AtomicBool,
     /// この relation の書き込みは、適用した後に `Err` を返す（応答だけ失われた形）。
     fail_after_apply: Mutex<Option<Relation>>,
 }
@@ -137,6 +140,9 @@ impl Gated {
     where
         F: std::future::Future<Output = Result<bool, AuthzError>>,
     {
+        if op == Op::Write && self.fail_writes.load(Ordering::SeqCst) {
+            return Err(fake_err());
+        }
         let gate = self.take_gate(op, relation);
         let (before, after) = match gate {
             Some(g) if g.when == When::Before => (Some(g), None),
@@ -276,6 +282,7 @@ async fn setup() -> Option<Ctx> {
         inner: fga.clone(),
         gate: Mutex::new(None),
         check_gate: Mutex::new(None),
+        fail_writes: AtomicBool::new(false),
         fail_after_apply: Mutex::new(None),
     });
 
@@ -1438,49 +1445,238 @@ async fn move_regrants_new_parent_after_failure() {
     assert!(can_edit().await, "移動先から継承した editor が残る");
 }
 
-/// 付与をやり直すまでの間に別の移動が確定したら、もう親でないフォルダのタプルを付けない。
+/// 移動が確定してから付与が終わるまでの間に、次の移動が来たとき、最後に残る parent のタプルは DB の今の親だけ。
+/// 1 回目の付与が遅れて成功しても、失敗してやり直しても、もう親でないフォルダのタプルを残さない（ファイル・フォルダ）。
 #[tokio::test]
-async fn move_regrant_does_not_revive_superseded_parent() {
+async fn overlapping_moves_leave_only_current_parent() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let folder = |name: String| {
+        let (c, ctx) = (&c, &ctx);
+        async move {
+            c.service
+                .create_folder(ctx, None, &name, None)
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let dirs = [folder("一".into()).await, folder("二".into()).await];
+    for (fail, is_file) in [(false, true), (true, true), (false, false), (true, false)] {
+        let name = format!("次-{fail}-{is_file}");
+        let (id, obj) = if is_file {
+            let f = c
+                .service
+                .write_file_internal(&ctx, None, &name, b"m", "text/plain", None)
+                .await
+                .unwrap();
+            (f.id, ctx.ns().file(&f.id.to_string()))
+        } else {
+            let id = folder(name).await;
+            (id, ctx.ns().folder(&id.to_string()))
+        };
+        let mv = |to: Uuid| {
+            let (c, ctx) = (&c, &ctx);
+            async move {
+                if is_file {
+                    c.service.move_file(ctx, id, Some(to), None).await
+                } else {
+                    c.service.move_folder(ctx, id, Some(to), None).await
+                }
+            }
+        };
+        let (reached, release) = c.gated.arm(Op::Write, Relation::Parent, When::Before);
+        let second = async {
+            // 1 回目は確定して、付与の前で止まっている。次の移動は、その付与が終わるのを行のロックで待つ。
+            reached.await.unwrap();
+            let call = mv(dirs[1]);
+            tokio::pin!(call);
+            tokio::select! {
+                r = &mut call => panic!("前の移動の付与の途中で次の移動が終わった: {r:?}"),
+                () = eventually("次の移動が行を待つ", || waits_on_move(&c.pool, id)) => {}
+            }
+            let _ = release.send(if fail { Release::Fail } else { Release::Go });
+            call.await
+        };
+        let (first, second) = tokio::join!(mv(dirs[0]), second);
+        first.expect("1 回目の移動は確定している");
+        second.expect("次の移動");
+        let parents: Vec<String> = tuples_of(&c.fga, &obj)
+            .await
+            .into_iter()
+            .filter(|(_, r)| r == Relation::Parent.as_str())
+            .map(|(u, _)| u)
+            .collect();
+        let want = Subject::object(&ctx.ns().folder(&dirs[1].to_string()));
+        assert_eq!(parents, [want.as_str()], "fail={fail} is_file={is_file}");
+    }
+}
+
+/// `node` の行を `FOR SHARE` で押さえている接続（親の付与の途中）に待たされている、移動のロックの文があるか。
+async fn waits_on_move(pool: &PgPool, node: Uuid) -> bool {
+    // `node` の行が押さえられていること（`FOR UPDATE` で取れないこと）も見て、ほかのテストの待ちと取り違えない。
+    let free: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM node WHERE id = $1 AND tenant_id = $2 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(node)
+    .bind(TENANT)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w \
+           JOIN pg_stat_activity h ON h.pid = ANY(pg_blocking_pids(w.pid)) \
+          WHERE w.wait_event_type = 'Lock' \
+            AND w.query LIKE 'SELECT id, kind, deleted_at FROM node%FOR UPDATE' \
+            AND h.query LIKE 'SELECT parent_id FROM node%FOR SHARE')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    free.is_none() && waiting
+}
+
+/// `node` の行を押さえている接続を切る（別の接続でその行を待ち、待たされている相手を引く）。
+async fn cut_row_holder(pool: &PgPool, node: Uuid) {
+    let mut probe = pool.acquire().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *probe)
+        .await
+        .unwrap();
+    let wait = async {
+        sqlx::query("SELECT id FROM node WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+            .bind(node)
+            .bind(TENANT)
+            .execute(&mut *probe)
+            .await
+            .unwrap();
+    };
+    let cut = eventually("行を押さえている接続を切る", || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT coalesce(bool_or(pg_terminate_backend(h)), false) \
+             FROM unnest(pg_blocking_pids($1)) AS h",
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    });
+    tokio::join!(wait, cut);
+}
+
+/// 移動の COMMIT が失敗したら、外した旧親のタプルを付け直す（移動していないので、継承した権限も元のまま）。
+#[tokio::test]
+async fn failed_move_commit_restores_old_parent() {
     let Some(c) = setup().await else { return };
     let ctx = new_member(&c, &new_org()).await;
     let mut dirs = Vec::new();
-    for name in ["一", "二"] {
-        dirs.push(
-            c.service
-                .create_folder(&ctx, None, name, None)
-                .await
-                .unwrap()
-                .id,
-        );
+    for name in ["元", "先"] {
+        let d = c
+            .service
+            .create_folder(&ctx, None, name, None)
+            .await
+            .unwrap();
+        dirs.push(d.id);
     }
     let file = c
         .service
-        .write_file_internal(&ctx, None, "次.txt", b"m", "text/plain", None)
+        .write_file_internal(&ctx, Some(dirs[0]), "戻る.txt", b"m", "text/plain", None)
         .await
         .unwrap();
-    let (reached, release) = c.gated.arm(Op::Write, Relation::Parent, When::Before);
-    let first = c.service.move_file(&ctx, file.id, Some(dirs[0]), None);
-    let second = async {
+    // 旧親を外した後・COMMIT の前で止め、その間に移動の接続を切って COMMIT を失敗させる（表のトリガーを張り替えると、
+    // 並行のほかのテストと待ち合うので使わない）。
+    let (reached, release) = c.gated.arm(Op::Delete, Relation::Parent, When::After);
+    let cut = async {
         reached.await.unwrap();
-        // 1 回目は確定して付与の前で止まっている。その間に次の移動を終える。
-        c.service
-            .move_file(&ctx, file.id, Some(dirs[1]), None)
-            .await
-            .unwrap();
-        let _ = release.send(Release::Fail);
+        cut_row_holder(&c.pool, file.id).await;
+        let _ = release.send(Release::Go);
     };
-    let (first, ()) = tokio::join!(first, second);
-    first.expect("移動は確定している");
+    let (moved, ()) = tokio::join!(c.service.move_file(&ctx, file.id, Some(dirs[1]), None), cut);
+    assert!(matches!(&moved, Err(StorageError::Db(_))), "{moved:?}");
+    assert_eq!(
+        file_in(&c.pool, dirs[0], "戻る.txt").await,
+        Some(file.id),
+        "移動は確定していない"
+    );
     let tuples = tuples_of(&c.fga, &ctx.ns().file(&file.id.to_string())).await;
     let parent = |id: Uuid| Subject::object(&ctx.ns().folder(&id.to_string()));
     assert!(
-        has(&tuples, &parent(dirs[1]), Relation::Parent),
+        has(&tuples, &parent(dirs[0]), Relation::Parent),
         "{tuples:?}"
     );
     assert!(
-        !has(&tuples, &parent(dirs[0]), Relation::Parent),
+        !has(&tuples, &parent(dirs[1]), Relation::Parent),
         "{tuples:?}"
     );
+}
+
+/// 付与のやり直しを使い切ったら、移動は確定したままエラーを返す。今の版で同じ移動先へ送り直すと付与が直る。送り直せる
+/// のは、対象と移動先の両方を編集できる人だけ。
+#[tokio::test]
+async fn exhausted_grant_is_repaired_by_resending_the_move() {
+    let Some(c) = setup().await else { return };
+    let org = new_org();
+    let owner = new_member(&c, &org).await;
+    let editor = new_member(&c, &org).await;
+    let mut dirs = Vec::new();
+    for name in ["前", "後"] {
+        let d = c
+            .service
+            .create_folder(&owner, None, name, None)
+            .await
+            .unwrap();
+        c.fga
+            .write_tuple(
+                &editor.subject(),
+                Relation::Editor,
+                &owner.ns().folder(&d.id.to_string()),
+            )
+            .await
+            .unwrap();
+        dirs.push(d.id);
+    }
+    let file = c
+        .service
+        .write_file_internal(&owner, Some(dirs[0]), "直す.txt", b"m", "text/plain", None)
+        .await
+        .unwrap();
+    let obj = owner.ns().file(&file.id.to_string());
+    let to = Subject::object(&owner.ns().folder(&dirs[1].to_string()));
+    c.gated.fail_writes.store(true, Ordering::SeqCst);
+    let failed = c
+        .service
+        .update_file_with_base(&editor, file.id, None, Some(Some(dirs[1])), Some(1), None)
+        .await;
+    c.gated.fail_writes.store(false, Ordering::SeqCst);
+    assert!(matches!(failed, Err(StorageError::Authz(_))), "{failed:?}");
+    let (parent, version): (Option<Uuid>, i64) =
+        sqlx::query_as("SELECT parent_id, version FROM node WHERE id = $1 AND tenant_id = $2")
+            .bind(file.id)
+            .bind(TENANT)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(parent, Some(dirs[1]), "移動は確定している");
+    assert!(!has(&tuples_of(&c.fga, &obj).await, &to, Relation::Parent));
+
+    let dest = dirs[1];
+    let resend = |ctx: AuthContext| {
+        let c = &c;
+        async move {
+            c.service
+                .update_file_with_base(&ctx, file.id, None, Some(Some(dest)), Some(version), None)
+                .await
+        }
+    };
+    let r = resend(editor.clone()).await;
+    assert!(
+        matches!(r, Err(StorageError::Forbidden)),
+        "継承だけの人: {r:?}"
+    );
+    resend(owner.clone())
+        .await
+        .expect("対象と移動先を編集できる人");
+    assert!(has(&tuples_of(&c.fga, &obj).await, &to, Relation::Parent));
 }
 
 /// 認可を待っている間に改名で版が上がったら、早い断りも、認可の前に読んだ版でなく今の版を返す。

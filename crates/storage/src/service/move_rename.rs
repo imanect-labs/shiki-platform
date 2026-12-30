@@ -302,18 +302,19 @@ impl StorageService {
         //      `write_tuple` は冪等（既存は成功扱い）なので、付与失敗時に同じ move を再試行すれば
         //      `parent_changed=false` でも新親タプルを張り直して修復できる（Lb76A）。
         //      コミット前付与は移動未確定時の先行アクセスを生むため避ける（Lb76C/LbiSj）。
-        //      付与の失敗は、まずここで何度かやり直す（[`ParentSwap::regrant`]）。旧親から継承した editor だけで
+        //      付けるのは、行を押さえて読んだ DB の今の親（[`ParentSwap::write_current_parent`]）。commit から付与
+        //      までの間に別の移動が確定しても、もう親でないフォルダのタプルを残さない。失敗は何度かやり直す。旧親から継承した editor だけで
         //      動かした人は、付与が無いと対象の editor を失い、送り直しても認可で止まるため。
         // 移動するのは**自ノードの parent タプルのみ**（子は OpenFGA の `from parent` 継承で追従）。
-        // 完全失敗時の残留（新親未付与＝過小権限）は再試行 or 書込イベント/outbox（Task 1.8）で収束。
+        // やり直しを使い切る・途中でプロセスが落ちると、新親の未付与（足りない側）が残り、自動では直らない。対象と
+        // 今の親フォルダの両方に editor を持つ人が、今の親への move か改名を送ると、ここに届いて付け直される。
         // この区間（旧親を外す → commit → 新親を付ける）は別のタスクで最後まで走る。呼ぶ側が旧親を外した後に
         // 捨てられても、commit と新親の付与（commit に失敗したら旧親の付け直し）まで進める（BUG-134）。
         let folder_subject = |p: Uuid| Subject::object(&ctx.ns().folder(&p.to_string()));
         let parents = ParentSwap {
             old: old_parent.filter(|_| parent_changed).map(folder_subject),
-            new: final_parent.map(folder_subject),
+            has_parent: final_parent.is_some(),
             object: self_obj,
-            new_parent: final_parent,
             node_id,
             ctx: ctx.clone(),
             pool: self.db.clone(),
@@ -471,25 +472,24 @@ impl StorageService {
 struct ParentSwap {
     /// 外す旧親（親が変わるときだけ）。
     old: Option<Subject>,
-    /// 付ける今の親（フォルダの中にあるときは、親が変わらなくても冪等に付け直す）。
-    new: Option<Subject>,
+    /// 確定した後に親フォルダを持つか（持てば、親が変わらなくても今の親のタプルを冪等に付け直す）。
+    has_parent: bool,
     object: FgaObject,
-    /// 付与をやり直すときに、行の今の親と比べる。
-    new_parent: Option<Uuid>,
     node_id: Uuid,
     ctx: AuthContext,
     pool: PgPool,
 }
 
-/// 確定した後の新親の付与に失敗したときの、やり直しの間隔（使い切ったら失敗を返す）。
-const REGRANT_WAITS: [Duration; 3] = [
+/// 今の親のタプルの付与を試す前の待ち（1 回目は待たない。使い切ったら失敗を返す）。
+const ENSURE_WAITS: [Duration; 4] = [
+    Duration::ZERO,
     Duration::from_millis(100),
     Duration::from_millis(400),
     Duration::from_secs(1),
 ];
 
 impl ParentSwap {
-    /// 旧親を外す → commit → 新親を付ける（順と補償の理由は `update_node` の説明）。
+    /// 旧親を外す → commit → 今の親を付ける（順と補償の理由は `update_node` の説明）。
     async fn commit(
         self,
         authz: Arc<dyn AuthzClient>,
@@ -502,53 +502,46 @@ impl ParentSwap {
                 .await?;
         }
         if let Err(e) = tx.commit().await {
-            // 移動が確定しなかったので、剥奪済みの旧親タプルを復元（冪等・best-effort）。
-            if let Some(old) = &self.old {
-                let _ = authz.write_tuple(old, Relation::Parent, &self.object).await;
+            // 移動が確定しなかったので、剥奪済みのタプルを付け直す（冪等・best-effort。失敗は中で記録する）。応答だけ
+            // 失われて確定していることもあるので、旧親を決め打ちせず DB の今の親に合わせる。DB を読めないままなら
+            // 付けない（余分な権限を残すより、足りない側で終える）。
+            if self.old.is_some() {
+                let _ = self.ensure_current_parent(authz.as_ref()).await;
             }
             return Err(StorageError::from(e));
         }
-        // 現在の親（folder）への parent タプルを冪等に保証する（再試行で修復可能）。
-        if let Some(new) = &self.new {
-            if let Err(first) = authz.write_tuple(new, Relation::Parent, &self.object).await {
-                return self.regrant(authz.as_ref(), new, first.into()).await;
-            }
+        if self.has_parent {
+            self.ensure_current_parent(authz.as_ref()).await?;
         }
         Ok(())
     }
 
-    /// 確定した移動の新親の付与を、間を空けてやり直す。使い切ったら最後の失敗を返す。
-    ///
-    /// 待っている間に別の移動が確定していることがあるので、行を押さえて今の親を確かめてから付ける（移動は行を
-    /// `FOR UPDATE` で押さえて旧親を外すので、押さえている間に外されることも無い）。親が変わっていれば、もう
-    /// 旧親なので付けない（付けると余分な権限が残る）。
-    async fn regrant(
-        &self,
-        authz: &dyn AuthzClient,
-        new: &Subject,
-        first: StorageError,
-    ) -> Result<(), StorageError> {
-        let mut last = first;
-        for wait in REGRANT_WAITS {
+    /// DB の今の親の parent タプルを付ける。失敗したら間を空けてやり直し、使い切ったら最後の失敗を返す。
+    async fn ensure_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
+        let mut result = Ok(());
+        for wait in ENSURE_WAITS {
             tokio::time::sleep(wait).await;
-            match self.regrant_once(authz, new).await {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
+            result = self.write_current_parent(authz).await;
+            if result.is_ok() {
+                return Ok(());
             }
         }
-        tracing::error!(
-            node_id = %self.node_id,
-            error.kind = crate::span_err::storage_kind(&last),
-            "確定した移動の新しい親のタプルを付けられませんでした（継承した権限が足りないまま残る）"
-        );
-        Err(last)
+        if let Err(e) = &result {
+            tracing::error!(
+                node_id = %self.node_id,
+                error.kind = crate::span_err::storage_kind(e),
+                "移動の後の親のタプルを付けられませんでした（継承した権限が足りないまま残る）"
+            );
+        }
+        result
     }
 
-    async fn regrant_once(
-        &self,
-        authz: &dyn AuthzClient,
-        new: &Subject,
-    ) -> Result<(), StorageError> {
+    /// 行を押さえて DB の今の親を読み、押さえている間にそのタプルを付ける。
+    ///
+    /// commit で行のロックが外れた後、付けるまでの間に、別の移動が確定することがある。自分の移動先を確かめずに
+    /// 付けると、もう親でないフォルダのタプルが残り、そこから継承した余分な権限になる。移動は行を `FOR UPDATE` で
+    /// 押さえてから旧親を外すので、押さえている間に読んだ親は、付け終わるまで変わらない。
+    async fn write_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
         let tenant = TenantId::parse(self.ctx.tenant_id())
             .map_err(|e| StorageError::Invalid(e.to_string()))?;
         let mut tx = crate::db_tenant::begin_tenant_tx(&self.pool, &tenant).await?;
@@ -560,9 +553,11 @@ impl ParentSwap {
         .bind(self.ctx.tenant_id())
         .fetch_optional(&mut *tx)
         .await?;
-        if parent == Some(self.new_parent) {
+        // 行が無い（完全に削除された）・ルートの直下なら、付けるタプルは無い。
+        if let Some(parent) = parent.flatten() {
+            let folder = self.ctx.ns().folder(&parent.to_string());
             authz
-                .write_tuple(new, Relation::Parent, &self.object)
+                .write_tuple(&Subject::object(&folder), Relation::Parent, &self.object)
                 .await?;
         }
         tx.commit().await?;
