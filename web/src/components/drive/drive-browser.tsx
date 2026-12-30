@@ -249,6 +249,13 @@ export function DriveBrowser() {
     },
     [searching, folderId, revealNode, reloadList],
   );
+  // 共有を変えた行の状態だけを取り直す（読み込み済みの行と表示位置は動かさない）。取り直せなかったら空欄にし、
+  // 変える前の状態を出し続けない。名前の検索の結果には共有の状態が無いので、取り直さない。
+  const refreshItem = list.refreshItem;
+  const refreshShareState = (nodeId: string) => {
+    if (searching) return;
+    void refreshItem(nodeId, (n) => n.id, (n) => ({ ...n, share_state: undefined }));
+  };
   const uploader = useDriveUploads({
     folderId,
     onChanged: (saved) => (saved.length > 0 ? reveal(saved[0]) : list.reload()),
@@ -752,12 +759,7 @@ export function DriveBrowser() {
         open={dialog === "share"}
         onOpenChange={(o) => (o ? null : closeDialog())}
         node={activeNode}
-        // 共有の状態を読み直し、操作していた行へ戻す。名前の検索の結果には共有の状態が無いので、読み直さない。
-        onChanged={() => {
-          if (searching) return;
-          if (activeNode) reveal(activeNode);
-          else list.reload();
-        }}
+        onChanged={refreshShareState}
       />
 
       <PublishTemplateDialog

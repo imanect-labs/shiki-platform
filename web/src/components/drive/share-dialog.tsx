@@ -48,29 +48,14 @@ export function ShareDialog({
   /// 共有リンクのパス（例 `/notes/{id}`）。エディタから開くとき name から拡張子が落ちて種別を
   /// 判定できないケースのために明示指定する。省略時は node から解決する。
   shareUrl?: string;
-  /// 共有を変えた後、ダイアログを閉じたときに 1 回呼ぶ（一覧の共有の状態を読み直す）。
-  onChanged?: () => void;
+  /// 共有（相手への付与・解除、リンクの発行・失効・期限の変更）が通るたびに、変えた対象の id で呼ぶ
+  /// （一覧の共有の状態を取り直す）。
+  onChanged?: (nodeId: string) => void;
 }) {
   // タブに出す件数（読み込み中・権限なしは null で出さない）。
   const [peopleCount, setPeopleCount] = React.useState<number | null>(null);
   const [linkCount, setLinkCount] = React.useState<number | null>(null);
   const contentRef = React.useRef<HTMLDivElement>(null);
-
-  // 開いている間は、裏の一覧を動かさないよう印だけ付け、閉じたときに知らせる。閉じた後に通った変更はすぐ知らせる。
-  const changed = React.useRef(false);
-  const openRef = React.useRef(open);
-  openRef.current = open;
-  const onChangedRef = React.useRef(onChanged);
-  onChangedRef.current = onChanged;
-  const markChanged = React.useCallback(() => {
-    if (openRef.current) changed.current = true;
-    else onChangedRef.current?.();
-  }, []);
-  React.useEffect(() => {
-    if (open || !changed.current) return;
-    changed.current = false;
-    onChangedRef.current?.();
-  }, [open]);
 
   if (!node) return null;
 
@@ -125,9 +110,14 @@ export function ShareDialog({
               open={open}
               resourceId={node.id}
               load={() => listShares(node.id)}
-              grant={(target, role) => shareNode(node.id, target as ShareTarget, role)}
-              revoke={(target, role) => unshareNode(node.id, target as ShareTarget, role)}
-              onChanged={markChanged}
+              grant={async (target, role) => {
+                await shareNode(node.id, target as ShareTarget, role);
+                onChanged?.(node.id);
+              }}
+              revoke={async (target, role) => {
+                await unshareNode(node.id, target as ShareTarget, role);
+                onChanged?.(node.id);
+              }}
               onCountChange={setPeopleCount}
             />
           </TabsContent>
@@ -139,7 +129,7 @@ export function ShareDialog({
               // パスワード付きリンクは解錠画面のあるページ（ノート/Office/スライド/CSV）でしか開けない。
               // フォルダ・PDF・ビューアの無いファイルは解錠画面が無いため、パスワード発行を無効化する（C-1）。
               passwordSupported={supportsPasswordUnlock(linkPath)}
-              onChanged={markChanged}
+              onChanged={() => onChanged?.(node.id)}
               onCountChange={setLinkCount}
             />
           </TabsContent>

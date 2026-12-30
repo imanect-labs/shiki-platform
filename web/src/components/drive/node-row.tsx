@@ -26,6 +26,7 @@ export const ROW_MENU_TRIGGER =
 
 /// 一覧の 1 行。フォルダは開く、ファイルはビューアで開く。… メニュー（スマホは長押しでも）から各操作。
 /// 狭い幅（一覧が `@xl` 未満）では列を出さず、名前の下に種類・更新日・サイズ・共有の状態を 1 行で出す。
+/// 共有の列がまだ出ない中くらいの幅（`@4xl` 未満）でも、名前の下に共有の状態を出す。
 export function NodeRow({
   node,
   onAction,
@@ -81,10 +82,22 @@ export function NodeRow({
           <span className="truncate text-[15px] font-medium leading-snug @max-xl:line-clamp-2 @max-xl:whitespace-normal @max-xl:[overflow-wrap:anywhere]">
             {node.name}
           </span>
-          {/* 幅が足りないときは種類・更新日・サイズの側を省略し、共有の状態は切らない。 */}
-          <span className="flex min-w-0 text-[12.5px] text-muted-foreground @xl:hidden" data-testid="node-meta">
-            <span className="truncate">{nodeBasicMetaParts(node).join("・")}</span>
-            {share ? <span className="shrink-0">・{share.label}</span> : null}
+          {/* 幅が足りないときは種類・更新日・サイズの側を省略し、共有の状態は切らない。中くらいの幅（更新日時と
+              サイズの列はあるが共有の列が無い）では、共有の状態だけを出す。 */}
+          <span
+            className={cn(
+              "flex min-w-0 text-[12.5px] text-muted-foreground",
+              share ? "@4xl:hidden" : "@xl:hidden",
+            )}
+            data-testid="node-meta"
+          >
+            <span className="truncate @xl:hidden">{nodeBasicMetaParts(node).join("・")}</span>
+            {share ? (
+              <span className="shrink-0">
+                <span className="@xl:hidden">・</span>
+                {share.label}
+              </span>
+            ) : null}
           </span>
         </span>
       </button>

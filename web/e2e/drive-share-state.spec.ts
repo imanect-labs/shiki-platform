@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 import { cleanupQueue, createFolderApi, loginViaKeycloak, trashFolderApi, uniqueName } from "./helpers";
 
@@ -11,6 +11,8 @@ import { cleanupQueue, createFolderApi, loginViaKeycloak, trashFolderApi, unique
 const SHOTS = process.env.E2E_SHOTS_DIR;
 const PC = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
+/// 更新日時・サイズの列は出るが、共有の列は出ない幅。
+const MIDDLE = { width: 1024, height: 768 };
 const cleanup = cleanupQueue();
 test.afterEach(() => cleanup.run());
 
@@ -149,9 +151,17 @@ test("ドライブの一覧: 共有したフォルダの中は「フォルダで
   expect(await label.locator("span").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await shot(page, "inherited-pc");
 
+  // 共有の列が出ない中くらいの幅では、名前の下に共有の状態だけを出す。
+  await page.setViewportSize(MIDDLE);
+  const meta = nodeOf(page, inner).getByTestId("node-meta");
+  await expect(label).toBeHidden();
+  await expect(page.getByRole("button", { name: "サイズ" })).toBeVisible();
+  await expect(meta).toBeVisible();
+  expect(await meta.evaluate((el) => (el as HTMLElement).innerText.trim())).toBe("フォルダで共有");
+  await shot(page, "inherited-1024");
+
   // スマホの幅では、名前の下のメタ情報に出る。
   await page.setViewportSize(PHONE);
-  const meta = nodeOf(page, inner).getByTestId("node-meta");
   await expect(meta).toHaveText(/・フォルダで共有$/);
   // 幅が足りないときも、共有の状態は切れない（種類・更新日・サイズの側を省略する）。
   expect(await meta.locator("span").last().evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -181,4 +191,78 @@ test("ドライブの一覧: 共有の状態が分からないとき（名前の
   await expect(nodeOf(page, file)).toBeVisible({ timeout: 15_000 });
   await expect(shareStateOf(page, file)).toHaveText("");
   await expect(nodeOf(page, file)).not.toContainText("プライベート");
+});
+
+test("ドライブの一覧: 共有を変えた後の状態を取り直せないときは空欄にする（変える前の状態を出し続けない）", async ({ page }) => {
+  const { file } = await openWork(page);
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+  const fail = (route: Route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+  await page.route(/\/api\/nodes\?/, fail);
+  await shareWithBob(page, file);
+  await expect(shareStateOf(page, file)).toHaveText("");
+  // 一覧の行は残る。
+  await expect(nodeOf(page, file)).toBeVisible();
+  await page.unroute(/\/api\/nodes\?/, fail);
+  await page.reload();
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+});
+
+/// 一覧の続きの読み込みが終わらないうちに、2 ページ目の行の共有・名前を変える。
+test("ドライブの一覧: 続きの読み込み中に共有を変えても、行と表示位置を保ったまま状態が変わる", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(PC);
+  await loginViaKeycloak(page);
+  const work = await createFolderApi(page, uniqueName("e2e-share-paging"));
+  cleanup.add(() => trashFolderApi(page, work));
+  // 3 ページ（1 ページ 50 件）になる数を置く。
+  const names = Array.from({ length: 110 }, (_, i) => `a-${String(i + 1).padStart(3, "0")}`);
+  for (let i = 0; i < names.length; i += 10) {
+    await Promise.all(names.slice(i, i + 10).map((n) => createFolderApi(page, n, work)));
+  }
+
+  // 一覧の頼みを残し、3 ページ目（位置の付いた頼みで、初めて見る 2 つ目の位置）の応答だけを止めておく。
+  const asked: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const cursors: string[] = [];
+  const hold = async (route: Route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor") ?? "";
+    asked.push(cursor);
+    if (cursor && !cursors.includes(cursor)) cursors.push(cursor);
+    if (cursor && cursors.indexOf(cursor) === 1) await held;
+    await route.continue().catch(() => undefined); // 画面が止めた頼みは続けられない。
+  };
+  await page.route(/\/api\/nodes\?/, hold);
+  cleanup.add(async () => release());
+
+  await page.goto(`/drive?folder=${work}`);
+  await nodeOf(page, "a-050").scrollIntoViewIfNeeded();
+  await nodeOf(page, "a-100").scrollIntoViewIfNeeded();
+  await expect.poll(() => cursors.length).toBe(2);
+
+  const target = "a-075";
+  await nodeOf(page, target).scrollIntoViewIfNeeded();
+  const before = asked.length;
+  await shareWithBob(page, target);
+  await expect(shareStateOf(page, target)).toHaveText("共有");
+  await expect(nodeOf(page, target)).toBeInViewport();
+  await expect(shareStateOf(page, "a-074")).toHaveText("プライベート");
+  // 先頭から読み直さず、その行のページだけを取り直す。
+  expect(asked.slice(before)).toEqual([cursors[0]]);
+
+  // 名前の変更（一覧を読み直す）も、止まっている続きの読み込みに引きずられず、変えた行へ戻る。
+  const renamed = "a-075-改名";
+  await page.getByRole("button", { name: `「${target}」の操作` }).click();
+  await page.getByRole("menuitem", { name: "名前を変更" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill(renamed);
+  await dialog.getByRole("button", { name: "変更" }).click();
+  await expect(nodeOf(page, renamed)).toBeInViewport({ timeout: 15_000 });
+  await expect(shareStateOf(page, renamed)).toHaveText("共有");
+
+  // 続きは、止めていた応答を返すと最後まで読める。
+  release();
+  await nodeOf(page, "a-100").scrollIntoViewIfNeeded();
+  await expect(nodeOf(page, "a-110")).toBeVisible({ timeout: 15_000 });
+  await expect(nodeOf(page, "a-110")).toHaveCount(1);
 });

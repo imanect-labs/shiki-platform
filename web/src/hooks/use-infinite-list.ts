@@ -19,6 +19,9 @@ export type InfiniteList<T> = {
   loadMore: () => void;
   /// 先頭から取り直す（作成/削除/リネーム後の反映）。
   reload: () => void;
+  /// 読み込み済みの 1 件だけを、サーバーの今の値に差し替える（ほかの行・続きの位置・表示位置は変えない）。
+  /// その行を読んだときと同じ位置から 1 ページを取り直して探す。取り直せない・もう無いときは `onMissing` の値にする。
+  refreshItem: (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => Promise<void>;
 };
 
 /// `next_cursor` を消費する汎用の無限スクロールフック。
@@ -46,6 +49,13 @@ export function useInfiniteList<T>(
   // いまの世代の読み込みを止める合図（読み直す・画面を離れると止める）。
   const abort = React.useRef<AbortController | null>(null);
 
+  // 読み込み済みの各ページの、読み始めの位置と先頭の行の番号（1 件だけの取り直しで、その行のページを引く）。
+  const pageStarts = React.useRef<{ cursor: string | undefined; start: number }[]>([]);
+  const itemsRef = React.useRef(items);
+  itemsRef.current = items;
+  // 同じ行の取り直しが重なったら、最後に始めたものだけを反映する。
+  const refreshSeq = React.useRef(new Map<string, number>());
+
   const fetchPageRef = React.useRef(fetchPage);
   fetchPageRef.current = fetchPage;
 
@@ -58,7 +68,10 @@ export function useInfiniteList<T>(
     setCursor(undefined);
     setHasMore(true);
     setLoading(true);
+    // 前の世代の追加取得は止めるので、その「取得中」も戻す（前の世代の finally は何もしない）。
+    setLoadingMore(false);
     setError(null);
+    pageStarts.current = [{ cursor: undefined, start: 0 }];
     fetching.current = true;
     fetchPageRef
       .current(undefined, controller.signal)
@@ -92,6 +105,7 @@ export function useInfiniteList<T>(
       .current(cursor, abort.current?.signal)
       .then((page) => {
         if (gen !== generation.current) return;
+        pageStarts.current.push({ cursor, start: itemsRef.current.length });
         setItems((prev) => [...prev, ...page.items]);
         setCursor(page.next_cursor ?? undefined);
         setHasMore(Boolean(page.next_cursor));
@@ -111,7 +125,25 @@ export function useInfiniteList<T>(
 
   const reload = React.useCallback(() => setReloadKey((k) => k + 1), []);
 
-  return { items, loading, loadingMore, error, hasMore, lastAdded, loadMore, reload };
+  const refreshItem = React.useCallback(
+    async (id: string, idOf: (item: T) => string, onMissing: (item: T) => T) => {
+      const index = itemsRef.current.findIndex((it) => idOf(it) === id);
+      const page = pageStarts.current.findLast((p) => p.start <= index);
+      if (index < 0 || !page) return;
+      const gen = generation.current;
+      const seq = (refreshSeq.current.get(id) ?? 0) + 1;
+      refreshSeq.current.set(id, seq);
+      const fresh = await fetchPageRef
+        .current(page.cursor, abort.current?.signal)
+        .then((p) => p.items.find((it) => idOf(it) === id))
+        .catch(() => undefined);
+      if (gen !== generation.current || seq !== refreshSeq.current.get(id)) return;
+      setItems((prev) => prev.map((it) => (idOf(it) === id ? (fresh ?? onMissing(it)) : it)));
+    },
+    [],
+  );
+
+  return { items, loading, loadingMore, error, hasMore, lastAdded, loadMore, reload, refreshItem };
 }
 
 /// 無限スクロールの sentinel を監視し、可視になったら `onVisible` を呼ぶ。
