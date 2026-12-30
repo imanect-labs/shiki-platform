@@ -1,0 +1,34 @@
+[package]
+name = "shiki-desktop-index"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# PC の中だけで使う全文検索の索引（docs/shiki-desktop.md §4.2.1）。PC のアプリに組み込むので、サーバーのクレート
+# （rag・storage・authz）・DB・通信に依存させない。
+[lib]
+name = "desktop_index"
+
+[dependencies]
+# 日本語の区切り方。サーバーの検索と同じ実装を使う。
+shiki-ja-tokenizer.workspace = true
+# crates/rag と同じ系列に揃える（lindera-tantivy 4.x と対）。
+tantivy = "0.25"
+thiserror.workspace = true
+# ファイル名の検索で、全角半角と、合成・分解（macOS）の違いを無視する。
+unicode-normalization = "0.1"
+uuid.workspace = true
+
+[dev-dependencies]
+# tantivy が出すログを捕まえ、本文やパスが出ていないことを確かめる。
+log = "0.4"
+tempfile = "3"
+
+# lib 名が `ja_tokenizer` なので cargo-machete が誤検出する（実際は使用中）。
+[package.metadata.cargo-machete]
+ignored = ["shiki-ja-tokenizer"]
+
+[lints]
+workspace = true

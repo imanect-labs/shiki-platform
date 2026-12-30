@@ -6,10 +6,13 @@ license.workspace = true
 publish = false
 version = "0.0.0"
 
+# 日本語の区切り方の単一定義。サーバーの検索（rag）と PC の索引（desktop-index）が使う。
+# 索引を読み書きしない（`tantivy` は直接の依存にせず、トレイトだけの tantivy-tokenizer-api を使う）。
 [lib]
 name = "ja_tokenizer"
 
 [dependencies]
+# lindera-tantivy 4.x は tantivy 0.25 系（tokenizer-api 0.6）と対。
 lindera = { version = "4.0", features = ["embed-ipadic"] }
 lindera-tantivy = { version = "4.0", features = ["embed-ipadic"] }
 tantivy-tokenizer-api = "0.6"

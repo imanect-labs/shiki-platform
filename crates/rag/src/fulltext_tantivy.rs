@@ -404,7 +404,7 @@ impl TantivyFulltext {
 
         // 開くのはマップのロック下で行う（索引ごとの直列化）。ロック外で開いて挿入時に再確認する形に
         // すると、同じテナントを 2 本が同時に開いたとき、遅れた側の `open_or_create` が先行側の
-        // commit 後に空の meta.json を作り直して**索引を消し得る**。辞書は共有済み（[`JA_TOKENIZER`]）
+        // commit 後に空の meta.json を作り直して**索引を消し得る**。辞書は共有済み（`ja_tokenizer`）
         // なので、ロック下に残るのはディレクトリと meta の読取だけ。
         let dir = self.tenant_dir(tenant_id);
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -637,6 +637,28 @@ fn encode_tenant_dir(tenant_id: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    mod golden {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ja-tokenizer/testdata/golden.rs"
+        ));
+    }
+
+    /// 索引に登録している区切りが、PC の索引と共有する見本のとおりか。
+    #[test]
+    fn registered_tokenizer_matches_shared_golden() {
+        let index = Index::create_in_ram(TantivyFulltext::schema().0);
+        TantivyFulltext::register_tokenizer(&index).unwrap();
+        let mut analyzer = index.tokenizers().get(TOKENIZER_NAME).unwrap();
+        golden::assert_golden(|text| {
+            let mut out = Vec::new();
+            analyzer
+                .token_stream(text)
+                .process(&mut |t| out.push((t.offset_from, t.offset_to, t.text.clone())));
+            out
+        });
+    }
 
     #[test]
     fn tenant_dir_encoding_is_injective() {

@@ -1,7 +1,6 @@
 use super::corpus::{invalid, HelpChunk};
-use ja_tokenizer::SharedJaTokenizer;
-
 use crate::RagError;
+use ja_tokenizer::SharedJaTokenizer;
 use tantivy::{
     collector::TopDocs,
     query::{BooleanQuery, BoostQuery, Occur, Query, TermQuery},
