@@ -1,4 +1,4 @@
--- 本人への知らせ（GET /me/notifications）が、前に聞いた後に確定した行だけを今ある表から集めるための部品。
+-- GET /me/notifications の差分取得に使う関数と部分索引。
 --
 -- 時刻で続きを引くと、先に始まって後から確定した Tx の行（時刻は Tx の開始）を取りこぼす。そこで続きの位置を
 -- DB のスナップショット（pg_current_snapshot）で持ち、「前の位置では見えず、今の位置では見える」行だけを返す。
@@ -24,6 +24,11 @@ create function shiki_committed_between(row_xid xid, after pg_snapshot, upto pg_
 create index if not exists run_event_failed_idx
     on run_event (tenant_id, created_at, run_id)
     where kind = 'run.failed';
+
+-- 承認待ちの記録がある run を本人ごとに引く（ワーカーの待ち直しで状態が running に戻っている間も拾う）。
+create index if not exists generation_run_pending_actor_idx
+    on generation_run (tenant_id, actor)
+    where pending_approval is not null;
 
 -- 本人が頼んだ回答のうち、終わったものを終わった順に引く（止めた回答は知らせないので載せない）。
 -- updated_at を索引に入れるので、run のステップごとの保存（checkpoint）は HOT 更新でなくなる。ハートビートは索引の

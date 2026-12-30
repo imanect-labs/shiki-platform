@@ -1,9 +1,7 @@
 //! `GET /me/notifications` の結合テスト（実 Postgres ＋実 OpenFGA）。
 //!
-//! - 6 種類のそれぞれが 1 回だけ届き、応答に中身（題名・本文・理由など）が入らない
-//! - 確定の順が前後しても・並んで終わっても・1 ページを超えても、取りこぼさず二重にならない
-//! - 見られなくなったもの・ほかの人・ほかのテナントの分は、件数にもできごとにも出ない
-//! - 壊れた続きは 400、別の人の続き・古い続きは過去を返さない
+//! 差分の取り方（取りこぼしと重複）、認可で落ちるものの扱い、`cursor` の扱い、障害時の応答を確かめる。応答に内容が
+//! 混ざらないことは、題名などに入れた目印（[`SECRET`]）が応答に無いことで、すべての取得について見る。
 
 use std::collections::HashMap;
 
@@ -330,10 +328,26 @@ async fn every_kind_arrives_once_without_its_contents() {
         .unwrap();
     let again = env.poll(bob, Some(&got.cursor())).await;
     assert!(again.events().is_empty(), "{}", again.body);
-    // 同じ回答の中の次の承認は、新しいできごと。
+    // 別のワーカーが生成し直して、違う id で待ち直した: 同じ承認待ちの続き。
+    env.wait_for_approval(runs[2], "tc-1b").await;
+    let retaken = env.poll(bob, Some(&again.cursor())).await;
+    assert!(retaken.events().is_empty(), "{}", retaken.body);
+    assert_eq!(retaken.count("chat_approval"), 1);
+    // 決着した後の次の承認は、新しい出来事。
+    assert!(env.chat.clear_pending_approval(runs[2], 0).await.unwrap());
     env.wait_for_approval(runs[2], "tc-2").await;
-    let next = env.poll(bob, Some(&again.cursor())).await;
+    let next = env.poll(bob, Some(&retaken.cursor())).await;
     assert_eq!(next.kinds(), ["chat_approval"]);
+    // 取得する前に決めた承認は、ワーカーが拾う前でも載らない。
+    assert!(env.chat.clear_pending_approval(runs[2], 0).await.unwrap());
+    env.wait_for_approval(runs[2], "tc-3").await;
+    assert!(env
+        .chat
+        .submit_approval(bob, thread, runs[2], "tc-3", SECRET, true, None)
+        .await
+        .unwrap());
+    let decided = env.poll(bob, Some(&next.cursor())).await;
+    assert!(decided.events().is_empty(), "{}", decided.body);
     env.cleanup().await;
 }
 
@@ -404,7 +418,7 @@ async fn answers_finishing_together_are_neither_lost_nor_repeated() {
         sizes.push(p.events().len());
         all.extend(p.runs());
         if sizes.len() == 1 {
-            // 読みかけの間に終わったものは、読み終えた後に届く。
+            // 読みかけの間に終わったものも届く。
             let r = env.running(bob, thread).await;
             env.finish(r, RunStatus::Done).await;
         }
@@ -412,7 +426,8 @@ async fn answers_finishing_together_are_neither_lost_nor_repeated() {
             break;
         }
     }
-    assert_eq!(sizes, [100, 100, 50]);
+    // 最後の応答は、読みかけの範囲に続けて、その後に終わった 1 件まで読み切る。
+    assert_eq!(sizes, [100, 100, 51]);
     let last = env.poll(bob, Some(&cursor)).await;
     all.extend(last.runs());
     let unique: std::collections::HashSet<Uuid> = all.iter().copied().collect();
@@ -432,7 +447,7 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
     let run_of_bob = env.run_of(wf, record).await;
     let start = env.poll(bob, None).await;
 
-    // 共有を外された会話（回答と承認待ち）・消した会話・本人が止めた回答。
+    // 権限を外した会話の run、削除した会話の run、停止した run。
     let unshared = env.thread(bob).await;
     let (a, b) = (
         env.running(bob, unshared).await,
@@ -473,7 +488,7 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
         .await
         .unwrap();
     env.finish(crossed, RunStatus::Failed).await;
-    // 担当から外れた承認（担当者の行が無い）・見えない行の承認・見えないワークフローの失敗・外したアプリの通知。
+    // 担当者の行を消した承認、行を読めない承認、権限の無いワークフローの run、アンインストールしたアプリ。
     let hidden = env.submit(table, SECRET, &env.dave).await;
     env.settle().await;
     let hidden_run = env.run_of(wf, hidden).await;
@@ -497,7 +512,7 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
         app,
     )
     .await;
-    // ほかの人の回答と通知（共有されている会話でも、頼んだ本人にだけ届く）。
+    // 起案者が別の run（共有された会話でも、通知の相手は起案者だけ）。
     let shared = env.thread(&env.dave).await;
     env.fga
         .write_tuple(
@@ -541,7 +556,7 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
     assert_eq!(got.count("chat_approval"), 0);
     assert_eq!(got.count("workflow_approval"), 0);
 
-    // 別の人の続きは読めない（400）。
+    // 別の利用者の cursor は復号できない。
     let dave_start = env.poll(&env.dave, None).await;
     env.finish(foreign, RunStatus::Done).await;
     let (st, body) = env
@@ -555,11 +570,11 @@ async fn hidden_foreign_and_stopped_items_never_show_up() {
     let own = env.poll(bob, Some(&got.cursor())).await;
     assert_eq!(own.runs(), [foreign], "{}", own.body);
 
-    // 壊れた続きは 400、未認証は 401。
+    // 復号できない cursor は 400、セッションが無ければ 401。
     let mut tampered = got.cursor();
     let last = tampered.pop().unwrap();
     tampered.push(if last == 'A' { 'B' } else { 'A' });
-    for bad in ["x", "2.2-1-100-20-0...", tampered.as_str()] {
+    for bad in ["x", "3.2-1-100-20-0...", tampered.as_str()] {
         let (st, body) = env
             .get(bob, &format!("/me/notifications?cursor={bad}"))
             .await;
@@ -740,8 +755,16 @@ async fn an_authz_outage_does_not_lose_events() {
         let (st, body) = env
             .get(bob, &format!("/me/notifications?cursor={cursor}"))
             .await;
+        let (listed, _) = env.get(bob, "/me/approvals").await;
         env.set_fga_down(false);
         assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{kind}: {body}");
+        if kind == "chat_approval" {
+            assert_eq!(
+                listed,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "一覧の応答は変えない"
+            );
+        }
         let got = env.poll(bob, Some(&cursor)).await;
         assert_eq!(got.kinds(), [kind], "{}", got.body);
         cursor = got.cursor();
@@ -749,9 +772,10 @@ async fn an_authz_outage_does_not_lose_events() {
     env.cleanup().await;
 }
 
-/// 見えない候補がページの境目に来ても、その id と日時は応答のどこにも出ない（続きの位置は暗号文）。
+/// 認可で落ちる候補がどれだけ並んでも、応答からは分からない: `has_more` は立たず、`cursor` の長さも同じで、id も
+/// 出ない。後ろにある見える出来事は、次の取得で届く。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn hidden_candidates_at_a_page_boundary_do_not_leak() {
+async fn rejected_candidates_leave_no_trace_in_the_response() {
     use base64::Engine as _;
     let _serial = SERIAL.lock().await;
     let Some(env) = setup().await else { return };
@@ -761,50 +785,122 @@ async fn hidden_candidates_at_a_page_boundary_do_not_leak() {
     let hidden = env.submit(table, SECRET, &env.dave).await;
     env.settle().await;
     let start = env.poll(bob, None).await;
-    // 見える回答 1 件の後に、bob 宛てだが行が見えない承認 120 件（100 件目がページの境目）と、共有を外された会話の
-    // 承認待ち。
+    let calm = env.poll(bob, Some(&start.cursor())).await;
     let open = env.thread(bob).await;
-    let answer = env.running(bob, open).await;
-    env.finish(answer, RunStatus::Done).await;
+    let (first, last) = (env.running(bob, open).await, env.running(bob, open).await);
+    env.finish(first, RunStatus::Done).await;
+    // bob 宛てだが行を読めない承認を、1 回に読む上限（500 件）より多く並べ、その後ろに見える回答を置く。
     let run = env.run_of(wf, hidden).await;
-    env.clone_approvals(run, bob, 1, 120).await;
-    let thread = env.thread(bob).await;
-    let waiting = env.running(bob, thread).await;
+    env.clone_approvals(run, bob, 1, 520).await;
+    env.finish(last, RunStatus::Done).await;
+    env.exec(
+        "UPDATE generation_run SET updated_at = now() + interval '1 minute' WHERE run_id = $1",
+        last,
+    )
+    .await;
+    let lost = env.thread(bob).await;
+    let waiting = env.running(bob, lost).await;
     env.wait_for_approval(waiting, "tc-hidden").await;
     env.fga
         .delete_tuple(
             &bob.subject(),
             Relation::Owner,
-            &bob.ns().thread(&thread.to_string()),
+            &bob.ns().thread(&lost.to_string()),
         )
         .await
         .unwrap();
+    let page = env.poll(bob, Some(&calm.cursor())).await;
+    assert_eq!(page.runs(), [first], "{}", page.body);
+    assert_eq!(
+        page.body["has_more"], false,
+        "読む上限で止まっても表に出さない"
+    );
+    assert_eq!(page.count("chat_approval"), 0);
+    for c in page.body["counts"].as_array().unwrap() {
+        assert_eq!((&c["count"], &c["more"]), (&json!(0), &json!(false)), "{c}");
+    }
+    assert_eq!(page.cursor().len(), calm.cursor().len());
     let ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT approval_id FROM workflow_approval WHERE tenant_id = $1")
             .bind(&env.tenant)
             .fetch_all(&env.pool)
             .await
             .unwrap();
-    assert!(ids.len() > 120);
-    let page = env.poll(bob, Some(&start.cursor())).await;
-    assert_eq!(page.body["has_more"], true);
-    assert_eq!(page.runs(), [answer], "{}", page.body);
+    assert!(ids.len() > 520);
     let sealed = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(page.cursor())
         .unwrap();
     let mut shown = page.body.to_string();
     shown.push_str(&String::from_utf8_lossy(&sealed));
-    for id in ids.iter().chain([&waiting, &thread]) {
+    for id in ids.iter().chain([&waiting, &lost]) {
         assert!(!shown.contains(&id.to_string()) && !shown.contains(&id.simple().to_string()));
     }
-    let end = env.poll(bob, Some(&page.cursor())).await;
-    assert_eq!(end.body["has_more"], false);
+    let next = env.poll(bob, Some(&page.cursor())).await;
+    assert_eq!(next.runs(), [last], "{}", next.body);
+    let end = env.poll(bob, Some(&next.cursor())).await;
     assert!(end.events().is_empty(), "{}", end.body);
-    // 見えないものだけが 1 ページを超えて並んでも、空の応答を繰り返さずに読み切る（見えない数を推せない）。
-    env.clone_approvals(run, bob, 121, 370).await;
-    let quiet = env.poll(bob, Some(&end.cursor())).await;
-    assert!(quiet.events().is_empty(), "{}", quiet.body);
-    assert_eq!(quiet.body["has_more"], false);
+    // 載せる上限（100 件）ちょうどの後ろに、落ちる候補だけがあるときも立てない。101 件目が見えるときだけ立てる。
+    let mut cursor = end.cursor();
+    for (visible, want) in [(100, false), (101, true)] {
+        sqlx::query(
+            "INSERT INTO generation_run (message_id, thread_id, org, tenant_id, actor, status) \
+             SELECT message_id, thread_id, org, tenant_id, actor, 'done' FROM generation_run, \
+                    generate_series(1, $2) WHERE run_id = $1",
+        )
+        .bind(first)
+        .bind(visible)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let from = if want { 531 } else { 521 };
+        env.clone_approvals(run, bob, from, from + 5).await;
+        let full = env.poll(bob, Some(&cursor)).await;
+        assert_eq!(full.events().len(), 100);
+        assert_eq!(full.body["has_more"], want);
+        cursor = full.cursor();
+    }
+    let rest = env.poll(bob, Some(&cursor)).await;
+    assert_eq!(rest.events().len(), 1);
+    env.cleanup().await;
+}
+
+/// チャットの承認待ちが 100 件を超えても、件数は 99+ になり、出来事は 1 件ずつ届く。ワーカーの取り直しで状態が
+/// running に戻っている間に取得しても落とさず、待ち直しても増えない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_chat_approvals_are_all_delivered_once() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    let bob = &env.bob;
+    let thread = env.thread(bob).await;
+    let start = env.poll(bob, None).await;
+    let mut runs = Vec::new();
+    for _ in 0..130 {
+        let run = env.running(bob, thread).await;
+        env.wait_for_approval(run, "tc-1").await;
+        runs.push(run);
+    }
+    // 取り直しの途中: 記録は残ったまま、状態だけ running。
+    assert!(env
+        .chat
+        .set_run_status_fenced(runs[0], 0, RunStatus::Running)
+        .await
+        .unwrap());
+    let one = env.poll(bob, Some(&start.cursor())).await;
+    assert_eq!(one.count("chat_approval"), 99);
+    assert_eq!(one.body["counts"][0]["more"], true);
+    assert_eq!(one.body["has_more"], true);
+    for run in &runs {
+        env.wait_for_approval(*run, "tc-1").await;
+    }
+    let two = env.poll(bob, Some(&one.cursor())).await;
+    assert_eq!(two.body["has_more"], false);
+    let mut got = one.runs();
+    got.extend(two.runs());
+    got.sort_unstable();
+    runs.sort_unstable();
+    assert_eq!(got, runs);
+    let end = env.poll(bob, Some(&two.cursor())).await;
+    assert!(end.events().is_empty(), "{}", end.body);
     env.cleanup().await;
 }
 

@@ -280,8 +280,9 @@ impl From<data::DataError> for ApiError {
                 field: Some(field),
                 ..ConflictBody::new(ConflictCode::DerivedRecomputing)
             }),
-            DE::Internal(msg) => ApiError::Internal(format!("data: {msg}")),
-            DE::AuthzUnavailable(msg) => ApiError::ServiceUnavailable(format!("data: {msg}")),
+            DE::Internal(msg) | DE::AuthzUnavailable(msg) => {
+                ApiError::Internal(format!("data: {msg}"))
+            }
             DE::Gone(reason) => {
                 tracing::info!(%reason, "data gone (410)");
                 ApiError::Gone

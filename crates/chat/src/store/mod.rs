@@ -40,7 +40,7 @@ pub(crate) use context_snapshot::SnapshotBuilder;
 pub use context_snapshot::{ContextSnapshot, SnapshotEntry};
 pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
 pub use finished_answers::FinishedAnswer;
-pub use pending_approvals::{PendingApprovalKey, PENDING_CANDIDATES};
+pub use pending_approvals::ArrivedApproval;
 pub use post::{BranchTarget, PostResult};
 pub use retrieval_signal::AnswerRetrievalSignal;
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};

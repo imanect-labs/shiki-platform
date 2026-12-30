@@ -67,7 +67,7 @@ impl ChatStore {
             tx.rollback().await.map_err(map_db)?;
             return Ok(false);
         };
-        // 終わりは 1 回だけ（終わった run の行は書き換えない・本人への知らせの前提）。間に確定していれば書かない。
+        // 終わりは 1 回だけ（終わった run の行は書き換えない・自分あての通知の前提）。間に確定していれば書かない。
         // 止まっていた元のワーカーが後から別の結果で確定するのは、確定の側（`finalize_run_with_ui`）が断る。
         let thread_id: Option<Uuid> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)

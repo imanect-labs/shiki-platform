@@ -113,7 +113,7 @@ impl InstallService {
         }
     }
 
-    /// アプリから本人への通知の台帳（本人への知らせが数える）。
+    /// アプリから本人への通知の台帳（自分あての通知が数える）。
     #[must_use]
     pub fn notifications(&self) -> app_gateway::NotificationStore {
         app_gateway::NotificationStore::new(self.db.clone())

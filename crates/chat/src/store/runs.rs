@@ -414,9 +414,11 @@ impl ChatStore {
         if let Some((entries, truncated)) = context_snapshot {
             super::context_snapshot::insert_in_tx(&mut tx, run_id, entries, truncated).await?;
         }
-        // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。
+        // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。取り直しで
+        // 残っていた承認待ちの記録も消す。
         // tenant-sql: allow(fencing 確定済みの run の checkpoint を消去)
-        sqlx::query("UPDATE generation_run SET checkpoint = NULL WHERE run_id = $1")
+        // org-sql: allow(fencing 確定済みの run の checkpoint を消去)
+        sqlx::query("UPDATE generation_run SET checkpoint = NULL, pending_approval = NULL WHERE run_id = $1")
             .bind(run_id)
             .execute(&mut *tx)
             .await

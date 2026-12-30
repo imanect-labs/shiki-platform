@@ -1,16 +1,14 @@
-//! `GET /me/notifications` — 本人への知らせ（承認待ち・回答ができた、など）をまとめて返す。
+//! `GET /me/notifications` — 自分あての通知の材料を 1 回の取得で返す。
 //!
-//! - **中身を返さない。** ロック画面に出るので、返すのは種類・件数・開く先の id・日時だけ（docs/shiki-desktop.md §6）。
-//!   題名・本文・ファイル名・失敗の理由は、そもそも引かない。
-//! - **1 回だけ。** 前に聞いた時点では確定しておらず、今は確定している行だけを返す（[`storage::CommitWindow`]）。
-//!   待っている間も行が書き換わるチャットの承認待ちだけは、知らせ済みの指紋を続きの位置に持つ
-//!   （[`super::me_notifications_cursor`]）。
-//! - **台帳を持たない。** 今ある表から集める。件数は今ある画面と同じ数え方を使う（チャットは `/me/approvals`、
-//!   業務の承認は受信箱の件数）。
-//! - **認可:** 範囲は `AuthContext` から決め、DB の候補（pre-filter）を、返す前に OpenFGA か data で確かめる
-//!   （post-filter）。候補が無ければ聞かない。見えなくなったものは返さず、後で見えるようになっても遡って出さない。
+//! - 応答は見出しだけで、会話・申請・実行の内容に当たる列は SELECT に入れない（docs/shiki-desktop.md §6 の通知の節）。
+//! - 差分は DB のスナップショットで取る。前回の取得では未確定、今回は確定済みの行だけが対象になる
+//!   （[`storage::CommitWindow`]）。取得のたびに更新される行（待機中の run など）は、出来事と同じ Tx で 1 度だけ書いた
+//!   値か、追記専用の行を起点にする。
+//! - 件数は既存の API と同じ条件で数える（チャットは `/me/approvals`、業務の承認は `/approvals/count`）。
+//! - 認可は二段。`AuthContext` で絞った DB の候補を、応答に載せる前に OpenFGA か data で確かめる。候補が無ければ
+//!   問い合わせない。落ちた候補の存在は、件数・`has_more`・`cursor` のどれにも表さない。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use authz::{AuthContext, Consistency, Relation};
 use axum::{
@@ -25,37 +23,37 @@ use uuid::Uuid;
 use workflow_engine::InboxCursor;
 
 use super::approvals_inbox;
-use super::me_notifications_cursor::{self as position, approval_mark, Cursor, EventPos};
+use super::me_notifications_cursor::{self as position, Cursor, EventPos};
 use crate::{error::ApiError, extract::AuthContextExt, state::AppState};
 
-/// 1 回に読むできごとの候補の数（ページ）。
+/// 候補を読む単位で、1 回の応答に載せる出来事の上限。
 const PAGE: usize = 100;
-/// 見えるできごとが出るまで、1 回の応答で読み進めるページの数の上限。
+/// 1 回の応答で読む候補の単位の数の上限。
 const MAX_PAGES: usize = 5;
 /// 件数の打ち切り（バッジは 99+）。
 const COUNT_CAP: u32 = 99;
 
-/// 知らせの種類。**種類はここだけで定義する**（TypeScript の型は OpenAPI から作る）。
+/// 通知の種別。Web・端末の型は OpenAPI から生成するので、追加はこの enum だけで行う。
 ///
-/// 種類は後から増える。受け取る側は、知らない種類の件数・できごとを読み飛ばすこと。
+/// 値は今後増える。クライアントは未知の値の要素を捨てて続行すること。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {
-    /// 会話の中で、本人の承認を待っている。
+    /// チャットの run が、起案者の承認で止まっている。
     ChatApproval,
-    /// 業務の承認の受信箱で、本人の判断を待っている。
+    /// 承認の受信箱（`/approvals`）に判断できる項目がある。
     WorkflowApproval,
-    /// 頼んだ回答ができた。
+    /// 自分の発話への生成が完了した。
     AnswerReady,
-    /// 頼んだ回答が失敗した（本人が止めたものは含まない）。
+    /// 自分の発話への生成が失敗した（停止の要求があった run は除く）。
     AnswerFailed,
-    /// 本人に見えるワークフローの実行が失敗した。
+    /// 閲覧できるワークフローの run が失敗した。
     WorkflowFailed,
-    /// ミニアプリからの通知が届いた（件数だけ・開く先は無い）。
+    /// ミニアプリの `notify.send` を受け取った（`count` に集約し、`target` は付かない）。
     AppNotification,
 }
 
-/// 開く先の種類。
+/// リンク先の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationTargetType {
@@ -67,7 +65,7 @@ pub enum NotificationTargetType {
     Workflow,
 }
 
-/// 開く先（種類と id だけ）。開くときに、画面の側の API が改めて認可を確かめる。
+/// リンク先の識別子。表示する内容は、遷移先の API が認可したうえで返す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationTarget {
     #[serde(rename = "type")]
@@ -77,7 +75,7 @@ pub struct NotificationTarget {
     pub run_id: Option<Uuid>,
 }
 
-/// 待っているものの数。
+/// 未処理の件数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationCount {
     pub kind: NotificationKind,
@@ -87,11 +85,11 @@ pub struct NotificationCount {
     pub more: bool,
 }
 
-/// できごと 1 件。
+/// 出来事 1 件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationEvent {
     pub kind: NotificationKind,
-    /// 開く先（無い種類もある）。
+    /// リンク先（種別によっては無い）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<NotificationTarget>,
     /// まとめた件数（`app_notification` は届いた数。ほかは 1）。
@@ -100,24 +98,24 @@ pub struct NotificationEvent {
     pub at: DateTime<Utc>,
 }
 
-/// 本人への知らせ。
+/// `GET /me/notifications` の応答。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct NotificationsResponse {
-    /// いま待っているものの数（種類ごと・0 件の種類も載る）。
+    /// 未処理の件数（種別ごと・0 件でも要素を返す）。
     pub counts: Vec<NotificationCount>,
-    /// 前に聞いた後のできごと。初めて聞いたとき・続きが使えなかったときは空。
+    /// `cursor` より後に確定した出来事。`resumed` が false なら空。
     pub events: Vec<NotificationEvent>,
-    /// 次に渡す続きの位置（中身を読まずにそのまま渡す）。応答を受け取れなかったときは、前の位置で聞き直せばよい。
+    /// 次の取得に渡す不透明な値。応答を受け損ねたら、前の値で再取得できる。
     pub cursor: String,
-    /// まだ続きがある（`events` が空でも、すぐに `cursor` で聞き直す）。
+    /// この応答に載せきれなかった（待たずに `cursor` で再取得する）。
     pub has_more: bool,
-    /// 渡された続きから読めたか。false なら、過去のできごとは返していない（初めて・7 日より古い続きなど）。
+    /// 渡された `cursor` から差分を取れたか。初回・7 日より前の `cursor` では false。
     pub resumed: bool,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct NotificationsQuery {
-    /// 前の応答の `cursor`（初めてなら付けない）。
+    /// 直前の応答の `cursor`（初回は省く）。
     pub cursor: Option<String>,
 }
 
@@ -125,15 +123,15 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
     ApiError::Internal(format!("notifications: {e}"))
 }
 
-/// 本人への知らせ（種類・件数・開く先だけ）。1 分に 1 回ほど聞く使い方を想定する。
+/// 自分あての通知の差分と未処理の件数。クライアントが定期的に取得する。
 #[utoipa::path(
     get, path = "/me/notifications",
     params(NotificationsQuery),
     responses(
-        (status = 200, description = "待っているものの数と、前に聞いた後のできごと", body = NotificationsResponse),
-        (status = 400, description = "続きの位置が読めない（壊れた・別の人の続きなど。付けずに聞き直す）"),
+        (status = 200, description = "未処理の件数と、`cursor` より後の出来事", body = NotificationsResponse),
+        (status = 400, description = "`cursor` を復号できない（破損・他の利用者のもの。省いて再取得する）"),
         (status = 401, description = "未認証"),
-        (status = 503, description = "認可の確認ができない（続きは進まない・同じ位置で聞き直す）"),
+        (status = 503, description = "認可を確認できない（同じ `cursor` で再取得できる）"),
     ),
     security(("session" = [])),
 )]
@@ -152,31 +150,40 @@ pub async fn list_notifications(
     let resumed = given.is_some();
     let mut cursor = given.unwrap_or_else(|| Cursor::start(now.clone()));
 
-    let mut events = Vec::new();
-    let chat_approvals = chat_approvals(&state, &ctx, &mut cursor, resumed, &mut events).await?;
     let roles = approvals_inbox::my_roles(&state, &ctx, None).await?;
-    let inbox = approvals_inbox::count_for(&state, &ctx, &roles).await?;
-    let mut has_more = false;
+    let inbox = approvals_inbox::count_for(&state, &ctx, &roles, data_error).await?;
+    let counts = vec![
+        chat_approval_count(&state, &ctx).await?,
+        NotificationCount {
+            kind: NotificationKind::WorkflowApproval,
+            count: inbox.count,
+            // 既存の API は、読めない承認で数え切れないときにも `more` を立てる。ここでは件数が上限に届いたときだけに
+            // する（読めない承認があることを表に出さない）。
+            more: inbox.more && inbox.count >= COUNT_CAP,
+        },
+    ];
+    // 載せる出来事が上限より 1 件多く見つかるか、今の時点まで読み切るか、読む上限に届くまで進める。`has_more` は
+    // 載せきれない出来事が実際にあるときだけ立てる。読む上限で止まったときは立てず、読んだ位置だけを `cursor` に
+    // 残す（次の取得で続きを読む）。落ちた候補の有無や数を、空の応答や `has_more` で外に出さないため。
+    let mut found: Vec<Found> = Vec::new();
     if resumed {
-        // 見えない候補だけのページは、呼び出し側へ返さずに読み進める（空の応答の回数から、見えないものの数を
-        // 細かく推せないように・往復も減らす）。1 回に読む量には上限を置く。
         for _ in 0..MAX_PAGES {
-            has_more =
-                finished_events(&state, &ctx, &roles, &mut cursor, &now, &mut events).await?;
-            if !has_more || !events.is_empty() {
+            if cursor.caught_up(&now) || found.len() > PAGE {
                 break;
             }
+            read_page(&state, &ctx, &roles, &mut cursor, &now, &mut found).await?;
         }
     }
+    let has_more = found.len() > PAGE;
+    if has_more {
+        found.truncate(PAGE);
+        if let Some(last) = found.last() {
+            cursor = last.place.clone();
+        }
+    }
+    let events = found.into_iter().map(|f| f.event).collect();
     Ok(Json(NotificationsResponse {
-        counts: vec![
-            chat_approvals,
-            NotificationCount {
-                kind: NotificationKind::WorkflowApproval,
-                count: inbox.count,
-                more: inbox.more,
-            },
-        ],
+        counts,
         events,
         cursor: position::seal(&state.data, &ctx, &cursor)?,
         has_more,
@@ -184,86 +191,88 @@ pub async fn list_notifications(
     }))
 }
 
-/// チャットの承認待ちの件数と、まだ知らせていないもの。初めて聞いたときは、いま待っているものを知らせ済みにする。
-async fn chat_approvals(
+/// data の誤りの写し方。認可の基盤に聞けないときは、再取得で直るので 503 にする。
+fn data_error(e: data::DataError) -> ApiError {
+    match e {
+        data::DataError::AuthzUnavailable(m) => ApiError::ServiceUnavailable(m),
+        e => e.into(),
+    }
+}
+
+/// 承認できるチャットの run の数。
+async fn chat_approval_count(
     state: &AppState,
     ctx: &AuthContext,
-    cursor: &mut Cursor,
-    resumed: bool,
-    events: &mut Vec<NotificationEvent>,
 ) -> Result<NotificationCount, ApiError> {
-    // chat 無効の構成では、チャットの知らせは無い（ほかの種類は返す）。
-    let pending = match &state.chat {
-        Some(chat) => chat.pending_approval_keys(ctx).await?,
-        None => Vec::new(),
+    // chat 無効の構成でも、ほかの種別は返す。
+    let n = match &state.chat {
+        Some(chat) => chat.count_pending_approvals(ctx).await?,
+        None => 0,
     };
-    let mut marks = Vec::new();
-    let mut count = 0u32;
-    // 候補は新しい順なので、できごとは古い順に直して足す。
-    for p in pending.iter().rev() {
-        let mark = approval_mark(p.run_id, &p.tool_call_id);
-        count += u32::from(p.allowed);
-        if resumed && p.allowed && !cursor.has_seen(&mark) {
-            events.push(NotificationEvent {
-                kind: NotificationKind::ChatApproval,
-                target: Some(NotificationTarget {
-                    target_type: NotificationTargetType::Thread,
-                    id: p.thread_id,
-                    run_id: Some(p.run_id),
-                }),
-                count: 1,
-                at: p.requested_at,
-            });
-        }
-        marks.push(mark);
-    }
-    // 覚えるのは新しい順（溢れたら古いものから落とす）。
-    marks.reverse();
-    cursor.remember(marks);
+    let count = u32::try_from(n).unwrap_or(u32::MAX);
     Ok(NotificationCount {
         kind: NotificationKind::ChatApproval,
         count: count.min(COUNT_CAP),
-        // 候補の上限で切れたら、数えた分より多いかもしれない。
-        more: pending.len() >= usize::try_from(chat::PENDING_CANDIDATES).unwrap_or(usize::MAX),
+        more: count > COUNT_CAP,
     })
 }
 
-/// できごとの候補（まだ認可を確かめていない）。
+/// 認可を通った出来事と、その直後の位置（ここで応答を区切ったときの `cursor`）。
+struct Found {
+    event: NotificationEvent,
+    place: Cursor,
+}
+
+/// 出来事の候補（認可の前）。
 struct Candidate {
     pos: EventPos,
     kind: NotificationKind,
     target: NotificationTarget,
 }
 
-/// 同じ時刻のときの種類の順番（続きの位置に載るので、値を変えない）。
+/// 同じ時刻の中での種別の並び（`cursor` に入るので値を変えない）。
 const RANK_ANSWER: u8 = 0;
 const RANK_APPROVAL: u8 = 1;
 const RANK_WORKFLOW: u8 = 2;
+const RANK_CHAT_APPROVAL: u8 = 3;
 
-/// 範囲の中で確定したできごとを 1 ページ足し、続きの位置を進める。まだ残っていれば true。
-///
-/// 位置は候補の数で進める（見えないものが続いても止まらない）。
-async fn finished_events(
+/// 候補を 1 ページ読み、認可を通ったものを `out` に足して、`cursor` を候補の分だけ進める。
+async fn read_page(
     state: &AppState,
     ctx: &AuthContext,
     roles: &[String],
     cursor: &mut Cursor,
     now: &CommitPoint,
-    events: &mut Vec<NotificationEvent>,
-) -> Result<bool, ApiError> {
+    out: &mut Vec<Found>,
+) -> Result<(), ApiError> {
     let (upto, pos) = match cursor.page.take() {
         Some((upto, pos)) => (upto, Some(pos)),
         None => (now.clone(), None),
     };
     let window = CommitWindow::between(&cursor.after, &upto);
-    // まとめて 1 件にする種類は、最初のページだけに載せる。
+    let place = {
+        let (after, upto) = (cursor.after.clone(), upto.clone());
+        move |pos: EventPos| Cursor {
+            after: after.clone(),
+            page: Some((upto.clone(), pos)),
+        }
+    };
+    // 集約する種別は、範囲ごとに最初のページで 1 度だけ数える。
     if pos.is_none() {
-        events.extend(app_notifications(state, ctx, &window).await?);
+        out.extend(
+            app_notifications(state, ctx, &window)
+                .await?
+                .map(|event| Found {
+                    event,
+                    place: place(EventPos::START),
+                }),
+        );
     }
     let mut found = answers(state, ctx, &window, pos).await?;
     let (approvals, approval_keys) = approvals(state, ctx, roles, &window, pos).await?;
     found.extend(approvals);
     found.extend(workflow_failures(state, ctx, &window, pos).await?);
+    found.extend(chat_approvals(state, ctx, &window, pos).await?);
     found.sort_by_key(|c| c.pos);
     let more = found.len() > PAGE;
     found.truncate(PAGE);
@@ -272,49 +281,69 @@ async fn finished_events(
         _ => cursor.after = upto,
     }
 
-    // post-filter: このページに載る分だけを確かめる（1 回に聞く数は、どの種類もページの件数まで）。
-    let of = |t: NotificationTargetType| {
+    // post-filter: 問う数は、どの種別もページの候補の数まで。
+    let of = |kinds: &[NotificationKind]| -> Vec<Uuid> {
         let ids: HashSet<Uuid> = found
             .iter()
-            .filter(|c| c.target.target_type == t)
+            .filter(|c| kinds.contains(&c.kind))
             .map(|c| c.target.id)
             .collect();
-        ids
+        ids.into_iter().collect()
     };
-    let threads: Vec<Uuid> = of(NotificationTargetType::Thread).into_iter().collect();
-    let seen_threads: HashMap<Uuid, bool> = match &state.chat {
-        Some(chat) if !threads.is_empty() => {
-            let ok = chat.viewable_threads(ctx, &threads).await?;
-            threads.into_iter().zip(ok).collect()
-        }
-        _ => HashMap::new(),
+    let answered = of(&[
+        NotificationKind::AnswerReady,
+        NotificationKind::AnswerFailed,
+    ]);
+    let waiting = of(&[NotificationKind::ChatApproval]);
+    let (viewable, approvable) = match &state.chat {
+        Some(chat) => (
+            held(&answered, &chat.viewable_threads(ctx, &answered).await?),
+            held(&waiting, &chat.approvable_threads(ctx, &waiting).await?),
+        ),
+        None => (HashSet::new(), HashSet::new()),
     };
-    let workflows: Vec<Uuid> = of(NotificationTargetType::Workflow).into_iter().collect();
-    let seen_workflows = readable_workflows(state, ctx, workflows).await?;
-    let wanted = of(NotificationTargetType::Approval);
+    let seen_workflows =
+        readable_workflows(state, ctx, of(&[NotificationKind::WorkflowFailed])).await?;
+    let wanted = of(&[NotificationKind::WorkflowApproval]);
     let keys: Vec<_> = approval_keys
         .into_iter()
         .filter(|k| wanted.contains(&k.approval_id))
         .collect();
-    let seen_approvals = approvals_inbox::visible_approvals(state, ctx, &keys).await?;
-    events.extend(
+    let seen_approvals = approvals_inbox::visible_approvals(state, ctx, &keys)
+        .await
+        .map_err(data_error)?;
+    out.extend(
         found
             .into_iter()
-            .filter(|c| match c.target.target_type {
-                NotificationTargetType::Thread => {
-                    seen_threads.get(&c.target.id).copied().unwrap_or(false)
+            .filter(|c| match c.kind {
+                NotificationKind::ChatApproval => approvable.contains(&c.target.id),
+                NotificationKind::AnswerReady | NotificationKind::AnswerFailed => {
+                    viewable.contains(&c.target.id)
                 }
-                NotificationTargetType::Approval => seen_approvals.contains(&c.target.id),
-                NotificationTargetType::Workflow => seen_workflows.contains(&c.target.id),
+                NotificationKind::WorkflowApproval => seen_approvals.contains(&c.target.id),
+                NotificationKind::WorkflowFailed => seen_workflows.contains(&c.target.id),
+                // 候補にならない（別に集約する）。
+                NotificationKind::AppNotification => false,
             })
-            .map(|c| NotificationEvent {
-                kind: c.kind,
-                target: Some(c.target),
-                count: 1,
-                at: c.pos.at,
+            .map(|c| Found {
+                event: NotificationEvent {
+                    kind: c.kind,
+                    target: Some(c.target),
+                    count: 1,
+                    at: c.pos.at,
+                },
+                place: place(c.pos),
             }),
     );
-    Ok(more)
+    Ok(())
+}
+
+/// `allowed` が真の id。
+fn held(ids: &[Uuid], allowed: &[bool]) -> HashSet<Uuid> {
+    ids.iter()
+        .zip(allowed)
+        .filter_map(|(id, ok)| ok.then_some(*id))
+        .collect()
 }
 
 /// 候補を引く数（ページより 1 件多く引き、残りがあるかを見る）。
@@ -322,7 +351,39 @@ fn fetch_limit() -> i64 {
     PAGE as i64 + 1
 }
 
-/// 終わった回答。
+/// 承認で止まったチャットの run。
+async fn chat_approvals(
+    state: &AppState,
+    ctx: &AuthContext,
+    window: &CommitWindow,
+    pos: Option<EventPos>,
+) -> Result<Vec<Candidate>, ApiError> {
+    let Some(chat) = &state.chat else {
+        return Ok(Vec::new());
+    };
+    let after = pos.map(|p| p.for_rank(RANK_CHAT_APPROVAL));
+    let rows = chat
+        .arrived_approvals(ctx, window, after, fetch_limit())
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Candidate {
+            pos: EventPos {
+                at: r.at,
+                rank: RANK_CHAT_APPROVAL,
+                id: r.run_id,
+            },
+            kind: NotificationKind::ChatApproval,
+            target: NotificationTarget {
+                target_type: NotificationTargetType::Thread,
+                id: r.thread_id,
+                run_id: Some(r.run_id),
+            },
+        })
+        .collect())
+}
+
+/// 完了・失敗した生成。
 async fn answers(
     state: &AppState,
     ctx: &AuthContext,
@@ -446,14 +507,10 @@ async fn readable_workflows(
     )
     .await
     .map_err(|e| ApiError::ServiceUnavailable(format!("authz: {e}")))?;
-    Ok(ids
-        .into_iter()
-        .zip(allowed)
-        .filter_map(|(id, ok)| ok.then_some(id))
-        .collect())
+    Ok(held(&ids, &allowed))
 }
 
-/// ミニアプリからの通知（範囲の中の分を 1 件にまとめる）。
+/// ミニアプリの通知（範囲の分を 1 件に集約する）。
 async fn app_notifications(
     state: &AppState,
     ctx: &AuthContext,

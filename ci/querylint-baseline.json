@@ -1490,13 +1490,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "b5e607d4fedb2386"
-    },
-    {
-      "path": "crates/chat/src/store/runs.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "c63853f6a0c24746"
     },
     {

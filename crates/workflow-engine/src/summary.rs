@@ -57,7 +57,7 @@ pub struct WorkflowRunCount {
     pub failed: i64,
 }
 
-/// 実行の失敗 1 回の見分け（名前も理由も持たない・本人への知らせ）。
+/// 実行の失敗 1 回の見分け（名前も理由も持たない・自分あての通知）。
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct FailedRunKey {
     pub run_id: Uuid,

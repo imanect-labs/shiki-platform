@@ -52,7 +52,7 @@ pub enum ListCursorKind {
     DriveSearch,
     /// ワークフローの「フォルダ一覧」（storage.list・`Shiki.storage.list`・AI エージェントの道具）。
     WorkflowFolder,
-    /// 本人への知らせ（`GET /me/notifications`）。範囲は聞いた人の組織と id。
+    /// 自分あての通知（`GET /me/notifications`）。範囲は聞いた人の組織と id。
     Notifications,
 }
 

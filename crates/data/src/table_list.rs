@@ -450,7 +450,7 @@ impl DataStore {
                 .authz
                 .list_objects(&ctx.subject(), *relation, ObjectType::DataTable)
                 .await
-                .map_err(|e| DataError::AuthzUnavailable(format!("authz: {e}")))?;
+                .map_err(|e| DataError::Internal(e.to_string()))?;
             cut |= authz::visible::list_may_be_cut(objs.len());
             known.extend(local_ids(ctx, &objs));
         }
@@ -541,7 +541,7 @@ impl DataStore {
                 Consistency::HigherConsistency,
             )
             .await
-            .map_err(|e| DataError::AuthzUnavailable(format!("authz: {e}")))?
+            .map_err(|e| DataError::Internal(format!("authz: {e}")))?
             .into_iter();
             let mut full = None;
             for (id, updated_at, hit) in &chunk {

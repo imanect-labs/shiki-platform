@@ -138,14 +138,15 @@ pub(super) async fn count(
     ctx: &AuthContext,
 ) -> Result<ApprovalCountResponse, ApiError> {
     let roles = my_roles(state, ctx, None).await?;
-    count_for(state, ctx, &roles).await
+    count_for(state, ctx, &roles, ApiError::from).await
 }
 
-/// [`count`] の本体（所属ロールを引き終えているとき・本人への知らせと共用する）。
+/// [`count`] の本体（所属ロールを引き終えているとき。data の誤りの写し方は呼び出し側が決める）。
 pub(super) async fn count_for(
     state: &AppState,
     ctx: &AuthContext,
     roles: &[String],
+    data_error: fn(data::DataError) -> ApiError,
 ) -> Result<ApprovalCountResponse, ApiError> {
     let mut count = 0usize;
     let mut scanned = 0usize;
@@ -170,7 +171,10 @@ pub(super) async fn count_for(
             created_at: k.created_at,
             approval_id: k.approval_id,
         });
-        count += visible_approvals(state, ctx, &keys).await?.len();
+        count += visible_approvals(state, ctx, &keys)
+            .await
+            .map_err(data_error)?
+            .len();
         if count > COUNT_CAP || (n as i64) < COUNT_PAGE {
             break;
         }
@@ -194,7 +198,7 @@ pub(super) async fn visible_approvals(
     state: &AppState,
     ctx: &AuthContext,
     keys: &[ApprovalKey],
-) -> Result<HashSet<Uuid>, ApiError> {
+) -> Result<HashSet<Uuid>, data::DataError> {
     let mut tables: Vec<Uuid> = Vec::new();
     for k in keys {
         if !tables.contains(&k.table_id) {
@@ -208,7 +212,7 @@ pub(super) async fn visible_approvals(
         let states = match state.data.filter_visible_states(ctx, table_id, &ids).await {
             Ok(Some(s)) => s,
             Ok(None) | Err(data::DataError::NotFound | data::DataError::Forbidden) => continue,
-            Err(e) if e.is_transient() => return Err(e.into()),
+            Err(e) if e.is_transient() => return Err(e),
             Err(e) => {
                 tracing::warn!(error = %e, %table_id, "承認のテーブルを読めないので件数に数えない");
                 continue;

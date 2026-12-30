@@ -54,7 +54,7 @@ use workflow_engine::{
     WorkflowStore,
 };
 
-/// 本人への知らせ（`GET /me/notifications`）。業務の承認を実物で起こせるこの環境に載せる。
+/// 自分あての通知（`GET /me/notifications`）。業務の承認を実物で起こせるこの環境に載せる。
 #[path = "workflow_approval_it/notifications.rs"]
 mod notifications;
 

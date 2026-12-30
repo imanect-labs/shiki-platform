@@ -78,10 +78,14 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_waiting_actor_idx
     ON generation_run (tenant_id, actor)
     WHERE status = 'waiting_approval';
 
--- migration 0182: 本人への知らせ（GET /me/notifications）が、終わった回答を本人ごとに終わった順で引く
+-- migration 0182: 自分あての通知（GET /me/notifications）が、終わった回答を本人ごとに終わった順で引く
 CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_finished_actor_idx
     ON generation_run (tenant_id, actor, updated_at)
     WHERE status IN ('done', 'failed');
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_pending_actor_idx
+    ON generation_run (tenant_id, actor)
+    WHERE pending_approval IS NOT NULL;
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS run_event_failed_idx
     ON run_event (tenant_id, created_at, run_id)

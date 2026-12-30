@@ -10,6 +10,7 @@ use super::*;
 
 use authz::{AuthContext, Relation};
 use chrono::{DateTime, Utc};
+use storage::CommitWindow;
 use uuid::Uuid;
 
 use crate::model::PendingApproval;
@@ -19,9 +20,11 @@ use crate::ChatError;
 const MAX_PENDING: i64 = 20;
 /// editor の確認にかける候補の数。確認で落ちた分だけ古い承認待ちが繰り上がるよう、`limit` より
 /// 多めに引く（1 ユーザーの承認待ちは保留の上限で数件に収まる・batch_check 1 往復の 50 件）。
-pub const PENDING_CANDIDATES: i64 = 50;
+const CANDIDATES: i64 = 50;
+/// 件数を数えるときに見る候補の上限（1 人の保留は上限で数件に収まるので、ふつうは届かない）。
+const COUNT_SCAN: i64 = 500;
 
-/// 承認待ちとみなす条件と並び（一覧と本人への知らせで同じ）。$1 = テナント・$2 = 組織・$3 = 本人・$4 = 件数。
+/// 承認待ちとみなす条件と並び（一覧と件数で同じ）。$1 = テナント・$2 = 組織・$3 = 本人・$4 = 件数。
 ///
 /// pending_approval は status を waiting_approval にする直前に書かれる（sink → approver）。両方そろった run だけを
 /// 「承認待ち」とみなす。並びは承認を求めた時刻（run の updated_at は待機中もハートビートで進むので使わない）。
@@ -48,23 +51,13 @@ struct PendingRow {
     requested_at: DateTime<Utc>,
 }
 
-#[derive(sqlx::FromRow)]
-struct PendingKeyRow {
-    thread_id: Uuid,
-    run_id: Uuid,
-    tool_call_id: String,
-    requested_at: DateTime<Utc>,
-}
-
-/// 承認待ちの見分けに要る分だけ（中身を持たない・本人への知らせが使う）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingApprovalKey {
+/// 承認待ちに入った run の見分け（id と日時だけ）。
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ArrivedApproval {
     pub thread_id: Uuid,
     pub run_id: Uuid,
-    pub tool_call_id: String,
-    pub requested_at: DateTime<Utc>,
-    /// 本人がいま承認できるか（会話の editor か）。false は件数にも知らせにも出さない。
-    pub allowed: bool,
+    /// 承認を求めた時刻。
+    pub at: DateTime<Utc>,
 }
 
 impl ChatStore {
@@ -82,10 +75,14 @@ impl ChatStore {
                 "r.thread_id, t.title AS thread_title, t.origin_note_id, t.origin_note_name, \
                  r.run_id, r.pending_approval->>'tool_call_id' AS tool_call_id, \
                  r.pending_approval->>'tool_name' AS tool_name",
+                CANDIDATES,
             )
             .await?;
         let threads: Vec<Uuid> = rows.iter().map(|r| r.thread_id).collect();
-        let allowed = self.approvable(ctx, &threads).await?;
+        let allowed = self
+            .approvable_threads(ctx, &threads)
+            .await
+            .map_err(|e| ChatError::Internal(e.to_string()))?;
         Ok(rows
             .into_iter()
             .zip(allowed)
@@ -104,38 +101,73 @@ impl ChatStore {
             .collect())
     }
 
-    /// [`Self::list_pending_approvals`] と同じ候補と同じ確認の、id と日時だけの形（件数と知らせの材料）。
-    /// 会話の題名・元のノート・ツール名は DB からも引かない。
-    pub async fn pending_approval_keys(
-        &self,
-        ctx: &AuthContext,
-    ) -> Result<Vec<PendingApprovalKey>, ChatError> {
-        let rows: Vec<PendingKeyRow> = self
-            .pending_candidates(
-                ctx,
-                "r.thread_id, r.run_id, r.pending_approval->>'tool_call_id' AS tool_call_id",
-            )
+    /// 本人がいま承認できる承認待ちの数（[`Self::list_pending_approvals`] と同じ条件と確認）。id だけを引く。
+    pub async fn count_pending_approvals(&self, ctx: &AuthContext) -> Result<usize, ChatError> {
+        let rows: Vec<(Uuid, DateTime<Utc>)> = self
+            .pending_candidates(ctx, "r.thread_id", COUNT_SCAN)
             .await?;
-        let threads: Vec<Uuid> = rows.iter().map(|r| r.thread_id).collect();
-        let allowed = self.approvable(ctx, &threads).await?;
-        Ok(rows
-            .into_iter()
-            .zip(allowed)
-            .map(|(r, allowed)| PendingApprovalKey {
-                thread_id: r.thread_id,
-                run_id: r.run_id,
-                tool_call_id: r.tool_call_id,
-                requested_at: r.requested_at,
-                allowed,
-            })
-            .collect())
+        if rows.len() >= usize::try_from(COUNT_SCAN).unwrap_or(usize::MAX) {
+            tracing::warn!(tenant_id = %ctx.tenant_id(), limit = COUNT_SCAN,
+                "承認待ちの候補が数える上限に届いた（古いものは数えない）");
+        }
+        let threads: Vec<Uuid> = rows.into_iter().map(|r| r.0).collect();
+        let allowed = self.approvable_threads(ctx, &threads).await?;
+        Ok(allowed.into_iter().filter(|ok| *ok).count())
     }
 
-    /// 承認待ちの候補の、`columns` の列（新しい順・[`PENDING_CANDIDATES`] 件まで・**認可の前**）。
+    /// 範囲の中で本人の承認を待ち始めた run（（求めた時刻, run）の順・`after` より後から `limit` 件・**認可の前の
+    /// 候補**。返す前に [`Self::approvable_threads`] で確かめる）。もう決まったものは載せない。
+    ///
+    /// 待ちに入った Tx の番号（`waiting_xid`）で見分ける。待っている間の書き換えでは変わらず、別のワーカーの待ち直しは
+    /// 前の番号を引き継ぐので、もう一度載ることはない。待ち直しの途中で状態が running に戻っている間も載せる（生成し
+    /// 直して承認が要らなくなることはあり得る。開いた先の画面が今の状態を出す）。決定の記録があるものは、ワーカーが
+    /// 拾う前でも載せない。
+    pub async fn arrived_approvals(
+        &self,
+        ctx: &AuthContext,
+        window: &CommitWindow,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<ArrivedApproval>, ChatError> {
+        sqlx::query_as(
+            "SELECT p.thread_id, p.run_id, p.at FROM ( \
+                 SELECT r.thread_id, r.run_id, \
+                        COALESCE((r.pending_approval->>'requested_at')::timestamptz, r.created_at) AS at \
+                 FROM generation_run r \
+                 JOIN thread t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id \
+                              AND t.org = $2 AND t.deleted_at IS NULL \
+                 WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
+                   AND r.pending_approval IS NOT NULL \
+                   AND r.status IN ('running', 'waiting_approval') \
+                   AND NOT EXISTS (SELECT 1 FROM run_approval a \
+                                   WHERE a.tenant_id = $1 AND a.org = $2 AND a.run_id = r.run_id \
+                                     AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
+                   AND pg_visible_in_snapshot( \
+                           (r.pending_approval->>'waiting_xid')::xid8, $5::pg_snapshot) \
+                   AND NOT pg_visible_in_snapshot( \
+                           (r.pending_approval->>'waiting_xid')::xid8, $4::pg_snapshot)) p \
+             WHERE $6::timestamptz IS NULL OR (p.at, p.run_id) > ($6, $7) \
+             ORDER BY p.at, p.run_id LIMIT $8",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(&ctx.principal().id)
+        .bind(&window.after)
+        .bind(&window.upto)
+        .bind(after.map(|a| a.0))
+        .bind(after.map(|a| a.1))
+        .bind(limit)
+        .fetch_all(&self.db)
+        .await
+        .map_err(|e| ChatError::Internal(format!("db: {e}")))
+    }
+
+    /// 承認待ちの候補の、`columns` と承認を求めた時刻（新しい順・`limit` 件まで・**認可の前**）。
     async fn pending_candidates<R>(
         &self,
         ctx: &AuthContext,
         columns: &'static str,
+        limit: i64,
     ) -> Result<Vec<R>, ChatError>
     where
         R: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
@@ -146,7 +178,7 @@ impl ChatStore {
             .bind(ctx.tenant_id())
             .bind(ctx.org())
             .bind(&ctx.principal().id)
-            .bind(PENDING_CANDIDATES)
+            .bind(limit)
             .fetch_all(&self.db)
             .await
             .map_err(|e| ChatError::Internal(format!("db: {e}")))
@@ -154,7 +186,7 @@ impl ChatStore {
 
     /// 会話のそれぞれで、本人がいま承認できるか（入力順）。post-filter: 承認 API と同じく thread の editor を
     /// 要る（共有の剥奪は即時に効かせる）。候補が無ければ OpenFGA に聞かない。
-    async fn approvable(
+    pub async fn approvable_threads(
         &self,
         ctx: &AuthContext,
         threads: &[Uuid],

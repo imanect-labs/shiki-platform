@@ -1,25 +1,24 @@
-//! 本人への知らせの「続きの位置」（[`super::me_notifications`]）。
+//! `GET /me/notifications` の `cursor`（[`super::me_notifications`]）。
 //!
-//! サーバーは既読を持たず、どこまで聞いたかは呼び出し側がこの文字列で持つ。中身は DB の時点（トランザクションの
-//! 見え方）、ページの位置、チャットの承認待ちの指紋。ページの位置と指紋は**本人に見えない候補のものでもあり得る**ので、
-//! 外へ出すときは本人（テナント・組織・id）に束縛して暗号化する（[`seal`]・`data::DataStore::seal_list_cursor`）。
-//! 別の人の続き・改竄・別の鍵の続きは読めない（400）。
+//! 取得済みの範囲はサーバーに残さず、この値で受け渡す。入れるのは DB の時点（スナップショットと時刻）と、読みかけの
+//! ページの位置。位置は認可で落ちた候補を指すことがあるので、利用者（テナント・組織・id）に束縛して暗号化し、
+//! 長さもそろえる（[`seal`]・`data::DataStore::seal_list_cursor`）。復号できない値は 400。
 //!
-//! 封の中の形は `2.<前の時点>.<今の時点>.<ページの位置>.<指紋の並び>`（後ろの 3 つは空があり得る）。
+//! 平文の形は `3.<済んだ時点>.<読みかけの時点>.<位置>.<詰め物>`（中の 2 つは空があり得る）。
 
 use authz::AuthContext;
 use chrono::{DateTime, Duration, Utc};
-use sha2::{Digest, Sha256};
 use storage::{CommitPoint, TxSnapshot};
 use uuid::Uuid;
 
 use crate::error::ApiError;
 
-const VERSION: &str = "2";
+const VERSION: &str = "3";
 /// 続きを使える期間（日）。過ぎたら初めて聞いたときと同じに扱う。
 const MAX_AGE_DAYS: i64 = 7;
-/// 覚えておくチャットの承認待ちの数（候補の上限 50 より多く取り、待ちを抜けた直後のものも残す）。
-const MAX_SEEN: usize = 64;
+/// 平文の長さをここまで（超えたら [`MAX_LEN`] まで）詰めてそろえる。暗号文の長さから、読みかけの位置があるかを
+/// 推せないように。書き込み中の Tx が数百並ぶときだけ、2 つの長さのどちらかになる。
+const PAD: usize = 2_000;
 /// 封をする前の長さの上限（封をした後の上限 4,096 字に収まる長さ）。
 const MAX_LEN: usize = 3_000;
 /// 時刻として受け取る範囲（マイクロ秒・1970〜2100 年）。
@@ -34,6 +33,13 @@ pub(super) struct EventPos {
 }
 
 impl EventPos {
+    /// 範囲のどの候補よりも前（範囲ごとに 1 度だけ数える種別の直後）。
+    pub(super) const START: EventPos = EventPos {
+        at: DateTime::UNIX_EPOCH,
+        rank: 0,
+        id: Uuid::nil(),
+    };
+
     /// 順番が `rank` の種類だけを（時刻, id）で引くときの、この位置の後ろの始まり。
     pub(super) fn for_rank(self, rank: u8) -> (DateTime<Utc>, Uuid) {
         let id = match rank.cmp(&self.rank) {
@@ -51,23 +57,6 @@ pub(super) struct Cursor {
     pub after: CommitPoint,
     /// 読みかけのページ（範囲の終わりと、その中の位置）。
     pub page: Option<(CommitPoint, EventPos)>,
-    /// 知らせ済みのチャットの承認待ちの指紋（新しい順）。
-    seen: Vec<String>,
-}
-
-fn digest(parts: &[&str]) -> String {
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update((p.len() as u64).to_be_bytes());
-        h.update(p.as_bytes());
-    }
-    h.finalize().iter().take(8).fold(String::new(), |s, b| {
-        use std::fmt::Write as _;
-        let mut s = s;
-        // String への書き込みは失敗しない。
-        write!(s, "{b:02x}").ok();
-        s
-    })
 }
 
 /// 続きを使ってよい人（封の束縛）。長さで区切るので、組織と id の境目をずらしても同じにならない。
@@ -111,21 +100,12 @@ pub(super) fn open(
     Cursor::decode(&raw).ok_or_else(|| ApiError::invalid_input("cursor が不正です"))
 }
 
-/// チャットの承認待ちの指紋（同じ呼び出しは、ワーカーが取り直して待ち直しても同じ）。
-pub(super) fn approval_mark(run_id: Uuid, tool_call_id: &str) -> String {
-    digest(&[&run_id.to_string(), tool_call_id])
-}
-
 fn micros(text: &str) -> Option<DateTime<Utc>> {
     let n: i64 = text.parse().ok()?;
     (0..=MAX_MICROS)
         .contains(&n)
         .then(|| DateTime::from_timestamp_micros(n))
         .flatten()
-}
-
-fn is_mark(s: &str) -> bool {
-    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `<時刻>-<下限>-<xmin>-<xmax の差>-<実行中の差>_<…>`（xmax の差は xmin から、実行中の差は 1 つ前から）。
@@ -193,7 +173,6 @@ impl Cursor {
         Cursor {
             after: now,
             page: None,
-            seen: Vec::new(),
         }
     }
 
@@ -203,23 +182,16 @@ impl Cursor {
             return None;
         }
         let parts: Vec<&str> = text.split('.').collect();
-        let [VERSION, after, upto, pos, seen] = parts[..] else {
+        let [VERSION, after, upto, pos, pad] = parts[..] else {
             return None;
         };
         let page = match (upto, pos) {
             ("", "") => None,
             _ => Some((parse_point(upto)?, parse_pos(pos)?)),
         };
-        let seen: Vec<String> = seen
-            .split('-')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        let after = parse_point(after)?;
-        (seen.len() <= MAX_SEEN && seen.iter().all(|s| is_mark(s))).then_some(Cursor {
-            after,
+        pad.bytes().all(|b| b == b'0').then_some(Cursor {
+            after: parse_point(after)?,
             page,
-            seen,
         })
     }
 
@@ -233,11 +205,9 @@ impl Cursor {
                 )
             },
         );
-        format!(
-            "{VERSION}.{}.{upto}.{pos}.{}",
-            point_text(&self.after),
-            self.seen.join("-")
-        )
+        let text = format!("{VERSION}.{}.{upto}.{pos}.", point_text(&self.after));
+        let padded = if text.len() <= PAD { PAD } else { MAX_LEN };
+        format!("{text:0<padded$}")
     }
 
     /// 続きとして使えるか。古すぎる続き・DB が今より先の位置（復元で位置が戻った）は使えない。
@@ -248,15 +218,9 @@ impl Cursor {
             && self.page.as_ref().is_none_or(|(p, _)| reached(p))
     }
 
-    pub(super) fn has_seen(&self, mark: &str) -> bool {
-        self.seen.iter().any(|s| s == mark)
-    }
-
-    /// いま待っているもの（`marks`）を先頭に置き、空きの分だけ前から覚えていたものを残す。
-    pub(super) fn remember(&mut self, marks: Vec<String>) {
-        let old = std::mem::take(&mut self.seen);
-        let kept: Vec<String> = old.into_iter().filter(|s| !marks.contains(s)).collect();
-        self.seen = marks.into_iter().chain(kept).take(MAX_SEEN).collect();
+    /// `now` までの出来事を読み終えたか。
+    pub(super) fn caught_up(&self, now: &CommitPoint) -> bool {
+        self.page.is_none() && self.after == *now
     }
 }
 
@@ -276,7 +240,7 @@ mod tests {
     fn round_trips_with_and_without_a_page() {
         let mut c = Cursor::start(point(1_700_000_000_000_001, 100, 120, vec![100, 111, 119]));
         assert_eq!(Cursor::decode(&c.encode()), Some(c.clone()));
-        c.remember(vec![approval_mark(Uuid::nil(), "tc-1")]);
+        let plain = c.encode().len();
         c.page = Some((
             point(1_700_000_000_000_009, 130, 130, vec![]),
             EventPos {
@@ -285,17 +249,17 @@ mod tests {
                 id: Uuid::from_u128(7),
             },
         ));
+        assert_eq!(c.encode().len(), plain, "読みかけの有無で長さが変わらない");
         assert_eq!(Cursor::decode(&c.encode()), Some(c));
     }
 
-    /// 書き込み中の Tx が 200 ずつあり、指紋が上限まで並んでも、封をした後に読める長さに収まる。
+    /// 書き込み中の Tx が 200 ずつあっても、封をした後に読める長さに収まる。
     #[test]
     fn a_crowded_cursor_still_fits() {
         let base = 9_000_000_000;
         let running: Vec<i64> = (0..200).map(|i| base + i * 7).collect();
         let busy = || point(1_700_000_000_000_001, base, base + 5_000, running.clone());
         let mut c = Cursor::start(busy());
-        c.remember((0..MAX_SEEN).map(|i| format!("{i:016x}")).collect());
         c.page = Some((
             busy(),
             EventPos {
@@ -312,24 +276,25 @@ mod tests {
     #[test]
     fn malformed_text_is_refused() {
         let good = Cursor::start(point(2, 100, 120, vec![100])).encode();
-        assert_eq!(good, "2.2-1-100-20-0...");
+        assert!(good.starts_with("3.2-1-100-20-0...000"));
+        assert!(Cursor::decode("3.2-1-100-20-0...").is_some());
         for text in [
             "",
             "x",
-            "2....",
-            "1.2-1-100-20-0...",
-            "2.2-1-0-20-0...",
-            "2.2-1-100-20-99...",
-            "2.2-1-9223372036854775807-20-0...",
-            "2.2-1-100-20-0-1...",
-            "2.-1-1-100-20-0...",
-            "2.2-1-100-20-0...zz",
-            "2.2-1-100-20-0.2-1-100-20-..",
+            "3....",
+            "2.2-1-100-20-0...",
+            "3.2-1-0-20-0...",
+            "3.2-1-100-20-99...",
+            "3.2-1-9223372036854775807-20-0...",
+            "3.2-1-100-20-0-1...",
+            "3.-1-1-100-20-0...",
+            "3.2-1-100-20-0...0x",
+            "3.2-1-100-20-0.2-1-100-20-..",
         ] {
             assert_eq!(Cursor::decode(text), None, "{text}");
         }
         assert_eq!(
-            Cursor::decode(&format!("{good}{}", "a".repeat(MAX_LEN))),
+            Cursor::decode(&format!("{good}{}", "0".repeat(MAX_LEN))),
             None
         );
     }
@@ -342,16 +307,5 @@ mod tests {
         assert!(at(99, 400).usable(&now));
         assert!(!at(92, 400).usable(&now));
         assert!(!at(99, 501).usable(&now));
-    }
-
-    #[test]
-    fn remembers_current_marks_first_within_the_limit() {
-        let mut c = Cursor::start(point(1, 1, 1, vec![]));
-        let marks = |r: std::ops::Range<usize>| r.map(|i| format!("{i:016x}")).collect::<Vec<_>>();
-        c.remember(marks(0..50));
-        c.remember(marks(40..90));
-        assert_eq!(c.seen.len(), MAX_SEEN);
-        assert!(marks(40..90).iter().all(|m| c.has_seen(m)));
-        assert!(c.has_seen(&marks(0..1)[0]) && !c.has_seen(&marks(39..40)[0]));
     }
 }

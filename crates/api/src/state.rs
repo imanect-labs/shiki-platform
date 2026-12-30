@@ -27,7 +27,7 @@ impl ReadinessProbe {
         sqlx::query("SELECT 1").execute(&self.0).await.map(|_| ())
     }
 
-    /// DB のいまの時点（スナップショットと時刻）。本人への知らせの続きの位置に使う。
+    /// DB のいまの時点（スナップショットと時刻）。自分あての通知の続きの位置に使う。
     pub async fn commit_point(&self) -> Result<storage::CommitPoint, sqlx::Error> {
         storage::CommitPoint::now(&self.0).await
     }

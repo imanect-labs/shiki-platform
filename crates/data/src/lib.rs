@@ -485,7 +485,8 @@ pub enum DataError {
     DerivedRecomputing { field: String },
     #[error("内部エラー: {0}")]
     Internal(String),
-    /// 認可の基盤（OpenFGA）に聞けず、見えるかを決められない（503・再試行可）。
+    /// 認可の基盤（OpenFGA）に聞けず、見えるかを決められない（再試行可・応答は `Internal` と同じ。区別が要る
+    /// 呼び出し側だけが見分ける）。
     #[error("認可を確認できません: {0}")]
     AuthzUnavailable(String),
     /// スナップショット読取の基準位置が保持期間を過ぎた（410・最初から取り直す・data-platform §3.3）。
