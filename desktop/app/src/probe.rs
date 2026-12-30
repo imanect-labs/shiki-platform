@@ -5,10 +5,12 @@
 
 use std::error::Error;
 use std::io;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Serialize;
 use shiki_desktop_policy::{LoginArea, ServerAddress};
+use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -30,7 +32,7 @@ impl Failure {
 }
 
 pub async fn find_login(server: &ServerAddress) -> Result<LoginArea, Failure> {
-    let response = ask(server).await?;
+    let response = ask(server.login_url()).await?;
     let location = response
         .headers()
         .get(reqwest::header::LOCATION)
@@ -40,16 +42,18 @@ pub async fn find_login(server: &ServerAddress) -> Result<LoginArea, Failure> {
     LoginArea::from_redirect(server, location).map_err(|error| Failure::new(error.to_string(), ""))
 }
 
-/// 使っている途中の確認。Shiki が応答できる状態かだけを見る。
+/// 使っている途中の確認。Shiki の画面を返せる状態かだけを見る。
+///
+/// 窓と同じ画面の側（`/`）に聞く。ログインの入口だけが落ちているときに、開けている画面まで止まったとみなさないため。
 pub async fn is_available(server: &ServerAddress) -> Result<(), Failure> {
-    ask(server).await.map(|_| ())
+    ask(server.url().clone()).await.map(|_| ())
 }
 
-/// ログインの入口を取りに行く。手前のプロキシだけが生きている（502・503 など）ときも、つながらないとみなす。
-async fn ask(server: &ServerAddress) -> Result<reqwest::Response, Failure> {
+/// 1 回だけ取りに行く。手前のプロキシだけが生きている（502・503 など）ときも、つながらないとみなす。
+async fn ask(url: Url) -> Result<reqwest::Response, Failure> {
     let response = client()
         .map_err(|error| describe(&error))?
-        .get(server.login_url())
+        .get(url)
         .send()
         .await
         .map_err(|error| describe(&error))?;
@@ -67,10 +71,15 @@ async fn ask(server: &ServerAddress) -> Result<reqwest::Response, Failure> {
 
 /// 証明書の検査は既定（OS の設定）のまま。リダイレクトは追わない（行き先そのものを見る）。
 fn client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
-        .build()
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
 }
 
 fn describe(error: &reqwest::Error) -> Failure {

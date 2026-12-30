@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -50,7 +51,8 @@ struct Shared {
     commands: Mutex<Vec<String>>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
-    slow_failure: AtomicBool,
+    holding: AtomicBool,
+    held: Mutex<Vec<(String, Sender<bool>)>>,
 }
 
 pub struct Site {
@@ -107,14 +109,34 @@ impl Site {
         self.shared.unavailable.store(unavailable, Ordering::SeqCst);
     }
 
-    /// 次の 1 回の接続の確認（`/auth/login`）だけ、遅れて 503 を返す。
-    pub fn fail_next_check_slowly(&self) {
-        self.shared.slow_failure.store(true, Ordering::SeqCst);
+    /// アプリ自身が出す接続の確認を、`answer` するまで待たせる。
+    pub fn hold_checks(&self, holding: bool) {
+        self.shared.holding.store(holding, Ordering::SeqCst);
     }
 
-    /// 上の 1 回が始まったか。
-    pub fn slow_check_started(&self) -> bool {
-        !self.shared.slow_failure.load(Ordering::SeqCst)
+    /// 待たせている（待たせた）確認のうち、`path` 宛ての `nth` 番目が来るのを待ち、通し番号を返す。
+    pub fn wait_check(&self, path: &str, nth: usize) -> usize {
+        let mut found = None;
+        wait_for(&format!("{path} の {} 番目の確認", nth + 1), || {
+            let held = self.shared.held.lock().unwrap();
+            let mut matching = held.iter().enumerate().filter(|(_, (p, _))| p == path);
+            found = matching.nth(nth).map(|(index, _)| index);
+            found.is_some()
+        });
+        found.unwrap()
+    }
+
+    /// 待たせている確認に、ふつうの応答（`true`）か 503（`false`）を返す。
+    pub fn answer(&self, index: usize, ok: bool) {
+        // アプリが待つのをやめていたら、届かなくてよい。
+        self.shared.held.lock().unwrap()[index].1.send(ok).ok();
+    }
+
+    /// 待たせているものすべてに、ふつうの応答を返す。
+    pub fn answer_all(&self) {
+        for (_, sender) in self.shared.held.lock().unwrap().iter() {
+            sender.send(true).ok();
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -169,11 +191,20 @@ fn serve(stream: TcpStream, port: u16, kind: &Kind, state: &Shared) {
     // ブラウザは使わない接続を先に張ることがある。相手が黙って切っても、テストの失敗ではない。
     if let Some((target, head, body)) = read_request(&stream) {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-        if path != "/favicon.ico" {
+        // アプリ自身の確認は User-Agent を付けない。画面の要求とは分けて数える。
+        let from_app = !head.to_ascii_lowercase().contains("| user-agent:");
+        let refused = from_app && state.holding.load(Ordering::SeqCst) && {
+            let (sender, receiver) = channel();
+            state.held.lock().unwrap().push((path.to_owned(), sender));
+            !receiver
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or(false)
+        };
+        if path != "/favicon.ico" && !from_app {
             state.hits.lock().unwrap().push(path.to_owned());
             state.requests.lock().unwrap().push(head);
         }
-        let response = respond(port, kind, state, path, query, &body);
+        let response = respond(port, kind, state, path, query, &body, refused);
         (&stream).write_all(response.as_bytes()).ok();
     }
 }
@@ -205,13 +236,18 @@ fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
     Some((target, head, String::from_utf8(body).ok()?))
 }
 
-fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body: &str) -> String {
+#[allow(clippy::too_many_arguments)]
+fn respond(
+    port: u16,
+    kind: &Kind,
+    state: &Shared,
+    path: &str,
+    query: &str,
+    body: &str,
+    refused: bool,
+) -> String {
     let origin = format!("http://127.0.0.1:{port}");
-    let slow_failure = path == "/auth/login" && state.slow_failure.swap(false, Ordering::SeqCst);
-    if slow_failure {
-        std::thread::sleep(Duration::from_secs(4));
-    }
-    if slow_failure || state.unavailable.load(Ordering::SeqCst) {
+    if refused || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }

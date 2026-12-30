@@ -41,11 +41,23 @@ pub async fn connect(
 ) -> Result<(), Failure> {
     let refuse = |message: String| Failure { message, hint: "" };
     let server = ServerAddress::parse(&address).map_err(|error| refuse(error.to_string()))?;
-    let login = probe::find_login(&server).await?;
+    let (number, lost) = {
+        let mut inner = state.lock();
+        let number = inner.restart_connection();
+        inner.connecting = true;
+        (number, matches!(inner.screen, Screen::Lost(_)))
+    };
+    let login = probe::find_login(&server).await;
     let opening = {
         let mut inner = state.lock();
+        if inner.connection != number {
+            // 待っているあいだに、もう一度頼まれたか（画面が読み込み直されると、WebView が自動で頼み直すこともある）、
+            // 接続先を変え始めた。後の方に任せる。
+            return Ok(());
+        }
+        inner.connecting = false;
+        let login = login?;
         let changed = inner.policy.as_ref().map(Policy::server) != Some(&server);
-        let lost = matches!(inner.screen, Screen::Lost(_));
         let resume = std::mem::take(&mut inner.resume);
         inner.screen = Screen::Start;
         if let Err(error) = inner.settings.set_address(server.clone()) {
@@ -54,7 +66,13 @@ pub async fn connect(
         }
         inner.policy = Some(Policy::new(server, login));
         match (changed, lost) {
-            (true, _) => Opening::NewServer,
+            (true, _) => {
+                // 前の Shiki を見ていた確認は、もう要らない。
+                for (_, check) in std::mem::take(&mut inner.checks) {
+                    check.task.abort();
+                }
+                Opening::NewServer
+            }
             (false, true) => Opening::Retry(resume),
             (false, false) => Opening::Home,
         }

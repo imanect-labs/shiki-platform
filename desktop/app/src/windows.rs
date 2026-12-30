@@ -9,7 +9,7 @@ use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
 
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Check, Screen};
 use crate::{external, probe};
 
 const SETUP: &str = "setup";
@@ -105,14 +105,23 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
             window.navigate(target.unwrap_or(home))?;
         }
     }
-    if let Some(setup) = app.get_webview_window(SETUP) {
-        setup.close()?;
+    if matches!(app.state::<AppState>().lock().screen, Screen::Lost(_)) {
+        // 開いているあいだに、別の窓が止まった。案内を閉じずに出し直す。
+        return show_setup(app);
     }
-    Ok(())
+    match app.get_webview_window(SETUP) {
+        Some(setup) => setup.close(),
+        None => Ok(()),
+    }
 }
 
 pub fn edit_address(app: &AppHandle) -> tauri::Result<()> {
-    app.state::<AppState>().lock().screen = Screen::Edit;
+    {
+        let state = app.state::<AppState>();
+        let mut state = state.lock();
+        state.restart_connection();
+        state.screen = Screen::Edit;
+    }
     show_setup(app)
 }
 
@@ -180,20 +189,19 @@ fn guard<'a>(app: &'a AppHandle, label: &str) -> Builder<'a> {
     builder
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(unused_variables, clippy::unnecessary_wraps)
-)]
+/// 窓ができた後の仕上げ。
 fn finish(window: &WebviewWindow) -> tauri::Result<()> {
+    let (app, label) = (window.app_handle().clone(), window.label().to_owned());
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            app.state::<AppState>().lock().forget(&label);
+            #[cfg(target_os = "macos")]
+            crate::macos::forget(&label);
+        }
+    });
     #[cfg(target_os = "macos")]
     {
         let label = window.label().to_owned();
-        let closed = label.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                crate::macos::forget(&closed);
-            }
-        });
         window.with_webview(move |webview| crate::macos::let_frames_load(label, &webview))?;
     }
     Ok(())
@@ -281,44 +289,58 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
 /// 使っている途中でサーバーが応答できなくなったら、白い画面のままにせず同梱画面で知らせる。
 ///
 /// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で応答できるかを見る。
-///
-/// 確認は窓ごとに行い、結果をほかの窓と分け合わない。遅れて届いた失敗で、正常に開けた窓まで読み込み直さないため。
+/// 確認は窓ごとに 1 つだけ進め、窓が次の画面（認証サーバーを含む）へ進むか閉じたら、結果を待たずにやめる。
 fn watch(app: &AppHandle, label: &str, url: &Url) {
     let state = app.state::<AppState>();
-    let (server, number) = {
-        let mut state = state.lock();
-        let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
-            return;
-        };
-        if !matches!(url.scheme(), "http" | "https") || !server.is_same_origin(url) {
-            return;
-        }
-        let number = state.checks.entry(label.to_owned()).or_default();
-        *number += 1;
-        (server, *number)
+    let mut state = state.lock();
+    state.forget(label);
+    let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
+        return;
     };
-    let (app, label, url) = (app.clone(), label.to_owned(), url.clone());
-    tauri::async_runtime::spawn(async move {
-        let result = probe::is_available(&server).await;
-        let state = app.state::<AppState>();
-        {
-            let mut state = state.lock();
-            // 確かめているあいだに、接続先が変わったか、この窓が次の画面へ進んだ。
-            let stale = state.policy.as_ref().map(Policy::server) != Some(&server)
-                || state.checks.get(&label) != Some(&number);
-            if stale {
-                return;
-            }
-            let Err(failure) = result else {
-                // 前に止まっていても、もう開けた。
-                state.resume.remove(&label);
-                return;
-            };
-            state.screen = Screen::Lost(failure.message);
-            state.resume.insert(label, url);
-        }
-        if let Err(error) = show_setup(&app) {
-            eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");
+    if !matches!(url.scheme(), "http" | "https") || !server.is_same_origin(url) {
+        return;
+    }
+    state.next_check += 1;
+    let number = state.next_check;
+    // 確認は、上の錠を放して番号が控えられてからしか結果を書けない。
+    let task = tauri::async_runtime::spawn({
+        let (app, label, url) = (app.clone(), label.to_owned(), url.clone());
+        async move {
+            let result = probe::is_available(&server).await;
+            report(&app, label, url, number, result);
         }
     });
+    state
+        .checks
+        .insert(label.to_owned(), Check { number, task });
+}
+
+/// 確認の結果を受け取る。
+fn report(
+    app: &AppHandle,
+    label: String,
+    url: Url,
+    number: u64,
+    result: Result<(), probe::Failure>,
+) {
+    let connecting = {
+        let state = app.state::<AppState>();
+        let mut state = state.lock();
+        // やめる合図と行き違いで届いた、古い結果。
+        if state.checks.get(&label).map(|check| check.number) != Some(number) {
+            return;
+        }
+        state.checks.remove(&label);
+        let Err(failure) = result else { return };
+        state.screen = Screen::Lost(failure.message);
+        state.resume.insert(label, url);
+        state.connecting
+    };
+    // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
+    if connecting {
+        return;
+    }
+    if let Err(error) = show_setup(app) {
+        eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");
+    }
 }

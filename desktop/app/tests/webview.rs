@@ -280,9 +280,7 @@ fn the_address_screen_refuses_unsafe_addresses_and_then_connects() {
     let hits = world.shiki.hits().len();
     let app = App::start_in(dir);
     wait_for("Web の窓だけになる", || windows(&app) == ["web"]);
-    wait_for("画面の読み込み", || {
-        world.shiki.hits().len() > hits + 1
-    });
+    wait_for("画面の読み込み", || world.shiki.hits().len() > hits);
 
     // あとから変えられる。
     let second = World::new();
@@ -368,39 +366,56 @@ fn a_proxy_error_is_retried_in_the_window_that_failed() {
     assert_eq!(count("/child"), child);
 }
 
-#[test]
-fn a_retry_leaves_healthy_windows_alone() {
-    let world = World::new();
+const RETRY: &str = "document.getElementById('retry').click(); 1";
+
+/// 元の窓に `/home`、開いた窓に `/child/1` から順に開いて始める。
+fn start_with_children(world: &World, children: usize) -> App {
     let app = App::start(Some(&world.shiki.origin()));
     world.shiki.wait_hit("/");
     app.go("web", "/home");
-    app.act("web", "window.open('/child')");
-    app.wait_url("web-1", &world.shiki.url("/child"));
-    let count = |path: &str| world.shiki.hits().iter().filter(|hit| *hit == path).count();
-    let retry = "document.getElementById('retry').click(); 1";
+    for number in 1..=children {
+        app.act("web", &format!("window.open('/child/{number}')"));
+        app.wait_url(
+            &format!("web-{number}"),
+            &world.shiki.url(&format!("/child/{number}")),
+        );
+    }
+    app
+}
+
+/// 画面が受けた要求の数。アプリ自身の確認は含まない。
+fn count(world: &World, path: &str) -> usize {
+    world.shiki.hits().iter().filter(|hit| *hit == path).count()
+}
+
+#[test]
+fn a_late_failure_does_not_reload_healthy_windows() {
+    let world = World::new();
+    let app = start_with_children(&world, 1);
+    let (home, child) = (count(&world, "/home"), count(&world, "/child/1"));
 
     // 開いた窓の確認が遅れているあいだに、元の窓は正常に開き直せた。
-    let child = count("/child");
-    world.shiki.fail_next_check_slowly();
+    world.shiki.hold_checks(true);
     app.act("web-1", "location.reload()");
-    wait_for("遅い確認の始まり", || {
-        world.shiki.slow_check_started()
-    });
-    let home = count("/home");
+    let slow = world.shiki.wait_check("/", 0);
+    world.shiki.hold_checks(false);
     app.act("web", "location.reload()");
-    wait_for("元の窓の読み直し", || count("/home") == home + 1);
+    wait_for("元の窓の読み直し", || {
+        count(&world, "/home") == home + 1
+    });
+    world.shiki.answer(slow, false);
     app.wait_text("failure", "エラー 503");
-    app.eval("setup", retry);
+    app.eval("setup", RETRY);
     wait_for("開いた窓の読み直し", || {
-        count("/child") >= child + 2
+        count(&world, "/child/1") >= child + 2
     });
     wait_for("同梱画面が閉じる", || {
         windows(&app) == ["web", "web-1"]
     });
-    assert_eq!(count("/home"), home + 1);
+    assert_eq!(count(&world, "/home"), home + 1);
 
     // 止まった窓を閉じてからの「もう一度」は、案内を閉じるだけにする。
-    let (top, home) = (count("/"), count("/home"));
+    let top = count(&world, "/");
     world.shiki.set_unavailable(true);
     app.act("web-1", "location.reload()");
     app.wait_text("failure", "エラー 503");
@@ -409,11 +424,96 @@ fn a_retry_leaves_healthy_windows_alone() {
         windows(&app) == ["setup", "web"]
     });
     world.shiki.set_unavailable(false);
-    app.eval("setup", retry);
+    app.eval("setup", RETRY);
     wait_for("同梱画面が閉じる", || windows(&app) == ["web"]);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(app.url("web"), world.shiki.url("/home"));
-    assert_eq!((count("/"), count("/home")), (top, home));
+    assert_eq!(
+        (count(&world, "/"), count(&world, "/home")),
+        (top, home + 1)
+    );
+}
+
+#[test]
+fn moving_on_or_closing_a_window_drops_its_old_failure() {
+    let world = World::new();
+    let app = start_with_children(&world, 1);
+
+    // 止まった後に、同じ窓で別の画面を正常に開けた。その確認が終わる前に「もう一度」が通っても、巻き戻さない。
+    world.shiki.set_unavailable(true);
+    app.act("web", "location.reload()");
+    app.wait_text("failure", "エラー 503");
+    world.shiki.set_unavailable(false);
+    let home = count(&world, "/home");
+    world.shiki.hold_checks(true);
+    app.act("web", "location.href = '/next'");
+    let check = world.shiki.wait_check("/", 0);
+    app.eval("setup", RETRY);
+    let retry = world.shiki.wait_check("/auth/login", 0);
+    world.shiki.answer(retry, true);
+    wait_for("同梱画面が閉じる", || {
+        windows(&app) == ["web", "web-1"]
+    });
+    world.shiki.answer(check, true);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(app.url("web"), world.shiki.url("/next"));
+    assert_eq!(count(&world, "/home"), home);
+
+    // 確認の途中で認証サーバーの画面へ進んだ窓と、閉じた窓の失敗は、もう知らせない。
+    app.act("web", "location.reload()");
+    let moved = world.shiki.wait_check("/", 1);
+    app.act("web-1", "location.reload()");
+    let closed = world.shiki.wait_check("/", 2);
+    let login = world.login.url("/realms/shiki/account");
+    app.act("web", &format!("location.href = '{login}'"));
+    app.wait_url("web", &login);
+    app.command(json!({ "close": { "window": "web-1" } }));
+    wait_for("開いた窓が閉じる", || windows(&app) == ["web"]);
+    world.shiki.answer(moved, false);
+    world.shiki.answer(closed, false);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(windows(&app), ["web"]);
+    assert_eq!(app.url("web"), login);
+}
+
+#[test]
+fn overlapping_retries_never_send_a_healthy_window_home() {
+    let world = World::new();
+    let app = start_with_children(&world, 2);
+    let (top, home) = (count(&world, "/"), count(&world, "/home"));
+    let children = (count(&world, "/child/1"), count(&world, "/child/2"));
+
+    // 2 枚が時間差で止まる。1 枚目の案内から「もう一度」を押し、それが終わる前に 2 枚目が止まる。
+    world.shiki.hold_checks(true);
+    app.act("web-1", "location.reload()");
+    let first = world.shiki.wait_check("/", 0);
+    app.act("web-2", "location.reload()");
+    let second = world.shiki.wait_check("/", 1);
+    world.shiki.answer(first, false);
+    app.wait_text("failure", "エラー 503");
+    app.eval("setup", RETRY);
+    let old = world.shiki.wait_check("/auth/login", 0);
+    world.shiki.answer(second, false);
+    // 案内の画面が読み込み直されて、もう一度押せてしまった場合。
+    app.act("setup", "location.reload()");
+    app.wait_text("failure", "もう一度");
+    app.eval("setup", RETRY);
+    world.shiki.wait_check("/auth/login", 1);
+    world.shiki.answer(old, true);
+    world.shiki.hold_checks(false);
+
+    // 止まった 2 枚だけが続きから開き、元の窓は動かない。
+    // 画面が読み込み直されると、WebView が途中の頼みを送り直すことがある。何回重なっても同じ結果になる。
+    wait_for("止まった窓の読み直し", || {
+        world.shiki.answer_all();
+        count(&world, "/child/1") >= children.0 + 2 && count(&world, "/child/2") >= children.1 + 2
+    });
+    wait_for("同梱画面が閉じる", || {
+        windows(&app) == ["web", "web-1", "web-2"]
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(app.url("web"), world.shiki.url("/home"));
+    assert_eq!((count(&world, "/"), count(&world, "/home")), (top, home));
 }
 
 /// Windows のダウンロードは WebView2 の画面に任せている（docs/desktop/webview-poc.md §4）。

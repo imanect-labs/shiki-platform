@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use shiki_desktop_policy::{Policy, ServerAddress};
+use tauri::async_runtime::JoinHandle;
 use url::Url;
 
 use crate::external::Throttle;
@@ -25,12 +26,39 @@ pub struct Inner {
     pub screen: Screen,
     /// つないでいる Shiki。Web の窓が無いあいだは `None`。
     pub policy: Option<Policy>,
-    /// つながらなくなったときに、どの窓が何を開こうとしていたか。戻ったら、それぞれの窓で続ける。
+    /// 読み込みに失敗した窓と、その行き先。「もう一度」が通ったら、それぞれの窓で続ける。
     pub resume: BTreeMap<String, Url>,
     pub external: Throttle,
     pub next_window: u32,
-    /// 窓ごとの、最後に始めた接続の確認の番号。古い確認の結果は捨てる。
-    pub checks: BTreeMap<String, u64>,
+    /// 窓ごとの、進んでいる接続の確認。窓 1 枚に 1 つまでなので、同時に走る数は窓の数を超えない。
+    pub checks: BTreeMap<String, Check>,
+    pub next_check: u64,
+    /// 同梱画面が頼んだ接続の番号。新しく頼まれたら、前の分は結果が届いても使わない。
+    pub connection: u64,
+    /// 上の接続が進んでいる最中か。
+    pub connecting: bool,
+}
+
+pub struct Check {
+    pub number: u64,
+    pub task: JoinHandle<()>,
+}
+
+impl Inner {
+    /// 窓が次の画面へ進んだか、閉じた。前の画面の確認と再試行先は、もう関係ない。
+    pub fn forget(&mut self, label: &str) {
+        self.resume.remove(label);
+        if let Some(check) = self.checks.remove(label) {
+            check.task.abort();
+        }
+    }
+
+    /// 進んでいる接続を無かったことにして、新しい番号を配る。
+    pub fn restart_connection(&mut self) -> u64 {
+        self.connection += 1;
+        self.connecting = false;
+        self.connection
+    }
 }
 
 pub struct AppState(Mutex<Inner>);
@@ -45,6 +73,9 @@ impl AppState {
             external: Throttle::default(),
             next_window: 1,
             checks: BTreeMap::new(),
+            next_check: 0,
+            connection: 0,
+            connecting: false,
         }))
     }
 
