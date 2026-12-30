@@ -320,7 +320,7 @@ fn check_flow(
     }
 }
 
-/// 線が横切る文字と枠の名前は、全部、結果に載っている。
+/// 結果に載っている文字と枠の名前は、線が横切るものと過不足なく一致する。
 fn check_crossed(l: &Layout, bad: &mut Vec<String>) {
     let hits = |own: Option<&str>, r: &Rect| {
         l.edges
@@ -336,8 +336,8 @@ fn check_crossed(l: &Layout, bad: &mut Vec<String>) {
         }
     }
     for g in &l.groups {
-        if hits(None, &g.name) && !l.crossed_names.contains(&g.id) {
-            bad.push(format!("枠 {} の名前を横切る線が申告に無い", g.id));
+        if hits(None, &g.name) != l.crossed_names.contains(&g.id) {
+            bad.push(format!("枠 {} の名前を横切る線の申告が違う", g.id));
         }
     }
 }

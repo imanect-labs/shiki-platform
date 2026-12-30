@@ -569,6 +569,28 @@ fn frame_names_get_their_own_room_when_lines_are_in_the_way() {
     assert_eq!(l.crossed_names.len(), 1, "{:?}", l.size);
 }
 
+/// 名前のすぐ脇を線が通るだけなら、横切る枠として載せない。
+#[test]
+fn frame_names_beside_a_line_are_not_reported_as_crossed() {
+    let size = |width, height| Size { width, height };
+    let one = Figure::new("脇を通る線", 2, &[(0, 1)]).grouped(&[("甲", vec![1])]);
+    let two = Figure::new("脇を通る線 2 本", 4, &[(0, 1), (2, 3)])
+        .grouped(&[("甲", vec![1]), ("乙", vec![3])]);
+    for (f, name, max) in [
+        (one, size(52.0, 16.0), size(156.0, 300.0)),
+        (two, size(64.0, 16.0), size(350.0, 250.0)),
+    ] {
+        let d = f.one_way().without_texts().checked();
+        let mut s = sizes(&d);
+        s.group_names.values_mut().for_each(|n| *n = name);
+        let mut options = LayoutOptions::new(Arrangement::TopToBottom, GAP);
+        options.max = max;
+        let l = lay("脇を通る線", &d, &s, &options);
+        assert_eq!(looks(&l).name_hits, 0);
+        assert!(l.crossed_names.is_empty(), "{max:?} {:?}", l.crossed_names);
+    }
+}
+
 /// 小さすぎる箱は断る。受け入れるいちばん小さい箱なら、上限の数の線を集めても、つなぎ口は 1 点に重ならない。
 #[test]
 fn boxes_too_small_to_separate_ports_are_refused() {

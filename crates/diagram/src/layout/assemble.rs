@@ -146,7 +146,8 @@ pub(super) fn assemble(
     Ok(best)
 }
 
-/// 1 回だけ座標にする。`roomy` は、名前だけの場所を取る枠（足りない分は取らない）。名前に線が重なった枠の番号も返す。
+/// 1 回だけ座標にする。`roomy` は、名前だけの場所を取る枠（足りない分は取らない）。名前のまわりに余白を取れなかった
+/// 枠の番号も返す。
 pub(super) fn once(
     g: &Graph,
     p: &Placement,
@@ -432,7 +433,7 @@ impl<'a> Assembler<'a> {
         }
     }
 
-    /// 座標と、名前に線が重なった枠の番号。
+    /// 座標と、名前のまわりに余白を取れなかった枠の番号（線が横切るとは限らない）。
     fn finish(self, size: Size) -> (Layout, Vec<usize>) {
         let g = self.g;
         let edges: Vec<PlacedEdge> = (0..g.lines.len())
@@ -466,7 +467,6 @@ impl<'a> Assembler<'a> {
                     rect: self.node_rect(v),
                 })
                 .collect(),
-            groups,
             against_flow: g
                 .lines
                 .iter()
@@ -476,13 +476,18 @@ impl<'a> Assembler<'a> {
                 .collect(),
             crowded: self.ports.crowded.clone(),
             crossed_texts: crossed_texts(&edges),
-            crossed_names: hidden.iter().map(|&f| g.frames[f].id.clone()).collect(),
+            crossed_names: groups
+                .iter()
+                .filter(|group| edges.iter().any(|e| crosses(e, &group.name)))
+                .map(|group| group.id.clone())
+                .collect(),
+            groups,
             edges,
         };
         (layout, hidden)
     }
 
-    /// 置いた枠と、名前に線が重ならないか。
+    /// 置いた枠と、名前を線から離して置けたか。
     fn group(&self, f: usize, edges: &[PlacedEdge]) -> (PlacedGroup, bool) {
         let (frame, r) = (&self.g.frames[f], self.p.regions[f]);
         let (left, right) = (
@@ -535,17 +540,19 @@ impl<'a> Assembler<'a> {
     }
 }
 
+/// 線が四角の内側を通るか。端に触れるだけなら、通るとはみなさない。
+fn crosses(e: &PlacedEdge, r: &Rect) -> bool {
+    e.points.windows(2).any(|w| {
+        let (x, y) = ((w[0].x, w[1].x), (w[0].y, w[1].y));
+        x.0.min(x.1) < r.right()
+            && r.x < x.0.max(x.1)
+            && y.0.min(y.1) < r.bottom()
+            && r.y < y.0.max(y.1)
+    })
+}
+
 /// 文字をほかの線が横切る線の ID。
 fn crossed_texts(edges: &[PlacedEdge]) -> Vec<String> {
-    let crosses = |e: &PlacedEdge, t: &Rect| {
-        e.points.windows(2).any(|w| {
-            let (x, y) = ((w[0].x, w[1].x), (w[0].y, w[1].y));
-            x.0.min(x.1) < t.right()
-                && t.x < x.0.max(x.1)
-                && y.0.min(y.1) < t.bottom()
-                && t.y < y.0.max(y.1)
-        })
-    };
     edges
         .iter()
         .filter(|e| {
