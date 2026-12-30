@@ -42,7 +42,8 @@ pub struct UpdateFolderRequest {
     #[serde(default, deserialize_with = "crate::routes::files::double_option")]
     pub parent_id: Option<Option<Uuid>>,
     /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
-    /// `current_version` 付き）。省略は無条件。
+    /// `current_version` 付き）。省略は無条件。移動が 5xx で終わったら、確定している場合があるので、今の版を付けて
+    /// 同じ移動を送り直す（移動先からの権限の付与をやり直す）。
     #[serde(default)]
     pub base_version: Option<i64>,
 }

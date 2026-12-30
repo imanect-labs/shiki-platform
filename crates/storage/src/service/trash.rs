@@ -65,6 +65,9 @@ impl StorageService {
         )
         .await?;
 
+        // もう違うと分かっている版は、配下を押さえる前に断る（大きなフォルダで、通らない要求が配下を待たせない）。
+        // 並行の変更に対する判定は、押さえた後の比較がする。
+        ensure_base_version(condition.base_version, node.version)?;
         let mut tx = self.db.begin().await?;
         // 先に別の文で、配下（自身含む・生存分）を id の昇順に押さえる（PIT-16 の move と同じ順）。1 つの UPDATE の
         // 中で closure の配下を引くだけだと、その文の snapshot より後に commit した子（並行して作られたファイル・
@@ -79,7 +82,8 @@ impl StorageService {
         let locked: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT id, version FROM node \
              WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
-               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
+               AND id IN (SELECT descendant FROM node_closure \
+                          WHERE tenant_id = $2 AND org = $1 AND ancestor = $3) \
                AND (NOT $4 OR id = $3) \
              ORDER BY id FOR NO KEY UPDATE OF node",
         )

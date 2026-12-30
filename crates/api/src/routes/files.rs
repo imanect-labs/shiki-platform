@@ -5,14 +5,14 @@
 //! 二相アップロード: `POST /files`（declare）→ `upload_url` へ直 PUT → `POST /files/{id}/finalize`。
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use storage::Node;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
@@ -108,7 +108,8 @@ pub struct UpdateFileRequest {
     #[serde(default, deserialize_with = "double_option")]
     pub parent_id: Option<Option<Uuid>>,
     /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
-    /// `current_version` 付き）。省略は無条件。
+    /// `current_version` 付き）。省略は無条件。移動が 5xx で終わったら、確定している場合があるので、今の版を付けて
+    /// 同じ移動を送り直す（移動先からの権限の付与をやり直す）。
     #[serde(default)]
     pub base_version: Option<i64>,
 }

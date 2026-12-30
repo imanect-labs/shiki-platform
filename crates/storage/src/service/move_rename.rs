@@ -19,7 +19,7 @@ impl StorageService {
     /// 移動はサブツリー全体の closure を張り替え、**循環（自身の配下への移動）を拒否**する。
     /// PIT-16: 移動サブツリー ∪ 移動先の祖先列を id 昇順ロックした単一 txn で更新する。
     ///
-    /// `base_version` があれば、押さえた後の版と 1 回だけ比べ（改名と移動が一緒でも同じ）、違えば何も変えずに
+    /// `base_version` があれば、押さえた後の版と比べ（改名と移動が一緒でも 1 回）、違えば何も変えずに
     /// [`StorageError::VersionConflict`]。対象と移動先の認可は先に済ませる（権限の無い人に版を返さない）。
     // `new_parent` は「移動しない / ルートへ / 指定親へ」の三状態を表す意図的な
     // Option<Option<_>>。単一 txn で closure 張り替え＋各種ゲートを行うため長くなるが、
@@ -97,6 +97,9 @@ impl StorageService {
                 }
             }
         }
+
+        // もう違うと分かっている版は、部分木を押さえる前に断る（並行の変更に対する判定は、押さえた後の比較がする）。
+        trash::ensure_base_version(base_version, existing.version)?;
 
         let mut tx = self.db.begin().await?;
         // PIT-16: 移動時は「移動サブツリー ∪ 移動先の祖先列」を id 昇順ロック（祖先ロック下の単一 txn）。
@@ -300,6 +303,8 @@ impl StorageService {
         //      `write_tuple` は冪等（既存は成功扱い）なので、付与失敗時に同じ move を再試行すれば
         //      `parent_changed=false` でも新親タプルを張り直して修復できる（Lb76A）。
         //      コミット前付与は移動未確定時の先行アクセスを生むため避ける（Lb76C/LbiSj）。
+        //      `base_version` 付きの move は、確定した後の同じ版での再試行が VersionConflict になる。返る今の版を
+        //      付けて同じ move を送り直せば、ここに届いて修復できる。
         // 移動するのは**自ノードの parent タプルのみ**（子は OpenFGA の `from parent` 継承で追従）。
         // 完全失敗時の残留（新親未付与＝過小権限）は再試行 or 書込イベント/outbox（Task 1.8）で収束。
         // この区間（旧親を外す → commit → 新親を付ける）は別のタスクで最後まで走る。呼ぶ側が旧親を外した後に

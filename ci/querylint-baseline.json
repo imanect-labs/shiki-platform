@@ -4444,13 +4444,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "node_closure",
-      "fingerprint": "126d724f0be63a75"
-    },
-    {
-      "path": "crates/storage/src/service/trash.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
       "fingerprint": "9f709b69352b3b1c"
     },
     {

@@ -462,9 +462,20 @@ mod tests {
         assert!(matches!(ApiError::from(SE::Conflict), ApiError::Conflict));
         match ApiError::from(SE::VersionConflict { current: 7 }) {
             ApiError::ConflictJson(body) => {
-                assert_eq!(body["code"], "version_conflict");
-                assert_eq!(body["current_version"], 7);
+                // 本文の形を固定する（内容の更新の 409 と同じ）。
+                assert_eq!(
+                    body,
+                    json!({"status": 409, "title": "Conflict", "code": "version_conflict", "current_version": 7})
+                );
             }
+            other => panic!("unexpected: {other:?}"),
+        }
+        match ApiError::from(SE::FolderNotEmpty) {
+            // 件数などの中の情報を持たない。
+            ApiError::ConflictJson(body) => assert_eq!(
+                body,
+                json!({"status": 409, "title": "Conflict", "code": "folder_not_empty"})
+            ),
             other => panic!("unexpected: {other:?}"),
         }
         assert!(matches!(
