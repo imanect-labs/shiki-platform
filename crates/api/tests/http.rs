@@ -394,6 +394,7 @@ fn base_config() -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        map: api::config::MapConfig::default(),
     }
 }
 
@@ -2055,3 +2056,5 @@ async fn provider_status_reports_rates_and_users_see_only_the_state() {
 }
 #[path = "http/directory.rs"]
 mod directory;
+#[path = "http/map.rs"]
+mod map;

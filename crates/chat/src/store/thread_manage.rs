@@ -169,6 +169,19 @@ impl ChatStore {
             trace_id,
         )
         .await?;
+        let result = self.revoke_and_delete(ctx, thread_id, trace_id).await;
+        // 表示用の写しは、剥奪と削除の確定の間を空けないように、最後に合わせる。
+        self.sync_workspace_shares(ctx, thread_id).await;
+        result
+    }
+
+    /// [`Self::delete_thread`] の本体（権限の確認の後）。
+    async fn revoke_and_delete(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
         let mut revoked = 0;
         let mut attempts = 0;
         // 外し終えてから削除するまでの間に共有されたら、外し直す（削除した会話の共有を残さない）。

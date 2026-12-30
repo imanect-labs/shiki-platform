@@ -343,11 +343,13 @@ impl ChatStore {
         let (store, ctx, target) = (self.clone(), ctx.clone(), target.clone());
         let trace_id = trace_id.map(str::to_owned);
         run_to_end(async move {
-            let mut section = Section::open(store, ctx, thread_id).await?;
+            let mut section = Section::open(store.clone(), ctx.clone(), thread_id).await?;
             let result = section
                 .share(&target, role, access, trace_id.as_deref())
                 .await;
-            section.finish(result).await
+            let result = section.finish(result).await;
+            store.sync_workspace_shares(&ctx, thread_id).await;
+            result
         })
         .await
     }
@@ -372,9 +374,11 @@ impl ChatStore {
         let (store, ctx, target) = (self.clone(), ctx.clone(), target.clone());
         let trace_id = trace_id.map(str::to_owned);
         run_to_end(async move {
-            let mut section = Section::open(store, ctx, thread_id).await?;
+            let mut section = Section::open(store.clone(), ctx.clone(), thread_id).await?;
             let result = section.unshare(&target, role, trace_id.as_deref()).await;
-            section.finish(result).await
+            let result = section.finish(result).await;
+            store.sync_workspace_shares(&ctx, thread_id).await;
+            result
         })
         .await
     }
@@ -442,11 +446,39 @@ impl ChatStore {
     ) -> Result<(), ChatError> {
         let (store, ctx) = (self.clone(), ctx.clone());
         run_to_end(async move {
-            let mut section = Section::open(store, ctx, thread_id).await?;
+            let mut section = Section::open(store.clone(), ctx.clone(), thread_id).await?;
             let result = section.sync().await;
-            section.finish(result).await
+            let result = section.finish(result).await;
+            store.sync_workspace_shares(&ctx, thread_id).await;
+            result
         })
         .await
+    }
+
+    /// 作業フォルダの共有の写し（ドライブの一覧の表示用）を、いまのタプルに合わせる（作業フォルダが無ければ何もしない）。
+    ///
+    /// 作業フォルダのタプルを変えた後に、変更が途中で失敗していても呼ぶ。同じフォルダのロックを取るので、[`Section`] を
+    /// 閉じてから呼ぶ。写しは権限に使わないので、合わせられなくても
+    /// 元の操作は失敗にしない。次に合わせるときか、`shiki-admin resync-direct-shares` で直る。
+    pub(super) async fn sync_workspace_shares(&self, ctx: &AuthContext, thread_id: Uuid) {
+        let folder_id = match self.workspace_folder_id(thread_id, ctx.tenant_id()).await {
+            Ok(Some(folder_id)) => folder_id,
+            Ok(None) => return,
+            Err(_) => {
+                tracing::warn!(%thread_id, "作業フォルダを引けず、共有の写しを合わせられませんでした");
+                return;
+            }
+        };
+        if let Err(e) =
+            storage::sync_direct_shares(&self.db, self.authz.as_ref(), ctx, folder_id).await
+        {
+            tracing::warn!(
+                %thread_id,
+                %folder_id,
+                error.kind = e.kind(),
+                "作業フォルダの共有の写しを合わせられませんでした（表示だけがずれる）"
+            );
+        }
     }
 
     /// 会話の持ち主の ID。

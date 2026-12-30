@@ -88,6 +88,9 @@ async function proxy(req: Request): Promise<Response> {
   upstream.headers.forEach((v, k) => {
     if (!HOP_RES.includes(k.toLowerCase())) out.set(k, v);
   });
+  // HEAD の長さは本文の代わりの答え（地図データの大きさなど）なので、圧縮されていなければそのまま返す。
+  const length = upstream.headers.get("content-length");
+  if (req.method === "HEAD" && length !== null && !upstream.headers.has("content-encoding")) out.set("content-length", length);
   for (const c of upstream.headers.getSetCookie()) out.append("set-cookie", c);
   // 上流の手前の経路（ロードバランサ等）の 502/504 も、届かなかったものとして同じ案内にする。
   if (isGatewayFailure(upstream)) {
