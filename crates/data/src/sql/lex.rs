@@ -2,7 +2,7 @@
 
 use sqlparser::tokenizer::{Token, TokenWithSpan};
 
-use super::parse::{loc, unsupported};
+use super::parse::{loc, read_only, unsupported};
 use crate::query::limits::QueryLimits;
 use crate::query::reject::QueryRejection;
 
@@ -79,6 +79,94 @@ enum Open {
 /// `Reserved` の入れ子の上限。
 const MAX_RESERVED_DEPTH: usize = 10;
 
+/// 引用符の無い語が `words` のどれかか（大文字小文字は区別しない）。
+fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
+    matches!(t, Some(Token::Word(w)) if w.quote_style.is_none()
+        && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)))
+}
+
+/// この語の次に項（列・リテラルなど）が来るか。
+fn expects_operand(t: Option<&Token>) -> bool {
+    match t {
+        None
+        | Some(
+            Token::LParen
+            | Token::LBracket
+            | Token::LBrace
+            | Token::Comma
+            | Token::Colon
+            | Token::DoubleColon
+            | Token::Period
+            | Token::Plus
+            | Token::Minus
+            | Token::Mul
+            | Token::Div
+            | Token::Mod
+            | Token::StringConcat
+            | Token::Eq
+            | Token::DoubleEq
+            | Token::Neq
+            | Token::Lt
+            | Token::LtEq
+            | Token::Gt
+            | Token::GtEq,
+        ) => true,
+        t => is_word(
+            t,
+            &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR", "NOT"],
+        ),
+    }
+}
+
+/// 型の入れ子（`ARRAY<…>` / `STRUCT<…>`）の深さ。`<` は比較にも使うので、型の続きになり得る所だけを数える。
+#[derive(Default)]
+struct TypeDepth {
+    depth: usize,
+    /// いちばん内側の括弧を開いたときの `depth`。
+    base: usize,
+    outer: Vec<(usize, usize)>,
+}
+
+impl TypeDepth {
+    /// `i` 番目の語まで読んだときの深さ。
+    fn step(&mut self, words: &[&Token], i: usize) -> usize {
+        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+        let opens = |t: Option<&Token>| matches!(t, Some(Token::Lt | Token::LParen | Token::Comma));
+        match words[i] {
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                self.outer.push((self.depth, self.base));
+                self.base = self.depth;
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                (self.depth, self.base) = self.outer.pop().unwrap_or_default();
+            }
+            // `別名.array < 値` は列の比較。
+            Token::Lt
+                if is_word(back(1), &["ARRAY", "STRUCT"]) && back(2) != Some(&Token::Period) =>
+            {
+                // 直前が型の中（`<`・`(`・`,` か、その後の項目の名前）なら入れ子。
+                let nested = opens(back(2))
+                    || back(2) == Some(&Token::Colon)
+                    || (matches!(back(2), Some(Token::Word(_))) && opens(back(3)));
+                self.depth = 1 + if nested { self.depth } else { self.base };
+            }
+            Token::Gt => self.depth = self.depth.saturating_sub(1).max(self.base),
+            Token::ShiftRight => self.depth = self.depth.saturating_sub(2).max(self.base),
+            // 値や演算子は型の中に来ない。
+            Token::Number(..)
+            | Token::SingleQuotedString(_)
+            | Token::Eq
+            | Token::Neq
+            | Token::Plus
+            | Token::Minus
+            | Token::Mul
+            | Token::Div => self.depth = self.base,
+            _ => {}
+        }
+        self.depth
+    }
+}
+
 /// 括弧の入れ子と関数呼び出しの入れ子を字句の段階で数える（パーサへ渡す前・§16.1.1）。
 ///
 /// sqlparser は関数呼び出しの入れ子や再帰上限付近の入れ子で投機的解析の後戻りが指数的に増える
@@ -86,9 +174,9 @@ const MAX_RESERVED_DEPTH: usize = 10;
 /// 入れ子は字句の段階で拒否し、予約語の後の括弧の入れ子は少なめに、括弧と `<` で書く型の入れ子は `max_ast_depth` で切る。
 pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let too_nested = || {
-        l.depth().hint(format!(
-            "NOT・IN などの後の括弧、副問い合わせ、`.` でつないだ名前の入れ子は {MAX_RESERVED_DEPTH} 段までです。入れ子を減らしてください"
-        ))
+        QueryRejection::limit("max_ast_depth", MAX_RESERVED_DEPTH as u64).hint(
+            "NOT・IN などの後の括弧、副問い合わせ、`.` でつないだ名前の入れ子を減らしてください",
+        )
     };
     // 開いている括弧の種類と、括弧の外の `dots`。
     let mut stack: Vec<(Open, usize)> = Vec::new();
@@ -97,19 +185,20 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let mut intervals = 0usize;
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
-    // `ARRAY<…>` / `STRUCT<…>` の開き。閉じは比較の `>` と区別できないので、戻さずに数える。
-    let mut typed = 0usize;
-    let word = |t: Option<&Token>, words: &[&str]| matches!(t, Some(Token::Word(w)) if w.quote_style.is_none() && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)));
-    let mut prev: Option<&Token> = None;
-    let mut after_operand = false;
-    let mut after_dot = false;
-    for t in tokens {
-        if matches!(t.token, Token::Whitespace(_) | Token::EOF) {
-            continue;
-        }
-        // `INTERVAL` の値が式のときと、`.` でつないだ名前も段に数える（`別名.interval` は列）。
-        let value = matches!(t.token, Token::Number(..) | Token::SingleQuotedString(_));
-        if word(prev, &["INTERVAL"]) && !after_dot && !value {
+    let mut types = TypeDepth::default();
+    let word = is_word;
+    let tokens: Vec<&TokenWithSpan> = tokens
+        .iter()
+        .filter(|t| !matches!(t.token, Token::Whitespace(_) | Token::EOF))
+        .collect();
+    let words: Vec<&Token> = tokens.iter().map(|t| &t.token).collect();
+    for (i, t) in tokens.iter().enumerate() {
+        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+        let (prev, before) = (back(1), back(2));
+        // `INTERVAL` の値がさらに式のときと、`.` でつないだ名前も段に数える（`別名.interval` は列）。
+        let nests = matches!(t.token, Token::Plus | Token::Minus | Token::Tilde)
+            || word(Some(&t.token), &["INTERVAL"]);
+        if nests && word(prev, &["INTERVAL"]) && before != Some(&Token::Period) {
             intervals += 1;
         }
         dots = match (&t.token, prev) {
@@ -121,12 +210,24 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
         if intervals.max(dots) > MAX_RESERVED_DEPTH {
             return Err(too_nested());
         }
+        let opening = matches!(t.token, Token::LParen | Token::LBracket | Token::LBrace);
+        if stack.len() + usize::from(opening) + types.step(&words, i) > l.max_ast_depth {
+            return Err(l.depth());
+        }
+        // 括弧の中の更新の文。
+        let write = word(prev, &["INSERT", "MERGE"]) && word(Some(&t.token), &["INTO"])
+            || word(prev, &["DELETE"]) && word(Some(&t.token), &["FROM"]);
+        if write && before == Some(&Token::LParen) {
+            return Err(read_only(loc(t.span.start)));
+        }
         match &t.token {
             Token::LParen | Token::LBracket | Token::LBrace => {
                 let kind = match prev {
                     Some(Token::Word(_)) if !word(prev, STRUCTURAL) => Open::Function,
                     // 左の項に続く AND / OR は演算子にしかならない。
-                    Some(Token::Word(_)) if after_operand && word(prev, &["AND", "OR"]) => {
+                    Some(Token::Word(_))
+                        if !expects_operand(before) && word(prev, &["AND", "OR"]) =>
+                    {
                         Open::Plain
                     }
                     Some(Token::Word(_)) => Open::Reserved,
@@ -136,9 +237,6 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                 reserved += usize::from(kind == Open::Reserved);
                 stack.push((kind, dots));
                 dots = 0;
-                if stack.len() + typed > l.max_ast_depth {
-                    return Err(l.depth());
-                }
                 if reserved > MAX_RESERVED_DEPTH {
                     return Err(too_nested());
                 }
@@ -168,12 +266,6 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                     return Err(unsupported("CASE は使えません", loc(t.span.start)));
                 }
             }
-            Token::Lt if word(prev, &["ARRAY", "STRUCT"]) => {
-                typed += 1;
-                if stack.len() + typed > l.max_ast_depth {
-                    return Err(l.depth());
-                }
-            }
             Token::RParen | Token::RBracket | Token::RBrace => {
                 if let Some((kind, outer)) = stack.pop() {
                     dots = outer;
@@ -188,20 +280,6 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             Token::Comma => intervals = 0,
             _ => {}
         }
-        // この語の左が項の終わり（列・リテラル・閉じ括弧）か。
-        after_operand = match prev {
-            Some(Token::Word(_)) => !word(prev, STRUCTURAL),
-            Some(
-                Token::Number(..)
-                | Token::SingleQuotedString(_)
-                | Token::RParen
-                | Token::RBracket
-                | Token::RBrace,
-            ) => true,
-            _ => false,
-        };
-        after_dot = prev == Some(&Token::Period);
-        prev = Some(&t.token);
     }
     Ok(())
 }

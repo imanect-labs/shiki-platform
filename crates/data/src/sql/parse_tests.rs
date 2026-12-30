@@ -355,6 +355,31 @@ fn type_and_name_nesting_is_limited_before_parsing() {
         );
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{unit}");
     }
+    // `array` という名前の列の比較と、予約語と同じ名前の列に続く括弧は、入れ子に数えない。
+    let compared = vec!["o.array < 10"; 50].join(" OR ");
+    let r = parse(&format!("SELECT title FROM orders o WHERE {compared}"), &l);
+    assert!(r.is_ok(), "{:?}", r.err());
+    for name in ["title", "o.rows", "o.end", "o.values"] {
+        let sql = format!(
+            "SELECT title FROM orders o WHERE {}amount = 1{}",
+            format!("1 = {name} AND (").repeat(20),
+            ")".repeat(20)
+        );
+        let r = parse(&sql, &l);
+        assert!(r.is_ok(), "{name}: {:?}", r.err());
+    }
+    // 固定の上限で断ったときは、その値を返す。
+    let e = parse(
+        &format!(
+            "SELECT title FROM orders WHERE {}amount = 1{}",
+            "NOT (".repeat(11),
+            ")".repeat(11)
+        ),
+        &l,
+    )
+    .unwrap_err();
+    assert_eq!(e.limit.unwrap().max, 10);
+    assert!(e.message.contains("（10）"), "{}", e.message);
     // 列の名前としての `interval` と `case` は使える。
     let cols = vec!["o.interval = 1 AND \"interval\" = 2 AND o.case = 3"; 20].join(" OR ");
     let r = parse(&format!("SELECT o.interval FROM orders o WHERE {cols}"), &l);
@@ -387,6 +412,12 @@ fn only_one_select_statement_is_read() {
             "SELECT title FROM orders WHERE amount = 1 2",
             RejectCode::SyntaxError,
         ),
+        (
+            "WITH a AS (SELECT 1) DELETE FROM orders )",
+            RejectCode::Unsupported,
+        ),
+        ("(DELETE FROM orders ) )", RejectCode::Unsupported),
+        ("VALUES (1", RejectCode::Unsupported),
         ("SELEC title FROM orders", RejectCode::SyntaxError),
         ("FROM orders SELECT title", RejectCode::SyntaxError),
         ("\"SELECT\" title", RejectCode::SyntaxError),

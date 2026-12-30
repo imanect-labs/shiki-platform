@@ -309,17 +309,20 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
             per_table[src].push(translated);
         }
     }
-    let merge = |v: Vec<Condition>| -> Option<Condition> {
-        match v.len() {
+    let mut merge = |v: Vec<Condition>| -> R<Option<Condition>> {
+        Ok(match v.len() {
             0 => None,
             1 => v.into_iter().next(),
-            _ => Some(Condition::All(v)),
-        }
+            _ => {
+                nodes_left = nodes_left.checked_sub(1).ok_or_else(|| limits.nodes())?;
+                Some(Condition::All(v))
+            }
+        })
     };
     let mut per_table = per_table.into_iter();
-    let base_filter = per_table.next().and_then(merge);
+    let base_filter = merge(per_table.next().unwrap_or_default())?;
     for (j, conds) in joins.iter_mut().zip(per_table) {
-        j.filter = merge(conds);
+        j.filter = merge(conds)?;
     }
 
     // 射影の別名（ORDER BY から参照できる）。

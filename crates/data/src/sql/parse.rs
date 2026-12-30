@@ -130,6 +130,14 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     Ok(sel)
 }
 
+/// 読み取り以外の文の拒否。
+pub(crate) fn read_only(l: Loc) -> QueryRejection {
+    unsupported(
+        "SELECT 文だけを受け付けます（INSERT / UPDATE / DELETE / DDL などは使えません）",
+        l,
+    )
+}
+
 /// `SELECT` のほかの文の始まりの語（構文の誤りと区別して、使えない文だと伝える）。
 const OTHER_STATEMENTS: &[&str] = &[
     "ALTER",
@@ -181,21 +189,27 @@ fn select_query(parser: &mut Parser<'_>, l: &QueryLimits) -> R<Box<Query>> {
     match &first.token {
         Token::EOF => return Err(one()),
         Token::LParen => {}
-        Token::Word(w)
-            if w.quote_style.is_none()
-                && ["SELECT", "WITH", "VALUES"]
-                    .iter()
-                    .any(|k| w.value.eq_ignore_ascii_case(k)) => {}
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("SELECT") => {}
+        // 部分集合の外なので、中身を解析せずに断る。
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("VALUES") => {
+            return Err(unsupported(
+                "SELECT 以外の問い合わせ（VALUES など）は使えません",
+                loc(first.span.start),
+            ))
+        }
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("WITH") => {
+            return Err(unsupported(
+                "WITH（CTE）は使えません",
+                loc(first.span.start),
+            ))
+        }
         Token::Word(w)
             if w.quote_style.is_none()
                 && OTHER_STATEMENTS
                     .iter()
                     .any(|k| w.value.eq_ignore_ascii_case(k)) =>
         {
-            return Err(unsupported(
-                "SELECT 文だけを受け付けます（INSERT / UPDATE / DELETE / DDL などは使えません）",
-                loc(first.span.start),
-            ))
+            return Err(read_only(loc(first.span.start)));
         }
         _ => {
             return Err(parser
