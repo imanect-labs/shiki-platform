@@ -67,10 +67,15 @@ struct Gate {
     release: oneshot::Receiver<Release>,
 }
 
+/// check を止める関所（着いた合図・続けてよい合図）。
+type CheckGate = (oneshot::Sender<()>, oneshot::Receiver<Release>);
+
 /// 本物の OpenFGA へ渡しつつ、決めた 1 つの書き込み（外し）を関所で止める・適用した後に `Err` を返す。
 struct Gated {
     inner: Arc<dyn AuthzClient>,
     gate: Mutex<Option<Gate>>,
+    /// 次の check を 1 回だけ、本物の答えを得た後で止める。
+    check_gate: Mutex<Option<CheckGate>>,
     /// この relation の書き込みは、適用した後に `Err` を返す（応答だけ失われた形）。
     fail_after_apply: Mutex<Option<Relation>>,
 }
@@ -98,6 +103,13 @@ impl Gated {
             reached,
             release,
         });
+        (reached_rx, release_tx)
+    }
+
+    fn arm_check(&self) -> (oneshot::Receiver<()>, oneshot::Sender<Release>) {
+        let (reached, reached_rx) = oneshot::channel();
+        let (release_tx, release) = oneshot::channel();
+        *self.check_gate.lock().unwrap() = Some((reached, release));
         (reached_rx, release_tx)
     }
 
@@ -155,7 +167,13 @@ impl AuthzClient for Gated {
         o: &FgaObject,
         c: Consistency,
     ) -> Result<bool, AuthzError> {
-        self.inner.check(s, r, o, c).await
+        let answer = self.inner.check(s, r, o, c).await;
+        let gate = self.check_gate.lock().unwrap().take();
+        if let Some((reached, release)) = gate {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
+        answer
     }
     async fn batch_check(
         &self,
@@ -257,6 +275,7 @@ async fn setup() -> Option<Ctx> {
     let gated = Arc::new(Gated {
         inner: fga.clone(),
         gate: Mutex::new(None),
+        check_gate: Mutex::new(None),
         fail_after_apply: Mutex::new(None),
     });
 
@@ -1361,4 +1380,162 @@ async fn dropped_move_runs_to_new_parent() {
         ),
         "旧親のタプルは外れている"
     );
+}
+
+/// 移動が確定した後の新親の付与が一度失敗しても、サーバがやり直して付ける。対象の editor を旧親からの継承だけで
+/// 持つ人の移動でも、移動の後に移動先から継承した editor が残る。
+#[tokio::test]
+async fn move_regrants_new_parent_after_failure() {
+    let Some(c) = setup().await else { return };
+    let org = new_org();
+    let owner = new_member(&c, &org).await;
+    let editor = new_member(&c, &org).await;
+    let mut dirs = Vec::new();
+    for name in ["前", "後"] {
+        let dir = c
+            .service
+            .create_folder(&owner, None, name, None)
+            .await
+            .unwrap();
+        c.fga
+            .write_tuple(
+                &editor.subject(),
+                Relation::Editor,
+                &owner.ns().folder(&dir.id.to_string()),
+            )
+            .await
+            .unwrap();
+        dirs.push(dir.id);
+    }
+    let file = c
+        .service
+        .write_file_internal(&owner, Some(dirs[0]), "継承.txt", b"m", "text/plain", None)
+        .await
+        .unwrap();
+    let obj = owner.ns().file(&file.id.to_string());
+    let can_edit = || async {
+        c.fga
+            .check(
+                &editor.subject(),
+                Relation::Editor,
+                &obj,
+                Consistency::HigherConsistency,
+            )
+            .await
+            .unwrap()
+    };
+    eventually("継承した editor が見える", can_edit).await;
+
+    let (reached, release) = c.gated.arm(Op::Write, Relation::Parent, When::Before);
+    let _ = release.send(Release::Fail);
+    let moved = c
+        .service
+        .update_file_with_base(&editor, file.id, None, Some(Some(dirs[1])), Some(1), None)
+        .await
+        .expect("付与のやり直しで成功する");
+    reached.await.expect("最初の付与は失敗した");
+    assert_eq!(moved.parent_id, Some(dirs[1]));
+    assert!(can_edit().await, "移動先から継承した editor が残る");
+}
+
+/// 付与をやり直すまでの間に別の移動が確定したら、もう親でないフォルダのタプルを付けない。
+#[tokio::test]
+async fn move_regrant_does_not_revive_superseded_parent() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let mut dirs = Vec::new();
+    for name in ["一", "二"] {
+        dirs.push(
+            c.service
+                .create_folder(&ctx, None, name, None)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let file = c
+        .service
+        .write_file_internal(&ctx, None, "次.txt", b"m", "text/plain", None)
+        .await
+        .unwrap();
+    let (reached, release) = c.gated.arm(Op::Write, Relation::Parent, When::Before);
+    let first = c.service.move_file(&ctx, file.id, Some(dirs[0]), None);
+    let second = async {
+        reached.await.unwrap();
+        // 1 回目は確定して付与の前で止まっている。その間に次の移動を終える。
+        c.service
+            .move_file(&ctx, file.id, Some(dirs[1]), None)
+            .await
+            .unwrap();
+        let _ = release.send(Release::Fail);
+    };
+    let (first, ()) = tokio::join!(first, second);
+    first.expect("移動は確定している");
+    let tuples = tuples_of(&c.fga, &ctx.ns().file(&file.id.to_string())).await;
+    let parent = |id: Uuid| Subject::object(&ctx.ns().folder(&id.to_string()));
+    assert!(
+        has(&tuples, &parent(dirs[1]), Relation::Parent),
+        "{tuples:?}"
+    );
+    assert!(
+        !has(&tuples, &parent(dirs[0]), Relation::Parent),
+        "{tuples:?}"
+    );
+}
+
+/// 認可を待っている間に改名で版が上がったら、早い断りも、認可の前に読んだ版でなく今の版を返す。
+#[tokio::test]
+async fn stale_base_version_reports_version_read_after_authorization() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let dir = c
+        .service
+        .create_folder(&ctx, None, "版", None)
+        .await
+        .unwrap()
+        .id;
+    c.service
+        .rename_folder(&ctx, dir, "版2", None)
+        .await
+        .unwrap();
+    for case in ["delete", "rename"] {
+        let (reached, release) = c.gated.arm_check();
+        let stale = async {
+            match case {
+                "delete" => {
+                    c.service
+                        .soft_delete_folder_if(
+                            &ctx,
+                            dir,
+                            storage::service::FolderDeleteCondition {
+                                base_version: Some(1),
+                                only_if_empty: false,
+                            },
+                            None,
+                        )
+                        .await
+                }
+                _ => c
+                    .service
+                    .update_folder_with_base(&ctx, dir, Some("x"), None, Some(1), None)
+                    .await
+                    .map(drop),
+            }
+        };
+        let rename = async {
+            reached.await.unwrap();
+            let node = c
+                .service
+                .rename_folder(&ctx, dir, &format!("版-{case}"), None)
+                .await
+                .unwrap();
+            let _ = release.send(Release::Go);
+            node.version
+        };
+        let (r, now) = tokio::join!(stale, rename);
+        assert!(
+            matches!(r, Err(StorageError::VersionConflict { current }) if current == now),
+            "{case}: {r:?} 今の版 {now}"
+        );
+    }
 }

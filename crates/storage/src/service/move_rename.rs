@@ -98,10 +98,9 @@ impl StorageService {
             }
         }
 
-        // もう違うと分かっている版は、部分木を押さえる前に断る（並行の変更に対する判定は、押さえた後の比較がする）。
-        trash::ensure_base_version(base_version, existing.version)?;
-
         let mut tx = self.db.begin().await?;
+        // もう違う版は、部分木を押さえる前に断る（並行の変更に対する判定は、押さえた後の比較がする）。
+        trash::reject_stale_base_version(&mut tx, ctx, node_id, base_version).await?;
         // PIT-16: 移動時は「移動サブツリー ∪ 移動先の祖先列」を id 昇順ロック（祖先ロック下の単一 txn）。
         // rename だけなら対象 1 行で足りる。集合は押さえた後に読み直して確かめる（押さえる前に移動先の祖先が
         // 変わると、昇順を外れて新しい祖先を取りに行く・#1205）。
@@ -303,8 +302,8 @@ impl StorageService {
         //      `write_tuple` は冪等（既存は成功扱い）なので、付与失敗時に同じ move を再試行すれば
         //      `parent_changed=false` でも新親タプルを張り直して修復できる（Lb76A）。
         //      コミット前付与は移動未確定時の先行アクセスを生むため避ける（Lb76C/LbiSj）。
-        //      `base_version` 付きの move は、確定した後の同じ版での再試行が VersionConflict になる。返る今の版を
-        //      付けて同じ move を送り直せば、ここに届いて修復できる。
+        //      付与の失敗は、まずここで何度かやり直す（[`ParentSwap::regrant`]）。旧親から継承した editor だけで
+        //      動かした人は、付与が無いと対象の editor を失い、送り直しても認可で止まるため。
         // 移動するのは**自ノードの parent タプルのみ**（子は OpenFGA の `from parent` 継承で追従）。
         // 完全失敗時の残留（新親未付与＝過小権限）は再試行 or 書込イベント/outbox（Task 1.8）で収束。
         // この区間（旧親を外す → commit → 新親を付ける）は別のタスクで最後まで走る。呼ぶ側が旧親を外した後に
@@ -314,6 +313,10 @@ impl StorageService {
             old: old_parent.filter(|_| parent_changed).map(folder_subject),
             new: final_parent.map(folder_subject),
             object: self_obj,
+            new_parent: final_parent,
+            node_id,
+            ctx: ctx.clone(),
+            pool: self.db.clone(),
         };
         run_to_end(parents.commit(self.authz.clone(), tx)).await?;
         row_to_node(row)
@@ -471,7 +474,19 @@ struct ParentSwap {
     /// 付ける今の親（フォルダの中にあるときは、親が変わらなくても冪等に付け直す）。
     new: Option<Subject>,
     object: FgaObject,
+    /// 付与をやり直すときに、行の今の親と比べる。
+    new_parent: Option<Uuid>,
+    node_id: Uuid,
+    ctx: AuthContext,
+    pool: PgPool,
 }
+
+/// 確定した後の新親の付与に失敗したときの、やり直しの間隔（使い切ったら失敗を返す）。
+const REGRANT_WAITS: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+    Duration::from_secs(1),
+];
 
 impl ParentSwap {
     /// 旧親を外す → commit → 新親を付ける（順と補償の理由は `update_node` の説明）。
@@ -495,10 +510,62 @@ impl ParentSwap {
         }
         // 現在の親（folder）への parent タプルを冪等に保証する（再試行で修復可能）。
         if let Some(new) = &self.new {
+            if let Err(first) = authz.write_tuple(new, Relation::Parent, &self.object).await {
+                return self.regrant(authz.as_ref(), new, first.into()).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// 確定した移動の新親の付与を、間を空けてやり直す。使い切ったら最後の失敗を返す。
+    ///
+    /// 待っている間に別の移動が確定していることがあるので、行を押さえて今の親を確かめてから付ける（移動は行を
+    /// `FOR UPDATE` で押さえて旧親を外すので、押さえている間に外されることも無い）。親が変わっていれば、もう
+    /// 旧親なので付けない（付けると余分な権限が残る）。
+    async fn regrant(
+        &self,
+        authz: &dyn AuthzClient,
+        new: &Subject,
+        first: StorageError,
+    ) -> Result<(), StorageError> {
+        let mut last = first;
+        for wait in REGRANT_WAITS {
+            tokio::time::sleep(wait).await;
+            match self.regrant_once(authz, new).await {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e,
+            }
+        }
+        tracing::error!(
+            node_id = %self.node_id,
+            error.kind = crate::span_err::storage_kind(&last),
+            "確定した移動の新しい親のタプルを付けられませんでした（継承した権限が足りないまま残る）"
+        );
+        Err(last)
+    }
+
+    async fn regrant_once(
+        &self,
+        authz: &dyn AuthzClient,
+        new: &Subject,
+    ) -> Result<(), StorageError> {
+        let tenant = TenantId::parse(self.ctx.tenant_id())
+            .map_err(|e| StorageError::Invalid(e.to_string()))?;
+        let mut tx = crate::db_tenant::begin_tenant_tx(&self.pool, &tenant).await?;
+        let parent: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT parent_id FROM node WHERE id = $1 AND org = $2 AND tenant_id = $3 FOR SHARE",
+        )
+        .bind(self.node_id)
+        .bind(self.ctx.org())
+        .bind(self.ctx.tenant_id())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if parent == Some(self.new_parent) {
             authz
                 .write_tuple(new, Relation::Parent, &self.object)
                 .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 }

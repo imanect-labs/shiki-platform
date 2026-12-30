@@ -49,119 +49,74 @@ impl StorageService {
         condition: FolderDeleteCondition,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        crate::span_err::storage(async {
-        let node = self.load_node(ctx, folder_id, false).await?;
-        if node.kind != NodeKind::Folder {
-            return Err(StorageError::NotFound);
-        }
-        self.require(
-            ctx,
-            Relation::Editor,
-            &ctx.ns().folder(&folder_id.to_string()),
-            AuditAction::FolderDelete,
-            "folder",
-            &folder_id.to_string(),
-            trace_id,
-        )
-        .await?;
+        crate::span_err::storage(
+            async {
+                let node = self.load_node(ctx, folder_id, false).await?;
+                if node.kind != NodeKind::Folder {
+                    return Err(StorageError::NotFound);
+                }
+                self.require(
+                    ctx,
+                    Relation::Editor,
+                    &ctx.ns().folder(&folder_id.to_string()),
+                    AuditAction::FolderDelete,
+                    "folder",
+                    &folder_id.to_string(),
+                    trace_id,
+                )
+                .await?;
 
-        // もう違うと分かっている版は、配下を押さえる前に断る（大きなフォルダで、通らない要求が配下を待たせない）。
-        // 並行の変更に対する判定は、押さえた後の比較がする。
-        ensure_base_version(condition.base_version, node.version)?;
-        let mut tx = self.db.begin().await?;
-        // 先に別の文で、配下（自身含む・生存分）を id の昇順に押さえる（PIT-16 の move と同じ順）。1 つの UPDATE の
-        // 中で closure の配下を引くだけだと、その文の snapshot より後に commit した子（並行して作られたファイル・
-        // 移されたノード）に印が付かず、削除したフォルダの下に生きたノードが残る。READ COMMITTED は文ごとに
-        // snapshot を取り直すので、ロックを待った後の UPDATE は、並行の作成が commit した子も含めて印を付ける。
-        // 作成は親と祖先を FOR SHARE で押さえる（upload::lock_parent_for_create）ので、ここで待ち合う。
-        // FOR UPDATE ではなく FOR NO KEY UPDATE にするのは、作成の closure の挿入が外部キーで祖先に取る
-        // FOR KEY SHARE と衝突させないため（衝突させると、親だけを押さえる作成とデッドロックになる）。
-        // 「中が空のときだけ」なら、書き換えるのはフォルダ自身だけなので、その 1 行だけを押さえる（空でない大きな
-        // フォルダの配下を押さえて待たせない）。作成・復元・移動はどれも入れる先のフォルダを押さえるので、
-        // 自身を押さえれば、この後に中へノードが増えることは無い。
-        let locked: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT id, version FROM node \
-             WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
-               AND id IN (SELECT descendant FROM node_closure \
-                          WHERE tenant_id = $2 AND org = $1 AND ancestor = $3) \
-               AND (NOT $4 OR id = $3) \
-             ORDER BY id FOR NO KEY UPDATE OF node",
+                let mut tx = self.db.begin().await?;
+                let affected = if condition.only_if_empty {
+                    delete_empty_folder_row(&mut tx, ctx, folder_id, condition.base_version).await?
+                } else {
+                    delete_subtree_rows(&mut tx, ctx, folder_id, condition.base_version).await?
+                };
+                if affected.is_empty() {
+                    return Err(StorageError::NotFound);
+                }
+                // 進めた後のフォルダ自身の version（イベントに載せる）。
+                let folder_version = affected
+                    .iter()
+                    .find(|(id, _)| *id == folder_id)
+                    .map(|(_, v)| *v)
+                    .ok_or(StorageError::NotFound)?;
+                audit::record_on(
+                    &mut tx,
+                    ctx,
+                    AuditEntry {
+                        action: AuditAction::FolderDelete,
+                        object_type: "folder",
+                        object_id: &folder_id.to_string(),
+                        decision: Decision::Allow,
+                        trace_id,
+                        metadata: json!({ "subtree_count": affected.len() }),
+                    },
+                    Chain::Yes,
+                )
+                .await?;
+                // 書込イベント（Task 1.8）。サブツリーは 1 操作 1 イベントに留め、購読側が node_closure
+                // （soft-delete でも残る）で配下ファイルを展開して索引を除去する。
+                event::emit_on(
+                    &mut tx,
+                    ctx,
+                    WriteEvent {
+                        node_id: folder_id,
+                        version: folder_version,
+                        op: WriteOp::Delete,
+                        payload: json!({
+                            "kind": "folder",
+                            "subtree_count": affected.len(),
+                        }),
+                    },
+                    trace_id,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(())
+            }
+            .await,
         )
-        .bind(ctx.org())
-        .bind(ctx.tenant_id())
-        .bind(folder_id)
-        .bind(condition.only_if_empty)
-        .fetch_all(&mut *tx)
-        .await?;
-        // 押さえた後の値（ロックを待った行は、待った後の版が返る）。並行の削除が先に commit していれば行が無い。
-        let current = locked
-            .iter()
-            .find(|(id, _)| *id == folder_id)
-            .map(|(_, v)| *v)
-            .ok_or(StorageError::NotFound)?;
-        ensure_base_version(condition.base_version, current)?;
-        if condition.only_if_empty {
-            ensure_folder_empty(&mut tx, ctx, folder_id).await?;
-        }
-        // サブツリー（自身含む）の生存ノードをまとめて論理削除する。version も進めて、各書込
-        // イベントの冪等キー (node_id, version) が move/delete/restore 間で衝突しないようにする。
-        let affected: Vec<(Uuid, i64)> = sqlx::query_as(
-            "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
-             updated_by = $4 \
-             WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
-               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
-             RETURNING id, version",
-        )
-        .bind(ctx.org())
-        .bind(ctx.tenant_id())
-        .bind(folder_id)
-        .bind(&ctx.principal().id)
-        .fetch_all(&mut *tx)
-        .await?;
-        if affected.is_empty() {
-            return Err(StorageError::NotFound);
-        }
-        // 進めた後のフォルダ自身の version（イベントに載せる）。
-        let folder_version = affected
-            .iter()
-            .find(|(id, _)| *id == folder_id)
-            .map(|(_, v)| *v)
-            .ok_or(StorageError::NotFound)?;
-        audit::record_on(
-            &mut tx,
-            ctx,
-            AuditEntry {
-                action: AuditAction::FolderDelete,
-                object_type: "folder",
-                object_id: &folder_id.to_string(),
-                decision: Decision::Allow,
-                trace_id,
-                metadata: json!({ "subtree_count": affected.len() }),
-            },
-            Chain::Yes,
-        )
-        .await?;
-        // 書込イベント（Task 1.8）。サブツリーは 1 操作 1 イベントに留め、購読側が node_closure
-        // （soft-delete でも残る）で配下ファイルを展開して索引を除去する。
-        event::emit_on(
-            &mut tx,
-            ctx,
-            WriteEvent {
-                node_id: folder_id,
-                version: folder_version,
-                op: WriteOp::Delete,
-                payload: json!({
-                    "kind": "folder",
-                    "subtree_count": affected.len(),
-                }),
-            },
-            trace_id,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-        .await)
     }
 
     /// ファイルの論理削除（条件なしの [`soft_delete_file_with_base`](Self::soft_delete_file_with_base)）。
@@ -408,28 +363,133 @@ pub(super) fn ensure_base_version(
     }
 }
 
-/// フォルダの配下（自身を除く）に生きているノードがあれば [`StorageError::FolderNotEmpty`]。
+/// commit 済みの今の版が申告した版と違えば [`StorageError::VersionConflict`]（申告が無ければ何も読まない）。
 ///
-/// フォルダの行を押さえた後に、押さえた文とは別の文で呼ぶ（READ COMMITTED は文ごとに snapshot を取り直すので、
-/// ロックを待っている間に commit した作成も見える）。
-async fn ensure_folder_empty(
+/// 行を押さえる前の早い断りに使う。認可を待っている間に版が上がることがあるので、認可の前に読んだ値を使わず、
+/// ここで読み直す（古い版を「今の版」として返さない）。
+pub(super) async fn reject_stale_base_version(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    base_version: Option<i64>,
+) -> Result<(), StorageError> {
+    if base_version.is_none() {
+        return Ok(());
+    }
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM node \
+         WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL",
+    )
+    .bind(node_id)
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .fetch_optional(&mut *conn)
+    .await?;
+    ensure_base_version(base_version, current.ok_or(StorageError::NotFound)?)
+}
+
+/// フォルダのサブツリー（自身を含む・生存分）をまとめて論理削除し、(id, 進めた版) を返す。
+async fn delete_subtree_rows(
     conn: &mut PgConnection,
     ctx: &AuthContext,
     folder_id: Uuid,
-) -> Result<(), StorageError> {
-    let has_live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM node_closure c \
-         JOIN node n ON n.id = c.descendant AND n.tenant_id = $2 AND n.org = $1 \
-         WHERE c.tenant_id = $2 AND c.org = $1 AND c.ancestor = $3 AND c.descendant <> $3 \
-           AND n.deleted_at IS NULL)",
+    base_version: Option<i64>,
+) -> Result<Vec<(Uuid, i64)>, StorageError> {
+    // もう違う版は、配下を押さえる前に断る（大きなフォルダで、通らない要求が配下を待たせない）。
+    // 並行の変更に対する判定は、押さえた後の比較がする。
+    reject_stale_base_version(&mut *conn, ctx, folder_id, base_version).await?;
+    // 先に別の文で、配下（自身含む・生存分）を id の昇順に押さえる（PIT-16 の move と同じ順）。1 つの UPDATE の
+    // 中で closure の配下を引くだけだと、その文の snapshot より後に commit した子（並行して作られたファイル・
+    // 移されたノード）に印が付かず、削除したフォルダの下に生きたノードが残る。READ COMMITTED は文ごとに
+    // snapshot を取り直すので、ロックを待った後の UPDATE は、並行の作成が commit した子も含めて印を付ける。
+    // 作成は親と祖先を FOR SHARE で押さえる（upload::lock_parent_for_create）ので、ここで待ち合う。
+    // FOR UPDATE ではなく FOR NO KEY UPDATE にするのは、作成の closure の挿入が外部キーで祖先に取る
+    // FOR KEY SHARE と衝突させないため（衝突させると、親だけを押さえる作成とデッドロックになる）。
+    let locked: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT id, version FROM node \
+         WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
+           AND id IN (SELECT descendant FROM node_closure \
+                      WHERE tenant_id = $2 AND org = $1 AND ancestor = $3) \
+         ORDER BY id FOR NO KEY UPDATE OF node",
     )
     .bind(ctx.org())
     .bind(ctx.tenant_id())
     .bind(folder_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    // 押さえた後の値（ロックを待った行は、待った後の版が返る）。並行の削除が先に commit していれば行が無い。
+    let current = locked
+        .iter()
+        .find(|(id, _)| *id == folder_id)
+        .map(|(_, v)| *v)
+        .ok_or(StorageError::NotFound)?;
+    ensure_base_version(base_version, current)?;
+    // サブツリー（自身含む）の生存ノードをまとめて論理削除する。version も進めて、各書込
+    // イベントの冪等キー (node_id, version) が move/delete/restore 間で衝突しないようにする。
+    let rows = sqlx::query_as::<_, (Uuid, i64)>(
+        "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
+         updated_by = $4 \
+         WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL \
+           AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
+         RETURNING id, version",
+    )
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(folder_id)
+    .bind(&ctx.principal().id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
+/// 中に生きたノードが無いフォルダ自身の 1 行だけを論理削除し、(id, 進めた版) を返す。
+///
+/// 書き換えるのは自身だけなので、押さえる・書き換えるのどちらも id の等値で引き、配下（ゴミ箱のものを含む）を
+/// 走査しない。作成・復元・移動はどれも入れる先のフォルダを押さえるので、自身を押さえた後に中へ生きたノードが
+/// 増えることは無い。
+async fn delete_empty_folder_row(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    folder_id: Uuid,
+    base_version: Option<i64>,
+) -> Result<Vec<(Uuid, i64)>, StorageError> {
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM node \
+         WHERE id = $1 AND org = $2 AND tenant_id = $3 AND kind = 'folder' AND deleted_at IS NULL \
+         FOR NO KEY UPDATE",
+    )
+    .bind(folder_id)
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .fetch_optional(&mut *conn)
+    .await?;
+    ensure_base_version(base_version, current.ok_or(StorageError::NotFound)?)?;
+    // 押さえた文とは別の文で見る（READ COMMITTED は文ごとに snapshot を取り直すので、ロックを待っている間に
+    // commit した作成も見える）。削除したフォルダの下に生きたノードは無い（論理削除がサブツリーごと印を付ける）ので、
+    // 直下だけを、生きた子の部分索引（node_parent_idx）で見れば足りる。
+    let has_live_child: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node \
+         WHERE tenant_id = $1 AND org = $2 AND parent_id = $3 AND deleted_at IS NULL)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(folder_id)
     .fetch_one(&mut *conn)
     .await?;
-    if has_live {
+    if has_live_child {
         return Err(StorageError::FolderNotEmpty);
     }
-    Ok(())
+    let rows = sqlx::query_as(
+        "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
+         updated_by = $4 \
+         WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
+         RETURNING id, version",
+    )
+    .bind(folder_id)
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(&ctx.principal().id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
 }
