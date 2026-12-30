@@ -41,9 +41,10 @@ crates = [
     "shiki-gui",
 ]
 
-# E2E の実行環境（compose の shiki-server とその依存）に載らないクレート。変更しても E2E は回さない。
+# E2E の実行環境（compose の shiki-server とその依存）に載らないクレート（まだどこからも使われない部品を含む）。変更しても E2E は回さない。
 [none]
 crates = [
+    "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",
     "shiki-sandbox-agent-proto",
@@ -488,6 +489,7 @@ paths = [
     "web/src/app/api/client-timing/route.ts",
     "web/src/lib/web-error.ts",
     "web/src/lib/client-error.ts",
+    "web/src/lib/source-position.ts",
     "web/src/components/errors/error-reporter.tsx",
     "web/src/app/api/client-error/route.ts",
     "web/e2e/fixtures/fail-server-render.cjs",
