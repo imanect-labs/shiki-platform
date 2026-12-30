@@ -87,7 +87,7 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/_shot
 
 - **ライト / ダーク両テーマ**（`emulateMedia({ colorScheme })`）。
 - **`deviceScaleFactor: 2`** — 等倍だと線の歪みや余白のズレが見えない。
-- **狭幅**（`page.setViewportSize({ width: 768, ... })`）とパネル開閉状態。
+- **狭幅**（`page.setViewportSize({ width: 390, height: 844 })`。`md`（768px）未満の見た目を見る）とパネル開閉状態。
 - 動きのある UI（画面遷移・共同編集・ドラッグ・ストリーミング）は `test.use({ video: "on" })` で録画し、実際に再生して見る。
 
 撮ったら**必ず自分の目で見る**。崩れ・違和感を直して再撮影し、納得いくまで反復する。
@@ -112,7 +112,7 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/_shot
 画像:
 - <ROOT>/web/test-results/<name>-light.png（ライトテーマ）
 - <ROOT>/web/test-results/<name>-dark.png（ダークテーマ）
-- <ROOT>/web/test-results/<name>-narrow.png（幅 768px）
+- <ROOT>/web/test-results/<name>-narrow.png（幅 390px）
 
 この製品の見た目の決まり: <ROOT>/docs/guides/design-system.md を先に全部読む。
 お手本との比較のために <ROOT>/web/src/components/ 配下の既存画面のコードを読んでよい。
