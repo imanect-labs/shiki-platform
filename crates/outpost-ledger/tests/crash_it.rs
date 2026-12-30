@@ -294,7 +294,13 @@ fn places_that_cannot_be_written_are_refused() {
     let root = fs::metadata(&path).unwrap().uid() == 0;
     // 子が起動できるよう、プログラムも読める場所に写す。
     let program = dir.path().join("program");
-    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    // 写すのは別のプロセスに任せる。ここで書くと、並行するテストが起動した子に書き込み中のファイルが引き継がれ、
+    // 起動が「Text file busy」で失敗することがある。
+    let copied = Command::new("cp")
+        .arg(std::env::current_exe().unwrap())
+        .arg(&program)
+        .status();
+    assert!(copied.unwrap().success());
     fs::set_permissions(&program, Permissions::from_mode(0o555)).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
     if root {
