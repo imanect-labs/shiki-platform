@@ -118,13 +118,18 @@ fn expects_operand(t: Option<&Token>) -> bool {
     }
 }
 
-/// 型の入れ子（`ARRAY<…>` / `STRUCT<…>`）の深さ。`<` は比較にも使うので、型の続きになり得る所だけを数える。
+/// `<` で書く型の入れ子の深さの上限。
+const MAX_TYPE_DEPTH: usize = 16;
+
+/// 型の入れ子（`ARRAY<…>` / `STRUCT<…>`）。`<` は比較にも使うので、型の続きになり得る所だけを数える。
 #[derive(Default)]
 struct TypeDepth {
-    depth: usize,
-    /// いちばん内側の括弧を開いたときの `depth`。
+    /// 開いている `<` ごとに、項目を並べられる型（`STRUCT`）か。
+    open: Vec<bool>,
+    /// いちばん内側の括弧を開いたときの `open` の長さ。
     base: usize,
-    outer: Vec<(usize, usize)>,
+    /// 開いている括弧ごとの、括弧の外の `base`。
+    outer: Vec<usize>,
 }
 
 impl TypeDepth {
@@ -134,24 +139,34 @@ impl TypeDepth {
         let opens = |t: Option<&Token>| matches!(t, Some(Token::Lt | Token::LParen | Token::Comma));
         match words[i] {
             Token::LParen | Token::LBracket | Token::LBrace => {
-                self.outer.push((self.depth, self.base));
-                self.base = self.depth;
+                self.outer.push(self.base);
+                self.base = self.open.len();
             }
             Token::RParen | Token::RBracket | Token::RBrace => {
-                (self.depth, self.base) = self.outer.pop().unwrap_or_default();
+                self.open.truncate(self.base);
+                self.base = self.outer.pop().unwrap_or_default();
             }
             // `別名.array < 値` は列の比較。
             Token::Lt
                 if is_word(back(1), &["ARRAY", "STRUCT"]) && back(2) != Some(&Token::Period) =>
             {
-                // 直前が型の中（`<`・`(`・`,` か、その後の項目の名前）なら入れ子。
+                // 直前が型の中（`<`・`(`・`,` か、その後の項目の名前）でなければ、新しい型の始まり。
                 let nested = opens(back(2))
                     || back(2) == Some(&Token::Colon)
                     || (matches!(back(2), Some(Token::Word(_))) && opens(back(3)));
-                self.depth = 1 + if nested { self.depth } else { self.base };
+                if !nested {
+                    self.open.truncate(self.base);
+                }
+                self.open.push(is_word(back(1), &["STRUCT"]));
             }
-            Token::Gt => self.depth = self.depth.saturating_sub(1).max(self.base),
-            Token::ShiftRight => self.depth = self.depth.saturating_sub(2).max(self.base),
+            // 型を並べられるのは `STRUCT` の中だけ（`array < a, array < b` は比較の並び）。
+            Token::Comma => {
+                while self.open.len() > self.base && self.open.last() == Some(&false) {
+                    self.open.pop();
+                }
+            }
+            Token::Gt => self.close(1),
+            Token::ShiftRight => self.close(2),
             // 値や演算子は型の中に来ない。
             Token::Number(..)
             | Token::SingleQuotedString(_)
@@ -160,10 +175,87 @@ impl TypeDepth {
             | Token::Plus
             | Token::Minus
             | Token::Mul
-            | Token::Div => self.depth = self.base,
+            | Token::Div => self.open.truncate(self.base),
             _ => {}
         }
-        self.depth
+        self.open.len()
+    }
+
+    fn close(&mut self, n: usize) {
+        let len = self.open.len().saturating_sub(n).max(self.base);
+        self.open.truncate(len);
+    }
+}
+
+/// 問い合わせの始まりの位置を括弧ごとに追い、更新の文（`INSERT`・`UPDATE`・`DELETE`・`MERGE`）を見つける。
+struct Writes {
+    /// 括弧ごとの、文が始まる位置と、`WITH` の後の本体を待っているか。問い合わせの括弧でなければ `None`。
+    levels: Vec<Option<(usize, bool)>>,
+}
+
+impl Writes {
+    fn new() -> Self {
+        Writes {
+            levels: vec![Some((0, false))],
+        }
+    }
+
+    /// `i` 番目の語で更新の文だと分かったら、その文の始まりの位置。
+    fn step(&mut self, words: &[&Token], i: usize) -> Option<usize> {
+        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+        let t = Some(words[i]);
+        match words[i] {
+            Token::LParen => {
+                // `TRIM(delete FROM …)` のような関数の引数は問い合わせではない。
+                let query = !matches!(back(1), Some(Token::Word(_)))
+                    || is_word(
+                        back(1),
+                        &["AS", "MATERIALIZED", "EXISTS", "IN", "ANY", "ALL", "SOME"],
+                    );
+                self.levels.push(query.then_some((i + 1, false)));
+                return None;
+            }
+            Token::RParen => {
+                if self.levels.len() > 1 {
+                    self.levels.pop();
+                }
+                return None;
+            }
+            _ => {}
+        }
+        let Some(Some((start, in_with))) = self.levels.last_mut() else {
+            return None;
+        };
+        if *start == i && is_word(t, &["WITH"]) {
+            *in_with = true;
+        } else if *in_with && back(1) == Some(&Token::RParen) {
+            // CTE の並びが終わった所が本体の始まり。
+            if is_word(t, &["INSERT", "UPDATE", "DELETE", "MERGE"]) {
+                (*start, *in_with) = (i, false);
+            } else if is_word(t, &["SELECT", "VALUES", "FROM"]) {
+                *in_with = false;
+            }
+        }
+        let head = words.get(*start).copied();
+        let start = *start;
+        let write = match i.checked_sub(start) {
+            Some(1) => {
+                (is_word(head, &["INSERT", "MERGE"]) && is_word(t, &["INTO"]))
+                    || (is_word(head, &["DELETE"]) && is_word(t, &["FROM"]))
+            }
+            // `UPDATE 表 [別名] SET`（`update AND …` のような式は除く）。
+            Some(n) if n >= 2 => {
+                is_word(head, &["UPDATE"])
+                    && is_word(t, &["SET"])
+                    && matches!(words[start + 1], Token::Word(_))
+                    && !is_word(
+                        Some(words[start + 1]),
+                        &["AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "BETWEEN"],
+                    )
+            }
+            _ => false,
+        };
+        write.then_some(start)
     }
 }
 
@@ -171,7 +263,7 @@ impl TypeDepth {
 ///
 /// sqlparser は関数呼び出しの入れ子や再帰上限付近の入れ子で投機的解析の後戻りが指数的に増える
 /// （`lower(lower(…))` の 16 段で数百 ms）。部分集合では関数（集計）は入れ子にならないので、関数の
-/// 入れ子は字句の段階で拒否し、予約語の後の括弧の入れ子は少なめに、括弧と `<` で書く型の入れ子は `max_ast_depth` で切る。
+/// 入れ子は字句の段階で拒否し、予約語の後の括弧の入れ子は少なめに、括弧の入れ子は `max_ast_depth` で切る。
 pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let too_nested = || {
         QueryRejection::limit("max_ast_depth", MAX_RESERVED_DEPTH as u64).hint(
@@ -186,6 +278,7 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
     let mut types = TypeDepth::default();
+    let mut writes = Writes::new();
     let word = is_word;
     let tokens: Vec<&TokenWithSpan> = tokens
         .iter()
@@ -211,14 +304,17 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             return Err(too_nested());
         }
         let opening = matches!(t.token, Token::LParen | Token::LBracket | Token::LBrace);
-        if stack.len() + usize::from(opening) + types.step(&words, i) > l.max_ast_depth {
+        if stack.len() + usize::from(opening) > l.max_ast_depth {
             return Err(l.depth());
         }
-        // 括弧の中の更新の文。
-        let write = word(prev, &["INSERT", "MERGE"]) && word(Some(&t.token), &["INTO"])
-            || word(prev, &["DELETE"]) && word(Some(&t.token), &["FROM"]);
-        if write && before == Some(&Token::LParen) {
-            return Err(read_only(loc(t.span.start)));
+        if types.step(&words, i) > MAX_TYPE_DEPTH {
+            return Err(
+                QueryRejection::limit("max_ast_depth", MAX_TYPE_DEPTH as u64)
+                    .hint("`<` で書く型の入れ子を減らしてください"),
+            );
+        }
+        if let Some(start) = writes.step(&words, i) {
+            return Err(read_only(loc(tokens[start].span.start)));
         }
         match &t.token {
             Token::LParen | Token::LBracket | Token::LBrace => {

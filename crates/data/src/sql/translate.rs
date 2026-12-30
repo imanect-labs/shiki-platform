@@ -305,6 +305,11 @@ impl Translator<'_> {
             } => {
                 let c = (self.resolve)(col)?;
                 let has_null = list.iter().any(|l| matches!(l, Lit::Null));
+                // 配列を作る前に、要素が予算に収まるかを見る（引くのは作った条件の全体で・`tr`）。
+                let values = list.iter().filter(|l| !matches!(l, Lit::Null)).count();
+                if !(want == *negated && has_null) && values > *self.nodes_left {
+                    return Err(self.limits.nodes());
+                }
                 let vals = list
                     .iter()
                     .filter(|l| !matches!(l, Lit::Null))

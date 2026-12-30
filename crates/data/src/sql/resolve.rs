@@ -10,6 +10,7 @@
 //! - WHERE は最上位の AND で表ごとに振り分ける（FROM の表 → `filter`・結合先 → 結合の `filter`）。
 //!   1 つの項に複数の表の列を混ぜた OR / NOT は拒否する（参照先の行述語の適用位置をずらさない）。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
@@ -262,7 +263,11 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
 
     // WHERE: 最上位の AND を表ごとに振り分け、3 値論理 → 2 値論理へ翻訳する。
     let mut per_table: Vec<Vec<Condition>> = vec![Vec::new(); tables.len()];
-    let mut nodes_left = limits.max_ast_nodes;
+    // IR のノードの予算（数え方は `check_ir` と同じ。結合 1 つが 1 ノード）。
+    let mut nodes_left = limits
+        .max_ast_nodes
+        .checked_sub(joins.len())
+        .ok_or_else(|| limits.nodes())?;
     if let Some(f) = &sel.filter {
         let conj: Vec<&BExpr> = match f {
             BExpr::And(v) => v.iter().collect(),
@@ -325,6 +330,18 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
         j.filter = merge(conds)?;
     }
 
+    // ここから先（HAVING・射影・グループ化・整列）も、足す前に同じ予算から引く。
+    let nodes_left = Cell::new(nodes_left);
+    let spend = |n: usize| -> R<()> {
+        nodes_left.set(
+            nodes_left
+                .get()
+                .checked_sub(n)
+                .ok_or_else(|| limits.nodes())?,
+        );
+        Ok(())
+    };
+
     // 射影の別名（ORDER BY から参照できる）。
     let alias_of: HashMap<String, usize> = sel
         .items
@@ -369,6 +386,7 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
             }
             let key = ir_key(i, &k);
             if !group_keys.contains(&key) {
+                spend(1)?;
                 group_keys.push(key);
             }
         }
@@ -401,6 +419,7 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
             if let Some(i) = metrics.iter().position(|x| *x == m) {
                 return Ok(i);
             }
+            spend(1)?;
             metrics.push(m);
             Ok(metrics.len() - 1)
         };
@@ -433,10 +452,11 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
         // HAVING（集計値 × リテラル・3 値論理の翻訳は集計値が値なし＝抑制のときも同じ）。
         let having = match &sel.having {
             None => None,
-            Some(h) => Some(having(h, true, &mut |a| spec_of(a))?),
+            Some(h) => Some(having(h, true, &mut |a| spec_of(a), &spend)?),
         };
         let mut group_sort = Vec::new();
         for (t, desc, loc) in &sel.order_by {
+            spend(1)?;
             let target = match t {
                 OrdTarget::Col(c)
                     if c.qual.is_none() && alias_of.contains_key(&c.name.to_lowercase()) =>
@@ -485,6 +505,7 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
         q.aggregate = metrics;
         if q.aggregate.is_empty() {
             // GROUP BY だけ（射影が列だけ）でもグループを返すために件数を数える（出力しない）。
+            spend(1)?;
             q.aggregate.push(MetricSpec {
                 metric: Metric::Count,
                 field: None,
@@ -507,6 +528,7 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
             if !PSEUDO.contains(&k.as_str()) || i > 0 {
                 let key = ir_key(i, &k);
                 if !select.contains(&key) {
+                    spend(1)?;
                     select.push(key);
                 }
             }
@@ -517,6 +539,7 @@ pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimi
         }
         q.select = Some(select);
         for (t, desc, loc) in &sel.order_by {
+            spend(1)?;
             let target = match t {
                 OrdTarget::Col(c)
                     if c.qual.is_none() && alias_of.contains_key(&c.name.to_lowercase()) =>
@@ -596,12 +619,22 @@ fn agg_name(a: &Agg) -> String {
 }
 
 /// HAVING の翻訳（3 値論理: 抑制・値なしの集計値は UNKNOWN で、`T` にも `F` にも入らない）。
-fn having(e: &BExpr, want: bool, metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>) -> R<HavingCond> {
+fn having(
+    e: &BExpr,
+    want: bool,
+    metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>,
+    spend: &dyn Fn(usize) -> R<()>,
+) -> R<HavingCond> {
+    match e {
+        BExpr::Not(_) => {}
+        BExpr::Cmp { .. } => spend(2)?,
+        _ => spend(1)?,
+    }
     Ok(match e {
         BExpr::And(v) | BExpr::Or(v) => {
             let kids = v
                 .iter()
-                .map(|x| having(x, want, metric))
+                .map(|x| having(x, want, metric, spend))
                 .collect::<R<Vec<_>>>()?;
             if matches!(e, BExpr::And(_)) == want {
                 HavingCond::All(kids)
@@ -609,7 +642,7 @@ fn having(e: &BExpr, want: bool, metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>) 
                 HavingCond::Any(kids)
             }
         }
-        BExpr::Not(x) => having(x, !want, metric)?,
+        BExpr::Not(x) => having(x, !want, metric, spend)?,
         BExpr::Const(b) => {
             if *b == want {
                 HavingCond::All(Vec::new())

@@ -356,9 +356,15 @@ fn type_and_name_nesting_is_limited_before_parsing() {
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{unit}");
     }
     // `array` という名前の列の比較と、予約語と同じ名前の列に続く括弧は、入れ子に数えない。
-    let compared = vec!["o.array < 10"; 50].join(" OR ");
+    let compared = vec!["o.array < 10 OR array < 10"; 50].join(" OR ");
     let r = parse(&format!("SELECT title FROM orders o WHERE {compared}"), &l);
     assert!(r.is_ok(), "{:?}", r.err());
+    let nested = format!(
+        "SELECT title FROM orders WHERE {}array < 10{}",
+        "(".repeat(l.max_ast_depth),
+        ")".repeat(l.max_ast_depth)
+    );
+    assert!(parse(&nested, &l).is_ok());
     for name in ["title", "o.rows", "o.end", "o.values"] {
         let sql = format!(
             "SELECT title FROM orders o WHERE {}amount = 1{}",
@@ -417,11 +423,26 @@ fn only_one_select_statement_is_read() {
             RejectCode::Unsupported,
         ),
         ("(DELETE FROM orders ) )", RejectCode::Unsupported),
+        (
+            "SELECT title FROM orders WHERE EXISTS (UPDATE orders SET a = 1 ) ) )",
+            RejectCode::Unsupported,
+        ),
         ("VALUES (1", RejectCode::Unsupported),
         ("SELEC title FROM orders", RejectCode::SyntaxError),
         ("FROM orders SELECT title", RejectCode::SyntaxError),
         ("\"SELECT\" title", RejectCode::SyntaxError),
     ] {
         assert_eq!(code(sql), want, "{sql}");
+    }
+    // 更新の文を断るときは、文の始まりの位置を返す。
+    for (sql, column) in [
+        ("DELETE FROM orders", 1),
+        (
+            "SELECT title FROM orders WHERE EXISTS (DELETE FROM orders)",
+            40,
+        ),
+    ] {
+        let e = parse(sql, &QueryLimits::default()).unwrap_err();
+        assert_eq!(e.location.unwrap().column, column, "{sql}");
     }
 }

@@ -554,6 +554,36 @@ async fn each_resource_limit_is_422_on_sql_and_ir_paths() {
     );
 }
 
+/// 変換の途中のノード数の予算は、変換した後の IR の検査と同じ数え方をする（どの上限でも結果が一致する）。
+#[tokio::test]
+async fn node_budget_agrees_with_the_ir_check() {
+    let Some(fx) = fixture(2).await else { return };
+    let ne = ["o.title <> 'x'"; 12].join(" AND ");
+    for sql in [
+        format!(
+            "SELECT o.title, c.city FROM orders o JOIN customers c ON o.customer = c._id \
+             WHERE {ne} AND c.city <> 'y' AND o.amount IN (1, 2, 3) ORDER BY o.title, o.amount"
+        ),
+        format!(
+            "SELECT o.title, COUNT(*), SUM(o.amount) FROM orders o WHERE {ne} GROUP BY o.title \
+             HAVING COUNT(*) > 1 AND NOT (SUM(o.amount) < 3 OR COUNT(*) = 9) ORDER BY o.title, 2"
+        ),
+    ] {
+        let mut accepted = Vec::new();
+        for max_ast_nodes in 60..130 {
+            let store = fx.store.clone().with_query_limits(QueryLimits {
+                max_ast_nodes,
+                ..QueryLimits::default()
+            });
+            let compiled = store.compile_sql(&fx.alice, &sql).await;
+            let run = store.run_sql(&fx.alice, &req(&sql), None).await;
+            assert_eq!(compiled.is_ok(), run.is_ok(), "{max_ast_nodes}: {run:?}");
+            accepted.push(run.is_ok());
+        }
+        assert!(!accepted[0] && accepted[accepted.len() - 1], "{sql}");
+    }
+}
+
 /// コンパイルの仕事量の予算（`MAX_COMPILE_WORK`）は決定的で、静的な上限内の最悪形（同じ列の `IN` を
 /// `OR` で束ねて約 1,000 値を重複除去する＝約 55 万単位）は通し、静的な上限を緩めた運用でも
 /// 正規化の二乗の費用を予算で打ち切る（早期に重複除去を省いて 422）。
