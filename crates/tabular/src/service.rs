@@ -322,21 +322,6 @@ impl TabularService {
         Ok((response, version))
     }
 
-    /// [`Self::query`] と同じく SQL を実行し、集計した CSV のバージョン（読んだ中身の `node.version`）も返す。
-    ///
-    /// バージョンは中身と同じ読み取りで決まる（別に引き直さない）。ワークフローの「CSV を集計」が結果に載せ、
-    /// 後ろの「CSV を編集」の前提（base_rev）に使える（集計の後にほかの保存があれば、編集は競合で止まる・D-96）。
-    pub async fn query_with_version(
-        &self,
-        ctx: &AuthContext,
-        file_id: Uuid,
-        sql: &str,
-        trace_id: Option<&str>,
-    ) -> Result<(RunnerResponse, i64), TabularError> {
-        self.query_tables_with_version(ctx, file_id, &[], sql, trace_id)
-            .await
-    }
-
     /// パッチ列を適用して新バージョンを保存する（editor 認可・rev 楽観ロック）。CSV でないファイル（Excel など）は
     /// 編集しない（[`TabularError::Unsupported`]）。
     pub async fn patch(
