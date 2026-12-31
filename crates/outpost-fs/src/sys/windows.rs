@@ -4,6 +4,7 @@
 
 mod ffi;
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
@@ -72,26 +73,26 @@ pub(crate) fn check_filesystem(handle: &File) -> Result<()> {
     }
 }
 
-/// 許可したフォルダと、その 1 つ上だけ。それより上のフォルダは、許可したフォルダのハンドルを開いている間、
-/// OS が移動を断る。
-pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
-    real.parent()
-        .into_iter()
-        .chain([real])
-        .map(Path::to_path_buf)
-        .collect()
-}
-
-pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
-    facts(&open_step(path)?)
+/// 許可したフォルダの 1 つ上と、許可したフォルダの名前。それより上のフォルダは、許可したフォルダのハンドルを
+/// 開いている間、OS が移動を断る。
+pub(crate) fn steps_to(real: &Path) -> (PathBuf, Vec<OsString>) {
+    match (real.parent(), real.file_name()) {
+        (Some(parent), Some(name)) => (parent.to_path_buf(), vec![name.to_owned()]),
+        _ => (real.to_path_buf(), Vec::new()),
+    }
 }
 
 /// リンクを解いたパス（`real_path` が返す `\\?\C:\…` の形）を、属性を見るためだけに開く。
 ///
 /// `open_root` と違い、BACKUP_SEMANTICS を付けない。付けると、バックアップの特権が有効なプロセス（管理者が
 /// Git Bash から起こしたものなど）が DACL を素通りし、「開けるのに、ほかの環境では使えない」を見逃す。
-pub(crate) fn open_step(path: &Path) -> Result<File> {
+pub(crate) fn open_top(path: &Path) -> Result<File> {
     ffi::open_at(None, &nt_path(path)?, 0, 0).map_err(from_status)
+}
+
+pub(crate) fn open_step(parent: &File, name: &OsStr) -> Result<File> {
+    let name: Vec<u16> = name.encode_wide().collect();
+    ffi::open_at(Some(parent), &name, 0, 0).map_err(from_status)
 }
 
 /// `\\?\C:\a` → `\??\C:\a`（NT の絶対パス）。
@@ -310,7 +311,7 @@ fn from_status(status: NTSTATUS) -> Error {
     }
 }
 
-fn from_io(error: &io::Error) -> Error {
+pub(crate) fn from_io(error: &io::Error) -> Error {
     match error.raw_os_error() {
         Some(code) => from_win32(code.cast_unsigned()),
         None => Error::Io {

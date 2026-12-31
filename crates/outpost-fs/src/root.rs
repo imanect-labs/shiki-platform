@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
@@ -6,7 +7,7 @@ use std::time::SystemTime;
 
 use crate::error::{Error, Limit, Result};
 use crate::path::RelPath;
-use crate::policy::{classify, judge, Allowed, EntryKind, Facts, FileId, Limits};
+use crate::policy::{classify, judge, Allowed, Class, EntryKind, Facts, FileId, Limits};
 use crate::sys;
 use crate::trail::{Trail, ATTEMPTS, SETTLE};
 
@@ -22,8 +23,11 @@ pub struct Root {
 struct Inner {
     /// 渡されたパス。上のフォルダにリンクを含むことがある。
     path: PathBuf,
-    /// リンクを解いたパスの、確かめる段（上のフォルダ → 許可したフォルダ）。空にはならない。
-    real: Vec<PathBuf>,
+    /// リンクを解いたパス。
+    real: PathBuf,
+    /// `real` の道筋で、確かめ始めるフォルダと、そこから許可したフォルダまでの名前。
+    top: PathBuf,
+    names: Vec<OsString>,
     handle: File,
     id: FileId,
     /// 許可したフォルダの上の段にある、別のボリューム（macOS の `/` など）。種類を確かめたハンドルごと持つ。
@@ -74,9 +78,12 @@ impl Root {
         let real = sys::real_path(&path)?;
         sys::refuse_blocking_mounts(&real)?;
         sys::check_filesystem(&handle)?;
+        let (top, names) = sys::steps_to(&real);
         let mut inner = Inner {
             path,
-            real: sys::steps_to(&real),
+            real,
+            top,
+            names,
             handle,
             id: facts.id,
             other_volumes: Vec::new(),
@@ -194,20 +201,36 @@ impl Inner {
         }
     }
 
+    /// 許可したフォルダまでの各段を、上から順に、**親のハンドルから**リンクをたどらずに開いて `visit` に渡す。
+    ///
+    /// 段ごとに絶対パスで調べ直すと、間に差し替えられたとき、別の道筋を混ぜて見ることになる。
+    fn each_step(&self, mut visit: impl FnMut(&File) -> Result<()>) -> Result<()> {
+        let mut dir = sys::open_top(&self.top)?;
+        visit(&dir)?;
+        for name in &self.names {
+            #[cfg(test)]
+            tests::between_steps();
+            dir = sys::open_step(&dir, name)?;
+            visit(&dir)?;
+        }
+        Ok(())
+    }
+
     /// 上の段にある別のボリュームも、確かめたファイルシステムかを調べる。
     ///
     /// 種類はボリュームごとに決まるので、ボリュームの番号と一緒に、**同じハンドルから**取る。道筋をたどるときは、
     /// ここで確かめた番号だけを通す（`step`）。
     fn verify_other_volumes(&mut self) -> Result<()> {
-        for path in &self.real {
-            if self.is_verified(sys::probe_path(path)?.id.volume) {
-                continue;
+        let mut others: Vec<(u64, File)> = Vec::new();
+        self.each_step(|dir| {
+            let volume = sys::facts(dir)?.id.volume;
+            if volume != self.id.volume && others.iter().all(|(v, _)| *v != volume) {
+                sys::check_filesystem(dir)?;
+                others.push((volume, dir.try_clone().map_err(|e| sys::from_io(&e))?));
             }
-            let handle = sys::open_step(path)?;
-            sys::check_filesystem(&handle)?;
-            let volume = sys::facts(&handle)?.id.volume;
-            self.other_volumes.push((volume, handle));
-        }
+            Ok(())
+        })?;
+        self.other_volumes = others;
         Ok(())
     }
 
@@ -216,9 +239,9 @@ impl Inner {
     }
 
     /// 許可したフォルダまでの 1 段。
-    fn step(&self, path: &Path) -> Result<Facts> {
-        let facts = sys::probe_path(path)?;
-        if facts.class == crate::policy::Class::Dir && self.is_verified(facts.id.volume) {
+    fn step(&self, dir: &File) -> Result<Facts> {
+        let facts = sys::facts(dir)?;
+        if facts.class == Class::Dir && self.is_verified(facts.id.volume) {
             Ok(facts)
         } else {
             Err(Error::RootUnavailable)
@@ -231,12 +254,17 @@ impl Inner {
     fn walk_to_root(&self) -> Result<Trail> {
         self.check_root()?;
         let mut trail: Option<Trail> = None;
-        for path in &self.real {
-            match trail.as_mut() {
-                None => trail = Some(Trail::start(|| self.step(path))?),
-                Some(trail) => trail.pass(|| self.step(path))?,
+        self.each_step(|dir| match trail.as_mut() {
+            None => {
+                trail = Some(Trail::start(|| self.step(dir))?);
+                Ok(())
             }
-        }
+            Some(trail) => trail.pass(|| self.step(dir)),
+        })
+        .map_err(|e| match e {
+            Error::NotFound | Error::Link | Error::NotADirectory => Error::RootUnavailable,
+            other => other,
+        })?;
         match trail {
             Some(trail) if trail.leaf().id == self.id => Ok(trail),
             _ => Err(Error::RootUnavailable),
@@ -245,10 +273,7 @@ impl Inner {
 
     /// 許可したフォルダから `path` まで、1 段ずつたどる。最後の要素は、開かずに調べるだけ。
     fn walk(&self, path: &RelPath) -> Result<Trail> {
-        let mut trail = self.walk_to_root().map_err(|e| match e {
-            Error::NotFound | Error::NotADirectory => Error::RootUnavailable,
-            other => other,
-        })?;
+        let mut trail = self.walk_to_root()?;
         let Some((last, parents)) = path.components().split_last() else {
             return Ok(trail);
         };
@@ -285,9 +310,7 @@ impl Inner {
         mut work: impl FnMut(&Trail) -> Result<T>,
     ) -> Result<T> {
         let _no_download = sys::NoDownload::new()?;
-        if let Some(real) = self.real.last() {
-            sys::refuse_blocking_mounts(real)?;
-        }
+        sys::refuse_blocking_mounts(&self.real)?;
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 std::thread::sleep(SETTLE);

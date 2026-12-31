@@ -4,9 +4,10 @@
 
 #![allow(clippy::panic)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::thread::sleep;
 
 use super::*;
@@ -176,4 +177,167 @@ fn busy_neighbours_and_growing_file_do_not_fail() {
         Ok(())
     });
     assert_eq!((result, calls.get()), (Ok(()), 2), "書き込み中のファイル");
+}
+
+type Hook = Box<dyn FnMut()>;
+
+thread_local! {
+    /// 許可したフォルダまでの、段と段の間で呼ぶもの。
+    static BETWEEN_STEPS: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
+
+pub(super) fn between_steps() {
+    BETWEEN_STEPS.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
+}
+
+struct Swap {
+    upper: PathBuf,
+    away: PathBuf,
+    decoy: PathBuf,
+    kind: Decoy,
+    out: bool,
+}
+
+/// 上のフォルダを外へ移している間、元の場所に置くもの。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Decoy {
+    Nothing,
+    /// 移した先へのリンク。たどると、同じ実体に着く。
+    #[cfg(unix)]
+    Link,
+    /// 同じ名前の子を持つ、別のフォルダ。
+    Other,
+}
+
+impl Swap {
+    fn toggle(&mut self) {
+        if self.out {
+            match self.kind {
+                Decoy::Nothing => {}
+                #[cfg(unix)]
+                Decoy::Link => fs::remove_file(&self.upper).expect("リンクを消す"),
+                Decoy::Other => fs::rename(&self.upper, &self.decoy).expect("どける"),
+            }
+            fs::rename(&self.away, &self.upper).expect("戻す");
+        } else {
+            match fs::rename(&self.upper, &self.away) {
+                Ok(()) => {}
+                // Windows は、中を開いているフォルダの移動を断る。
+                Err(_) if cfg!(windows) => return,
+                Err(e) => panic!("移せない: {e}"),
+            }
+            match self.kind {
+                Decoy::Nothing => {}
+                #[cfg(unix)]
+                Decoy::Link => {
+                    std::os::unix::fs::symlink(&self.away, &self.upper).expect("リンク");
+                }
+                Decoy::Other => fs::rename(&self.decoy, &self.upper).expect("別のフォルダ"),
+            }
+        }
+        self.out = !self.out;
+    }
+}
+
+/// 上のフォルダを、段と段の間（読む前・読んだ後のどちらの確かめでも）で外へ移し、別の時点で戻す。
+/// 外にある間に得た結果は、どの組み合わせでも返さない。
+#[test]
+fn ancestor_swapped_between_steps_never_yields_a_result_taken_outside() {
+    let path = RelPath::parse("a/b/f").expect("parse");
+    let kinds = [
+        Decoy::Nothing,
+        #[cfg(unix)]
+        Decoy::Link,
+        Decoy::Other,
+    ];
+    let steps = Sandbox::new().root().inner.names.len();
+    // 下の 3 つの間（一時フォルダ → upper → allowed の前後）を、読む前と読んだ後のそれぞれで。
+    let near = |walk: usize| (steps.saturating_sub(3)..steps).map(move |i| walk * (steps + 1) + i);
+    let points: Vec<usize> = near(0).chain([steps]).chain(near(1)).collect();
+    let mut taken_outside = 0;
+    for kind in kinds {
+        for (n, out_at) in points.iter().enumerate() {
+            for back_at in &points[n..] {
+                let sb = Sandbox::new();
+                let decoy = sb.outside.join("decoy");
+                fs::create_dir_all(decoy.join("allowed/a/b")).expect("decoy");
+                fs::write(decoy.join("allowed/a/b/f"), "OUTSIDE").expect("f");
+                let root = sb.root();
+                let swap = Rc::new(RefCell::new(Swap {
+                    upper: sb.allowed.parent().expect("上").to_path_buf(),
+                    away: sb.outside.join("away"),
+                    decoy,
+                    kind,
+                    out: false,
+                }));
+                let at = Rc::new(Cell::new(0));
+                let tick = {
+                    let (swap, at, out_at, back_at) =
+                        (Rc::clone(&swap), Rc::clone(&at), *out_at, *back_at);
+                    move || {
+                        let now = at.replace(at.get() + 1);
+                        if now == out_at {
+                            swap.borrow_mut().toggle();
+                        }
+                        if now == back_at && swap.borrow().out {
+                            swap.borrow_mut().toggle();
+                        }
+                    }
+                };
+                BETWEEN_STEPS.set(Some(Box::new(tick.clone())));
+                let was_out = Cell::new(false);
+                let result = root.inner.guarded(&path, None, Repeat::No, |_| {
+                    tick();
+                    was_out.set(swap.borrow().out);
+                    Ok(())
+                });
+                BETWEEN_STEPS.set(None);
+                if was_out.get() {
+                    taken_outside += 1;
+                    assert!(result.is_err(), "{kind:?} {out_at}→{back_at}");
+                }
+            }
+        }
+    }
+    assert!(
+        taken_outside > 0 || cfg!(windows),
+        "外にある間に読めていない"
+    );
+}
+
+/// 段と段の間で上のフォルダが別のものに替わっても、続きは、調べた段の中を見る。絶対パスで調べ直すと、
+/// 替わった方の中を見てしまう。
+#[test]
+fn steps_stay_on_the_opened_parent_when_it_is_replaced() {
+    let sb = Sandbox::new();
+    let root = sb.root();
+    let upper = sb.allowed.parent().expect("上").to_path_buf();
+    let decoy = sb.outside.join("decoy");
+    fs::create_dir_all(decoy.join("allowed")).expect("decoy");
+    let away = sb.outside.join("away");
+    let last = root.inner.names.len() - 1;
+    let mut at = 0;
+    // 許可したフォルダの直前（`upper` を開いた後）で替える。
+    BETWEEN_STEPS.set(Some(Box::new(move || {
+        if at == last {
+            match fs::rename(&upper, &away) {
+                Ok(()) => fs::rename(&decoy, &upper).expect("別のフォルダ"),
+                Err(_) if cfg!(windows) => {}
+                Err(e) => panic!("移せない: {e}"),
+            }
+        }
+        at += 1;
+    })));
+    let mut ids = Vec::new();
+    let result = root.inner.each_step(|dir| {
+        ids.push(sys::facts(dir)?.id);
+        Ok(())
+    });
+    BETWEEN_STEPS.set(None);
+    assert_eq!(result, Ok(()));
+    assert_eq!(ids.last(), Some(&root.inner.id));
 }

@@ -1,13 +1,16 @@
 //! Linux / macOS。`openat`・`fstat` などを、rustix の安全な API で呼ぶ。
 
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime};
 
 use rustix::fd::OwnedFd;
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
+#[cfg(target_os = "macos")]
+use rustix::fs::AtFlags;
+use rustix::fs::{Dir, FileType, Mode, OFlags, Stat, CWD};
 use rustix::io::Errno;
 
 use super::RawEntry;
@@ -42,25 +45,39 @@ pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
     path.canonicalize().map_err(|e| from_io(&e))
 }
 
-/// ボリュームの最上位から、許可したフォルダまでのすべて。
-pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
-    let mut steps: Vec<_> = real.ancestors().map(Path::to_path_buf).collect();
-    steps.reverse();
-    steps
+/// `/` と、そこから許可したフォルダまでの名前。
+pub(crate) fn steps_to(real: &Path) -> (PathBuf, Vec<OsString>) {
+    let names = real
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_owned()),
+            _ => None,
+        })
+        .collect();
+    (PathBuf::from("/"), names)
 }
 
-/// 許可したフォルダの上の段を、種類を調べるためだけに開く。
+/// 許可したフォルダまでの段を開く指定。読む権限が無くても、通り抜けられれば開ける。
 #[cfg(target_os = "linux")]
-pub(crate) fn open_step(path: &Path) -> Result<File> {
-    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    rustix::fs::openat(CWD, path, flags, Mode::empty())
+const STEP_FLAGS: OFlags = OFlags::PATH
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+#[cfg(target_os = "macos")]
+const STEP_FLAGS: OFlags =
+    OFlags::from_bits_retain(libc::O_SEARCH.cast_unsigned() | DIR_FLAGS.bits());
+
+pub(crate) fn open_top(path: &Path) -> Result<File> {
+    rustix::fs::openat(CWD, path, STEP_FLAGS, Mode::empty())
         .map(File::from)
         .map_err(from_errno)
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn open_step(path: &Path) -> Result<File> {
-    open_root(path)
+/// マウントは越える（`/home` が別のボリュームでもよい）。種類は、呼ぶ側が開いたハンドルで確かめる。
+pub(crate) fn open_step(parent: &File, name: &OsStr) -> Result<File> {
+    rustix::fs::openat(parent, name, STEP_FLAGS, Mode::empty())
+        .map(File::from)
+        .map_err(from_errno)
 }
 
 /// 移動すると変更時刻が変わると確かめたファイルシステムだけを通す。
@@ -103,12 +120,6 @@ pub(crate) fn check_filesystem(handle: &File) -> Result<()> {
     } else {
         Err(Error::InvalidRoot)
     }
-}
-
-pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
-    rustix::fs::statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW)
-        .map(|stat| facts_of(&stat))
-        .map_err(from_errno)
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
@@ -315,7 +326,7 @@ fn from_errno(errno: Errno) -> Error {
     }
 }
 
-fn from_io(error: &io::Error) -> Error {
+pub(crate) fn from_io(error: &io::Error) -> Error {
     Errno::from_io_error(error).map_or(
         Error::Io {
             kind: error.kind(),
