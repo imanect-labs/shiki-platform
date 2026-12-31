@@ -192,6 +192,94 @@ async fn bug_reports_http_manual_approval_conflicts_and_settings() {
 }
 
 #[tokio::test]
+async fn feature_request_http_follows_bug_flow_and_explains_refusals() {
+    let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let sessions = Arc::new(MemorySessionStore::new());
+    let mut record = session_record(now() + 3600, None, "csrf");
+    record.principal.groups = vec![format!("/bug-http-{}", uuid::Uuid::new_v4())];
+    sessions
+        .put("default", "sid-valid", &record, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let mut state = state_with(sessions, None);
+    state.bug_report = Some(Arc::new(
+        BugReportService::new(BugReportStore::new(pool), Arc::new(AllowAll))
+            .with_github_destination(1),
+    ));
+    let app = build_router(state);
+    let settings = "/org-admin/bug-reports/settings";
+    let content = json!({"category":"feature_request","title":"一覧を書き出したい","symptom":"月末に集計したい","steps_tried":"","expected_behavior":"一度に書き出せる"});
+
+    // 既定（共有禁止）では、理由つきで断る。
+    let (status, body) = call(&app, "POST", "/bug-reports", content.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "content_sharing_disabled");
+    assert!(body["message"].as_str().unwrap().contains("組織の設定"));
+
+    let (_, mut policy) = call(&app, "GET", settings, Value::Null).await;
+    policy["allow_content_sharing"] = json!(true);
+    let (_, policy) = call(&app, "PUT", settings, policy).await;
+    let (status, report) = call(&app, "POST", "/bug-reports", content.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/bug-reports/{}", report["id"].as_str().unwrap());
+    let submit = |rev: &Value, consent: bool| json!({"expected_rev":rev,"policy_rev":policy["rev"],"destination_version":1,"consent":consent,"notice_version":"bug-report-v1"});
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("{path}/submit"),
+        submit(&report["rev"], false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "consent_required");
+    assert!(body["message"].as_str().unwrap().contains("同意"));
+
+    // 提出 → 差し戻し → 下書きに戻す → 再提出 → 承認 → 取り下げが不具合と同じに動く。
+    let mut rev = report["rev"].clone();
+    for (operation, body, expected) in [
+        ("submit", submit(&Value::Null, true), "pending_approval"),
+        (
+            "reject",
+            json!({"reason":"使う場面を教えてください"}),
+            "rejected",
+        ),
+        ("reopen", json!({}), "draft"),
+        ("submit", submit(&Value::Null, true), "pending_approval"),
+        ("approve", json!({}), "queued"),
+        ("cancel", json!({}), "cancelled"),
+    ] {
+        let prefix = if matches!(operation, "reject" | "approve") {
+            "/org-admin"
+        } else {
+            ""
+        };
+        let mut body = body;
+        body["expected_rev"] = rev;
+        let (status, result) =
+            call(&app, "POST", &format!("{prefix}{path}/{operation}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{operation}");
+        assert_eq!(result["status"], expected, "{operation}");
+        rev = result["rev"].clone();
+    }
+    for list in ["/bug-reports", "/org-admin/bug-reports"] {
+        let (_, page) = call(&app, "GET", list, Value::Null).await;
+        assert_eq!(page["items"][0]["category"], "feature_request");
+        assert!(page["items"][0].get("content").is_none());
+    }
+    let (_, detail) = call(&app, "GET", &format!("/org-admin{path}"), Value::Null).await;
+    assert_eq!(detail["submission"]["content"], content);
+}
+
+#[tokio::test]
 async fn help_case_http_requires_real_case_and_valid_resolution_body() {
     let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         return;

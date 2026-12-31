@@ -53,6 +53,14 @@ pub enum Category {
     Bug,
     Usage,
     Other,
+    /// 機能の要望。種別だけでは意味を成さないため、本文を共有できるときだけ受け付ける。
+    FeatureRequest,
+}
+impl Category {
+    /// 本文の共有（組織の許可と本人の同意）が無ければ受け付けない種別か。
+    pub fn requires_content(self) -> bool {
+        matches!(self, Self::FeatureRequest)
+    }
 }
 impl ReportContent {
     pub fn validate(&self) -> Result<(), Error> {
@@ -161,6 +169,7 @@ pub struct ReportSummary {
     pub status: BugReportStatus,
     pub rev: i64,
     pub title: String,
+    pub category: Category,
 }
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ReportPage {

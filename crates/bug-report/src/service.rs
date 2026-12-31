@@ -281,16 +281,13 @@ impl BugReportService {
                 if notice_version != "bug-report-v1" {
                     return Err(Error::Invalid);
                 }
+                let (payload, content_consent) =
+                    submission_payload(&policy, &report.content, *consent)?;
                 check_submit_limit(&mut tx, ctx).await?;
-                let payload = if policy.allow_content_sharing && *consent {
-                    report.content.clone()
-                } else {
-                    report.content.metadata_only()
-                };
                 report.submission_rev += 1;
                 sqlx::query("INSERT INTO bug_report_submission (tenant_id,org,report_id,submission_rev,payload,payload_hash,sink_profile_id,sink_config_version,policy_rev,consent_actor,content_consent,notice_version,principal) VALUES ($1,$2,$3,$4,$5,$6,$11,$12,$7,$8,$9,$10,$13)")
                     .bind(ctx.tenant_id()).bind(ctx.org()).bind(report.id).bind(report.submission_rev).bind(json(&payload)?).bind(hash_content(&payload)?)
-                    .bind(policy.rev).bind(&ctx.principal().id).bind(policy.allow_content_sharing && *consent).bind(notice_version).bind(if self.destination_version.is_some() { "github" } else { "disabled" }).bind(self.destination_version.unwrap_or(1)).bind(json(ctx.principal())?).execute(&mut *tx).await?;
+                    .bind(policy.rev).bind(&ctx.principal().id).bind(content_consent).bind(notice_version).bind(if self.destination_version.is_some() { "github" } else { "disabled" }).bind(self.destination_version.unwrap_or(1)).bind(json(ctx.principal())?).execute(&mut *tx).await?;
                 // 宛先と版を本人提出時に固定する。
                 (
                     policy.submitted_status(self.destination_version.is_some()),
@@ -461,8 +458,34 @@ async fn approve_submission(
     })
 }
 
+/// 提出する本文と、本文を共有するか。共有しない提出は種別だけに落とす。
+/// 本文が要る種別は、種別だけに落とさず理由を分けて断る。
+fn submission_payload(
+    policy: &BugReportPolicy,
+    content: &ReportContent,
+    agreed: bool,
+) -> Result<(ReportContent, bool), Error> {
+    if policy.allow_content_sharing && agreed {
+        return Ok((content.clone(), true));
+    }
+    if !content.category.requires_content() {
+        return Ok((content.metadata_only(), false));
+    }
+    Err(if policy.allow_content_sharing {
+        Error::ConsentRequired
+    } else {
+        Error::ContentSharingDisabled
+    })
+}
+
 fn check_content_sharing(policy: &BugReportPolicy, content: &ReportContent) -> Result<(), Error> {
-    if !policy.allow_content_sharing && *content != content.metadata_only() {
+    if policy.allow_content_sharing {
+        return Ok(());
+    }
+    if content.category.requires_content() {
+        return Err(Error::ContentSharingDisabled);
+    }
+    if *content != content.metadata_only() {
         return Err(Error::Forbidden);
     }
     Ok(())

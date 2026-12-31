@@ -327,6 +327,48 @@ impl InvalidRunInputBody {
     }
 }
 
+/// 報告の種別が本文の共有を要するときに断る理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BugReportRefusedCode {
+    /// 組織の設定で本文の共有が禁止されている（403）。
+    ContentSharingDisabled,
+    /// 本文の共有に本人が同意していない（400）。
+    ConsentRequired,
+}
+
+/// 報告を受け付けない理由つきの本文（構造化 403・400）。`message` は利用者に見せてよい日本語。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BugReportRefusedBody {
+    pub status: u16,
+    pub title: String,
+    pub code: BugReportRefusedCode,
+    pub message: String,
+}
+
+impl BugReportRefusedBody {
+    pub fn new(code: BugReportRefusedCode) -> Self {
+        let (status, title, message) = match code {
+            BugReportRefusedCode::ContentSharingDisabled => (
+                403,
+                "Forbidden",
+                "組織の設定で、書いた内容を送れないため、「機能の要望」は受け付けられません。",
+            ),
+            BugReportRefusedCode::ConsentRequired => (
+                400,
+                "Bad Request",
+                "「機能の要望」は、書いた内容の共有に同意しないと送れません。",
+            ),
+        };
+        BugReportRefusedBody {
+            status,
+            title: title.into(),
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 /// 型を JSON 本文へ（直列化に失敗しない型だけを渡す）。
 pub(crate) fn to_body<T: Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or_else(|_| serde_json::json!({}))

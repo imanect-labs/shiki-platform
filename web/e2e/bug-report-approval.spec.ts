@@ -94,6 +94,59 @@ test("管理者の受信箱、競合409、再取得と失権", async ({ page }) 
   await other.close();
 });
 
+test("管理者は受信箱と詳細で、機能の要望を不具合と見分けられる", async ({ page }) => {
+  await loginReport(page);
+  const wish = {
+    category: "feature_request",
+    title: "一覧をまとめて書き出したい",
+    symptom: "月末に一覧の件数を集計したいです",
+    steps_tried: "",
+    expected_behavior: "表計算のファイルに一度に書き出せるとうれしいです",
+  };
+  const own = { ...report, status: "pending_approval", content: wish };
+  await page.route(/\/api\/org-admin\/bug-reports(?:\/.*)?(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).pathname.endsWith(report.id)
+        ? {
+            report: own,
+            submission: {
+              content: wish,
+              content_consent: true,
+              sink_profile_id: "github",
+              sink_config_version: 1,
+              notice_version: "bug-report-v1",
+              approved_by: null,
+              rejection_reason: null,
+            },
+          }
+        : {
+            items: [
+              { ...own, title: wish.title, category: wish.category },
+              { ...own, id: "report-bug", title: content.title, category: "bug" },
+            ],
+            next_cursor: null,
+          },
+    }),
+  );
+  await page.goto("/admin/bug-reports");
+  await expect(
+    page.getByRole("link", { name: content.title, exact: false }),
+  ).toContainText("うまく動かない");
+  const link = page.getByRole("link", { name: wish.title, exact: false });
+  await expect(link).toContainText("機能の要望");
+  await shot(page, "request-admin-inbox");
+  await link.click();
+  await expect(page.getByRole("term")).toHaveText([
+    "種別",
+    "欲しい機能をひとことで",
+    "やりたかったこと",
+    "どうなるとうれしいか",
+    "今はどうしているか",
+  ]);
+  await expect(page.getByRole("button", { name: "承認する" })).toBeVisible();
+  await shot(page, "request-admin-detail");
+});
+
 test("承認必須のON/OFFと設定の409を表示する", async ({ page }) => {
   await loginReport(page);
   let current = { ...policy };
