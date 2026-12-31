@@ -11,12 +11,15 @@
     clippy::print_stderr
 )]
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use authz::{AuthContext, AuthzClient, ObjectType, Relation};
 use permission_matrix::{
-    check, connect, ctx, held_by, join, member, read, rows, run_then_purge, tuples, unique, write,
-    Case, Op, Outcome, Standing,
+    check, connect, ctx, held_by, join, keys, member, read, rows, tuples, unique, write,
+    write_after, Case, Op, Outcome, Services, Standing,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -32,7 +35,7 @@ use Outcome::{Forbidden as DENY, Hidden as HIDE, Pass as PASS};
 
 const TEXT: &str = "text/plain";
 const NEW: &[u8] = b"new content";
-/// 確定の行が、開始までを済ませておく中身（[`Drive::finalize`]）。
+/// 確定の行が、準備で送っておく中身（[`Drive::stage`]）。
 const STAGED: &[u8] = b"staged";
 
 /// 対象のファイル・フォルダに付ける役割。
@@ -75,9 +78,9 @@ static BY_ROLE: &[Op<Drive, 4>] = &[
     write("このフォルダへのフォルダの移動", [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.svc().move_folder(&d.actor, d.own_folder, Some(d.folder), None).await) })),
     write("このフォルダでのフォルダの作成", [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.svc().create_folder(&d.actor, Some(d.folder), "new", None).await) })),
     write("このフォルダへのアップロードの開始", [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.begin(&d.actor, Some(d.folder), None, NEW).await) })),
-    write("このフォルダへのアップロードの確定", [PASS, PASS, DENY, DENY], |d| Box::pin(async { d.finalize(Some(d.folder), None).await })),
+    write_after("このフォルダへのアップロードの確定", [PASS, PASS, DENY, DENY], |d| Box::pin(async { d.stage(Some(d.folder), None).await }), |d| Box::pin(async { d.finalize().await })),
     write("既存のファイルに送るアップロードの開始", [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.begin(&d.actor, None, Some(d.file), NEW).await) })),
-    write("既存のファイルに送るアップロードの確定", [PASS, PASS, DENY, DENY], |d| Box::pin(async { d.finalize(None, Some(d.file)).await })),
+    write_after("既存のファイルに送るアップロードの確定", [PASS, PASS, DENY, DENY], |d| Box::pin(async { d.stage(None, Some(d.file)).await }), |d| Box::pin(async { d.finalize().await })),
     write("上書き",                     [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.svc().update_file_content_internal(&d.actor, d.file, NEW, TEXT, None).await) })),
     write("版を指定した上書き",         [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.svc().update_file_content_from_base(&d.actor, d.file, d.edited, NEW, TEXT, None).await) })),
     write("ファイルのごみ箱からの復元", [PASS, PASS, DENY, DENY], |d| Box::pin(async { outcome(d.svc().restore_file(&d.actor, d.trashed_file, None).await) })),
@@ -95,21 +98,29 @@ static AT_ROOT: &[Op<Drive, 2>] = &[
     write("ルートへのファイルの移動",       [PASS, DENY], |d| Box::pin(async { outcome(d.svc().move_file(&d.actor, d.nested_file, None, None).await) })),
     write("ルートへのフォルダの移動",       [PASS, DENY], |d| Box::pin(async { outcome(d.svc().move_folder(&d.actor, d.nested_folder, None, None).await) })),
     write("ルートへのアップロードの開始",   [PASS, DENY], |d| Box::pin(async { outcome(d.begin(&d.actor, None, None, NEW).await) })),
-    write("ルートへのアップロードの確定",   [PASS, DENY], |d| Box::pin(async { d.finalize(None, None).await })),
+    write_after("ルートへのアップロードの確定",   [PASS, DENY], |d| Box::pin(async { d.stage(None, None).await }), |d| Box::pin(async { d.finalize().await })),
 ];
 
 #[tokio::test]
 async fn drive_operations_follow_the_role_on_the_node() {
-    let Some(env) = setup().await else { return };
-    let (pool, tenant) = (env.pool.clone(), env.tenant.clone());
-    run_then_purge(&pool, &tenant, check(env, ROLES, BY_ROLE)).await;
+    let Some((services, env)) = setup().await else {
+        return;
+    };
+    let (tenant, objects) = (env.tenant.clone(), Arc::clone(&env.store));
+    services
+        .run(&[tenant], Some(objects), check(env, ROLES, BY_ROLE))
+        .await;
 }
 
 #[tokio::test]
 async fn placing_at_the_root_requires_org_membership() {
-    let Some(env) = setup().await else { return };
-    let (pool, tenant) = (env.pool.clone(), env.tenant.clone());
-    run_then_purge(&pool, &tenant, check(env, MEMBERSHIP, AT_ROOT)).await;
+    let Some((services, env)) = setup().await else {
+        return;
+    };
+    let (tenant, objects) = (env.tenant.clone(), Arc::clone(&env.store));
+    services
+        .run(&[tenant], Some(objects), check(env, MEMBERSHIP, AT_ROOT))
+        .await;
 }
 
 fn outcome<T>(result: Result<T, StorageError>) -> Outcome {
@@ -129,8 +140,9 @@ struct Env {
     tenant: String,
 }
 
-async fn setup() -> Option<Arc<Env>> {
-    let (pool, authz) = connect().await?;
+async fn setup() -> Option<(Services, Arc<Env>)> {
+    let services = connect().await?;
+    let (pool, authz) = (services.pool.clone(), Arc::clone(&services.authz));
     let env_or = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let endpoint = env_or("STORAGE_TEST_S3_ENDPOINT", "http://localhost:9000");
     let store: Arc<dyn ObjectStore> = Arc::new(S3ObjectStore::new(&S3Config {
@@ -153,13 +165,14 @@ async fn setup() -> Option<Arc<Env>> {
         Duration::from_mins(15),
         1024 * 1024,
     );
-    Some(Arc::new(Env {
+    let env = Arc::new(Env {
         pool,
         authz,
         store,
         service,
         tenant: unique("t"),
-    }))
+    });
+    Some((services, env))
 }
 
 /// 組織 1 つ分のドライブ。`host` が全部を作り、`actor` が操作を呼ぶ。
@@ -180,6 +193,8 @@ struct Drive {
     own_folder: Uuid,
     nested_file: Uuid,
     nested_folder: Uuid,
+    /// 確定の行の準備（開始の ID と、送ったバイトのキー）。
+    staged: OnceLock<(Uuid, String)>,
 }
 
 impl Case for Drive {
@@ -277,6 +292,7 @@ impl Case for Drive {
             own_folder,
             nested_file,
             nested_folder,
+            staged: OnceLock::new(),
             host,
             actor,
             env,
@@ -291,23 +307,18 @@ impl Case for Drive {
             "node_version",
             "node_direct_share",
             "node_share_link",
+            "pending_upload",
             "storage_event_outbox",
         ] {
             state.insert(table.into(), rows(&self.env.pool, table, &self.host).await);
         }
-        // 確定の行が準備で足した開始（STAGED）は数えない。
-        let begun: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pending_upload \
-             WHERE tenant_id = $1 AND org = $2 AND created_by = $3 AND declared_sha256 <> $4",
-        )
-        .bind(self.host.tenant_id())
-        .bind(self.host.org())
-        .bind(&self.actor.principal().id)
-        .bind(sha256_hex(STAGED))
-        .fetch_one(&self.env.pool)
-        .await
-        .expect("pending_upload");
-        state.insert("pending_upload".into(), json!(begun));
+        let prefix = format!("{}/{}/", self.host.tenant_id(), self.host.org());
+        let objects = keys(self.env.store.as_ref(), &prefix).await;
+        state.insert("objects".into(), json!(objects));
+        if let Some((_, staging_key)) = self.staged.get() {
+            let bytes = self.env.store.get_object(staging_key).await.ok();
+            state.insert("staged".into(), json!(bytes));
+        }
         let ns = self.host.ns();
         for (name, object) in [
             ("file", ns.file(&self.file.to_string())),
@@ -399,8 +410,8 @@ impl Drive {
             .await
     }
 
-    /// 開始とバイトの送信までは済んでいて、確定だけを `actor` が呼ぶ（開始の後に権限が変わった形）。
-    async fn finalize(&self, parent: Option<Uuid>, target: Option<Uuid>) -> Outcome {
+    /// 開始とバイトの送信までを済ませ、確定だけを残す（開始の後に権限が変わった形）。
+    async fn stage(&self, parent: Option<Uuid>, target: Option<Uuid>) {
         let ticket = self
             .begin(&self.host, parent, target, STAGED)
             .await
@@ -420,23 +431,33 @@ impl Drive {
             .put_object(&staging_key, STAGED.to_vec(), TEXT)
             .await
             .expect("バイトの送信");
-        let got = outcome(
-            self.svc()
-                .finalize_upload(&self.actor, ticket.upload_id, None)
-                .await,
-        );
-        let waiting: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pending_upload WHERE tenant_id = $1 AND upload_id = $2)",
-        )
-        .bind(self.actor.tenant_id())
-        .bind(ticket.upload_id)
-        .fetch_one(&self.env.pool)
-        .await
-        .expect("pending_upload");
-        if got != PASS && !waiting {
-            return Outcome::Failed(format!("{got:?} なのに、開始の行が消えている"));
+        self.staged
+            .set((ticket.upload_id, staging_key))
+            .expect("準備は 1 回だけ");
+    }
+
+    /// [`Self::stage`] の続きを `actor` が確定する。通ったら、中身が入り、開始の行と送信したバイトが消えたことも見る。
+    async fn finalize(&self) -> Outcome {
+        let (upload_id, staging_key) = self.staged.get().expect("stage が先に走る");
+        let node = match self
+            .svc()
+            .finalize_upload(&self.actor, *upload_id, None)
+            .await
+        {
+            Ok(node) => node,
+            Err(e) => return outcome::<()>(Err(e)),
+        };
+        let pending = rows(&self.env.pool, "pending_upload", &self.actor).await;
+        let staged = keys(self.env.store.as_ref(), staging_key).await;
+        if node.blob_sha256 != Some(sha256_hex(STAGED))
+            || pending != json!([])
+            || !staged.is_empty()
+        {
+            return Outcome::Failed(format!(
+                "確定の後始末が違う: {node:?} 開始の行={pending} 送信したバイト={staged:?}"
+            ));
         }
-        got
+        PASS
     }
 }
 

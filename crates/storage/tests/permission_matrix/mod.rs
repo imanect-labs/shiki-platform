@@ -11,19 +11,21 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use authz::{
-    client::{OpenFgaClient, OpenFgaConfig},
-    AuthContext, AuthzClient, Consistency, FgaObject, Principal, Relation, Subject,
-};
+use authz::{AuthContext, AuthzClient, Consistency, FgaObject, Principal, Relation, Subject};
+use fga_store::FgaStore;
 use serde_json::Value;
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use storage::ObjectStore;
 use uuid::Uuid;
 
 #[path = "../../../gui/tests/common/mod.rs"]
 mod cleanup;
+mod fga_store;
 
 /// 同時に確かめる組の数（DB の接続と OpenFGA に負荷をかけすぎない範囲で、待ち時間を縮める）。
-const PARALLEL: usize = 4;
+///
+/// 同じバイナリの表のテストは並んで走るので、表ごとではなく全体で数える。
+static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 /// 操作の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,13 +78,15 @@ impl Standing {
     }
 }
 
-type Run<C> = for<'a> fn(&'a C) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>>;
+type Step<C, T> = for<'a> fn(&'a C) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+type Run<C> = Step<C, Outcome>;
 
 /// 表の 1 行。`expect` は列（[`Standing`]）と同じ順に並べる。
 pub(crate) struct Op<C, const N: usize> {
     name: &'static str,
     expect: [Outcome; N],
     writes: bool,
+    prepare: Option<Step<C, ()>>,
     run: Run<C>,
 }
 
@@ -96,6 +100,24 @@ pub(crate) const fn write<C, const N: usize>(
         name,
         expect,
         writes: true,
+        prepare: None,
+        run,
+    }
+}
+
+/// 状態を変える操作の行のうち、この行だけの準備が要るもの。`prepare` は、前の状態を写す前に走る。
+#[allow(dead_code)] // 準備の要る操作のある表だけが使う。
+pub(crate) const fn write_after<C, const N: usize>(
+    name: &'static str,
+    expect: [Outcome; N],
+    prepare: Step<C, ()>,
+    run: Run<C>,
+) -> Op<C, N> {
+    Op {
+        name,
+        expect,
+        writes: true,
+        prepare: Some(prepare),
         run,
     }
 }
@@ -110,6 +132,7 @@ pub(crate) const fn read<C, const N: usize>(
         name,
         expect,
         writes: false,
+        prepare: None,
         run,
     }
 }
@@ -131,7 +154,6 @@ pub(crate) async fn check<C: Case, const N: usize>(
     standings: [Standing; N],
     ops: &'static [Op<C, N>],
 ) {
-    let gate = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
     let mut tasks = Vec::new();
     for op in ops {
         assert!(
@@ -140,10 +162,13 @@ pub(crate) async fn check<C: Case, const N: usize>(
             op.name
         );
         for (standing, expect) in standings.into_iter().zip(op.expect.iter()) {
-            let (env, gate) = (Arc::clone(&env), Arc::clone(&gate));
+            let env = Arc::clone(&env);
             let task = tokio::spawn(async move {
-                let _permit = gate.acquire_owned().await.expect("semaphore");
+                let _permit = GATE.acquire().await.expect("semaphore");
                 let case = C::build(env, standing).await;
+                if let Some(prepare) = op.prepare {
+                    prepare(&case).await;
+                }
                 let before = case.snapshot().await;
                 let got = (op.run)(&case).await;
                 let after = case.snapshot().await;
@@ -177,17 +202,21 @@ pub(crate) async fn check<C: Case, const N: usize>(
     );
 }
 
-/// 実 Postgres と、このテスト専用のストアを持つ実 OpenFGA につなぐ。接続先が未設定なら `None`。
+/// 実 Postgres と、このテスト専用のストアを持つ実 OpenFGA。
+pub(crate) struct Services {
+    pub(crate) pool: PgPool,
+    pub(crate) authz: Arc<dyn AuthzClient>,
+    store: FgaStore,
+}
+
+/// 接続先につなぐ。未設定なら `None`。
 #[allow(clippy::print_stderr)]
-pub(crate) async fn connect() -> Option<(PgPool, Arc<dyn AuthzClient>)> {
+pub(crate) async fn connect() -> Option<Services> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
     };
-    let Ok(base_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
-        eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
-        return None;
-    };
+    let store = FgaStore::open().await?;
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&db_url)
@@ -197,17 +226,57 @@ pub(crate) async fn connect() -> Option<(PgPool, Arc<dyn AuthzClient>)> {
         .run(&pool)
         .await
         .expect("マイグレーション適用");
-    let fga = OpenFgaClient::connect(
-        reqwest::Client::new(),
-        &OpenFgaConfig {
-            base_url,
-            store_name: format!("permission-matrix-{}", Uuid::new_v4()),
-        },
-        &authz::model::default_model(),
-    )
-    .await
-    .expect("OpenFGA へ接続できること");
-    Some((pool, Arc::new(fga)))
+    Some(Services {
+        pool,
+        authz: Arc::clone(&store.authz),
+        store,
+    })
+}
+
+impl Services {
+    /// 本体を走らせ、落ちても `tenants` の行・`objects` の実体・OpenFGA のストアを片付けてから落とす。
+    pub(crate) async fn run<F>(
+        self,
+        tenants: &[String],
+        objects: Option<Arc<dyn ObjectStore>>,
+        body: F,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let pool = self.pool;
+        let cleanup = async {
+            for tenant in tenants {
+                cleanup::purge_tenant_rows(&pool, tenant).await;
+                let Some(objects) = &objects else { continue };
+                let prefix = format!("{tenant}/");
+                objects
+                    .delete_batch(&keys(objects.as_ref(), &prefix).await)
+                    .await
+                    .expect("実体の削除");
+                let left = keys(objects.as_ref(), &prefix).await;
+                assert!(left.is_empty(), "実体が残っている: {left:?}");
+            }
+        };
+        self.store.run(body, cleanup).await;
+    }
+}
+
+/// `prefix` の下にある実体のキー（並びをそろえて返す）。
+pub(crate) async fn keys(objects: &dyn ObjectStore, prefix: &str) -> Vec<String> {
+    let (mut found, mut next) = (Vec::new(), None);
+    loop {
+        let (page, more) = objects
+            .list_prefix(prefix, next.as_deref())
+            .await
+            .expect("実体の一覧");
+        found.extend(page);
+        next = more;
+        if next.is_none() {
+            break;
+        }
+    }
+    found.sort();
+    found
 }
 
 /// ほかのテストと混ざらない名前（テナント・組織に使う）。
@@ -298,16 +367,4 @@ pub(crate) async fn rows(pool: &PgPool, table: &str, ctx: &AuthContext) -> Value
     .fetch_one(pool)
     .await
     .expect("行の読み取り")
-}
-
-/// 本体を走らせ、落ちてもテナントの行を片付けてから落とす。
-pub(crate) async fn run_then_purge<F>(pool: &PgPool, tenant: &str, body: F)
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let outcome = tokio::spawn(body).await;
-    cleanup::purge_tenant_rows(pool, tenant).await;
-    if let Err(e) = outcome {
-        std::panic::resume_unwind(e.into_panic());
-    }
 }

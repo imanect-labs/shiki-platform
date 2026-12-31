@@ -15,8 +15,7 @@ use std::sync::Arc;
 use artifact::{ArtifactError, ArtifactKind, ArtifactRole, ArtifactStore, NewArtifact};
 use authz::{AuthContext, AuthzClient, Relation};
 use permission_matrix::{
-    check, connect, ctx, member, read, rows, run_then_purge, tuples, unique, write, Case, Op,
-    Outcome, Standing,
+    check, connect, ctx, member, read, rows, tuples, unique, write, Case, Op, Outcome, Standing,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -45,17 +44,19 @@ static BY_ROLE: &[Op<Shared, 4>] = &[
 
 #[tokio::test]
 async fn sharing_an_artifact_follows_the_role_on_it() {
-    let Some((pool, authz)) = connect().await else {
+    let Some(services) = connect().await else {
         return;
     };
     let tenant = unique("t");
     let env = Arc::new(Env {
-        store: ArtifactStore::new(pool.clone(), Arc::clone(&authz)),
-        pool: pool.clone(),
-        authz,
+        store: ArtifactStore::new(services.pool.clone(), Arc::clone(&services.authz)),
+        pool: services.pool.clone(),
+        authz: Arc::clone(&services.authz),
         tenant: tenant.clone(),
     });
-    run_then_purge(&pool, &tenant, check(env, ROLES, BY_ROLE)).await;
+    services
+        .run(&[tenant], None, check(env, ROLES, BY_ROLE))
+        .await;
 }
 
 fn outcome<T>(result: Result<T, ArtifactError>) -> Outcome {

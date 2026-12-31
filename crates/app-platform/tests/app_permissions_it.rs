@@ -21,8 +21,7 @@ use async_trait::async_trait;
 use authz::{AuthContext, AuthzClient, Relation};
 use data::{DataStore, RefResolver};
 use permission_matrix::{
-    check, connect, ctx, member, read, rows, run_then_purge, tuples, unique, write, Case, Op,
-    Outcome, Standing,
+    check, connect, ctx, member, read, rows, tuples, unique, write, Case, Op, Outcome, Standing,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -51,9 +50,10 @@ static BY_ROLE: &[Op<Apps, 4>] = &[
 
 #[tokio::test]
 async fn managing_an_app_follows_the_role_on_it() {
-    let Some((pool, authz)) = connect().await else {
+    let Some(services) = connect().await else {
         return;
     };
+    let (pool, authz) = (services.pool.clone(), Arc::clone(&services.authz));
     let tenant = unique("t");
     let code = Arc::new(MiniAppCodeStore::new(
         Arc::new(ArtifactStore::new(pool.clone(), Arc::clone(&authz))),
@@ -75,11 +75,13 @@ async fn managing_an_app_follows_the_role_on_it() {
         ),
         usage: AppUsageStore::new(pool.clone(), Arc::clone(&authz)),
         code,
-        pool: pool.clone(),
+        pool,
         authz,
         tenant: tenant.clone(),
     });
-    run_then_purge(&pool, &tenant, check(env, ROLES, BY_ROLE)).await;
+    services
+        .run(&[tenant], None, check(env, ROLES, BY_ROLE))
+        .await;
 }
 
 fn outcome<T>(result: Result<T, AppPlatformError>) -> Outcome {

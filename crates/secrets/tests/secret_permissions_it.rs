@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use authz::{AuthContext, AuthzClient, Relation};
 use permission_matrix::{
-    check, connect, ctx, member, read, rows, run_then_purge, tuples, unique, write, Case, Op,
-    Outcome, Standing,
+    check, connect, ctx, member, read, rows, tuples, unique, write, Case, Op, Outcome, Services,
+    Standing,
 };
 use secrets::{LocalKeyFileProvider, NewSecret, SecretError, SecretStore};
 use serde_json::{json, Value};
@@ -46,27 +46,29 @@ static BY_ROLE: &[Op<Kept, 3>] = &[
 
 #[tokio::test]
 async fn secret_operations_follow_the_role_on_the_secret() {
-    let Some((pool, authz)) = connect().await else {
+    let Some(services) = connect().await else {
         return;
     };
     let tenant = unique("t");
     let env = Arc::new(Env {
-        store: store(&pool, &authz),
-        pool: pool.clone(),
-        authz,
+        store: store(&services),
+        pool: services.pool.clone(),
+        authz: Arc::clone(&services.authz),
         tenant: tenant.clone(),
     });
-    run_then_purge(&pool, &tenant, check(env, ROLES, BY_ROLE)).await;
+    services
+        .run(&[tenant], None, check(env, ROLES, BY_ROLE))
+        .await;
 }
 
 /// 一覧に出るのは、同じテナント・同じ組織で自分が登録したものだけ（2 テナント × 2 組織 × 2 人）。
 #[tokio::test]
 async fn the_list_shows_only_my_secrets_in_this_tenant_and_org() {
-    let Some((pool, authz)) = connect().await else {
+    let Some(services) = connect().await else {
         return;
     };
     let tenants = [unique("t"), unique("t")];
-    let store = store(&pool, &authz);
+    let store = store(&services);
     let mut people = Vec::new();
     for tenant in &tenants {
         for org in ["east", "west"] {
@@ -97,18 +99,13 @@ async fn the_list_shows_only_my_secrets_in_this_tenant_and_org() {
             }
         }
     };
-    let (first, second) = (tenants[0].clone(), tenants[1].clone());
-    let inner = pool.clone();
-    run_then_purge(&pool, &first, async move {
-        run_then_purge(&inner, &second, body).await;
-    })
-    .await;
+    services.run(&tenants, None, body).await;
 }
 
-fn store(pool: &PgPool, authz: &Arc<dyn AuthzClient>) -> SecretStore {
+fn store(services: &Services) -> SecretStore {
     SecretStore::new(
-        pool.clone(),
-        Arc::clone(authz),
+        services.pool.clone(),
+        Arc::clone(&services.authz),
         Arc::new(LocalKeyFileProvider::from_bytes([7u8; 32])),
     )
 }
