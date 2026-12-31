@@ -296,79 +296,7 @@ impl TypeDepth {
     }
 }
 
-/// 問い合わせの始まりの位置を括弧ごとに追い、更新の文（`INSERT`・`UPDATE`・`DELETE`・`MERGE`）を見つける。
-struct Writes {
-    /// 括弧ごとの、文が始まる位置と、`WITH` の後の本体を待っているか。問い合わせの括弧でなければ `None`。
-    levels: Vec<Option<(usize, bool)>>,
-}
-
-impl Writes {
-    fn new() -> Self {
-        Writes {
-            levels: vec![Some((0, false))],
-        }
-    }
-
-    /// `i` 番目の語で更新の文だと分かったら、その文の始まりの位置。
-    fn step(&mut self, words: &[&Token], i: usize) -> Option<usize> {
-        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
-        let t = Some(words[i]);
-        match words[i] {
-            Token::LParen => {
-                // `TRIM(delete FROM …)` のような関数の引数は問い合わせではない。
-                let query = !matches!(back(1), Some(Token::Word(_)))
-                    || is_word(
-                        back(1),
-                        &["AS", "MATERIALIZED", "EXISTS", "IN", "ANY", "ALL", "SOME"],
-                    );
-                self.levels.push(query.then_some((i + 1, false)));
-                return None;
-            }
-            Token::RParen => {
-                if self.levels.len() > 1 {
-                    self.levels.pop();
-                }
-                return None;
-            }
-            _ => {}
-        }
-        let Some(Some((start, in_with))) = self.levels.last_mut() else {
-            return None;
-        };
-        if *start == i && is_word(t, &["WITH"]) {
-            *in_with = true;
-        } else if *in_with && back(1) == Some(&Token::RParen) {
-            // CTE の並びが終わった所が本体の始まり。
-            if is_word(t, &["INSERT", "UPDATE", "DELETE", "MERGE"]) {
-                (*start, *in_with) = (i, false);
-            } else if is_word(t, &["SELECT", "VALUES", "FROM"]) {
-                *in_with = false;
-            }
-        }
-        let head = words.get(*start).copied();
-        let start = *start;
-        let write = match i.checked_sub(start) {
-            Some(1) => {
-                (is_word(head, &["INSERT", "MERGE"]) && is_word(t, &["INTO"]))
-                    || (is_word(head, &["DELETE"]) && is_word(t, &["FROM"]))
-            }
-            // `UPDATE 表 [別名] SET`（`update AND …` のような式は除く）。
-            Some(n) if n >= 2 => {
-                is_word(head, &["UPDATE"])
-                    && is_word(t, &["SET"])
-                    && matches!(words[start + 1], Token::Word(_))
-                    && !is_word(
-                        Some(words[start + 1]),
-                        &["AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "BETWEEN"],
-                    )
-            }
-            _ => false,
-        };
-        write.then_some(start)
-    }
-}
-
-/// 語数・入れ子の深さと、更新の文が無いことを、構文解析の前に確かめる。
+/// 語数と入れ子の深さを、構文解析の前に確かめる。
 fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
     let words: Vec<&Token> = tokens
         .iter()
@@ -389,13 +317,9 @@ fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
     // `.` でつないだ名前の長さ。
     let mut dots = 0usize;
     let mut types = TypeDepth::default();
-    let mut writes = Writes::new();
     for (i, &t) in words.iter().enumerate() {
         let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
         let (prev, before) = (back(1), back(2));
-        if writes.step(&words, i).is_some() {
-            return Err(SqlRejected(READ_ONLY.into()));
-        }
         // `INTERVAL` の値がさらに式のときと、`.` でつないだ名前も段に数える（`別名.interval` は列）。
         let nests = matches!(t, Token::Plus | Token::Minus | Token::Tilde)
             || is_word(Some(t), &["INTERVAL"]);
@@ -528,29 +452,23 @@ mod tests {
 
     #[test]
     fn rejects_writes_inside_a_query() {
-        for (sql, before_parsing) in [
-            (
-                "WITH a AS (SELECT 1) INSERT INTO data SELECT * FROM a",
-                true,
-            ),
-            ("WITH a AS (SELECT 1) UPDATE data SET x = 1", true),
-            ("WITH a AS (SELECT 1) DELETE FROM data", true),
-            ("WITH a AS (DELETE FROM data) SELECT * FROM a", true),
-            ("(INSERT INTO data VALUES (1))", true),
-            ("WITH a AS (UPDATE data SET x = 1) SELECT * FROM a", true),
-            ("(WITH a AS (SELECT 1) DELETE FROM data)", true),
-            ("SELECT * INTO x FROM data", false),
-            ("SELECT * FROM (SELECT * FROM data FOR UPDATE) t", false),
+        for sql in [
+            "WITH a AS (SELECT 1) INSERT INTO data SELECT * FROM a",
+            "WITH a AS (SELECT 1) UPDATE data SET x = 1",
+            "WITH a AS (SELECT 1) DELETE FROM data",
+            "WITH a AS (DELETE FROM data) SELECT * FROM a",
+            "WITH a AS (UPDATE data SET x = 1) SELECT * FROM a",
+            "(INSERT INTO data VALUES (1))",
+            "SELECT * FROM (UPDATE data SET x = 1) t",
+            "SELECT * INTO x FROM data",
+            "SELECT * FROM (SELECT * FROM data FOR UPDATE) t",
         ] {
-            let e = validate_read_only(sql).unwrap_err();
-            assert_eq!(e.0, READ_ONLY, "{sql}");
+            assert!(validate_read_only(sql).is_err(), "{sql}");
             assert!(table_names(sql).is_none(), "{sql}");
-            // 後ろが構文として読めなくても、更新の文だと分かれば解析に進まない。
-            let broken = validate_read_only(&format!("{sql} ) ) (")).unwrap_err();
-            assert_eq!(broken.0 == READ_ONLY, before_parsing, "{sql}: {broken}");
         }
         for sql in [
             "SELECT delete FROM data",
+            "SELECT a, (update AT TIME ZONE set) FROM data",
             "SELECT sum(a) delete FROM data",
             "SELECT trim(delete FROM b), (update), (update AND a) FROM data",
             "WITH a AS (SELECT 1 AS x) SELECT sum(x) update, x set FROM a GROUP BY x",

@@ -2,7 +2,7 @@
 
 use sqlparser::tokenizer::{Token, TokenWithSpan};
 
-use super::parse::{loc, read_only, unsupported};
+use super::parse::{loc, unsupported};
 use crate::query::limits::QueryLimits;
 use crate::query::reject::QueryRejection;
 
@@ -85,8 +85,8 @@ fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
         && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)))
 }
 
-/// この語の次に項（列・リテラルなど）が来るか。
-fn expects_operand(t: Option<&Token>) -> bool {
+/// この語の次に項（列・リテラルなど）が来るか。`before` はこの語の 1 つ前の語。
+fn expects_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
     match t {
         None
         | Some(
@@ -111,10 +111,12 @@ fn expects_operand(t: Option<&Token>) -> bool {
             | Token::Gt
             | Token::GtEq,
         ) => true,
-        t => is_word(
-            t,
-            &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR", "NOT"],
-        ),
+        // `別名.on` は列。`別名.not` だけは、パーサが演算子としても読むので除かない。
+        t => {
+            is_word(t, &["NOT"])
+                || (before != Some(&Token::Period)
+                    && is_word(t, &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR"]))
+        }
     }
 }
 
@@ -187,78 +189,6 @@ impl TypeDepth {
     }
 }
 
-/// 問い合わせの始まりの位置を括弧ごとに追い、更新の文（`INSERT`・`UPDATE`・`DELETE`・`MERGE`）を見つける。
-struct Writes {
-    /// 括弧ごとの、文が始まる位置と、`WITH` の後の本体を待っているか。問い合わせの括弧でなければ `None`。
-    levels: Vec<Option<(usize, bool)>>,
-}
-
-impl Writes {
-    fn new() -> Self {
-        Writes {
-            levels: vec![Some((0, false))],
-        }
-    }
-
-    /// `i` 番目の語で更新の文だと分かったら、その文の始まりの位置。
-    fn step(&mut self, words: &[&Token], i: usize) -> Option<usize> {
-        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
-        let t = Some(words[i]);
-        match words[i] {
-            Token::LParen => {
-                // `TRIM(delete FROM …)` のような関数の引数は問い合わせではない。
-                let query = !matches!(back(1), Some(Token::Word(_)))
-                    || is_word(
-                        back(1),
-                        &["AS", "MATERIALIZED", "EXISTS", "IN", "ANY", "ALL", "SOME"],
-                    );
-                self.levels.push(query.then_some((i + 1, false)));
-                return None;
-            }
-            Token::RParen => {
-                if self.levels.len() > 1 {
-                    self.levels.pop();
-                }
-                return None;
-            }
-            _ => {}
-        }
-        let Some(Some((start, in_with))) = self.levels.last_mut() else {
-            return None;
-        };
-        if *start == i && is_word(t, &["WITH"]) {
-            *in_with = true;
-        } else if *in_with && back(1) == Some(&Token::RParen) {
-            // CTE の並びが終わった所が本体の始まり。
-            if is_word(t, &["INSERT", "UPDATE", "DELETE", "MERGE"]) {
-                (*start, *in_with) = (i, false);
-            } else if is_word(t, &["SELECT", "VALUES", "FROM"]) {
-                *in_with = false;
-            }
-        }
-        let head = words.get(*start).copied();
-        let start = *start;
-        let write = match i.checked_sub(start) {
-            Some(1) => {
-                (is_word(head, &["INSERT", "MERGE"]) && is_word(t, &["INTO"]))
-                    || (is_word(head, &["DELETE"]) && is_word(t, &["FROM"]))
-            }
-            // `UPDATE 表 [別名] SET`（`update AND …` のような式は除く）。
-            Some(n) if n >= 2 => {
-                is_word(head, &["UPDATE"])
-                    && is_word(t, &["SET"])
-                    && matches!(words[start + 1], Token::Word(_))
-                    && !is_word(
-                        Some(words[start + 1]),
-                        &["AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "BETWEEN"],
-                    )
-            }
-            _ => false,
-        };
-        write.then_some(start)
-    }
-}
-
 /// 括弧の入れ子と関数呼び出しの入れ子を字句の段階で数える（パーサへ渡す前・§16.1.1）。
 ///
 /// sqlparser は関数呼び出しの入れ子や再帰上限付近の入れ子で投機的解析の後戻りが指数的に増える
@@ -278,7 +208,6 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
     let mut types = TypeDepth::default();
-    let mut writes = Writes::new();
     let word = is_word;
     let tokens: Vec<&TokenWithSpan> = tokens
         .iter()
@@ -313,16 +242,13 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                     .hint("`<` で書く型の入れ子を減らしてください"),
             );
         }
-        if let Some(start) = writes.step(&words, i) {
-            return Err(read_only(loc(tokens[start].span.start)));
-        }
         match &t.token {
             Token::LParen | Token::LBracket | Token::LBrace => {
                 let kind = match prev {
                     Some(Token::Word(_)) if !word(prev, STRUCTURAL) => Open::Function,
                     // 左の項に続く AND / OR は演算子にしかならない。
                     Some(Token::Word(_))
-                        if !expects_operand(before) && word(prev, &["AND", "OR"]) =>
+                        if !expects_operand(back(3), before) && word(prev, &["AND", "OR"]) =>
                     {
                         Open::Plain
                     }

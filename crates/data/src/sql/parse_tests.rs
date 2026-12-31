@@ -367,7 +367,10 @@ fn type_and_name_nesting_is_limited_before_parsing() {
         ")".repeat(l.max_ast_depth)
     );
     assert!(parse(&nested, &l).is_ok());
-    for name in ["title", "o.rows", "o.end", "o.values"] {
+    for name in [
+        "title", "o.rows", "o.end", "o.values", "o.on", "o.by", "o.where", "o.having", "o.select",
+        "o.and", "o.or",
+    ] {
         let sql = format!(
             "SELECT title FROM orders o WHERE {}amount = 1{}",
             format!("1 = {name} AND (").repeat(MAX_RESERVED_DEPTH * 2),
@@ -436,9 +439,13 @@ fn only_one_select_statement_is_read() {
             "WITH a AS (SELECT 1) DELETE FROM orders )",
             RejectCode::Unsupported,
         ),
-        ("(DELETE FROM orders ) )", RejectCode::Unsupported),
+        ("(DELETE FROM orders)", RejectCode::Unsupported),
         (
-            "SELECT title FROM orders WHERE EXISTS (UPDATE orders SET a = 1 ) ) )",
+            "SELECT title FROM orders WHERE EXISTS (UPDATE orders SET a = 1)",
+            RejectCode::Unsupported,
+        ),
+        (
+            "SELECT title FROM (UPDATE orders SET a = 1)",
             RejectCode::Unsupported,
         ),
         ("VALUES (1", RejectCode::Unsupported),
@@ -448,15 +455,7 @@ fn only_one_select_statement_is_read() {
     ] {
         assert_eq!(code(sql), want, "{sql}");
     }
-    // 更新の文を断るときは、文の始まりの位置を返す。
-    for (sql, column) in [
-        ("DELETE FROM orders", 1),
-        (
-            "SELECT title FROM orders WHERE EXISTS (DELETE FROM orders)",
-            40,
-        ),
-    ] {
-        let e = parse(sql, &QueryLimits::default()).unwrap_err();
-        assert_eq!(e.location.unwrap().column, column, "{sql}");
-    }
+    // ほかの文を断るときは、文の始まりの位置を返す。
+    let e = parse("DELETE FROM orders", &QueryLimits::default()).unwrap_err();
+    assert_eq!(e.location.unwrap().column, 1);
 }
