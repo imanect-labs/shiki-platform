@@ -91,7 +91,7 @@ pub struct AccountActionQuery {
 fn validate_credential_id(id: Option<&str>) -> Result<String, ApiError> {
     let id = id.ok_or_else(|| ApiError::BadRequest("credential_id が必要です".into()))?;
     uuid::Uuid::parse_str(id)
-        .map(|u| u.to_string())
+        .map(|uuid| uuid.to_string())
         .map_err(|_| ApiError::BadRequest("credential_id が不正です".into()))
 }
 
