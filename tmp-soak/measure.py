@@ -42,16 +42,20 @@ def memory(pids):
     return round(total / 2**20, 1), each
 
 def cpu(pids):
-    t = 0.0
+    """プロセスごとの CPU の秒数。途中で終わったものは入れない（WebKit は先回りして作ったプロセスを後で終わらせる）。"""
+    each = {}
     for pid in pids:
-        if WIN:
-            c = psutil.Process(pid).cpu_times(); t += c.user + c.system
-        else:
-            s = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            v = 0.0
-            for part in s.split(":"): v = v * 60 + float(part)
-            t += v
-    return t
+        try:
+            if WIN:
+                c = psutil.Process(pid).cpu_times(); each[pid] = c.user + c.system
+            else:
+                v = 0.0
+                for part in subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().split(":"):
+                    v = v * 60 + float(part)
+                each[pid] = v
+        except Exception:
+            pass
+    return each
 
 before = webviews()
 app = subprocess.Popen([exe], env={**os.environ, "SHIKI_DESKTOP_E2E_DIR": str(d), "NO_PROXY": "127.0.0.1"})
@@ -60,8 +64,10 @@ def report(what):
     a, t = cpu(pids), time.time()
     time.sleep(60)
     b, u = cpu(pids), time.time()
+    pids = [p for p in pids if p in a and p in b]
+    used = sum(b[p] - a[p] for p in pids)
     total, each = memory(pids)
-    line = f"{what}: メモリ {total} MiB / CPU {(b-a)/(u-t)*100:.2f}%（1 コア＝100%） / {len(pids)} プロセス {each}"
+    line = f"{what}: メモリ {total} MiB / CPU {used/(u-t)*100:.2f}%（1 コア＝100%） / {len(pids)} プロセス {each}"
     print(line, flush=True)
     s = os.environ.get("GITHUB_STEP_SUMMARY")
     if s: open(s, "a", encoding="utf-8").write(line + "\n\n")

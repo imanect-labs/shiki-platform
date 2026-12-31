@@ -14,7 +14,7 @@ defaults:
     working-directory: desktop
 jobs:
   test:
-    if: ${{ !contains(github.event.head_commit.message, 'winonly') }}
+    if: ${{ !contains(github.event.head_commit.message, 'notest') }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(github.event.head_commit.message, 'winonly') && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     steps:
@@ -74,7 +74,7 @@ jobs:
           for _ in $(seq 60); do curl -fsS -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
           exe=desktop/target/release/shiki-desktop; [ -f "$exe.exe" ] && exe="$exe.exe"
           uname -a; sysctl -n machdep.cpu.brand_string hw.memsize 2>/dev/null || true
-          python tmp-soak/measure.py "$exe" 30 || python3 tmp-soak/measure.py "$exe" 30
+          python3 tmp-soak/measure.py "$exe" 30
           sort stub.log | uniq -c; tail -5 next.log
   shots:
     if: contains(github.event.head_commit.message, 'shots')
