@@ -5,8 +5,9 @@
 //! `generate.rs` から切り出した（1 ファイル行数規約）。
 
 use authz::AuthContext;
-use llm_gateway::{GenerateRequest, GenerationRecord, StreamDelta};
+use llm_gateway::{GenerateRequest, GenerationRecord, Message as LlmMessage, StreamDelta};
 
+use super::history::message_preview;
 use super::sink::WorkerSink;
 use super::ChatWorker;
 use crate::store::ClaimedRun;
@@ -30,7 +31,7 @@ impl ChatWorker {
         &self,
         ctx: &AuthContext,
         run: &ClaimedRun,
-        thread_history: super::generate::ThreadHistory,
+        history: Vec<LlmMessage>,
         sink: &mut WorkerSink,
     ) -> Result<Option<crate::model::StopReason>, ChatError> {
         use agent_core::{run_doc_search, AgentEvent, EventSink};
@@ -45,10 +46,10 @@ impl ChatWorker {
         .await?;
         // 社内文書検索に課す範囲（skill の知識スコープと会話の検索フォルダ・#965）。
         let bounds = self.search_bounds(run, &skills).await?;
+        let mut history = history;
 
         // 直近ユーザー発話で事前検索し、文脈注入＋引用イベント。
-        let query = thread_history.last_utterance();
-        let mut history = thread_history.messages;
+        let query = history.last().map(message_preview).unwrap_or_default();
         let mut system = self.config.system_prompt.clone();
         system.push_str(super::generate::summary_note(&history).unwrap_or_default()); // 圧縮の要約の扱い
                                                                                       // classic はツールを渡さないので ui_reference を呼べない。図を書かせる構成なら、

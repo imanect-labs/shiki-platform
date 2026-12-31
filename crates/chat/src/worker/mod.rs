@@ -17,7 +17,6 @@ mod config;
 mod gate;
 mod generate;
 pub(crate) mod history;
-mod history_ask;
 mod history_images;
 mod history_opening;
 pub(crate) mod history_work_log;
@@ -581,8 +580,8 @@ impl ChatWorker {
         // （classic_rag はあくまで「未指定の通常チャット」の既定を旧挙動に戻すだけ）。
         let use_classic = self.config.classic_rag && !run.autonomous && !run.agent_mode;
         let gen_result = if use_classic {
-            // 古典経路はツールを持たない＝添付 seed の対象外（使わない）。
-            self.run_classic_mode(&ctx, &run, history, &mut worker_sink)
+            // 古典経路はツールを持たない＝添付 seed の対象外（messages だけ渡す）。
+            self.run_classic_mode(&ctx, &run, history.messages, &mut worker_sink)
                 .await
         } else {
             self.run_agent_mode(&ctx, &run, history, cancel.clone(), &mut worker_sink, slot)
