@@ -19,6 +19,9 @@ pub const WEB: &str = "web";
 const MAX_CHILD_WINDOWS: usize = 10;
 /// 前の接続先の窓が片付くのを待つ長さ。
 const CLOSING: Duration = Duration::from_secs(10);
+/// 隠した同梱画面の描画が止まるのを待つ長さ。
+#[cfg(target_os = "macos")]
+const SETTLING: Duration = Duration::from_millis(500);
 
 fn blank() -> WebviewUrl {
     // `about:blank` は必ず読めるが、型の上では失敗しうるので同梱画面の URL に倒す（権限は付かない）。
@@ -133,9 +136,35 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
         return show_setup(app);
     }
     match app.get_webview_window(SETUP) {
-        Some(setup) => setup.close(),
+        Some(setup) => close_setup(&setup),
         None => Ok(()),
     }
+}
+
+/// 同梱画面を閉じる。
+#[cfg(not(target_os = "macos"))]
+pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
+    setup.close()
+}
+
+/// 同梱画面を閉じる。
+///
+/// 動いている画面をすぐに捨てると、macOS の WebKit が残りの描画を受け取ってときどき落ちる
+/// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`）。先に隠して描画を止めさせ、少し後に捨てる。
+#[cfg(target_os = "macos")]
+pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
+    setup.hide()?;
+    let setup = setup.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SETTLING).await;
+        // 待っているあいだに、また開かれていたら捨てない。
+        if !setup.is_visible().unwrap_or(false) {
+            if let Err(error) = setup.close() {
+                eprintln!("同梱画面を閉じられませんでした: {error}");
+            }
+        }
+    });
+    Ok(())
 }
 
 /// 本体の窓を捨て、片付くまで待つ。

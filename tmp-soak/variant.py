@@ -10,3 +10,5 @@ if v == "notray":
     edit("desktop/app/src/main.rs", ("tray::build(app.handle())", "Ok::<(), tauri::Error>(())"), (".menu(menu::build)", ""))
 if v == "nomenu":
     edit("desktop/app/src/windows.rs", ("window.with_webview(|webview| crate::macos::trim_context_menu(&webview))?;", ""))
+if v == "oldclose":
+    edit("desktop/app/src/windows.rs", ("    setup.hide()?;\n    let setup = setup.clone();", "    if true { return setup.close(); }\n    let setup = setup.clone();"))

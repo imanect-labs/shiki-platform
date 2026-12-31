@@ -65,7 +65,10 @@ pub fn open_or_log(app: &AppHandle) {
 pub fn open(app: &AppHandle) -> tauri::Result<()> {
     tray::refresh(app);
     unhide(app)?;
-    let setup = app.get_webview_window(SETUP);
+    // macOS では、閉じた同梱画面が、捨てられるまで少しのあいだ隠れて残っている。
+    let setup = app
+        .get_webview_window(SETUP)
+        .filter(|setup| setup.is_visible().unwrap_or(true));
     let Some(web) = app.get_webview_window(WEB) else {
         // まだつないでいない。
         if let Some(setup) = setup {

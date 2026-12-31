@@ -84,7 +84,7 @@ pub async fn connect(
 #[tauri::command]
 pub fn cancel_setup(state: State<'_, AppState>, window: WebviewWindow) -> tauri::Result<()> {
     if state.lock().policy.is_some() {
-        window.close()?;
+        windows::close_setup(&window)?;
     }
     Ok(())
 }

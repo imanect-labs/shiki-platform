@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [current, main, notray, nomenu]
+        variant: [current, oldclose]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -28,7 +28,8 @@ jobs:
         env:
           RUSTFLAGS: -A warnings
       - run: |
-          python3 tmp-soak/launch.py desktop/target/debug/shiki-desktop 360 3
+          python3 tmp-soak/cycle.py desktop/target/debug/shiki-desktop
+          python3 tmp-soak/launch.py desktop/target/debug/shiki-desktop 600 4
           sleep 15; python3 tmp-soak/ips.py
         env:
           VARIANT: ${{ matrix.variant }}

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, Monitor, WebviewWindow};
-#[cfg(not(target_os = "macos"))]
-use tauri::{LogicalSize, PhysicalPosition};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, Position,
+    WebviewWindow,
+};
 
 use crate::settings;
 use crate::state::AppState;
@@ -162,34 +163,20 @@ fn placement(app: &AppHandle) -> tauri::Result<Option<Geometry>> {
 
 /// 覚えた所に窓を作り、見せる。覚えていなければ、決まった大きさで真ん中に出す。
 ///
-/// 見えないまま作って動かしてから見せると、macOS の WebKit が画面の最初の描画の途中でときどき落ちる
-/// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`。macOS 26 で確認）。はじめから見える窓を、その場所に作る。
-#[cfg(target_os = "macos")]
-pub fn build(app: &AppHandle, builder: Builder<'_>) -> tauri::Result<WebviewWindow> {
-    let placed = placement(app)?;
-    let builder = match placed {
-        Some(at) => builder.inner_size(at.width, at.height).position(at.x, at.y),
-        None => builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center(),
-    };
-    let window = builder.build()?;
-    if placed.is_some_and(|at| at.maximized) {
-        window.maximize()?;
-    }
-    Ok(window)
-}
-
-/// 覚えた所に窓を作り、見せる。覚えていなければ、決まった大きさで真ん中に出す。
-///
-/// 場所は画素で、大きさは置いた先の画面の拡大率で決まるので、置いてから大きさを変え、それから見せる。
-#[cfg(not(target_os = "macos"))]
+/// 大きさは置いた先の画面の拡大率で決まるので、置いてから大きさを変え、それから見せる。
 pub fn build(app: &AppHandle, builder: Builder<'_>) -> tauri::Result<WebviewWindow> {
     let builder = builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center();
     let Some(at) = placement(app)? else {
         return builder.build();
     };
     let window = builder.visible(false).build()?;
-    #[allow(clippy::cast_possible_truncation)]
-    window.set_position(PhysicalPosition::new(at.x as i32, at.y as i32))?;
+    let position = if cfg!(target_os = "macos") {
+        Position::Logical(LogicalPosition::new(at.x, at.y))
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        Position::Physical(PhysicalPosition::new(at.x as i32, at.y as i32))
+    };
+    window.set_position(position)?;
     let size = LogicalSize::new(at.width, at.height);
     window.set_size(size)?;
     window.show()?;
