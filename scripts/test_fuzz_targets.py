@@ -5,8 +5,10 @@ import gzip
 import importlib.util
 import io
 import re
+import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -106,6 +108,20 @@ class RunTest(unittest.TestCase):
             self.assertFalse([a for a in call if a.startswith("-max_total_time") or Path(a).is_dir()])
         self.assertEqual((self.root / "crates/a/fuzz/Cargo.lock").read_text(), "root lock")
 
+    def test_smoke_does_not_start_without_seed_files(self):
+        # ファイルを渡さない `cargo fuzz run` は探索になる。見本がサブディレクトリにしか無いとき・ディレクトリごと無いとき。
+        empty = ft.seed_dir(self.root, self.targets[0])
+        (empty / "archive").mkdir()
+        (empty / "s.bin.gz").rename(empty / "archive/s.bin.gz")
+        for _ in range(2):
+            self.calls.clear()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.run_with(lambda a: False, lambda: ft.smoke(self.root, self.targets)), ["fuzz_a"])
+            self.assertEqual([c[0:3:2] for c in self.calls if c[0] == "run"], [("run", "fuzz_b")])
+            self.assertIn("crates/a/fuzz/seeds/fuzz_a", out.getvalue())
+            shutil.rmtree(empty, ignore_errors=True)
+
     def test_failures_are_named_and_do_not_stop_the_rest(self):
         self.assertEqual(self.run_with(lambda a: a[0] == "build", lambda: ft.smoke(self.root, self.targets)),
                          ["fuzz_a", "fuzz_b"])
@@ -178,6 +194,37 @@ class SelectionTest(unittest.TestCase):
         # 読めないときは回す。
         self.assertEqual(self.pick("Cargo.lock"), [self.SCRIPT, self.JTD])
         self.assertEqual(self.pick("Cargo.toml"), [self.SCRIPT, self.JTD])
+
+    def test_harness_dependencies_in_root_lock(self):
+        # libfuzzer-sys はルートの lock に無いので、その依存の変更を取りこぼさない。
+        def lock(**versions):
+            return "".join(f'[[package]]\nname = "{n}"\nversion = "{v}"\n' + (f'dependencies = ["{d}"]\n' if d else "")
+                           for n, (v, d) in versions.items())
+        base = {"arbitrary": ("1.0.0", ""), "cc": ("1.0.0", "shlex"), "shlex": ("1.0.0", ""), "other": ("1.0.0", "")}
+        for name, want in [("arbitrary", [self.SCRIPT, self.JTD]), ("shlex", [self.SCRIPT, self.JTD]), ("other", [])]:
+            with self.subTest(name=name):
+                after = {**base, name: ("1.0.1", base[name][1])}
+                self.assertEqual(self.pick("Cargo.lock", lock=(lock(**base), lock(**after))), want)
+        for crate in (self.SCRIPT, self.JTD):
+            manifest = tomllib.loads((REPO / crate / "fuzz/Cargo.toml").read_text(encoding="utf-8"))
+            self.assertRegex(manifest["dependencies"]["libfuzzer-sys"], r"^=", "版を固定しないと LIBFUZZER_DEPS がずれる")
+
+    def test_cargo_config_and_inherited_lints(self):
+        for f in [".cargo/config.toml", "crates/.cargo/config.toml"]:
+            self.assertEqual(self.pick(f), [self.SCRIPT, self.JTD])
+        before, after = "[workspace.lints.rust]\n", '[workspace.lints.rust]\nunused = "deny"\n'
+        self.assertEqual(self.pick("Cargo.toml", manifest=(before, after)), [self.SCRIPT, self.JTD])
+
+    def test_merge_queue_is_full_only_with_other_changes(self):
+        seed = "crates/jtd/fuzz/seeds/fuzz_open/embedded.jtd"
+        for files in [[seed], [seed, "docs/workflow/script.md"], [*ci.FUZZ_SHARED, ci.FUZZ_TEST]]:
+            with self.subTest(files=files):
+                full, rest = ci.full_if_changed(files)
+                sel = ci.select(self.members, rest, full_run=full)
+                self.assertFalse(sel["full"] or sel["rust"] or sel["web"] or sel["python"] or sel["compose"])
+        for other in ["crates/jtd/src/lib.rs", "web/package.json", "ci/scenarios.toml"]:
+            with self.subTest(other=other):
+                self.assertEqual(ci.full_if_changed([seed, other]), (True, []))
 
     def test_fuzz_only_changes_do_not_run_the_other_jobs(self):
         for f in ["crates/jtd/fuzz/Cargo.toml", "crates/jtd/fuzz/seeds/fuzz_open/embedded.jtd", *ci.FUZZ_SHARED, ci.FUZZ_TEST]:

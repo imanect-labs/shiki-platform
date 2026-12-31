@@ -132,7 +132,13 @@ def smoke(root: Path, targets: list[Target]) -> list[str]:
             continue
         for target in mine:
             with tempfile.TemporaryDirectory() as tmp:
-                seeds = [str(p) for p in unpack_seeds(seed_dir(root, target), Path(tmp))]
+                source = seed_dir(root, target)
+                seeds = [str(p) for p in unpack_seeds(source, Path(tmp))] if source.is_dir() else []
+                if not seeds:
+                    # ファイルを 1 つも渡さないと、cargo-fuzz は既定の corpus で探索を始める（公開のログに再現入力が出うる）。
+                    print(f"見本が無いので動かさない: {target.name}（{source.relative_to(root)} の直下に置く）", flush=True)
+                    failed.append(target.name)
+                    continue
                 if not cargo_fuzz(root, crate, "run", "--dev", target.name, *seeds, "--",
                                   *target.limits(SMOKE_TIMEOUT_FACTOR)):
                     failed.append(target.name)

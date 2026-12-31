@@ -1,5 +1,5 @@
-# cargo-fuzz ターゲット（フレームデコーダ・コンパイル入力）。**独立ワークスペース**。
-# PIT-35: script-runtime は敵対的入力前提のため、フレーム検証とコンパイラを fuzzing する。
+# cargo-fuzz ターゲット（ホスト関数の呼び出しの検証・コンパイル入力）。**独立ワークスペース**。
+# PIT-35: script-runtime は敵対的入力前提のため、その検証とコンパイラを fuzzing する。
 # 対象の一覧・動かし方・CI でどこまで確かめるかは ci/fuzz/README.md。
 [package]
 name = "shiki-script-runtime-fuzz"

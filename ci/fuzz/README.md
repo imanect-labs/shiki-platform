@@ -19,7 +19,7 @@
 <!-- fuzz-targets:begin -->
 | 対象 | クレート | 確かめること | 長さの上限（バイト） | 1 件の上限（秒） | メモリの上限（MB） |
 |---|---|---|---|---|---|
-| fuzz_frames | crates/script-runtime | ホスト関数の呼び出しの検証が、どんなフレームでも落ちない | 4096 | 10 | 1024 |
+| fuzz_frames | crates/script-runtime | ホスト関数の呼び出しの検証（`frames.rs`）が、どんな api 名・引数の JSON でも落ちない（フレームのデコードは通らない） | 4096 | 10 | 1024 |
 | fuzz_compile | crates/script-runtime | script のコンパイルが、どんなソースでも落ちない | 4096 | 10 | 1024 |
 | fuzz_open | crates/jtd | 一太郎ファイルの読み取りが、どんなバイト列でも落ちず、時間とメモリの上限の中で返る | 65536 | 10 | 1024 |
 <!-- fuzz-targets:end -->
@@ -44,7 +44,7 @@ python3 scripts/fuzz_targets.py smoke                         # CI と同じ確�
 
 ## 対象を足す
 
-1. `<クレート>/fuzz/` に独立ワークスペースの cargo-fuzz クレートを作り（`crates/jtd/fuzz` が見本）、ルートの `Cargo.toml` の `exclude` に載せる。すでにあるクレートなら `[[bin]]` を足す。
+1. `<クレート>/fuzz/` に独立ワークスペースの cargo-fuzz クレートを作り（`crates/jtd/fuzz` が見本）、ルートの `Cargo.toml` の `exclude` に載せる。すでにあるクレートなら `[[bin]]` を足す。`libfuzzer-sys` の版を上げたら、`scripts/ci-select.py` の `LIBFUZZER_DEPS` も見直す。
 2. `<クレート>/fuzz/seeds/<対象>/` に、典型的な入力と、製品の上限と同じ大きさの入力を置く。全対象の合計で 1 MB まで。大きいものは `.gz` で置く（実行の前に展開する）。中身は合成したものに限る。
 3. 上の一覧に 1 行足す。
 

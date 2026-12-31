@@ -94,6 +94,11 @@ DESKTOP_WORKFLOW = ".github/workflows/desktop.yml"
 FUZZ_CRATE_FILE = re.compile(r"crates/[^/]+/fuzz/")
 FUZZ_SHARED = (fuzz_targets.TABLE, "scripts/fuzz_targets.py", ".github/workflows/fuzz.yml")
 FUZZ_TEST = "scripts/test_fuzz_targets.py"
+# fuzz のビルドは、クレートのディレクトリから起動した cargo が親を辿って読む設定も使う。
+FUZZ_CARGO_CONFIG = (".cargo/", "crates/.cargo/")
+# libfuzzer-sys はルートの Cargo.lock に無く、そこからは依存を辿れない。版は fuzz の Cargo.toml が固定しているので、
+# その直接の依存をここに書く（版を上げたら見直す）。
+LIBFUZZER_DEPS = {"arbitrary", "cc"}
 
 # querylint（SQL の構文木検査・#1418）の設定とベースライン。ci.yml の querylint ジョブが変更の選択に依らず
 # 毎回回すので、ここが変わっても workspace のテストは選ばない。
@@ -240,8 +245,8 @@ def parse_lock(text: str) -> dict[str, dict]:
     return out
 
 
-def lock_changed_packages(old: str, new: str, members: dict[str, dict]) -> set[str]:
-    """Cargo.lock の差分で変わった依存を（推移的に）使う workspace クレート。"""
+def lock_changed_users(old: str, new: str) -> set[str]:
+    """Cargo.lock の差分で変わったパッケージと、それを（推移的に）使うパッケージの名前（外部のものも含む）。"""
     before, after = parse_lock(old), parse_lock(new)
     changed = {after[k]["name"] for k in after if k not in before or before[k]["id"] != after[k]["id"]}
     changed |= {before[k]["name"] for k in before if k not in after}
@@ -253,7 +258,12 @@ def lock_changed_packages(old: str, new: str, members: dict[str, dict]) -> set[s
             if pkg["name"] not in users and pkg["deps"] & users:
                 users.add(pkg["name"])
                 grew = True
-    return users & set(members)
+    return users
+
+
+def lock_changed_packages(old: str, new: str, members: dict[str, dict]) -> set[str]:
+    """Cargo.lock の差分で変わった依存を（推移的に）使う workspace クレート。"""
+    return lock_changed_users(old, new) & set(members)
 
 
 def select(members: dict[str, dict], files: list[str], full_run: bool = False,
@@ -536,20 +546,22 @@ def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list
     desktop と同じく、時間がかかるので全量のときも差分だけで決める。lock・manifest はルートの Cargo.lock・Cargo.toml の
     （base, head）の中身で、変わったのに読めなければ None（そのときは選ぶ）。"""
     crates = list(dict.fromkeys(t.crate for t in targets))
-    if any(f in FUZZ_SHARED for f in files):
+    if any(f in FUZZ_SHARED or f.startswith(FUZZ_CARGO_CONFIG) for f in files):
         return crates
     by_dir = {info["dir"]: name for name, info in members.items()}
-    locked = lock_changed_packages(*lock, members) if lock else set()
+    locked = lock_changed_users(*lock) if lock else set()
     root_before, root_after = (tomllib.loads(t).get("workspace", {}) for t in manifest or ("", ""))
     picked = []
     for crate in crates:
-        closure, inputs, inherited = {by_dir[crate]}, set(), set()
+        closure, inputs, inherited, sections = {by_dir[crate]}, set(), set(), {"package"}
         while (grown := closure.union(*(members[n]["deps"] for n in closure))) != closure:
             closure = grown
         for name in closure:
             folder = members[name]["dir"]
             inputs.add(folder + "/")
             data = tomllib.loads((root / folder / "Cargo.toml").read_text())
+            if data.get("lints", {}).get("workspace"):
+                sections.add("lints")
             for table in [data, *data.get("target", {}).values()]:
                 for key, spec in {k: s for t in DEP_TABLES for k, s in table.get(t, {}).items()}.items():
                     if isinstance(spec, dict) and spec.get("workspace"):
@@ -560,10 +572,13 @@ def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list
             if path.startswith("vendor/"):
                 # 所有フォークの中の依存は辿らず、フォーク（vendor/<名前>/）ごと入力とみなす。
                 inputs.add("/".join(path.split("/")[:2]) + "/")
+        harness = set(tomllib.loads((root / crate / "fuzz/Cargo.toml").read_text()).get("dependencies", {}))
+        packages = closure | harness | (LIBFUZZER_DEPS if "libfuzzer-sys" in harness else set())
         if (
             any(f.startswith(tuple(inputs)) for f in files)
-            or ("Cargo.lock" in files and (lock is None or closure & locked))
-            or ("Cargo.toml" in files and (manifest is None or root_before.get("package") != root_after.get("package") or any(
+            or ("Cargo.lock" in files and (lock is None or packages & locked))
+            or ("Cargo.toml" in files and (manifest is None or any(
+                root_before.get(s) != root_after.get(s) for s in sections) or any(
                 root_before.get("dependencies", {}).get(k) != root_after.get("dependencies", {}).get(k) for k in inherited)))
         ):
             picked.append(crate)
@@ -574,9 +589,10 @@ def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs だけなら何も回さない。
 
     PR では変更から選んで速く回し、取りこぼしはマージ前（マージキュー）の全量で止める。docs だけの変更まで
-    全量にすると、キューの待ち時間が CI 1 回分（約 30 分）伸びるだけなので、選択と同じ無視規則で外す。
+    全量にすると、キューの待ち時間が CI 1 回分（約 30 分）伸びるだけなので、選択と同じ無視規則で外す。fuzz だけの変更も、
+    workspace のテストの結果を変えないので全量にしない（fuzz ジョブは差分から選ぶ）。
     """
-    if any(not is_ignored(f) for f in files):
+    if any(not is_ignored(f) and not is_fuzz(f) for f in files):
         return True, []
     return False, files
 
