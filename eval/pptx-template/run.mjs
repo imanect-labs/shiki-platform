@@ -105,8 +105,14 @@ async function runOnce(browser, c, n) {
     await page.waitForURL(/\/c\//, { timeout: 60_000 }).catch(() => {});
     const card = page.getByTestId("approval-card");
     const opened = page.getByTestId("document-ref-card");
-    const composerIdle = async () => (await page.getByRole("button", { name: "停止" }).count()) === 0;
-    let idle = 0;
+    // 終わりは画面の見た目ではなく、確定した回答が会話の記録に入ったことで見る（回答の確定は最後に 1 回だけ書かれる）。
+    const answered = async () => {
+      const id = page.url().match(/\/c\/([0-9a-f-]+)/)?.[1];
+      if (!id) return false;
+      const got = await api(page, "GET", `/threads/${id}/messages`);
+      const last = (got.messages ?? got.items ?? got).filter((m) => m.role === "assistant").at(-1);
+      return Boolean(last?.content?.length);
+    };
     while (Date.now() - begin < TIMEOUT) {
       if (await card.isVisible()) {
         const json = await card.locator("details pre").textContent();
@@ -115,10 +121,10 @@ async function runOnce(browser, c, n) {
         await card.getByRole("button", { name: "承認して続行" }).click();
         await card.waitFor({ state: "hidden", timeout: 60_000 });
       }
-      idle = (await composerIdle()) ? idle + 1 : 0;
-      if (idle >= 4) break;
-      await page.waitForTimeout(500);
+      if (await answered()) break;
+      await page.waitForTimeout(1000);
     }
+    await page.waitForTimeout(1500);
     record.elapsed_ms = Date.now() - begin;
     record.finished_at = new Date().toISOString();
     record.url = page.url();
