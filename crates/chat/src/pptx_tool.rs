@@ -324,7 +324,7 @@ struct FromData {
 
 impl PptxCreateTool {
     /// 資料に SQL を流す。資料を見られないときだけ `Err`（SQL の誤りは `problems` にまとめる）。
-    async fn from_data(
+    async fn query_data(
         &self,
         ctx: &AuthContext,
         data: &DataInput,
@@ -575,7 +575,7 @@ impl Tool for PptxCreateTool {
                 Ok(name) => Some(name),
                 Err(e) => return Ok(Prepared::Refused(Box::new(failed("資料", &e)))),
             };
-            data = match self.from_data(ctx, source, trace_id).await {
+            data = match self.query_data(ctx, source, trace_id).await {
                 Ok(found) => found,
                 Err(outcome) => return Ok(Prepared::Refused(Box::new(outcome))),
             };
