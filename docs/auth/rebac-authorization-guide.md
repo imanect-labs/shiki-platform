@@ -1019,7 +1019,8 @@ flowchart LR
   s2 --> s3["③ authorization-model.json<br/>同じ内容を JSON でも"]
   s3 --> s4["④ object.rs<br/>Namespace/FgaObject に<br/>コンストラクタ追加"]
   s4 --> s5["⑤ 利用側で write_tuple/check"]
-  s5 --> s6["⑥ cargo test<br/>drift テストが .fga↔.json 一致を検証"]
+  s5 --> s6["⑥ cargo test -p shiki-authz<br/>drift テストが .fga↔.json 一致を検証"]
+  s6 --> s7["⑦ authorization-model.fga.yaml に期待値<br/>check-fga-model.sh"]
 ```
 
 1. **`vocab.rs`**: `ObjectType` / `Relation` に variant を追加。`as_str` と（読み戻すなら）`parse` も更新。
@@ -1028,8 +1029,9 @@ flowchart LR
 3. **`authorization-model.json`**: OpenFGA へ投入する正本。**②と意味的に一致させる**。
 4. **`object.rs`**: `Namespace` と `FgaObject` に新型のコンストラクタ（`pub(crate)` + `Namespace` 公開メソッド）を追加。
 5. 利用側で `ctx.ns().新型(id)` を作り `write_tuple` / `check`。
-6. `cargo test -p authz`。**drift テスト**（`model.rs:121` の `fga_and_json_declare_same_types`）が
-   `.fga` と `.json` の type 名集合の一致を検証し、片方だけ足す漏れを検出する。
+6. `cargo test -p shiki-authz`（不変条件だけなら `--test model_invariants`）。**drift テスト**（`model.rs:121` の `fga_and_json_declare_same_types`）が
+   `.fga` と `.json` の type 名集合の一致を検証し、片方だけ足す漏れを検出する。付与できる型・含意・継承まで含めた一致は
+   `fga_and_json_are_structurally_equivalent`（`fga_dsl/tests.rs`）が比較する。
 7. `authorization-model.fga.yaml` に期待値（届く側と届かない側）を足し、`bash scripts/check-fga-model.sh` を流す。
    付与できる型や継承の追加で `tests/model_invariants.rs` が落ちたら、期待値の変更はポリシ決定の変更なので
    human のレビューを通す。

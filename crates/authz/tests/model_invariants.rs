@@ -198,6 +198,20 @@ fn inheritance_exists_only_along_the_folder_tree() {
             "folder#viewer: viewer from parent"
         ]
     );
+    // 上は relation の名前しか見ない。`parent` がフォルダ以外（ファイル等）を受理すると、同じ規則のまま
+    // 継承元が広がるので、付与できる型も固定する。
+    let parents: Vec<String> = assignables(&m)
+        .into_iter()
+        .filter(|(_, rel, _)| rel == "parent")
+        .map(|(ty, rel, s)| format!("{ty}#{rel}@{s}"))
+        .collect();
+    assert_eq!(parents.len(), 2, "parent を受理する型が増えた: {parents:?}");
+    for expected in ["file#parent@folder", "folder#parent@folder"] {
+        assert!(
+            parents.iter().any(|p| p == expected),
+            "{expected} が無い: {parents:?}"
+        );
+    }
 }
 
 #[test]
