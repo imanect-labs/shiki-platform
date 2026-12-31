@@ -14,7 +14,13 @@ env:
 
 jobs:
   screen:
-    name: 起動・通知
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: 起動・通知, id: start-notification, setup: -Notifications, tests: "the_installed_app_opens_and_connects, a_notification_is_shown_and_opens_the_app"}
+          - {name: 日本語入力, id: japanese, setup: -Japanese, tests: japanese_is_typed_with_the_real_input_method}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -40,13 +46,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "インストーラーが $($p.ExitCode) で終わった" }
           Get-ChildItem "$env:LOCALAPPDATA/Shiki Desktop Preview", "$env:APPDATA/Microsoft/Windows/Start Menu/Programs" | Format-Table FullName, Length
       - run: cargo test --locked -p shiki-desktop --features e2e --test windows_screen --no-run
-      - run: ./app/tests/windows_screen/setup.ps1 -Notifications
+      - run: ./app/tests/windows_screen/setup.ps1 ${{ matrix.setup }}
       - name: 動かす
-        run: ./app/tests/windows_screen/run.ps1 the_installed_app_opens_and_connects, a_notification_is_shown_and_opens_the_app
+        run: ./app/tests/windows_screen/run.ps1 ${{ matrix.tests }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shiki-desktop-windows-screen-start-notification
+          name: shiki-desktop-windows-screen-${{ matrix.id }}
           path: shots
           if-no-files-found: warn
           retention-days: 3

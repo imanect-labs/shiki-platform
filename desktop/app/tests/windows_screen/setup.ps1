@@ -25,3 +25,15 @@ if ($Notifications) {
   "「応答不可」を切った"
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
 }
+
+if ($Japanese) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  # 言語パック全体（Install-Language）は要らない。入力方式は「基本の入力」に入っている。
+  $added = Add-WindowsCapability -Online -Name "Language.Basic~~~ja-JP~0.0.1.0"
+  "日本語の基本の入力を足した（$([int]$clock.Elapsed.TotalSeconds) 秒・再起動が要るか: $($added.RestartNeeded)）"
+  Set-WinUserLanguageList -LanguageList (New-WinUserLanguageList ja-JP) -Force
+  $list = Get-WinUserLanguageList
+  "入力の方式: $($list.InputMethodTips)"
+  if ("$($list.InputMethodTips)" -notmatch "03B5835F-F03C-411B-9CE2-AA23E1171E36") { throw "Microsoft IME が選ばれていない" }
+  if (-not (Get-Process ctfmon -ErrorAction SilentlyContinue)) { Start-Process ctfmon.exe }
+}
