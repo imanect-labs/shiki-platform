@@ -539,6 +539,18 @@ def desktop_changed(files: list[str]) -> bool:
     return any(is_desktop(f) and not f.endswith(".md") for f in files)
 
 
+def manifest_deps(data: dict) -> list[tuple[str, object]]:
+    """Cargo.toml の依存（通常・dev・build と、target ごとのもの）の（書いてある名前, 指定）。"""
+    return [item for table in [data, *data.get("target", {}).values()] for t in DEP_TABLES for item in table.get(t, {}).items()]
+
+
+def path_dep(root: Path, base: str, spec) -> str | None:
+    """パス依存のディレクトリ（リポジトリの根から）。base は path の起点。パス依存でなければ None。"""
+    if not isinstance(spec, dict) or "path" not in spec:
+        return None
+    return Path(os.path.normpath(root / base / spec["path"])).relative_to(root).as_posix()
+
+
 def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list[str],
                 lock: tuple[str, str] | None = None, manifest: tuple[str, str] | None = None) -> list[str]:
     """fuzz ジョブが確かめるクレート（一覧の「クレート」）。対象のビルドに入るものが変わったときだけ選ぶ。
@@ -551,9 +563,13 @@ def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list
     by_dir = {info["dir"]: name for name, info in members.items()}
     locked = lock_changed_users(*lock) if lock else set()
     root_before, root_after = (tomllib.loads(t).get("workspace", {}) for t in manifest or ("", ""))
+    workspace_deps = tomllib.loads((root / "Cargo.toml").read_text())["workspace"].get("dependencies", {})
     picked = []
     for crate in crates:
-        closure, inputs, inherited, sections = {by_dir[crate]}, set(), set(), {"package"}
+        harness = manifest_deps(tomllib.loads((root / crate / "fuzz/Cargo.toml").read_text()))
+        paths = {path_dep(root, f"{crate}/fuzz", spec) for _, spec in harness} - {None}
+        closure = {by_dir[crate]} | {by_dir[p] for p in paths if p in by_dir}
+        inputs, inherited, sections = set(), set(), {"package"}
         while (grown := closure.union(*(members[n]["deps"] for n in closure))) != closure:
             closure = grown
         for name in closure:
@@ -562,18 +578,17 @@ def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list
             data = tomllib.loads((root / folder / "Cargo.toml").read_text())
             if data.get("lints", {}).get("workspace"):
                 sections.add("lints")
-            for table in [data, *data.get("target", {}).values()]:
-                for key, spec in {k: s for t in DEP_TABLES for k, s in table.get(t, {}).items()}.items():
-                    if isinstance(spec, dict) and spec.get("workspace"):
-                        inherited.add(key)
-        workspace_deps = tomllib.loads((root / "Cargo.toml").read_text())["workspace"].get("dependencies", {})
-        for key in inherited:
-            path = workspace_deps[key].get("path", "") if isinstance(workspace_deps[key], dict) else ""
-            if path.startswith("vendor/"):
-                # 所有フォークの中の依存は辿らず、フォーク（vendor/<名前>/）ごと入力とみなす。
-                inputs.add("/".join(path.split("/")[:2]) + "/")
-        harness = set(tomllib.loads((root / crate / "fuzz/Cargo.toml").read_text()).get("dependencies", {}))
-        packages = closure | harness | (LIBFUZZER_DEPS if "libfuzzer-sys" in harness else set())
+            for key, spec in manifest_deps(data):
+                if isinstance(spec, dict) and spec.get("workspace"):
+                    inherited.add(key)
+                    paths.add(path_dep(root, "", workspace_deps[key]))
+                else:
+                    paths.add(path_dep(root, folder, spec))
+        for path in paths - {None}:
+            # 所有フォークの中の依存は辿らず、フォーク（vendor/<名前>/）ごと入力とみなす。
+            inputs.add("/".join(path.split("/")[:2] if path.startswith("vendor/") else [path]) + "/")
+        names = {spec.get("package", key) if isinstance(spec, dict) else key for key, spec in harness}
+        packages = closure | names | (LIBFUZZER_DEPS if "libfuzzer-sys" in names else set())
         if (
             any(f.startswith(tuple(inputs)) for f in files)
             or ("Cargo.lock" in files and (lock is None or packages & locked))
@@ -586,7 +601,7 @@ def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list
 
 
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
-    """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs だけなら何も回さない。
+    """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs と fuzz だけなら全量にしない。
 
     PR では変更から選んで速く回し、取りこぼしはマージ前（マージキュー）の全量で止める。docs だけの変更まで
     全量にすると、キューの待ち時間が CI 1 回分（約 30 分）伸びるだけなので、選択と同じ無視規則で外す。fuzz だけの変更も、

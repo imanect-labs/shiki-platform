@@ -99,7 +99,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             python3 scripts/ci-select.py select --base HEAD^1 --head HEAD
           elif [ "$EVENT" = "merge_group" ]; then
-            # docs 以外の変更があれば全量。base を取れなければ迷わず全量に倒す。
+            # docs と fuzz（fuzz ジョブだけが見るもの）以外の変更があれば全量。base を取れなければ迷わず全量に倒す。
             if git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
               python3 scripts/ci-select.py select --base "$MERGE_GROUP_BASE" --head HEAD --full-if-changed
               # キューで落ちたテストが PR で選ばれていたかを selection-gap で突き合わせるため、PR としての選択を残す。

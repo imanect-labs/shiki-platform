@@ -100,11 +100,11 @@ def errors(root: Path, targets: list[Target]) -> list[str]:
 
 
 def unpack_seeds(source: Path, dest: Path) -> list[Path]:
-    """見本を dest へ写す（.gz は展開する）。"""
+    """見本を dest へ写す（.gz は展開する）。`a` と `a.gz` が並んでいても上書きしないよう、番号を付ける。"""
     out = []
-    for path in sorted(p for p in source.iterdir() if p.is_file()):
+    for number, path in enumerate(sorted(p for p in source.iterdir() if p.is_file())):
         packed = path.suffix == ".gz"
-        copy = dest / (path.stem if packed else path.name)
+        copy = dest / f"{number:03}-{path.stem if packed else path.name}"
         copy.write_bytes(gzip.decompress(path.read_bytes()) if packed else path.read_bytes())
         out.append(copy)
     return out

@@ -108,6 +108,14 @@ class RunTest(unittest.TestCase):
             self.assertFalse([a for a in call if a.startswith("-max_total_time") or Path(a).is_dir()])
         self.assertEqual((self.root / "crates/a/fuzz/Cargo.lock").read_text(), "root lock")
 
+    def test_seeds_with_the_same_unpacked_name_are_kept_apart(self):
+        source, dest = self.root / "same", self.root / "out"
+        source.mkdir()
+        dest.mkdir()
+        (source / "a").write_bytes(b"plain")
+        (source / "a.gz").write_bytes(gzip.compress(b"packed"))
+        self.assertEqual([p.read_bytes() for p in ft.unpack_seeds(source, dest)], [b"plain", b"packed"])
+
     def test_smoke_does_not_start_without_seed_files(self):
         # ファイルを渡さない `cargo fuzz run` は探索になる。見本がサブディレクトリにしか無いとき・ディレクトリごと無いとき。
         empty = ft.seed_dir(self.root, self.targets[0])
@@ -208,6 +216,31 @@ class SelectionTest(unittest.TestCase):
         for crate in (self.SCRIPT, self.JTD):
             manifest = tomllib.loads((REPO / crate / "fuzz/Cargo.toml").read_text(encoding="utf-8"))
             self.assertRegex(manifest["dependencies"]["libfuzzer-sys"], r"^=", "版を固定しないと LIBFUZZER_DEPS がずれる")
+
+    def test_every_kind_of_harness_dependency(self):
+        # 改名・build・target ごとの依存と、クレートの外へのパス依存。
+        lock = tuple(f'[[package]]\nname = "csv"\nversion = "{v}"\n' for v in ("1.0.0", "1.0.1"))
+        real = ci.tomllib.loads
+        extra = {}
+        def loads(text):
+            data = real(text)
+            if 'name = "shiki-jtd-fuzz"' in text:
+                for table, deps in extra.items():
+                    data[table] = {**data.get(table, {}), **deps}
+            return data
+        with mock.patch.object(ci.tomllib, "loads", loads):
+            self.assertEqual(self.pick("Cargo.lock", lock=lock), [])
+            for extra in [{"dependencies": {"csv": "1"}}, {"dependencies": {"table": {"package": "csv", "version": "1"}}},
+                          {"build-dependencies": {"csv": "1"}}, {"target": {"cfg(unix)": {"dependencies": {"csv": "1"}}}}]:
+                with self.subTest(extra=extra):
+                    self.assertEqual(self.pick("Cargo.lock", lock=lock), [self.JTD])
+            for path, changed in [("../../yui", "crates/yui/src/lib.rs"), ("../../tabular/runner", "crates/tabular/runner/src/main.rs"),
+                                  ("../../../vendor/secure-exec/crates/x", "vendor/secure-exec/Cargo.toml")]:
+                extra = {"dependencies": {"outside": {"path": path}}}
+                with self.subTest(path=path):
+                    self.assertEqual(self.pick(changed), [self.JTD])
+                    extra = {}
+                    self.assertEqual(self.pick(changed), [])
 
     def test_cargo_config_and_inherited_lints(self):
         for f in [".cargo/config.toml", "crates/.cargo/config.toml"]:
