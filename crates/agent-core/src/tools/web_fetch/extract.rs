@@ -171,7 +171,7 @@ fn byline(s: &str) -> Option<String> {
 /// - 画像は `data:` URI を含むと数千トークンになり得るため、alt テキストだけ残す。
 /// - リンク URL が本文より長いことは珍しくない。テキストとして意味のないリンクは畳む。
 /// - 表のセルは htmd が列幅まで空白で埋める（MDN の属性一覧は 23 万字の 97% が表の空白だった）ので詰める。
-/// - 空行の連続・行末空白は素直に潰す。
+/// - 空行の連続・行末空白は素直に潰す（コードの中を除く）。
 pub(super) fn normalize(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut blank_run = 0usize;
@@ -192,14 +192,20 @@ pub(super) fn normalize(markdown: &str) -> String {
             }
             _ => false,
         };
-        let in_fence = open_fence.is_some();
+        // コードの中は 1 文字も変えない（空行や行末の空白も、複数行の文字列では値になる）。
+        if open_fence.is_some() && !fence {
+            blank_run = 0;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         // コードの中の `a[0]()` をリンクとして畳まない（`<pre>` がフェンスになるぶん、コードは増えた）。
-        let line = if in_fence || fence {
+        let line = if fence {
             line.to_string()
         } else {
             slim_links(line)
         };
-        let line = if !in_fence && !fence && line.trim_start().starts_with('|') {
+        let line = if !fence && line.trim_start().starts_with('|') {
             table_row += 1;
             // データ行が `| ---- |` でも区切り行とみなさない（値を変えない）。
             let separator = table_row == 2 && is_table_separator(&line);
@@ -410,6 +416,21 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// 空行を詰めるのはコードの外だけ。コードの中は、空行・行末の空白・表に見える行もそのまま残す。
+    #[test]
+    fn code_blocks_keep_blank_lines_and_trailing_spaces() {
+        let code = "s = '一\n\n\n二  \n|  a   |\n'";
+        let markdown = format!("前。\n\n\n\n```\n{code}\n```\n\n\n\n後。  \n\n\n\n末尾。");
+        assert_eq!(
+            normalize(&markdown),
+            format!("前。\n\n```\n{code}\n```\n\n後。\n\n末尾。")
+        );
+        // 抽出の全体を通しても同じ。
+        let page = article_page(&format!("{}<pre><code>{code}</code></pre>", paragraphs()));
+        let out = html_to_markdown(&page, URL).markdown;
+        assert!(out.contains(&format!("```\n{code}\n```")), "{out}");
     }
 
     #[test]

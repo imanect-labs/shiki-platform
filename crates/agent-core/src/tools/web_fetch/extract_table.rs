@@ -394,6 +394,19 @@ mod tests {
         }
     }
 
+    /// 並べた後に整えても、行見出しと、コードの中の連続する空行が残る。
+    #[test]
+    fn plain_text_survives_normalizing() {
+        let code = "s = '一\n\n\n  二\n'";
+        let html = format!(
+            "<table><tr><th>名</th></tr><tr><th>行見出し</th><td><pre><code>{code}</code></pre></td></tr></table>"
+        );
+        let out = normalize(&convert(&html, 0));
+        assert!(!out.contains("| "), "{out}");
+        assert!(out.contains("行見出し"), "{out}");
+        assert!(out.contains(&format!("```\n{code}\n```")), "{out}");
+    }
+
     /// 題の中に表が重なっていても、並べるときにセルを変換し直さない。
     #[test]
     fn plain_text_converts_each_cell_once() {
