@@ -13,6 +13,7 @@ Shiki の画面で、ふつうの言い方で頼むところから、できた�
 | `run.mjs` | 画面を操作して流し、1 回ごとの記録を残す |
 | `score.py` | CSV から数え直して紙の数字・表と照合し、枠からのあふれを確かめ、画像を作る |
 
+結果: [2026-12-31 Claude Haiku 5.5](results/2026-12-31-claude-haiku-5-5/README.md)（15 回中 15 回）。
 見本の作り方は [docs/guides/pptx-template.md](../../docs/guides/pptx-template.md)。
 
 ## 流し方
