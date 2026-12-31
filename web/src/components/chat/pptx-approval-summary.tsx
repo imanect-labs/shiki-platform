@@ -72,7 +72,7 @@ export function PptxCreateSummary({ content }: { content: PptxApproval }) {
                   >
                     <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                     <span className="min-w-0 [overflow-wrap:anywhere]">
-                      資料にも会話の値にも無い数字: {t.unsourced.join("、")}
+                      この紙に入れる値と表に無い数字: {t.unsourced.join("、")}
                     </span>
                   </dd>
                 ) : null}
@@ -137,7 +137,7 @@ export function PptxCreateSummary({ content }: { content: PptxApproval }) {
         {content.notes.map((n) => (
           <Effect key={n}>{n}</Effect>
         ))}
-        {unsourced ? <Effect>印の付いた数字は、AI が書いたものです。元の資料で確かめてください</Effect> : null}
+        {unsourced ? <Effect>印の付いた数字は、AI が文に書いたものです。元の資料で確かめてください</Effect> : null}
         <Effect>ドライブに新しいファイルを作ります。見本は変わりません</Effect>
       </ul>
     </div>

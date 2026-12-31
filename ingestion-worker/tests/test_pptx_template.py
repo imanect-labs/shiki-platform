@@ -188,7 +188,9 @@ def test_table_problems_name_the_rows_and_columns(client):
     problem = result["problems"][0]
     assert (problem["code"], problem["now_rows"]) == ("table_overflow", 30)
     kept = many[: problem["max_rows"]]
-    made(fill(client, data, tables=[{"slot": "timetable", "columns": ["a", "b"], "rows": kept}]))
+    ok = fill(client, data, tables=[{"slot": "timetable", "columns": ["a", "b"], "rows": kept}])
+    made(ok)
+    assert ok["tables"][0]["columns"] == ["開始", "内容"]  # 返す列の名前は、見本の見出し
     wide = [["1", "2", "3"]]
     result = fill(
         client, data, tables=[{"slot": "timetable", "columns": ["a", "b", "c"], "rows": wide}]

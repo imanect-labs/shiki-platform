@@ -306,6 +306,9 @@ class _Filler:
                 max_columns=len(widths),
             )
             return
+        # 列の名前は、SQL の式ではなく見本の見出しで見せる（承認の画面と、紙の見出しが同じになる）。
+        table.columns = [_cell_text(tc) or c for tc, c in zip(
+            rows[0].findall(qn("a:tc")), table.columns, strict=True)]  # fmt: skip
         if not table.rows:
             self.bad(name, "no_rows", f"表「{name}」に入れる SQL の結果が 0 行です。")
             return
@@ -523,6 +526,10 @@ def _share(needed: list[int], preferred: int, room: int) -> list[int]:
     return [max(n, base) for n in needed]
 
 
+def _cell_text(tc: Any) -> str:
+    return "".join(t for p in tc.iter(qn("a:p")) for t, _ in runs_of(p)).replace("\n", " ")
+
+
 def _read_picture(data: bytes) -> tuple[bytes, tuple[int, int]] | str:
     """画像を確かめる。使えないときは理由（「〜ので」に続く形）を返す。"""
     if not data:  # 大きさの上限を超えた画像は、呼び出し側が空にして渡す。
@@ -548,10 +555,7 @@ def table_info(slot: Slot, part: Any) -> tuple[list[str], int]:
     shape = slot.placed[0].shape
     tbl = shape._element.find(f".//{qn('a:tbl')}")  # noqa: SLF001
     rows = tbl.findall(qn("a:tr"))
-    headers = [
-        "".join(t for p in tc.iter(qn("a:p")) for t, _ in runs_of(p)).replace("\n", " ")
-        for tc in rows[0].findall(qn("a:tc"))
-    ]
+    headers = [_cell_text(tc) for tc in rows[0].findall(qn("a:tc"))]
     widths = [int(c.get("w")) for c in tbl.iter(qn("a:gridCol"))]
     height = int(rows[1].get("h"))
     cells = zip(rows[1].findall(qn("a:tc")), widths, strict=True)
