@@ -187,11 +187,24 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 
 ## Phase 5 — PR 作成 / 更新
 
+push・コミット・投稿の前には、顧客が分かる言葉の検査がフックで走る（`references/gates.md`「顧客が分かる言葉の検査」）。
+**フックが読まれないセッションがある**（リポジトリを 2 つ以上開いたクラウドのセッションなど）ので、次の 2 つは
+いつも手でも通し、成功したときだけ公開する（PR・Issue の作成と更新、コメント、返信のどれでも同じ）:
+
+- push: コミットを作った後に `python3 scripts/check-private-terms.py commits && git push …`
+- 投稿: 本文をファイルに書き、**実際に送る題と本文**を `python3 scripts/check-private-terms.py text --title "$TITLE" <ファイル> && gh …`
+  で調べる（題が無ければ `--title` は省く）。`--fill` やテンプレートの自動の補完は使わない
+
 1. 意味のある単位でコミットして push する。メッセージは**日本語・命令形**（例 `feat(storage): フォルダ共有のReBACタプル付与を追加`）:
 
    ```bash
    git add -A && git commit -m "<日本語・命令形の要約>"
-   git push -u origin HEAD
+   ```
+
+   push は別の呼び出しにする（フックは呼び出しの前に見るので、1 つにまとめると、出来上がったコミットを調べられずに止まる）:
+
+   ```bash
+   python3 scripts/check-private-terms.py commits && git push -u origin HEAD
    ```
 
    push が network エラーで失敗したら指数バックオフ（2s/4s/8s/16s）で最大 4 回再試行。
@@ -201,11 +214,13 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 4. 本文テンプレ:
 
    `--base` には**ブランチ名**を渡す。Phase 4 の `$BASE_REF`（`origin/main`）をそのまま使うと、
-   その名前のブランチは GitHub 側に存在しないため PR 作成に失敗する。
+   その名前のブランチは GitHub 側に存在しないため PR 作成に失敗する。値は直に書く（フックは、`$(…)` や
+   `${x#…}` で作った題・本文・パスを読み取れないと止める）。
 
    ```bash
-   BASE=${BASE_REF#origin/}       # origin/main → main
-   gh pr create --base "$BASE" --title "<タイトル>" --body "$(cat <<'EOF'
+   SCRATCH=<スクラッチパッドの絶対パス>
+   BASE=main                      # スタックなら親ブランチの名前
+   cat > "$SCRATCH/pr-body.md" <<'EOF'
    <何を・なぜ変えたか>
 
    Closes #<n>
@@ -222,7 +237,9 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
    ## 独立レビュー
    <検証を生き残った所見と対応。所見なしなら「指摘なし」>
    EOF
-   )"
+   TITLE="<タイトル>"
+   python3 scripts/check-private-terms.py text --title "$TITLE" "$SCRATCH/pr-body.md" \
+     && gh pr create --base "$BASE" --title "$TITLE" --body-file "$SCRATCH/pr-body.md"
    ```
 
    タイトルは内容が分かる簡潔なもの。スコープが 1 クレートに明確なら接頭にクレート名を付けてよい（例 `storage: 共有ReBACタプル付与を追加`）。
@@ -279,7 +296,9 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
    - 誤検知やスコープ外でも**黙って無視しない**。根拠をスレッドに返信する:
 
      ```bash
-     gh api repos/{owner}/{repo}/pulls/<n>/comments/<comment_id>/replies -f body="..."
+     # 返信をファイルに書いてから（$SCRATCH は直に書いた絶対パス）
+     python3 scripts/check-private-terms.py text "$SCRATCH/reply.md" \
+       && gh api repos/{owner}/{repo}/pulls/<n>/comments/<comment_id>/replies -F body=@"$SCRATCH/reply.md"
      ```
 
      コメント単体の取得は `/repos/{o}/{r}/pulls/comments/<id>`（`/pulls/<n>/comments/<id>` は **404**）。
@@ -315,6 +334,6 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 | チェック監視 | `gh pr checks --watch --interval 30` |
 | ゲート判定 | `.claude/skills/pr/scripts/review-status.sh [PR#]` |
 | bot コメント（生） | `gh api repos/{owner}/{repo}/pulls/<n>/comments` |
-| インライン返信 | `gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -f body="..."` |
+| インライン返信 | `python3 scripts/check-private-terms.py text <ファイル> && gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -F body=@<ファイル>` |
 
 **ゲート扱いの AI レビュアー**: `chatgpt-codex-connector[bot]`（CodeRabbit は解約済みでゲート外。過去の PR に残るコメントは参考扱い）。bot 集合が変わる場合は `PR_REVIEW_BOTS`（空白区切り）で上書きする。
