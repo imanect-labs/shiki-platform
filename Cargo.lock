@@ -5585,6 +5585,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiki-desktop-index"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "shiki-ja-tokenizer",
+ "tantivy",
+ "tempfile",
+ "thiserror 2.0.18",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
 name = "shiki-diagram"
 version = "0.0.0"
 dependencies = [
@@ -5654,6 +5667,17 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "shiki-ja-tokenizer"
+version = "0.0.0"
+dependencies = [
+ "lindera",
+ "lindera-tantivy",
+ "tantivy-tokenizer-api",
+ "thiserror 2.0.18",
+ "tracing",
 ]
 
 [[package]]
@@ -5777,8 +5801,6 @@ dependencies = [
  "chrono",
  "futures",
  "hmac 0.12.1",
- "lindera",
- "lindera-tantivy",
  "opentelemetry",
  "opentelemetry_sdk",
  "rand 0.8.6",
@@ -5789,6 +5811,7 @@ dependencies = [
  "shiki-authz",
  "shiki-data",
  "shiki-http-trace",
+ "shiki-ja-tokenizer",
  "shiki-jobq",
  "shiki-storage",
  "shiki-testenv",
