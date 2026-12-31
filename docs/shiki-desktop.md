@@ -1,6 +1,6 @@
 # Shiki Desktop 設計
 
-> 状態: 設計先行（2026-12-23・[#2055](https://github.com/imanect-labs/shiki-platform/issues/2055)）。**この文書の機能・部品・配布は未実装**。
+> 状態: 設計先行（2026-12-23・[#2055](https://github.com/imanect-labs/shiki-platform/issues/2055)）。**この文書の機能・部品・配布は、§2.2 の一部を除いて未実装**。
 > [共通基盤](./connect-ops-foundation.md) / [Connect](./shiki-connect.md) / [Ops](./shiki-ops.md) / [ロードマップ（DTトラック）](./roadmap/parallel-tracks.md#desktop-track)。
 > 「（提案）」と書いた項目は、実装前に human が確定する。
 

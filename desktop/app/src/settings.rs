@@ -1,5 +1,6 @@
 //! 手元に残す設定。つなぐアドレスと、一度だけの知らせを出したかを持つ（秘密情報は置かない）。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -86,7 +87,10 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let partial = path.with_extension("partial");
-    fs::write(&partial, bytes)?;
+    let mut file = fs::File::create(&partial)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&partial, path)
 }
 

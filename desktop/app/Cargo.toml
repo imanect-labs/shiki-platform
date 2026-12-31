@@ -21,11 +21,11 @@ serde.workspace = true
 serde_json.workspace = true
 # dynamic-acl（実行中に権限を足す機能）は既定で入るが、外す。権限は capabilities/ だけで決まる。
 tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "tray-icon", "image-png"] }
-tauri-plugin-single-instance = "2.5"
 tokio = { version = "1", features = ["time"] }
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = "2.5"
 tauri-winrt-notification = "0.9"
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

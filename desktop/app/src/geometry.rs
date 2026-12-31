@@ -229,7 +229,9 @@ fn look(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<Geometr
     let maximized = window.is_maximized()?;
     let saved = app.state::<AppState>().lock().geometry.saved;
     if let (true, Some(saved)) = (maximized, saved) {
-        // 元に戻したときの大きさは、最大化する前のもの。
+        // 元に戻したときの大きさは、最大化する前のもの。別の画面へ移ってから最大化したなら、場所はその画面にする。
+        let here = window.current_monitor()?.as_ref().map(Area::of);
+        let saved = here.and_then(|here| fit(saved, &[here])).unwrap_or(saved);
         return Ok(Some(Geometry { maximized, ..saved }));
     }
     let scale = window.scale_factor()?;

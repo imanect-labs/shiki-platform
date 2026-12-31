@@ -29,21 +29,28 @@ pub fn on_event(app: &AppHandle, event: &RunEvent) {
             tell_once(app);
         }
         RunEvent::ExitRequested { .. } => geometry::remember(app),
+        // Dock のアイコンが押された。画面から開いた窓だけが見えているときも、本体の窓を出す。
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
-            has_visible_windows: false,
+            has_visible_windows,
             ..
-        } => open_or_log(app),
+        } => {
+            let hidden = app.state::<AppState>().lock().hiding;
+            if hidden || !has_visible_windows {
+                open_or_log(app);
+            }
+        }
         _ => {}
     }
 }
 
 /// もう一度起動された。渡された引数は、ログイン時の起動の印だけを見る。
+#[cfg(windows)]
 pub fn on_second_start(app: &AppHandle, arguments: &[String]) {
     if arguments.iter().any(|argument| argument == HIDDEN) {
         return;
     }
-    // Windows では、相手が返事を待っているあいだに WebView を作れない。先に返す。
+    // 相手が返事を待っているあいだに WebView を作れない。先に返す。
     let app = app.clone();
     tauri::async_runtime::spawn(async move { open_or_log(&app) });
 }
@@ -57,6 +64,7 @@ pub fn open_or_log(app: &AppHandle) {
 /// 閉じる前の画面のまま、窓を前に出す。
 pub fn open(app: &AppHandle) -> tauri::Result<()> {
     tray::refresh(app);
+    unhide(app)?;
     let setup = app.get_webview_window(SETUP);
     let Some(web) = app.get_webview_window(WEB) else {
         // まだつないでいない。
@@ -66,7 +74,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
         app.state::<AppState>().lock().screen = Screen::Start;
         return windows::show_setup(app);
     };
-    let was_hidden = !web.is_visible()?;
+    let was_hidden = app.state::<AppState>().lock().hiding;
     reveal(&web)?;
     if let Some(setup) = setup {
         return bring(&setup);
@@ -90,6 +98,15 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// ⌘H でアプリごと隠れていたら戻す。窓だけを見せても、画面には出ない。
+pub fn unhide(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    app.show()?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(())
+}
+
 /// 本体の窓を見せて、前に出す。
 pub fn reveal(web: &WebviewWindow) -> tauri::Result<()> {
     web.state::<AppState>().lock().hiding = false;
@@ -98,7 +115,8 @@ pub fn reveal(web: &WebviewWindow) -> tauri::Result<()> {
     bring(web)
 }
 
-fn bring(window: &WebviewWindow) -> tauri::Result<()> {
+/// 見えない・しまってある窓も、前に出す。
+pub fn bring(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
     if window.is_minimized()? {
         window.unminimize()?;
@@ -110,8 +128,8 @@ fn bring(window: &WebviewWindow) -> tauri::Result<()> {
 pub fn hide(app: &AppHandle, web: &WebviewWindow) {
     geometry::remember(app);
     app.state::<AppState>().lock().hiding = true;
-    let hidden = conceal(web);
-    if let Err(error) = hidden {
+    if let Err(error) = conceal(web) {
+        app.state::<AppState>().lock().hiding = false;
         eprintln!("窓を隠せませんでした: {error}");
         return;
     }

@@ -17,6 +17,8 @@ mod context_menu;
 mod e2e;
 mod external;
 mod geometry;
+#[cfg(unix)]
+mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
@@ -35,11 +37,13 @@ fn main() {
     let mut context = tauri::generate_context!();
     #[cfg(feature = "e2e")]
     e2e::isolate(&mut context);
-    let app = tauri::Builder::default()
-        // 2 つ目はここで終わり、動いている方に知らせる。ほかの準備より先に置く。
-        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
-            residency::on_second_start(app, &arguments);
-        }))
+    let builder = tauri::Builder::default();
+    // 2 つ目はここで終わり、動いている方に知らせる。ほかの準備より先に置く。
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+        residency::on_second_start(app, &arguments);
+    }));
+    let app = builder
         .menu(menu::build)
         .on_menu_event(|app, event| menu::handle(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
@@ -48,6 +52,8 @@ fn main() {
             commands::cancel_setup
         ])
         .setup(|app| {
+            #[cfg(unix)]
+            instance::claim(app.handle());
             let settings = settings::Settings::load(app.handle());
             let geometry = geometry::Store::load(app.handle());
             app.manage(state::AppState::new(settings, geometry));

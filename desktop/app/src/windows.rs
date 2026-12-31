@@ -29,7 +29,7 @@ fn blank() -> WebviewUrl {
 pub fn show_setup(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(SETUP) {
         window.eval("location.reload()")?;
-        return window.set_focus();
+        return residency::bring(&window);
     }
     let builder = WebviewWindowBuilder::new(app, SETUP, WebviewUrl::App("index.html".into()))
         .title("Shiki")
@@ -163,6 +163,7 @@ pub fn edit_address(app: &AppHandle) -> tauri::Result<()> {
         state.restart_connection();
         state.screen = Screen::Edit;
     }
+    residency::unhide(app)?;
     show_setup(app)
 }
 
@@ -402,7 +403,7 @@ fn report(
     number: u64,
     result: Result<(), probe::Failure>,
 ) {
-    let connecting = {
+    let quiet = {
         let state = app.state::<AppState>();
         let mut state = state.lock();
         // やめる合図と行き違いで届いた、古い結果。
@@ -412,20 +413,15 @@ fn report(
         let shown = state.checks.remove(&label).is_some_and(|check| check.shown);
         let Err(failure) = result else { return };
         state.screen = Screen::Lost(failure.message);
+        // 隠している窓のことで、いきなり窓を出さない。開いたときに知らせる（residency::open）。
+        let hidden = label == WEB && state.hiding;
         if !shown {
-            state.resume.insert(label.clone(), url);
+            state.resume.insert(label, url);
         }
-        state.connecting
+        // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
+        hidden || state.connecting
     };
-    // 隠れている窓のことで、いきなり窓を出さない。開いたときに知らせる（residency::open）。
-    let hidden = app
-        .get_webview_window(&label)
-        .is_some_and(|window| !window.is_visible().unwrap_or(true));
-    if hidden {
-        return;
-    }
-    // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
-    if connecting {
+    if quiet {
         return;
     }
     if let Err(error) = show_setup(app) {
