@@ -110,6 +110,7 @@ impl Tool for MockSearchTool {
         Ok(ToolOutcome {
             help_search_receipt: None,
             bug_report_draft: None,
+            feature_request_draft: None,
             content: format!("検索結果: {query}"),
             help_citations: vec![],
             citations: vec![Citation {

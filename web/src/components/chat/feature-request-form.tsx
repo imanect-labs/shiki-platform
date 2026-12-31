@@ -190,12 +190,16 @@ function Draft({
   useEffect(() => {
     if (confirming) heading.current?.focus();
   }, [confirming]);
-  const focusField = (key: string) =>
-    requestAnimationFrame(() =>
-      root.current
-        ?.querySelector<HTMLElement>(`[id*="-${key}-"]:is(input, textarea, button)`)
-        ?.focus(),
-    );
+  /// 欄へカーソルを移す。押した直後の欄は Yui が止めているので、使えるようになるまで数フレーム待つ。
+  function focusField(key: string, frames = 30) {
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>(
+        `[id*="-${key}-"]:is(input, textarea), [aria-labelledby*="-${key}-"][role=switch]`,
+      );
+      if (field && !field.disabled) field.focus();
+      else if (frames > 0) focusField(key, frames - 1);
+    });
+  }
 
   /// 打った内容を控える。Yui は途中の値を知らせないので、欄の id（`…-<key>-<番号>`）から読む。
   function remember(e: FormEvent<HTMLElement>) {
