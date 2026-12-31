@@ -456,6 +456,8 @@ fn the_right_click_menu_has_no_browser_items() {
     let mut before = String::new();
     // 何も残らず、メニューが出なかった後も、次の右クリックが効くことまで見る。
     for (number, y) in [450, 75, 225, 450].into_iter().enumerate() {
+        // 前のメニューが閉じ切るのを待つ。閉じる途中の右クリックは、WebKit が捨てる。
+        std::thread::sleep(Duration::from_secs(1));
         app.command(json!({ "right_click": { "window": "web", "x": 20, "y": y } }));
         wait_for("右クリックのメニュー", || {
             logged("context-menu ").len() > number

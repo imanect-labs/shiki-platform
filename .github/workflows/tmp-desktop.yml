@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(github.event.head_commit.message, 'winonly') && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -32,9 +32,11 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1 --nocapture
       - name: 何度も起動する
-        if: always()
+        if: always() && runner.os == 'macOS'
         run: |
-          for i in $(seq 1 25); do echo "== $i"; cargo test -q --locked --workspace --all-features --test webview -- --test-threads=1 --nocapture a_failed_login 2>&1 | tail -90 | cut -c1-200; done
+          for i in $(seq 1 12); do echo "== $i"; cargo test -q --locked --workspace --all-features --test residency -- --test-threads=1 --nocapture a_lost the_size opening 2>&1 | tail -90 | cut -c1-200; done
+          ls -la ~/Library/Logs/DiagnosticReports | tail -20
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*hiki* | head -2); do echo "#### $f"; head -c 9000 "$f"; done
   soak:
     if: contains(github.event.head_commit.message, 'soak')
     strategy:

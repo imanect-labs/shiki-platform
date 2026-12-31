@@ -226,6 +226,7 @@ fn launch(dir: &Path, arguments: &[&str]) -> Child {
 impl Drop for App {
     fn drop(&mut self) {
         if std::thread::panicking() {
+            eprintln!("プロセス: {:?}", self.process.try_wait());
             // 落ちた理由を CI の記録から追えるよう、最後の様子を残す。
             let answer = self.send(&json!("windows"));
             std::thread::sleep(Duration::from_secs(2));
@@ -235,7 +236,10 @@ impl Drop for App {
                 let sample = Command::new("sample")
                     .args([&self.process.id().to_string(), "1"])
                     .output();
-                let sample = sample.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                let sample = sample.map(|o| {
+                    eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                    String::from_utf8_lossy(&o.stdout).into_owned()
+                });
                 let sample = sample.unwrap_or_default();
                 let lines: Vec<_> = sample
                     .lines()
