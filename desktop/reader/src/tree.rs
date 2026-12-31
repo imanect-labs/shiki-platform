@@ -221,7 +221,9 @@ impl Tree {
     pub(crate) fn finish(mut self, depth: Depth, limits: &Limits, last: RefId) -> Finished {
         // 名前を伏せる判断には、切る前の題名を使う。
         let whole: Vec<_> = self.titles.iter().map(|t| tidy(t, usize::MAX)).collect();
-        let title = tidy(self.titles.last().map_or("", |t| t), NAME_CHARS);
+        let title = (depth == Depth::Contents)
+            .then(|| tidy(self.titles.last().map_or("", |t| t), NAME_CHARS))
+            .and_then(|title| self.fit_title(title, limits.chars));
         let order = self.reading_order();
         let withheld = match depth {
             Depth::Names => self.withheld(&whole),
@@ -267,8 +269,8 @@ impl Tree {
         let mut count = 0;
         // 題名の行と「途中まで」の行の分を、先に取っておく。
         let mut chars = END_CHARS;
-        if depth == Depth::Contents {
-            chars += title_line(&title).chars().count();
+        if let Some(title) = &title {
+            chars += title_line(title).chars().count();
         }
         for n in first {
             if count == limits.elements {
@@ -301,11 +303,20 @@ impl Tree {
             });
         }
         Finished {
-            title: (depth == Depth::Contents).then_some(title),
+            title,
             picked,
             omitted,
             incomplete: self.incomplete,
         }
+    }
+
+    /// 題名の行が上限に収まるまで、題名を後ろから切る。1 字も入らなければ `None`。
+    fn fit_title(&mut self, mut title: String, limit: usize) -> Option<String> {
+        while title_line(&title).chars().count() + END_CHARS > limit {
+            self.incomplete.chars = true;
+            title.pop()?;
+        }
+        Some(title)
     }
 
     /// 親 → 子の順に、兄弟は `order` の順に並べる。
@@ -721,6 +732,30 @@ pub(crate) mod tests {
         let done = tree("title", nodes).finish(Depth::Contents, &limits, last);
         let text = done.snapshot(12_345, Depth::Contents).text();
         assert!(done.incomplete.chars && text.chars().count() <= 3_000);
+    }
+
+    #[test]
+    fn a_long_title_is_cut_to_the_limit_too() {
+        for (title, chars) in [
+            ("t".repeat(100), 32),
+            ("\"".repeat(100), 32),
+            ("t".repeat(100), 9),
+            ("t".repeat(100), 0),
+        ] {
+            let limits = Limits {
+                chars,
+                ..Limits::default()
+            };
+            let nodes = vec![(None, raw(Kind::Button, "ok"))];
+            let (_, done) = names(tree(&title, nodes), Depth::Contents, &limits);
+            let text = done.snapshot(1, Depth::Contents).text();
+            assert!(done.incomplete.chars);
+            // 「途中まで」の行だけは、上限がそれより短くても出す。
+            assert!(
+                text.chars().count() <= chars.max(END_CHARS),
+                "{chars}: {text}"
+            );
+        }
     }
 
     #[test]

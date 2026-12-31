@@ -200,6 +200,18 @@ fn wpf_controls_match_the_screen() {
 }
 
 #[test]
+fn a_numeric_slider_has_a_value() {
+    let app = App::wpf(&["-Slider"]);
+    let mut reader = reader();
+    let all = settled(&mut reader, app.window(), Depth::Contents);
+    let knob = named(&all, Kind::Slider, "Volume");
+    assert_eq!(knob.value.as_deref(), Some("37.5"));
+    assert!(knob.actions.set_value);
+    let names = settled(&mut reader, app.window(), Depth::Names);
+    assert_eq!(named(&names, Kind::Slider, "Volume").value, None);
+}
+
+#[test]
 fn webview_controls_match_the_screen() {
     // 開いた直後の読み取りを何度か通す（1 度きりだと、作りかけの木に当たるかが運になる）。
     for _ in 0..4 {

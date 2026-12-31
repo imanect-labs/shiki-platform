@@ -38,7 +38,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -447,7 +447,11 @@ impl Backend {
         let mut value = None;
         if self.depth == Depth::Contents && has_value && !offscreen {
             if Instant::now() < deadline {
-                value = text_of(element, kind, late);
+                value = if kind == Kind::Slider {
+                    number_of(element, late).or_else(|| text_of(element, kind, late))
+                } else {
+                    text_of(element, kind, late)
+                };
             } else {
                 *late = true;
             }
@@ -471,7 +475,9 @@ impl Backend {
                 toggle: toggle.is_some(),
                 select: selected.is_some(),
                 expand: expand.is_some(),
-                set_value: read_only == Some(false),
+                // 数値のつまみは、文字列の値を持たないことが多い。
+                set_value: read_only == Some(false)
+                    || (kind == Kind::Slider && range_is_writable(element, late)),
             },
             content,
             identity: runtime_id(element),
@@ -700,6 +706,27 @@ fn text_of(element: &IUIAutomationElement, kind: Kind, late: &mut bool) -> Optio
         // SAFETY: 型が文字列なので、bstrVal は value が生きている間、有効な文字列を指す。
         (value.vt() == VT_BSTR).then(|| value.Anonymous.Anonymous.Anonymous.bstrVal.to_string())
     }
+}
+
+/// 数値のつまみの値。対応していなければ `None`（既定の 0 で埋めさせない）。
+fn number_of(element: &IUIAutomationElement, late: &mut bool) -> Option<String> {
+    let value = live(element, UIA_RangeValueValuePropertyId, late)?;
+    (value.vt() == VT_R8)
+        .then(|| f64::try_from(&value).ok())
+        .flatten()
+        .map(|n| n.to_string())
+}
+
+fn range_is_writable(element: &IUIAutomationElement, late: &mut bool) -> bool {
+    live(element, UIA_RangeValueIsReadOnlyPropertyId, late)
+        .is_some_and(|value| value.vt() == VT_BOOL && bool::try_from(&value) == Ok(false))
+}
+
+/// 1 つの項目を、いま尋ねる。
+fn live(element: &IUIAutomationElement, id: UIA_PROPERTY_ID, late: &mut bool) -> Option<VARIANT> {
+    unsafe { element.GetCurrentPropertyValueEx(id, true) }
+        .map_err(|error| *late |= timed_out(&error))
+        .ok()
 }
 
 /// まとめて取った項目。相手が対応していなければ `None`（既定の値で埋めさせない）。

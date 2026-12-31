@@ -22,7 +22,7 @@ static GENERATION: AtomicU32 = AtomicU32::new(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub elements: usize,
-    /// `Snapshot::text` の文字数。
+    /// `Snapshot::text` の文字数。題名の行も含む。「途中まで」の行（7 字）だけは、これより短くても出す。
     pub chars: usize,
     pub depth: usize,
     pub time: Duration,
@@ -435,11 +435,13 @@ fn collect<B: Backend>(
             Err(StepError::Fatal(error)) => return Err(error),
         }
     }
+    // 相手への最後の問い合わせ。固まっても、呼ぶ側が読めた分を取り出せるように、木を取る前に済ませる。
+    let title = backend.title();
     let mut tree = turn.take();
     if tree.closed {
         return Err(Error::NotResponding);
     }
-    tree.titles.extend(backend.title());
+    tree.titles.extend(title);
     backend.finished(!tree.incomplete.any());
     let done = tree.finish(depth, &limits, last);
     let mut handles: Vec<_> = handles.into_iter().map(Some).collect();

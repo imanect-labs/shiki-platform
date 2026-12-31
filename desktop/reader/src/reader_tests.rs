@@ -17,6 +17,7 @@ const SLOW: u64 = 3;
 const TWO_LISTS: u64 = 4;
 const CLOSED: u64 = 5;
 const HANGS_INSIDE: u64 = 6;
+const HANGS_AT_THE_END: u64 = 7;
 /// 100 からは、読むたびに 1 つずつ増える窓。
 const GROWS: u64 = 100;
 
@@ -65,6 +66,13 @@ impl Backend for Fake {
         Ok((String::new(), 0))
     }
 
+    fn title(&mut self) -> Option<String> {
+        if self.window == HANGS_AT_THE_END {
+            std::thread::sleep(HANG);
+        }
+        None
+    }
+
     fn step(&mut self, n: usize, _: Instant) -> Result<Batch<usize, usize>, StepError> {
         let mut next = vec![Next::Beside(n + 1)];
         match self.window {
@@ -76,6 +84,7 @@ impl Backend for Fake {
                 RESUMED.fetch_add(1, Ordering::Relaxed);
                 next.clear();
             }
+            HANGS_AT_THE_END => next.clear(),
             TWO_LISTS if n == 0 => next.push(Next::Inside(0, 1_000_000)),
             GROWS if n >= READS.load(Ordering::Relaxed) => next.clear(),
             _ => {}
@@ -179,6 +188,16 @@ fn an_app_that_answers_too_late_does_not_break_the_abandoned_thread() {
     }
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(PANICS.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_app_that_stops_at_the_last_question_still_gives_what_was_read() {
+    let mut core = Core::<Fake>::new(Blocklist::default());
+    let (got, took) = read(&mut core, HANGS_AT_THE_END, 200);
+    let got = got.unwrap();
+    assert!(took < PROMPT, "{took:?}");
+    assert_eq!(got.elements.len(), 1);
+    assert!(got.incomplete.time);
 }
 
 #[test]

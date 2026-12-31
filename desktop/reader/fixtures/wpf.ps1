@@ -1,5 +1,5 @@
 # 試験用の WPF の画面。`-Many` を付けると、部品を 1 万個並べた画面になる。
-param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '')
+param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '', [switch]$Slider)
 Add-Type -AssemblyName PresentationFramework
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -34,6 +34,14 @@ $hidden = 'HIDDEN-MARK'
 $window.FindName('Secret').Password = $hidden
 $window.FindName('Table').Items.Add('CELL-MARK') | Out-Null
 $window.FindName('Save').Add_Click({ $window.FindName('Auto').IsChecked = $false })
+if ($Slider) {
+  # 数値の値（RangeValue）だけを持ち、文字列の値を持たない部品。
+  $knob = New-Object Windows.Controls.Slider
+  $knob.Maximum = 100
+  $knob.Value = 37.5
+  [Windows.Automation.AutomationProperties]::SetName($knob, 'Volume')
+  $body.Children.Insert(0, $knob)
+}
 if ($Many -gt 0) {
   $body.Children.Clear()
   $wrap = New-Object Windows.Controls.WrapPanel
