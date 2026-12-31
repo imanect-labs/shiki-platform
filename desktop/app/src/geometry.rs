@@ -127,25 +127,24 @@ fn fit(saved: Geometry, areas: &[Area]) -> Option<Geometry> {
             found = Some((area, grip));
         }
     }
-    let lost = found.is_none();
     let area = found.map(|(area, _)| area).or_else(|| areas.first())?;
     let (most_width, most_height) = (
         area.width / area.unit,
         area.height / area.unit - FRAME_HEIGHT,
     );
-    let width = saved.width.min(most_width).max(MIN_SIZE.0);
-    let height = saved.height.min(most_height).max(MIN_SIZE.1);
-    if lost {
-        return Some(Geometry {
-            maximized: saved.maximized,
-            ..centered(width, height, area)
-        });
+    let placed = Geometry {
+        y: saved.y.max(area.y),
+        width: saved.width.min(most_width).max(MIN_SIZE.0),
+        height: saved.height.min(most_height).max(MIN_SIZE.1),
+        ..saved
+    };
+    // 縮めると、見えていた右の端が画面の外へ出ることがある。縮めた後の大きさで、つかめるかを見る。
+    if found.is_some() && area.visible_grip(&placed) > 0.0 {
+        return Some(placed);
     }
     Some(Geometry {
-        y: saved.y.max(area.y),
-        width,
-        height,
-        ..saved
+        maximized: saved.maximized,
+        ..centered(placed.width, placed.height, area)
     })
 }
 
@@ -351,6 +350,14 @@ mod tests {
         let back = fit(at(10.0, 10.0, -5.0, 0.0), &[LAPTOP]).unwrap();
         assert_eq!((back.width, back.height), MIN_SIZE);
         assert_eq!(fit(back, &[]), None);
+    }
+
+    #[test]
+    fn a_wide_window_is_still_on_the_screen_after_it_is_reduced() {
+        // 縮める前は右の端が見えているが、縮めると左の画面の外に出てしまう。
+        let back = fit(at(-2000.0, 80.0, 3000.0, 700.0), &[LAPTOP]).unwrap();
+        assert!(LAPTOP.visible_grip(&back) > 0.0, "{back:?}");
+        assert_eq!((back.x, back.width), (0.0, 1920.0));
     }
 
     #[test]
