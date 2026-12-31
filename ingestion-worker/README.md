@@ -7,6 +7,9 @@ shiki-server の `DocumentParser` / `EmbeddingProvider` / `Reranker` トレイ�
 | エンドポイント | 役割 |
 |---|---|
 | `POST /parse` | Docling で PDF/docx/pptx/xlsx/md 等を構造化ブロック列へ（表は Markdown 化・スキャン PDF は Tesseract 日本語 OCR） |
+| `POST /edit` | Office 文書（docx/xlsx/pptx）への構造編集（bytes を受けて bytes を返す） |
+| `POST /pptx/template/read` | 見本の pptx の枠・使い方・見本の誤りを返す（design §4.8） |
+| `POST /pptx/template/fill` | 見本の枠に文・表・値・絵を入れ、入るかを確かめて新しい pptx を返す |
 | `POST /embed` | Ruri v3 埋め込み（`検索クエリ: `/`検索文書: ` プレフィックスはここで付与） |
 | `POST /rerank` | 日本語 cross-encoder の関連度スコア |
 | `GET /healthz` | プロセス生存＋モデルロード状態 |

@@ -20,7 +20,7 @@ import { DriveMoveSummary } from "./drive-move-approval-summary";
 import { PptxCreateSummary } from "./pptx-approval-summary";
 import { ToolApprovalSummary } from "./tool-approval-summary";
 import type { ApprovalRequest } from "@/lib/chat-api";
-import { pptxApproval } from "@/lib/pptx-approval";
+import { isWithheld, pptxApproval } from "@/lib/pptx-approval";
 
 /// 試運転のカードの中身は、承認を待つときにだけ読み込む（ブロックの名前を引くワークフローのカタログを、会話の画面の
 /// 最初の読み込みに載せない）。読み込むまでは中身と同じ骨組みを出す。
@@ -66,7 +66,7 @@ function ApprovalSummary({ name, input }: { name: SummarizedTool; input: unknown
       return <DriveMoveSummary input={input} />;
     case "pptx.create": {
       const content = pptxApproval(input);
-      return content ? <PptxCreateSummary content={content} /> : <PptxUnreadable />;
+      return content ? <PptxCreateSummary content={content} /> : <PptxUnreadable withheld={isWithheld(input)} />;
     }
     case "try_workflow":
       return <TryWorkflowSummary input={input} />;
@@ -74,7 +74,14 @@ function ApprovalSummary({ name, input }: { name: SummarizedTool; input: unknown
 }
 
 /// 承認する中身を読めないとき（画面とサーバの版が違うなど）。中身を見ずに承認させない。
-function PptxUnreadable() {
+function PptxUnreadable({ withheld }: { withheld: boolean }) {
+  if (withheld) {
+    return (
+      <p className="mb-2 text-[13px] text-muted-foreground">
+        PowerPoint の作成を、頼んだ人が確かめています。中身は頼んだ人にだけ見えます。
+      </p>
+    );
+  }
   return (
     <p role="alert" className="mb-2 text-[13px] text-amber-700 dark:text-amber-300">
       作る中身を表示できません。画面を再読み込みしても直らなければ、却下してください。

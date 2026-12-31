@@ -237,6 +237,13 @@ def test_awkward_text_still_makes_an_openable_file(client, text):
     assert not set(result["texts"][0]["text"]) & set("\x00\x0b\ufffe\u202e\u2066")
 
 
+def test_unused_values_are_not_part_of_the_result(client):
+    values = [{"name": "回数", "value": "4"}, {"name": "定員", "value": "30"}]
+    result = fill(client, save(template()), values=values)
+    assert result["values"] == values[:1]
+    assert "定員" in result["notes"][0]
+
+
 def test_empty_text_and_braces_are_refused(client):
     data = save(template())
     for text, code in (("\u200b\n ", "empty"), ("全{{回数}}回", "value_in_text")):

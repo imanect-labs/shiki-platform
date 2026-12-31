@@ -302,7 +302,10 @@ impl ChatWorker {
         // 下書きツールは保存も共同編集もしない（確定は UI 保存）ため、collab/storage の
         // 配線に依存させない（下書き生成フローを任意配線構成でも使えるようにする）。
         tools.push(Arc::new(crate::document_tool::SaveNoteTool::new()));
-        tools.push(Arc::new(crate::slide_tool::SaveSlideTool::new()));
+        tools.push(Arc::new(
+            crate::slide_tool::SaveSlideTool::new()
+                .with_pptx(self.pptx.is_some() && self.tabular.is_some()),
+        ));
         // 下書き CSV（csv_draft・下書き確定型・Task 11.11・storage 非依存・確定は UI 保存）。
         tools.push(Arc::new(crate::csv_tool::SaveCsvTool::new()));
         // 下書きスキル（skill_draft・下書き確定型・#919・保存はスキルエディタで人が行う）。

@@ -29,6 +29,11 @@ use confirmed::Confirmed;
 
 /// 1 つの表に入れる行の上限（紙 1 枚に入る量を大きく超える結果は、測る前に断る）。
 const MAX_TABLE_ROWS: usize = 300;
+/// ファイル名の長さの上限（拡張子を除く。StorageService の 255 文字に、連番の分を残す）。
+const MAX_NAME_CHARS: usize = 200;
+/// 1 ページに渡せる表の数・絵の数の上限（表ごとに SQL を、絵ごとに読み出しを行う前に断る）。
+const MAX_TABLES: usize = 20;
+const MAX_PICTURES: usize = 20;
 /// `values_sql` の誤りに付ける場所の名前（枠の名前ではない）。
 const VALUES_SQL: &str = "values_sql";
 
@@ -163,7 +168,7 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
         PptxError::NotFound => not_found(what),
         PptxError::Refused(reason) => ToolOutcome::error(format!("作れません: {reason}")),
         PptxError::Worker(detail) => {
-            tracing::warn!(error = %detail, "pptx の worker の呼び出しに失敗");
+            tracing::warn!(kind = detail, "pptx の worker の呼び出しに失敗");
             ToolOutcome::error(
                 "PowerPoint を作るサービスが応答しないため、今は使えません（ファイルは作っていません）。\
                  繰り返さず、時間をおいて試すよう利用者に伝えてください。",
@@ -175,8 +180,9 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
         PptxError::Storage(storage::StorageError::Invalid(m)) => {
             ToolOutcome::error(format!("保存できません: {m}"))
         }
-        PptxError::Storage(other) => {
-            tracing::warn!(error = %other, "pptx の読み書きに失敗");
+        PptxError::Storage(_) => {
+            // 失敗の種別は storage の span に残る。文言は載せない（design §4.9）。
+            tracing::warn!("pptx の読み書きに失敗");
             ToolOutcome::error("ファイルの読み書きに失敗しました（ファイルは作っていません）。")
         }
     }
@@ -472,7 +478,8 @@ impl Tool for PptxCreateTool {
          SQL の書き方は csv.query と同じ（テーブル名は data）。日付や値段の見せ方も SQL で整える。\
          資料に無く、利用者が会話で言った値だけを inputs に書く。資料にも会話にも無いことは、作らずに利用者に聞く。\
          色・書体・大きさ・位置は変えられない。入らないときは、直す所を全部まとめて返すので、その分だけ直して呼び直す。\
-         **ドライブにファイルを作るため、検査に通った中身について利用者の承認が要る。**"
+         承認は、このツールを呼ぶと画面が自動で求める（検査に通った中身を見せて、利用者が承認か却下を押す）。\
+         文章で「この内容でよいですか」と聞いて止まらず、必要なことが分かったらそのまま呼ぶ。"
     }
     fn input_schema(&self) -> serde_json::Value {
         json!({
@@ -561,12 +568,26 @@ impl Tool for PptxCreateTool {
         let input: CreateInput = serde_json::from_value(input)
             .map_err(|e| ToolError::Invalid(format!("入力が不正です: {e}")))?;
         let name = file_name(&input.name)?;
+        if input
+            .data
+            .as_ref()
+            .is_some_and(|d| d.tables.len() > MAX_TABLES)
+            || input.pictures.len() > MAX_PICTURES
+        {
+            return Err(ToolError::Invalid(format!(
+                "1 ページに渡せる表は {MAX_TABLES} 個、絵は {MAX_PICTURES} 個までです"
+            )));
+        }
         if let Err(e) = self
             .pptx
             .authorize_parent(ctx, input.parent_id, trace_id)
             .await
         {
             return Ok(Prepared::Refused(Box::new(failed("保存先のフォルダ", &e))));
+        }
+        // SQL を流す前に、見本が見られることを確かめる。
+        if let Err(e) = self.pptx.readable(ctx, input.template_id, trace_id).await {
+            return Ok(Prepared::Refused(Box::new(failed("見本", &e))));
         }
         let mut data_name = None;
         let mut data = FromData::default();
@@ -580,7 +601,7 @@ impl Tool for PptxCreateTool {
                 Err(outcome) => return Ok(Prepared::Refused(Box::new(outcome))),
             };
         }
-        let from_data = data.values.len();
+        let from_data = data.values.iter().map(|v| v.name.clone()).collect();
         let content = PptxContent {
             page: input.page,
             texts: input.texts,
@@ -615,7 +636,7 @@ impl Tool for PptxCreateTool {
             input.parent_id,
             input.data.map(|d| d.node_id).zip(data_name),
             checked,
-            from_data,
+            &from_data,
         );
         serde_json::to_value(confirmed)
             .map(Prepared::Ready)
@@ -686,6 +707,13 @@ fn file_name(raw: &str) -> Result<String, ToolError> {
         Some((stem, ext)) if ext.eq_ignore_ascii_case(".pptx") => stem.trim(),
         _ => raw,
     };
+    // 名前に使えない字は置き換える（承認の後に、保存の検査で落とさない。直した名前は承認の画面に出る）。
+    let stem: String = stem
+        .chars()
+        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
+        .take(MAX_NAME_CHARS)
+        .collect();
+    let stem = stem.trim();
     if stem.is_empty() {
         return Err(ToolError::Invalid(
             "作るファイルの名前を指定してください".into(),

@@ -34,9 +34,9 @@ pub enum PptxError {
     /// 見本として受け取れない（理由は PowerPoint で直す人向けの言葉）。
     #[error("{0}")]
     Refused(String),
-    /// worker につながらない・応答がおかしい。
+    /// worker につながらない・応答がおかしい。中身は種別だけ（文言には文書の中身が混ざりうるので持たない）。
     #[error("pptx を作るサービスのエラー: {0}")]
-    Worker(String),
+    Worker(&'static str),
     #[error(transparent)]
     Storage(StorageError),
 }
@@ -317,7 +317,7 @@ impl PptxComposer {
                     .ok()
             })
             .filter(|bytes| bytes.starts_with(b"PK"))
-            .ok_or_else(|| PptxError::Worker("できたファイルがありません".into()))?;
+            .ok_or_else(|| PptxError::Worker("no_output"))?;
         let node = self
             .storage
             .write_file_unique_internal(ctx, parent_id, name, &bytes, PPTX_CONTENT_TYPE, trace_id)
@@ -355,13 +355,16 @@ impl PptxComposer {
         let mut total = 0usize;
         for picture in &content.pictures {
             // 大きすぎる絵で紙全体を失敗にしない。空の中身を渡すと、worker が見本の絵のまま残して知らせる。
-            let (name, bytes) = self.picture(ctx, picture.node_id, trace_id).await?;
-            total = total.saturating_add(bytes.len());
-            let bytes = if total > MAX_PICTURES_TOTAL {
-                Vec::new()
+            // 合計を超えた後の絵は、権限だけを確かめて中身は読まない。
+            let (name, bytes) = if total > MAX_PICTURES_TOTAL {
+                (
+                    self.readable(ctx, picture.node_id, trace_id).await?,
+                    Vec::new(),
+                )
             } else {
-                bytes
+                self.picture(ctx, picture.node_id, trace_id).await?
             };
+            total = total.saturating_add(bytes.len());
             sources.pictures.push(PictureSource {
                 name,
                 sha256: storage::content_address::sha256_hex(&bytes),
@@ -417,7 +420,13 @@ impl PptxComposer {
             .json(body)
             .send_traced()
             .await
-            .map_err(|e| PptxError::Worker(e.to_string()))?;
+            .map_err(|e| {
+                PptxError::Worker(if e.is_timeout() {
+                    "timeout"
+                } else {
+                    "unreachable"
+                })
+            })?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             // 要求の形そのものの誤り（FastAPI の検証）は `detail` が配列で、ここには読めない。
@@ -428,11 +437,15 @@ impl PptxComposer {
             return Err(PptxError::Refused(reason));
         }
         if !status.is_success() {
-            return Err(PptxError::Worker(format!("HTTP {status}")));
+            return Err(PptxError::Worker(if status.is_server_error() {
+                "server_error"
+            } else {
+                "rejected"
+            }));
         }
         resp.json()
             .await
-            .map_err(|e| PptxError::Worker(format!("応答を読めません: {e}")))
+            .map_err(|_| PptxError::Worker("bad_response"))
     }
 }
 

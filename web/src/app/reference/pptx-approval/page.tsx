@@ -90,6 +90,9 @@ export default function PptxApprovalGalleryPage() {
       <Case id="unreadable" title="中身を読めないもの（画面とサーバの版が違うなど）">
         <Card input={{ template_id: "x" }} />
       </Case>
+      <Case id="withheld" title="共有した会話の相手に見えるもの（中身は届かない）">
+        <Card input={{ withheld: true }} />
+      </Case>
       <Case id="card" title="できたファイル">
         <DocumentRefCard
           raw={{ id: "x", name: "1月23日の催し.pptx", kind: "office", version: 1, created: true, auto_open: false }}

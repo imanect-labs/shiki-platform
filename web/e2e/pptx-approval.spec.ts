@@ -39,6 +39,9 @@ test("無い項目の見出しは出さず、読めない中身は承認でき�
   await expect(unreadable.getByRole("alert")).toContainText("作る中身を表示できません");
   await expect(unreadable.getByRole("button", { name: "承認して続行" })).toBeDisabled();
   await expect(unreadable.getByRole("button", { name: "却下" })).toBeEnabled();
+  const withheld = page.getByTestId("pptx-approval-withheld");
+  await expect(withheld).toContainText("中身は頼んだ人にだけ見えます");
+  await expect(withheld.getByRole("button", { name: "承認して続行" })).toBeDisabled();
 });
 
 test("スマホの幅でも、横にはみ出さない（表は枠の中で横に送る）", async ({ page }) => {

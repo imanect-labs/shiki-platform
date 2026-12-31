@@ -627,6 +627,15 @@ fn done(run: &LiveRun) -> StreamEventKind {
     }
 }
 
+fn approval(input: serde_json::Value) -> StreamEventKind {
+    StreamEventKind::ApprovalRequested {
+        tool_call_id: "t2".into(),
+        name: "pptx.create".into(),
+        input,
+        reason: String::new(),
+    }
+}
+
 /// 打ち切りの `Error` が 1 件だけ届き、その後にストリームが閉じる（後続の分は届かない）。
 async fn assert_cut(s: &mut futures::stream::BoxStream<'static, chat::StreamEvent>) {
     let ev = tokio::time::timeout(Duration::from_secs(10), s.next())
@@ -785,6 +794,8 @@ async fn shared_viewer_keeps_streaming_with_one_recheck_per_interval() {
             ok: true,
             content: "alice の権限で読んだ本文".into(),
         },
+        // 検査で確定した承認の中身（資料から引いた値と表が入る・PIT-86）。
+        approval(serde_json::json!({ "tables": [["alice の権限で読んだ表"]] })),
         done(&run),
     ];
     for ev in &events {
@@ -798,9 +809,10 @@ async fn shared_viewer_keeps_streaming_with_one_recheck_per_interval() {
             ok: true,
             content: String::new(),
         },
-        events[3].clone(),
+        approval(serde_json::json!({ "withheld": true })),
+        events[4].clone(),
     ];
-    // 間隔の中なら開くときの 1 回だけ。間隔が過ぎていれば、まとめて届いた 4 件の前にもう 1 回だけ。
+    // 間隔の中なら開くときの 1 回だけ。間隔が過ぎていれば、まとめて届いた 5 件の前にもう 1 回だけ。
     for (every, checks) in [(LONG_RECHECK, 1), (Duration::ZERO, 2)] {
         authz.thread_checks.store(0, Ordering::SeqCst);
         let viewer = store.clone().with_viewer_recheck(every);

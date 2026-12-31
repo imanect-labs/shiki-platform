@@ -245,6 +245,8 @@ class _Filler:
         unused = [name for name in values if name not in self.page.values]
         if unused:
             self.notes.append(f"見本に無いので使わなかった値: {'、'.join(unused)}")
+            # 紙に入らない値は、確定した中身に含めない（承認の画面で「入る値」に見えるため）。
+            self.content.values = [(n, v) for n, v in self.content.values if n not in unused]
         targets = [
             *self.page.others,
             *(x for s in self.page.slots if s.kind == "table" for x in s.placed),

@@ -64,14 +64,14 @@ pub(super) struct Confirmed {
 }
 
 impl Confirmed {
-    /// `from_data` は、`checked.content.values` の先頭から資料の値がいくつ並ぶか。
+    /// `from_data` は、資料の SQL から来た値の名前。
     pub(super) fn new(
         template_id: Uuid,
         name: String,
         parent_id: Option<Uuid>,
         data: Option<(Uuid, String)>,
         checked: PptxCheck,
-        from_data: usize,
+        from_data: &BTreeSet<String>,
     ) -> Self {
         let PptxCheck {
             notes,
@@ -112,15 +112,14 @@ impl Confirmed {
             values: content
                 .values
                 .into_iter()
-                .enumerate()
-                .map(|(i, v)| ConfirmedValue {
-                    name: v.name,
-                    value: v.value,
-                    origin: if i < from_data {
+                .map(|v| ConfirmedValue {
+                    origin: if from_data.contains(&v.name) {
                         Origin::Data
                     } else {
                         Origin::Conversation
                     },
+                    name: v.name,
+                    value: v.value,
                 })
                 .collect(),
             tables: content.tables,

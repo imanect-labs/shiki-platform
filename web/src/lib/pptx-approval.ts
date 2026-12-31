@@ -1,7 +1,8 @@
 /// 見本から PowerPoint を作るツール（`pptx.create`）の、承認する中身を読む。
 ///
 /// 承認の要求には、サーバの検査に通って確定した中身がそのまま載る（`crates/chat/src/pptx_tool/confirmed.rs` が正）。
-/// 承認の後に作るファイルの中身も同じもの。形が違うもの（古い記録など）は null にし、画面は汎用の表示に落とす。
+/// 承認の後に作るファイルの中身も同じもの。形が違うもの（画面とサーバの版が違うなど）は null にし、
+/// 画面は承認を押せなくする。
 
 export type PptxApproval = {
   name: string;
@@ -32,10 +33,21 @@ function strings(v: unknown): string[] {
   return Array.isArray(v) ? v.map(str) : [];
 }
 
+/// 共有した会話の相手に届いた、伏せた承認の要求か（中身は頼んだ人にだけ届く）。
+export function isWithheld(input: unknown): boolean {
+  return record(input).withheld === true;
+}
+
 export function pptxApproval(input: unknown): PptxApproval | null {
   const p = record(input);
   const sources = record(p.sources);
   if (typeof p.name !== "string" || typeof sources.template_name !== "string") return null;
+  if (![p.texts, p.values, p.tables, p.pictures, p.notes].every(Array.isArray)) return null;
+  const wellFormed =
+    list(p.texts).every((t) => typeof t.slot === "string" && typeof t.text === "string") &&
+    list(p.values).every((v) => typeof v.name === "string" && typeof v.value === "string") &&
+    list(p.tables).every((t) => Array.isArray(t.columns) && Array.isArray(t.rows) && t.rows.every(Array.isArray));
+  if (!wellFormed) return null;
   const pictureNames = list(sources.pictures).map((s) => str(s.name));
   const values = list(p.values).map((v) => ({ name: str(v.name), value: str(v.value), origin: str(v.origin) }));
   const plain = ({ name, value }: { name: string; value: string }) => ({ name, value });

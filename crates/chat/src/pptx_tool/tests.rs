@@ -86,10 +86,10 @@ impl PptxOps for FakePptx {
     async fn readable(
         &self,
         _: &AuthContext,
-        _: Uuid,
+        node_id: Uuid,
         _: Option<&str>,
     ) -> Result<String, PptxError> {
-        if *self.data_denied.lock().unwrap() {
+        if node_id == Uuid::from_u128(2) && *self.data_denied.lock().unwrap() {
             return Err(PptxError::NotFound);
         }
         Ok("予定.csv".into())
@@ -321,13 +321,13 @@ async fn hidden_and_missing_look_the_same() {
 /// worker が止まっているときは、作っていないことと、繰り返さないことを伝える。
 #[tokio::test]
 async fn worker_down_is_explained() {
-    let down = || Mutex::new(Some(PptxError::Worker("connection refused".into())));
+    let down = || Mutex::new(Some(PptxError::Worker("unreachable")));
     let (create, _) = tool(FakePptx {
         check_error: down(),
         ..FakePptx::default()
     });
     let out = refused(&create, &input("one", "table")).await;
-    assert!(out.contains("応答しない") && !out.contains("connection refused"));
+    assert!(out.contains("応答しない") && !out.contains("unreachable"));
     let read = PptxTemplateReadTool::new(Arc::new(FakePptx {
         check_error: down(),
         ..FakePptx::default()
@@ -381,7 +381,23 @@ async fn small_input_slips_are_accepted() {
     ));
     assert_eq!(file_name(" 案内.PPTX ").unwrap(), "案内.pptx");
     assert_eq!(file_name("あ").unwrap(), "あ.pptx");
+    // 保存で断られる字と長さは、承認の前に直しておく。
+    assert_eq!(file_name("1/23の\n催し").unwrap(), "1_23の_催し.pptx");
+    assert_eq!(file_name(&"あ".repeat(400)).unwrap().chars().count(), 205);
     assert!(file_name(".pptx").is_err() && file_name("  ").is_err());
+}
+
+/// 表と絵が多すぎる呼び出しは、SQL を流す前に断る。
+#[tokio::test]
+async fn too_many_parts_are_refused_before_any_work() {
+    let create = PptxCreateTool::new(
+        Arc::new(FakePptx::default()),
+        Arc::new(FakeSql::default()), // どの SQL も流れれば panic する
+    );
+    let mut raw = input("", "table");
+    let table = raw["data"]["tables"][0].clone();
+    raw["data"]["tables"] = json!(vec![table; MAX_TABLES + 1]);
+    assert!(create.prepare(&ctx(), &raw, None).await.is_err());
 }
 
 /// 引数に、大きさ・色・書体を受け取る口が無い。
