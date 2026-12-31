@@ -29,14 +29,13 @@ jobs:
         with:
           toolchain: "1.96.0"
           components: clippy
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1 --nocapture
-      - name: 何度も起動する
-        if: always() && runner.os == 'macOS'
+      - run: cargo build --locked --workspace --all-features --tests
+      - name: 落ちるまで回す
         run: |
-          for i in $(seq 1 12); do echo "== $i"; cargo test -q --locked --workspace --all-features --test residency -- --test-threads=1 --nocapture a_lost the_size opening 2>&1 | tail -90 | cut -c1-200; done
-          ls -la ~/Library/Logs/DiagnosticReports | tail -20
-          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*hiki* | head -2); do echo "#### $f"; head -c 9000 "$f"; done
+          set +e
+          for i in $(seq 1 25); do echo "== $i"; cargo test -q --locked --workspace --all-features --test residency -- --test-threads=1 --nocapture a_lost the_size opening > out.txt 2>&1; grep -E "プロセス|test result" out.txt; grep -q "wait_status(11)" out.txt && n=$((n+1)); [ "${n:-0}" -ge 2 ] && break; done
+          sleep 20; ls -la ~/Library/Logs/DiagnosticReports | tail -8
+          python3 ../tmp-soak/ips.py
   soak:
     if: contains(github.event.head_commit.message, 'soak')
     strategy:
