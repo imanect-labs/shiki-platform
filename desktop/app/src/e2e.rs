@@ -72,12 +72,14 @@ enum Command {
         after_ms: u64,
         on: bool,
     },
+    /// ログイン時の起動の次の切り替えに、これだけかかることにする。
+    SlowAutostart {
+        ms: u64,
+    },
     /// 進んでいる接続の確認の数。
     Checks,
     /// 同梱画面を閉じるのと開き直すのを、別々のスレッドから同時に頼む。
     RaceSetup,
-    /// ログイン時の起動の、いま出ている印。OS には聞かない。
-    ShownAutostart,
     /// WebView の子プロセスの番号（macOS）。
     #[cfg(target_os = "macos")]
     WebviewProcesses,
@@ -124,6 +126,7 @@ pub fn redirect_download(destination: &mut PathBuf) {
 #[derive(Default)]
 struct Hooks {
     answers: VecDeque<(Duration, bool)>,
+    change: Option<Duration>,
     menu_open: bool,
 }
 
@@ -139,10 +142,24 @@ pub fn autostart_answer() -> Option<bool> {
     Some(on)
 }
 
-/// トレイのメニューが開いた。閉じる合図まで返らない。
-pub fn menu_opened(mark: Option<bool>) {
+pub fn autostart_changing(on: bool) {
+    let wait = hooks().change.take();
+    log("autostart", if on { "on" } else { "off" });
+    thread::sleep(wait.unwrap_or_default());
+}
+
+/// 窓を作れない PC の代わり。環境変数 `SHIKI_DESKTOP_E2E_NO_WINDOW` があると、同梱画面を開けない。
+pub fn may_open_window() -> tauri::Result<()> {
+    match env::var_os("SHIKI_DESKTOP_E2E_NO_WINDOW") {
+        Some(_) => Err(std::io::Error::other("窓を作れない").into()),
+        None => Ok(()),
+    }
+}
+
+/// トレイのメニューが、ログイン時の起動の項目に `autostart` を置いて開いた。閉じる合図まで返らない。
+pub fn menu_opened(autostart: &str) {
     hooks().menu_open = true;
-    log("tray-menu", &format!("{mark:?}"));
+    log("tray-menu", autostart);
     while hooks().menu_open {
         thread::sleep(Duration::from_millis(20));
     }
@@ -217,8 +234,15 @@ fn run(app: &AppHandle, command: Command) -> Value {
             }
         }
         Command::Menu { id } => {
-            menu::handle(app, &id);
-            json!({})
+            // 本物と同じく、主スレッドで受ける。
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let handle = app.clone();
+            let sent = app.run_on_main_thread(move || {
+                menu::handle(&handle, &id);
+                sender.send(()).ok();
+            });
+            let done = sent.is_ok() && receiver.recv_timeout(Duration::from_secs(10)).is_ok();
+            json!({ "value": done })
         }
         Command::Close { window } => {
             let closed = app.get_webview_window(&window).map(|window| window.close());
@@ -297,6 +321,10 @@ fn run(app: &AppHandle, command: Command) -> Value {
                 .push_back((Duration::from_millis(after_ms), on));
             json!({})
         }
+        Command::SlowAutostart { ms } => {
+            hooks().change = Some(Duration::from_millis(ms));
+            json!({})
+        }
         Command::Checks => {
             let checks = app.state::<crate::state::AppState>().lock().checks.len();
             json!({ "value": checks })
@@ -308,7 +336,6 @@ fn run(app: &AppHandle, command: Command) -> Value {
             let done = matches!((close.join(), open.join()), (Ok(Ok(())), Ok(Ok(()))));
             json!({ "value": done })
         }
-        Command::ShownAutostart => json!({ "value": crate::tray::shown_mark(app) }),
         #[cfg(target_os = "macos")]
         Command::WebviewProcesses => on(app, "web", |window| {
             let (sender, receiver) = std::sync::mpsc::channel();

@@ -6,7 +6,8 @@ use tauri::AppHandle;
 
 /// この OS で使えるか。
 pub fn available() -> bool {
-    platform::available()
+    // テストでは、使えない OS（Linux）でもメニューの動きを確かめる。
+    cfg!(feature = "e2e") || platform::available()
 }
 
 /// OS に聞くので、主スレッドからは呼ばない。
@@ -20,7 +21,7 @@ pub fn is_on(app: &AppHandle) -> bool {
 
 pub fn set(app: &AppHandle, on: bool) -> Result<(), String> {
     #[cfg(feature = "e2e")]
-    crate::e2e::log("autostart", if on { "on" } else { "off" });
+    crate::e2e::autostart_changing(on);
     platform::set(app, on).map_err(|error| error.to_string())
 }
 

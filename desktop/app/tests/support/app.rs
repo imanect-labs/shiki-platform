@@ -43,10 +43,23 @@ impl App {
     }
 
     /// 設定の読み込みが遅い PC の代わりに、起動の準備を `wait` だけ止めて始める。
-    pub fn start_slowly(dir: PathBuf, wait: Duration) -> Self {
-        let mut command = launch(&dir, &[]);
+    pub fn start_slowly(dir: PathBuf, arguments: &[&str], wait: Duration) -> Self {
+        let mut command = launch(&dir, arguments);
         command.env("SHIKI_DESKTOP_E2E_SLOW_START", wait.as_millis().to_string());
         Self::own(command, dir)
+    }
+
+    /// 窓を作れない PC の代わり。画面を開けないアプリを起動する。
+    pub fn start_without_windows(dir: PathBuf) -> Self {
+        let mut command = launch(&dir, &[]);
+        command.env("SHIKI_DESKTOP_E2E_NO_WINDOW", "1");
+        Self::own(command, dir)
+    }
+
+    /// 自分から終わるのを待ち、終わり方の番号を返す。
+    pub fn wait_exit(&mut self) -> Option<i32> {
+        wait_for("アプリの終了", || !self.is_running());
+        self.process.wait().unwrap().code()
     }
 
     fn own(mut command: Command, dir: PathBuf) -> Self {

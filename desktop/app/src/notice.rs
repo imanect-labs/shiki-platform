@@ -32,3 +32,35 @@ pub fn show(app: &AppHandle, title: &str, body: &str) {
         eprintln!("{title}: {body}");
     }
 }
+
+/// 閉じるまで待つ知らせ。窓を出せないときのように、通知では見落とされて困るときだけに使う。主スレッドで呼ぶ。
+pub fn alert(title: &str, body: &str) {
+    #[cfg(feature = "e2e")]
+    {
+        let _ = body;
+        crate::e2e::log("alert", title);
+    }
+    #[cfg(all(windows, not(feature = "e2e")))]
+    message_box(title, body);
+    #[cfg(all(target_os = "macos", not(feature = "e2e")))]
+    crate::macos::notification::alert(title, body);
+    #[cfg(not(any(windows, target_os = "macos", feature = "e2e")))]
+    eprintln!("{title}: {body}");
+}
+
+#[cfg(all(windows, not(feature = "e2e")))]
+#[allow(unsafe_code)]
+fn message_box(title: &str, body: &str) {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    // SAFETY: 渡した文字列は、閉じて返るまで生きている。
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(body),
+            &HSTRING::from(title),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use support::{wait_for, App, Site, World};
@@ -328,65 +328,104 @@ fn opening_on_the_login_page_also_checks_the_server() {
     assert_eq!(app.url("web"), login);
 }
 
-/// トレイのメニューが開いた記録。そのとき出ていた、ログイン時の起動の印。
+/// トレイのメニューが開いた記録。そのとき置かれていた、ログイン時の起動の項目の id。
 fn menus(app: &App) -> Vec<String> {
     let events = app.events();
     let menus = events.iter().filter_map(|e| e.strip_prefix("tray-menu "));
     menus.map(str::to_owned).collect()
 }
 
-/// OS の返事が遅れたり、続けて押されたりしても、選ぶと「見えていた印の反対」になる。
-#[test]
-fn the_tray_menu_acts_on_the_mark_it_showed() {
-    let app = App::start(None);
-    app.wait_text("form", "接続先の Shiki");
-    let answer = |after_ms: u64, on: bool| {
-        app.command(json!({ "answer_autostart": { "after_ms": after_ms, "on": on } }));
-    };
-    let click = || app.command(json!("click_tray"));
-    let wait_menus = |marks: &[&str]| {
-        wait_for(&format!("メニュー {marks:?}"), || menus(&app) == marks);
-    };
-    let chosen = || {
-        let events = app.events();
-        let chosen = events.iter().filter_map(|e| e.strip_prefix("autostart "));
-        chosen.map(str::to_owned).collect::<Vec<_>>()
-    };
-
-    // 1 つ目の返事は間に合わない。待っているあいだと、開いているあいだに押した分は、重ねて開かない。
-    answer(1500, true);
-    click();
-    click();
-    wait_menus(&["None"]);
-    click();
-    // 確かめられなかった項目は、選んでも動かない。遅れて届いた返事も使わない。
-    std::thread::sleep(Duration::from_secs(1));
-    app.menu("autostart");
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(menus(&app), ["None"]);
-    assert_eq!(chosen(), Vec::<String>::new());
-    app.command(json!("close_tray_menu"));
-
-    // 閉じれば、また開ける。開いているあいだに押された分は、見えている印を変えない。
-    std::thread::sleep(Duration::from_millis(200));
-    answer(0, true);
-    click();
-    wait_menus(&["None", "Some(true)"]);
-    answer(0, false);
-    click();
-    std::thread::sleep(Duration::from_millis(500));
-    app.menu("autostart");
-    app.command(json!("close_tray_menu"));
-    wait_for("外す", || chosen() == ["off"]);
-    assert_eq!(menus(&app), ["None", "Some(true)"]);
+/// 始まった切り替え。
+fn changes(app: &App) -> Vec<String> {
+    let events = app.events();
+    let changes = events.iter().filter_map(|e| e.strip_prefix("autostart "));
+    changes.map(str::to_owned).collect()
 }
 
-/// 起動の準備が終わらないうちにもう一度起動しても、その後の二重起動が効く。
+/// トレイのメニューを開いて閉じ、置かれていた項目の id を返す。
+fn open_menu(app: &App) -> String {
+    let opened = menus(app).len();
+    // 前のメニューの後片付けが済むまで、押しても開かない。
+    wait_for("トレイのメニュー", || {
+        app.command(json!("click_tray"));
+        std::thread::sleep(Duration::from_millis(100));
+        menus(app).len() > opened
+    });
+    app.command(json!("close_tray_menu"));
+    menus(app).pop().unwrap()
+}
+
+fn answer(app: &App, after_ms: u64, on: bool) {
+    app.command(json!({ "answer_autostart": { "after_ms": after_ms, "on": on } }));
+}
+
+#[test]
+fn only_one_tray_menu_opens_and_a_late_answer_is_ignored() {
+    let app = App::start(None);
+    app.wait_text("form", "接続先の Shiki");
+    let click = || app.command(json!("click_tray"));
+    // 返事が間に合わない。待っているあいだと、開いているあいだに押した分は、重ねて開かない。
+    answer(&app, 1500, true);
+    click();
+    click();
+    wait_for("メニュー", || menus(&app) == ["autostart-unknown"]);
+    click();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(menus(&app), ["autostart-unknown"]);
+    // 確かめられなかった項目は、選んでも動かない。
+    app.menu("autostart-unknown");
+    app.command(json!("close_tray_menu"));
+    answer(&app, 0, false);
+    assert_eq!(open_menu(&app), "autostart-on");
+    assert_eq!(changes(&app), Vec::<String>::new());
+}
+
+/// 選んだ知らせがメニューを閉じた後に届き、その間に状態が変わっていても、見えていた印の反対になる。
+#[test]
+fn a_late_choice_does_what_its_menu_showed() {
+    let app = App::start(None);
+    app.wait_text("form", "接続先の Shiki");
+    // 2 つのメニューが、どちらも「入っている」と見せて閉じた。
+    answer(&app, 0, true);
+    let first = open_menu(&app);
+    answer(&app, 0, true);
+    let second = open_menu(&app);
+    app.menu(&first);
+    wait_for("1 つ目の切り替え", || changes(&app) == ["off"]);
+    // 1 つ目の切り替えが済み、次のメニューが「外れている」を見せた後に、2 つ目の知らせが届く。
+    wait_for("切り替えの終わり", || {
+        answer(&app, 0, false);
+        open_menu(&app) == "autostart-on"
+    });
+    app.menu(&second);
+    wait_for("2 つ目の切り替え", || {
+        changes(&app) == ["off", "off"]
+    });
+}
+
+/// 切り替えに時間がかかっても、メニューは開き、「終了」を選べる。
+#[test]
+fn a_slow_change_does_not_block_the_tray_menu() {
+    let mut app = App::start(None);
+    app.wait_text("form", "接続先の Shiki");
+    app.command(json!({ "slow_autostart": { "ms": 20000 } }));
+    app.menu("autostart-on");
+    wait_for("切り替えの始まり", || changes(&app) == ["on"]);
+    let start = Instant::now();
+    assert_eq!(open_menu(&app), "autostart-unknown");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    app.send(&json!({ "menu": { "id": "quit" } }));
+    wait_for("アプリの終了", || !app.is_running());
+    assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+/// 起動の準備中に届いた「開いてほしい」を、準備が済んだ後に果たす。
 #[test]
 fn a_second_start_during_the_first_one_is_not_lost() {
     let world = World::new();
     let dir = App::start(Some(&world.shiki.origin())).stop();
-    let mut app = App::start_slowly(dir, Duration::from_secs(3));
+    // 1 つ目はログイン時の起動なので、自分からは窓を出さない。出たら、2 つ目が頼んだもの。
+    let mut app = App::start_slowly(dir, &["--hidden"], Duration::from_secs(3));
     app.wait_event("starting ");
     app.start_again(&[]);
     wait_for("本体の窓", || app.windows() == ["web"]);
@@ -395,6 +434,18 @@ fn a_second_start_during_the_first_one_is_not_lost() {
     app.start_again(&[]);
     app.wait_look("web", "visible", true);
     assert!(app.is_running());
+}
+
+/// 最初の画面を作れなければ、理由を知らせて終わる。見えないまま残って、次の起動を妨げない。
+#[test]
+fn a_start_without_a_window_ends_with_a_reason() {
+    let world = World::new();
+    let dir = App::start(Some(&world.shiki.origin())).stop();
+    let mut app = App::start_without_windows(dir.clone());
+    assert_eq!(app.wait_exit(), Some(1));
+    app.wait_event("alert Shiki を起動できませんでした");
+    let app = App::start_in(dir);
+    wait_for("本体の窓", || app.windows() == ["web"]);
 }
 
 /// 閉じるのと開き直すのが同時でも、「あるのに見えない」同梱画面を残さない。
@@ -582,41 +633,29 @@ fn starting_at_login_follows_the_windows_settings() {
         .create(format!(r"{windows}\Explorer\StartupApproved\Run"))
         .unwrap();
     // メニューを開くたびに、OS の今の設定が出る。
-    let open_menu = || {
-        let opened = menus(&app).len();
-        app.command(json!("click_tray"));
-        wait_for("トレイのメニュー", || menus(&app).len() > opened);
-        app.command(json!("close_tray_menu"));
-        menus(&app).pop().unwrap()
-    };
-    let shown = || app.command(json!("shown_autostart"));
-    // 選んだ後の印。確かめる側からは OS に聞き直さない。
-    let choose = |on: bool| {
-        app.menu("autostart");
-        wait_for(&format!("起動の印が {on}"), || shown() == json!(on));
-    };
-
-    assert_eq!(open_menu(), "Some(false)");
-    choose(true);
+    assert_eq!(open_menu(&app), "autostart-on");
+    app.menu("autostart-on");
+    wait_for("入る", || run.get_string(&name).is_ok());
     let command = run.get_string(&name).unwrap();
     assert!(
         command.ends_with("shiki-desktop.exe\" --hidden"),
         "{command}"
     );
+    wait_for("入った印", || open_menu(&app) == "autostart-off");
 
     // タスクマネージャーで外したときに付く印。
     let mark = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
     approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
-    assert_eq!(shown(), json!(true));
-    assert_eq!(open_menu(), "Some(false)");
-    choose(true);
-    assert!(approved.get_value(&name).is_err());
+    assert_eq!(open_menu(&app), "autostart-on");
+    app.menu("autostart-on");
+    wait_for("外された印が消える", || {
+        approved.get_value(&name).is_err()
+    });
+    wait_for("入った印", || open_menu(&app) == "autostart-off");
 
-    // メニューを開いた後に OS の設定で外されても、選ぶと見えていた印の反対（外す）になる。
-    assert_eq!(open_menu(), "Some(true)");
-    approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
-    choose(false);
-    assert!(run.get_value(&name).is_err());
+    app.menu("autostart-off");
+    wait_for("外れる", || run.get_value(&name).is_err());
+    wait_for("外れた印", || open_menu(&app) == "autostart-on");
 }
 
 #[cfg(any(windows, target_os = "macos"))]

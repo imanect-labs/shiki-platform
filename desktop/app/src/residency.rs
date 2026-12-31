@@ -38,7 +38,7 @@ pub fn on_event(app: &AppHandle, event: &RunEvent) {
         } => {
             let hidden = app.state::<AppState>().lock().hiding;
             if hidden || !has_visible_windows {
-                open_or_log(app);
+                open_or_tell(app);
             }
         }
         _ => {}
@@ -61,18 +61,20 @@ pub fn on_second_start(app: &AppHandle, arguments: &[String]) {
 /// 起動の準備中に頼まれることがある。準備は主スレッドで行うので、主スレッドに回せば、必ず準備が済んでから開く。
 pub fn open_later(app: &AppHandle) {
     let handle = app.clone();
-    if let Err(error) = app.run_on_main_thread(move || open_or_log(&handle)) {
+    if let Err(error) = app.run_on_main_thread(move || open_or_tell(&handle)) {
         eprintln!("窓を開けませんでした: {error}");
     }
 }
 
-pub fn open_or_log(app: &AppHandle) {
+pub fn open_or_tell(app: &AppHandle) {
     if let Err(error) = open(app) {
         eprintln!("窓を開けませんでした: {error}");
+        // 利用者が頼んだのに何も出ないと、動いているのかも分からない。
+        notice::alert("Shiki の画面を開けませんでした", &error.to_string());
     }
 }
 
-/// 閉じる前の画面のまま、窓を前に出す。
+/// 閉じる前の画面のまま、窓を前に出す。主スレッドで呼ぶ。
 pub fn open(app: &AppHandle) -> tauri::Result<()> {
     unhide(app)?;
     // 閉じた同梱画面が、捨てられるまで残っていることがある。
@@ -85,7 +87,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
             return bring(&setup);
         }
         app.state::<AppState>().lock().screen = Screen::Start;
-        return windows::show_setup(app);
+        return windows::open_setup(app);
     };
     let was_hidden = app.state::<AppState>().lock().hiding;
     reveal(&web)?;
@@ -103,7 +105,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
     };
     if stopped {
         // 隠れているあいだに読み込めなくなっていた。
-        return windows::show_setup(app);
+        return windows::open_setup(app);
     }
     if was_hidden {
         windows::check_shown(app);

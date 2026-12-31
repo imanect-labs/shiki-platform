@@ -74,3 +74,14 @@ pub fn show(title: &str, body: &str) {
         &answered,
     );
 }
+
+/// 閉じるまで待つ知らせ。主スレッドの外では何もしない。
+pub fn alert(title: &str, body: &str) {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(body));
+    alert.runModal();
+}

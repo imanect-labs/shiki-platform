@@ -8,7 +8,10 @@ use tauri::{AppHandle, Wry};
 use crate::{residency, tray, windows};
 
 pub const OPEN: &str = "open";
-pub const AUTOSTART: &str = "autostart";
+/// ログイン時の起動の項目。選ぶと入れる・外す・（確かめられず）選べない。
+pub const AUTOSTART_ON: &str = "autostart-on";
+pub const AUTOSTART_OFF: &str = "autostart-off";
+pub const AUTOSTART_UNKNOWN: &str = "autostart-unknown";
 pub const QUIT: &str = "quit";
 pub const CHANGE_ADDRESS: &str = "change-address";
 pub const RELOAD: &str = "reload";
@@ -66,9 +69,12 @@ pub fn handle(app: &AppHandle, id: &str) {
     let result = match id {
         CHANGE_ADDRESS => windows::edit_address(app),
         RELOAD => windows::reload(app),
-        OPEN => residency::open(app),
-        AUTOSTART => {
-            tray::toggle_autostart(app);
+        OPEN => {
+            residency::open_or_tell(app);
+            Ok(())
+        }
+        AUTOSTART_ON | AUTOSTART_OFF => {
+            tray::change_autostart(app, id == AUTOSTART_ON);
             Ok(())
         }
         QUIT => {

@@ -46,7 +46,10 @@ pub fn show_setup(app: &AppHandle) -> tauri::Result<()> {
     on_main(app, open_setup)
 }
 
-fn open_setup(app: &AppHandle) -> tauri::Result<()> {
+/// 主スレッドで呼び、窓を作れたかを受け取る。
+pub fn open_setup(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(feature = "e2e")]
+    crate::e2e::may_open_window()?;
     let existing = app.get_webview_window(SETUP);
     {
         let state = app.state::<AppState>();

@@ -65,7 +65,15 @@ fn main() {
                 eprintln!("トレイにアイコンを出せませんでした: {error}");
             }
             if !residency::started_hidden() {
-                windows::show_setup(app.handle())?;
+                // 画面の無いまま常駐すると、もう一度起動しても開けない。理由を知らせて終わる。
+                if let Err(error) = windows::open_setup(app.handle()) {
+                    eprintln!("最初の画面を開けませんでした: {error}");
+                    notice::alert(
+                        "Shiki を起動できませんでした",
+                        &format!("画面を開けませんでした。\n{error}"),
+                    );
+                    std::process::exit(1);
+                }
             }
             #[cfg(feature = "e2e")]
             e2e::start(app.handle().clone());
