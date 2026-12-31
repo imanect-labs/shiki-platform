@@ -107,7 +107,12 @@ fn different_version_is_reported() {
     assert_eq!(index.verify(A), Err(IndexError::VersionMismatch(A)));
     // 消し込みは、開けないフォルダがあってもほかを続け、最後に知らせる。
     assert_eq!(index.erase_deleted(), Err(IndexError::VersionMismatch(A)));
+    // 定期の仕事も、消した本文が残っているかもしれないことを、消すまで知らせ続ける。
+    for _ in 0..2 {
+        assert_eq!(index.maintain(), Err(IndexError::VersionMismatch(A)));
+    }
     index.remove_folder(A).unwrap();
+    assert_eq!(index.maintain(), Ok(()));
     assert_eq!(index.verify(A), Err(IndexError::NotIndexed(A)));
     index.erase_deleted().unwrap();
 }
@@ -187,6 +192,18 @@ fn unusable_root_is_an_io_error() {
     fs::write(&not_dir, b"x").unwrap();
     let e = DesktopIndex::open(&not_dir, manual()).err().unwrap();
     assert!(matches!(e, IndexError::Io { .. }), "{e:?}");
+}
+
+/// 索引の無いフォルダからの削除は成功だが、そのついでに書こうとした別のフォルダの失敗は隠さない。
+#[cfg(unix)]
+#[test]
+fn removing_from_a_missing_folder_does_not_hide_other_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = DesktopIndex::open(dir.path(), manual()).unwrap();
+    index.put(B, &file("b.txt", 1, &["売上"])).unwrap();
+    fs::rename(dir.path().join(B.to_string()), dir.path().join("away")).unwrap();
+    assert!(index.remove(A, &common::path("a.txt")).is_err());
+    index.remove(A, &common::path("a.txt")).unwrap();
 }
 
 /// 溜めた分を、入れた側ではない操作（検査）が失ったら、次に入れた側へ必ず伝える。

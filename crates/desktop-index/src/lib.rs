@@ -28,7 +28,7 @@ mod snippet;
 mod store;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -97,6 +97,9 @@ pub struct DesktopIndex {
     folders: Mutex<HashMap<FolderId, Arc<Folder>>>,
     /// 前のプロセスの消し残しを、全フォルダについて調べたか。
     leftovers_checked: AtomicBool,
+    /// 上で調べたときに、壊れているか版が違って開けなかったフォルダ。消した本文が残っているかもしれないので、消される
+    /// まで `maintain` が知らせ続ける。
+    unusable: Mutex<BTreeMap<FolderId, IndexError>>,
     /// 置き場所のロックを持つ。フィールドは宣言の順に捨てられるので、最後に置く。先に放すと、書き込みのスレッドが
     /// 終わる前に、別のプロセスが同じ場所を開けてしまう。
     store: Store,
@@ -126,6 +129,7 @@ impl DesktopIndex {
             writer: Mutex::new(Writer::default()),
             folders: Mutex::new(HashMap::new()),
             leftovers_checked: AtomicBool::new(false),
+            unusable: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -161,14 +165,10 @@ impl DesktopIndex {
     /// # Errors
     /// [`put`](Self::put) と同じ。
     pub fn remove(&self, folder: FolderId, path: &RelPath) -> Result<WriteState> {
-        let removed = self.write(folder, 0, false, |index, writer| {
+        self.write(folder, 0, false, |index, writer| {
             writer.delete_term(index.fields.key(path));
             Ok(())
-        });
-        match removed {
-            Err(IndexError::NotIndexed(_)) => Ok(WriteState::Committed),
-            other => other,
-        }
+        })
     }
 
     fn write(
@@ -198,7 +198,12 @@ impl DesktopIndex {
     ) -> Result<WriteState> {
         if !writer.is_open_for(folder) {
             writer.finish(&self.config)?;
-            writer.open(self.folder(folder, create)?, &self.config)?;
+            let folder = match self.folder(folder, create) {
+                // 索引の無いフォルダからの削除。することが無い。ほかの操作の失敗をここに混ぜないよう、開くときだけ見る。
+                Err(IndexError::NotIndexed(_)) if !create => return Ok(WriteState::Committed),
+                other => other?,
+            };
+            writer.open(folder, &self.config)?;
         }
         writer.stage(bytes, op)?;
         if writer.is_due(&self.config) {
@@ -227,7 +232,8 @@ impl DesktopIndex {
     /// ファイルからも消す。最初の 1 回は、全フォルダを開いて前のプロセスの消し残しを調べ、その場で消す。
     ///
     /// # Errors
-    /// 書けなかった、消し切れなかった（最初の失敗を返す）。失敗しても、ほかの仕事は済ませてある。消し残しは、次に
+    /// 書けなかった、消し切れなかった、壊れているか版が違って消した内容を調べられないフォルダがある（最初の失敗を返す。
+    /// [`IndexError::needs_rebuild`] なら、そのフォルダを [`remove_folder`](Self::remove_folder) で消すまで返し続ける）。失敗しても、ほかの仕事は済ませてある。消し残しは、次に
     /// 呼んだときにやり直す。
     pub fn maintain(&self) -> Result<()> {
         let mut writer = lock(&self.writer);
@@ -250,16 +256,22 @@ impl DesktopIndex {
                 result = result.and(self.erase(&folder));
             }
         }
-        result
+        match lock(&self.unusable).values().next() {
+            Some(e) => result.and(Err(e.clone())),
+            None => result,
+        }
     }
 
-    /// すべてのフォルダを開く。壊れた・版の違うフォルダは飛ばす（使うときにエラーになる。何度試しても開けない）。
+    /// すべてのフォルダを開く。壊れた・版の違うフォルダは、何度試しても開けないので、覚えておいて先へ進む。
     fn open_all(&self) -> Result<()> {
         let mut result = Ok(());
         for id in self.store.folders()? {
             match self.folder(id, false) {
-                Err(e) if !e.needs_rebuild() => result = result.and(Err(e)),
-                _ => {}
+                Ok(_) => {}
+                Err(e) if e.needs_rebuild() => {
+                    lock(&self.unusable).insert(id, e);
+                }
+                Err(e) => result = result.and(Err(e)),
             }
         }
         result
@@ -308,7 +320,9 @@ impl DesktopIndex {
         if let Some(f) = open.remove(&folder) {
             *f.state.write().unwrap_or_else(PoisonError::into_inner) = None;
         }
-        self.store.remove(folder)
+        self.store.remove(folder)?;
+        lock(&self.unusable).remove(&folder);
+        Ok(())
     }
 
     /// すべてのフォルダの索引を消す。アカウントの切り替え、端末の失効、全部の作り直しで使う。
@@ -336,6 +350,9 @@ impl DesktopIndex {
     }
 
     /// 検索する。フォルダの許可と原本の digest を `check` に聞き、確かめられたものだけを返す。
+    ///
+    /// 返すファイルは最後に 1 つずつ確かめるので、確かめた後、結果が戻るまでの間に原本が変わることは防げない。中身を
+    /// 使う直前にも守りたいときは、[`Hit::digest`] と原本を比べる。
     ///
     /// # Errors
     /// 検索語が長すぎる、索引を読めない。フォルダを開けないだけなら [`SearchOutcome::unavailable`] に入れ、
