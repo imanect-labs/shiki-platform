@@ -108,6 +108,17 @@ def lock_path(manifest: str) -> str:
     return manifest[: -len("Cargo.toml")] + "Cargo.lock" if manifest.endswith("Cargo.toml") else manifest
 
 
+def confirming_jobs(failed: list[dict]) -> list[str]:
+    """落ちた lock ごとに、直した PR のどのジョブを見ればよいか。desktop は自分のワークフローだけが検査する。"""
+    desktop = [r for r in failed if r["manifest"].startswith("desktop/")]
+    out = []
+    if len(desktop) < len(failed):
+        out.append("- ルート・guest・runner の Cargo.lock: `cargo-deny (advisories・依存を変えた PR)`")
+    if desktop:
+        out.append("- `desktop/Cargo.lock`: `Desktop / fmt / cargo-deny`（設定は `desktop/deny.toml`）")
+    return out
+
+
 def crate_label(f: dict) -> str:
     return ", ".join(f"{name} {version}".strip() for name, version in f["crates"]) or "（不明）"
 
@@ -164,16 +175,20 @@ def render_markdown(results: list[dict], run_url: str = "", sha: str = "", ref: 
         out += [line[:MESSAGE_LIMIT] for line in r["raw"][-RAW_TAIL_LINES:]] or ["（出力なし）"]
         out += ["```", ""]
 
+    all_locks = "・".join(f"`{lock_path(r['manifest'])}`" for r in results)
     out += [
         "## 直し方",
         "",
         "- 脆弱性（vulnerability）: advisory の `Solution: Upgrade to ...` の版へ "
         "`cargo update -p <crate> --precise <版>` で上げる（推移依存で届かなければ親の crate を上げる）",
         "- yanked: `cargo update -p <crate> --precise <未 yank の版>` で lock の 1 件だけ上げる",
-        "- Cargo.lock が 3 つある（ルート・`crates/script-runtime/guest`・`crates/tabular/runner`）。全部で直す",
+        f"- Cargo.lock は {len(results)} つある（{all_locks}）。"
+        "同じ crate が落ちた lock の全部で直す",
         "",
         "このワークフロー（`.github/workflows/deps-advisories.yml`）は PR のゲート（ci-ok）に入らない。"
-        "直す PR は Cargo.lock を変えるので、その PR の `cargo-deny (advisories・依存を変えた PR)` で直ったか確かめられる。",
+        "直す PR は Cargo.lock を変えるので、その PR の次のジョブで直ったか確かめられる。",
+        "",
+        *confirming_jobs(failed),
     ]
     body = "\n".join(out) + "\n"
     if len(body) > BODY_LIMIT:

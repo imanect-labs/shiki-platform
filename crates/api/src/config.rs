@@ -69,6 +69,9 @@ pub struct AppConfig {
     /// 既定は使わない。
     #[serde(default)]
     pub egress: EgressConfig,
+    /// 背景地図（自前で配る PMTiles・design.md §4.7）。既定は地図データなし。
+    #[serde(default)]
+    pub map: MapConfig,
 }
 
 /// Office 統合（Collabora＋WOPI ホスト）の設定（`SHIKI__OFFICE__*`）。
@@ -346,6 +349,7 @@ mod data_tests;
 #[cfg(test)]
 mod decision_tests;
 mod egress;
+mod map;
 mod miniapp;
 #[cfg(test)]
 mod prompt_cache_tests;
@@ -365,6 +369,7 @@ pub use backends::{
     UploadGcConfig, VectorConfig, VectorStoreBackend, WebSearchBackend, WebSearchConfig,
 };
 pub use egress::EgressConfig;
+pub use map::{MapConfig, BASEMAP_FILE};
 pub use miniapp::MINIAPP_OAUTH_CALLBACK_PATH;
 
 #[derive(Debug, thiserror::Error)]

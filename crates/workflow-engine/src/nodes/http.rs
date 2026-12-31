@@ -7,17 +7,6 @@
 use secrets::DestinationBinding;
 use serde_json::{json, Value};
 
-/// http.request のリクエスト仕様（IR params から組む）。
-#[derive(Debug, Clone)]
-pub struct HttpSpec {
-    pub method: String,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
-    /// この step の冪等キー（Idempotency-Key ヘッダに載せる）。
-    pub idempotency_key: String,
-}
-
 /// http 実行の失敗理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpDenied {
