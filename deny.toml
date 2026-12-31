@@ -104,7 +104,9 @@ deny = [
     { crate = "aws-sdk-s3", wrappers = ["shiki-storage"], reason = "オブジェクトストアは StorageService 経由のみ" },
     # 全文索引は RAG の二段 authz（pre-filter ＋ post-filter）の内側にだけ置く。
     # lindera-tantivy は形態素解析のトークナイザ（tantivy の拡張）で、索引を読み書きしない。
-    { crate = "tantivy", wrappers = ["shiki-rag", "lindera-tantivy"], reason = "全文索引は RAG の二段 authz の内側のみ" },
+    # shiki-desktop-index は、PC 側の検索索引（docs/shiki-desktop.md §4.2.1）。サーバーのデータを持たず、
+    # サーバーのクレートからは使わない。結果を返す前に、フォルダの許可と原本の digest を呼ぶ側に確かめる。
+    { crate = "tantivy", wrappers = ["shiki-rag", "lindera-tantivy", "shiki-desktop-index"], reason = "全文索引は RAG の二段 authz の内側と、PC 側の検索索引のみ" },
 ]
 
 [sources]
