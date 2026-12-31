@@ -1,10 +1,15 @@
 //! アプリのメニュー。
 
+#[cfg(target_os = "macos")]
+use tauri::menu::PredefinedMenuItem;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Wry};
 
-use crate::windows;
+use crate::{residency, tray, windows};
 
+pub const OPEN: &str = "open";
+pub const AUTOSTART: &str = "autostart";
+pub const QUIT: &str = "quit";
 pub const CHANGE_ADDRESS: &str = "change-address";
 pub const RELOAD: &str = "reload";
 
@@ -21,7 +26,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .separator();
     #[cfg(target_os = "macos")]
     let main = main.hide_with_text("Shiki を隠す").separator();
-    let main = main.quit_with_text("終了").build()?;
+    // OS の定型の「終了」は、アプリに断らずに終わる。窓の場所を覚えてから終わるよう、自前の項目にする。
+    let quit = MenuItemBuilder::with_id(QUIT, "終了");
+    #[cfg(target_os = "macos")]
+    let quit = quit.accelerator("Cmd+Q");
+    let main = main.item(&quit.build(app)?).build()?;
     let menu = MenuBuilder::new(app).item(&main);
     // macOS ではメニューに無いと Cmd+C・Cmd+V などが WebView に届かない。
     #[cfg(target_os = "macos")]
@@ -36,6 +45,21 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             .select_all_with_text("すべてを選択")
             .build()?,
     );
+    #[cfg(target_os = "macos")]
+    let menu = {
+        let window = SubmenuBuilder::new(app, "ウィンドウ")
+            .minimize_with_text("しまう")
+            .item(&PredefinedMenuItem::fullscreen(
+                app,
+                Some("フルスクリーンにする"),
+            )?)
+            .separator()
+            .close_window_with_text("閉じる")
+            .build()?;
+        // 開いている窓の一覧は OS が足す。
+        window.set_as_windows_menu_for_nsapp()?;
+        menu.item(&window)
+    };
     menu.build()
 }
 
@@ -43,6 +67,15 @@ pub fn handle(app: &AppHandle, id: &str) {
     let result = match id {
         CHANGE_ADDRESS => windows::edit_address(app),
         RELOAD => windows::reload(app),
+        OPEN => residency::open(app),
+        AUTOSTART => {
+            tray::toggle_autostart(app);
+            Ok(())
+        }
+        QUIT => {
+            app.exit(0);
+            Ok(())
+        }
         _ => Ok(()),
     };
     if let Err(error) = result {

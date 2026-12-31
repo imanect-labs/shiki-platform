@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -34,6 +34,10 @@ impl App {
     }
 
     pub fn start_in(dir: PathBuf) -> Self {
+        Self::start_with(dir, &[])
+    }
+
+    pub fn start_with(dir: PathBuf, arguments: &[&str]) -> Self {
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -41,17 +45,55 @@ impl App {
                 fs::remove_file(path).unwrap();
             }
         }
-        let process = Command::new(env!("CARGO_BIN_EXE_shiki-desktop"))
-            .env("SHIKI_DESKTOP_E2E_DIR", &dir)
-            // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .spawn()
-            .unwrap();
+        let process = launch(&dir, arguments);
         Self {
             process,
             dir,
             next: Cell::new(1),
         }
+    }
+
+    /// 動いているあいだに、もう一度起動する。2 つ目が自分から終わるのを待つ。
+    pub fn start_again(&self, arguments: &[&str]) {
+        let mut second = launch(&self.dir, arguments);
+        wait_for("2 つ目が終わる", || {
+            second.try_wait().unwrap().is_some()
+        });
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.process.try_wait().unwrap().is_none()
+    }
+
+    pub fn menu(&self, id: &str) {
+        self.command(json!({ "menu": { "id": id } }));
+    }
+
+    pub fn close(&self, window: &str) {
+        self.command(json!({ "close": { "window": window } }));
+    }
+
+    pub fn look(&self, window: &str) -> Value {
+        self.command(json!({ "look": { "window": window } }))
+    }
+
+    pub fn wait_look(&self, window: &str, key: &str, value: bool) {
+        wait_for(&format!("{window} の {key} が {value}"), || {
+            self.look(window)[key] == value
+        });
+    }
+
+    pub fn windows(&self) -> Vec<String> {
+        let value = self.command(json!("windows"));
+        value.as_object().unwrap().keys().cloned().collect()
     }
 
     /// 終わるのを待ち、同じ設定で起動し直せるようにフォルダを返す。
@@ -162,6 +204,16 @@ impl App {
             self.events().iter().any(|e| e == event)
         });
     }
+}
+
+fn launch(dir: &Path, arguments: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_shiki-desktop"))
+        .args(arguments)
+        .env("SHIKI_DESKTOP_E2E_DIR", dir)
+        // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .spawn()
+        .unwrap()
 }
 
 impl Drop for App {

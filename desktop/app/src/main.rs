@@ -3,26 +3,43 @@
 //! 今の Web 画面をそのまま開くだけのアプリ。窓は 2 種類ある:
 //! - `setup`: アプリに同梱した小さな画面（`ui/`）。アドレスの入力と、つながらないときの案内。
 //! - `web`・`web-N`: 設定した Shiki を映す窓と、そこから開いた窓。ネイティブの機能は 1 つも渡さない。
+//!
+//! `web` は閉じても隠れるだけで、アプリはトレイで動き続ける（`residency`）。
 
 // 配るビルドでは、Windows で黒いコンソールを一緒に出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod commands;
+#[cfg(any(windows, target_os = "macos", test))]
+mod context_menu;
 #[cfg(feature = "e2e")]
 mod e2e;
 mod external;
+mod geometry;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
+mod notice;
 mod probe;
+mod residency;
 mod settings;
 mod state;
+mod tray;
 mod windows;
 
 use tauri::Manager;
 
 fn main() {
-    let result = tauri::Builder::default()
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "e2e")]
+    e2e::isolate(&mut context);
+    let app = tauri::Builder::default()
+        // 2 つ目はここで終わり、動いている方に知らせる。ほかの準備より先に置く。
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            residency::on_second_start(app, &arguments);
+        }))
         .menu(menu::build)
         .on_menu_event(|app, event| menu::handle(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
@@ -32,15 +49,25 @@ fn main() {
         ])
         .setup(|app| {
             let settings = settings::Settings::load(app.handle());
-            app.manage(state::AppState::new(settings));
+            let geometry = geometry::Store::load(app.handle());
+            app.manage(state::AppState::new(settings, geometry));
             #[cfg(feature = "e2e")]
             e2e::start(app.handle().clone());
-            windows::show_setup(app.handle())?;
+            if let Err(error) = tray::build(app.handle()) {
+                // アイコンが無くても、もう一度起動すれば窓を開ける。
+                eprintln!("トレイにアイコンを出せませんでした: {error}");
+            }
+            if !residency::started_hidden() {
+                windows::show_setup(app.handle())?;
+            }
             Ok(())
         })
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        eprintln!("Shiki Desktop を起動できませんでした: {error}");
-        std::process::exit(1);
+        .build(context);
+    match app {
+        Ok(app) => app.run(|app, event| residency::on_event(app, &event)),
+        Err(error) => {
+            eprintln!("Shiki Desktop を起動できませんでした: {error}");
+            std::process::exit(1);
+        }
     }
 }

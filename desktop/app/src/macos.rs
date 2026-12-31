@@ -1,9 +1,18 @@
-//! macOS だけの中継。
+//! macOS だけの部品と、枠の読み込みの中継。
 //!
 //! Tauri（wry）の `on_navigation` は、macOS では画面の中の枠（iframe）の読み込みでも呼ばれるが、枠かどうかを
 //! 教えてくれない（Windows では枠では呼ばれない）。そのままだと、Shiki の画面に埋め込まれた Office やミニアプリの
 //! 枠が「ほかのサイトへの移動」として止まる。枠の読み込みだけをここで通し、残りはすべて wry に渡す。
 #![allow(unsafe_code)]
+
+pub mod login_item;
+pub mod notification;
+mod window;
+
+pub use login_item::launched_at_login;
+#[cfg(feature = "e2e")]
+pub use window::right_click;
+pub use window::{after_full_screen, trim_context_menu};
 
 use std::cell::RefCell;
 use std::collections::HashMap;

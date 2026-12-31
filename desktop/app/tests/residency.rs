@@ -1,0 +1,501 @@
+//! 窓が無くても動き続けることの結合テスト。動かし方は `tests/webview.rs` と同じ。
+#![cfg(feature = "e2e")]
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use support::{wait_for, App, Site, World};
+
+const RETRY: &str = "document.getElementById('retry').click(); 1";
+const DRAFT: &str = "document.querySelector('textarea')?.value";
+
+fn connected(world: &World) -> App {
+    let app = App::start(Some(&world.shiki.origin()));
+    settle(world, &app);
+    app
+}
+
+fn settle(world: &World, app: &App) {
+    world.shiki.wait_hit("/");
+    app.go("web", "/home");
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+}
+
+fn write_draft(app: &App) {
+    app.eval(
+        "web",
+        "document.body.innerHTML = '<textarea></textarea>'; \
+         document.querySelector('textarea').value = '書きかけ'; 1",
+    );
+}
+
+fn hide(app: &App) {
+    app.close("web");
+    app.wait_look("web", "visible", false);
+}
+
+fn notices(app: &App) -> usize {
+    let events = app.events();
+    events.iter().filter(|e| e.starts_with("notice ")).count()
+}
+
+#[test]
+fn closing_the_window_keeps_the_page_and_the_draft() {
+    let world = World::new();
+    let mut app = connected(&world);
+    write_draft(&app);
+    let hits = world.shiki.hits().len();
+
+    hide(&app);
+    assert!(app.is_running());
+    assert_eq!(notices(&app), 1);
+
+    app.menu("open");
+    app.wait_look("web", "visible", true);
+    assert_eq!(app.eval("web", DRAFT), json!("書きかけ"));
+    assert_eq!(app.url("web"), world.shiki.url("/home"));
+    assert_eq!(world.shiki.hits().len(), hits);
+    assert_eq!(app.windows(), ["web"]);
+
+    // 知らせるのは初めての 1 回だけ。アプリを開き直した後も同じ。
+    hide(&app);
+    let app = App::start_in(app.stop());
+    wait_for("本体の窓", || app.windows() == ["web"]);
+    hide(&app);
+    assert_eq!(notices(&app), 1);
+}
+
+#[test]
+fn a_window_opened_by_the_page_still_closes() {
+    let world = World::new();
+    let app = connected(&world);
+    app.act("web", "window.open('/child')");
+    app.wait_url("web-1", &world.shiki.url("/child"));
+    app.close("web-1");
+    wait_for("開いた窓が閉じる", || app.windows() == ["web"]);
+    app.wait_look("web", "visible", true);
+    assert_eq!(notices(&app), 0);
+}
+
+#[test]
+fn closing_the_address_screen_leaves_the_app_running() {
+    let mut app = App::start(None);
+    app.wait_text("form", "接続先の Shiki");
+    app.close("setup");
+    wait_for("窓が無くなる", || app.windows().is_empty());
+    assert!(app.is_running());
+    assert_eq!(notices(&app), 1);
+    app.menu("open");
+    app.wait_text("form", "接続先の Shiki");
+}
+
+#[test]
+fn closing_while_connecting_does_not_bring_a_window_back() {
+    let world = World::new();
+    world.shiki.hold_checks(true);
+    let app = App::start(Some(&world.shiki.origin()));
+    let check = world.shiki.wait_check("/auth/login", 0);
+    app.close("setup");
+    wait_for("窓が無くなる", || app.windows().is_empty());
+    world.shiki.answer(check, true);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(app.windows(), Vec::<String>::new());
+    world.shiki.hold_checks(false);
+    app.menu("open");
+    wait_for("本体の窓", || app.windows() == ["web"]);
+}
+
+#[test]
+fn a_second_start_brings_the_hidden_window_forward() {
+    let world = World::new();
+    let mut app = connected(&world);
+    hide(&app);
+
+    // ログイン時の起動が重なっただけなら、窓は出さない。
+    app.start_again(&["--hidden"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(app.look("web")["visible"], json!(false));
+
+    app.start_again(&["shiki://something", "/some/file"]);
+    app.wait_look("web", "visible", true);
+    // CI の macOS は、画面の前にいる人がいないので前面かどうかが決まらない。
+    if cfg!(windows) {
+        app.wait_look("web", "focused", true);
+    }
+    assert!(app.is_running());
+    assert_eq!(app.windows(), ["web"]);
+    assert_eq!(app.url("web"), world.shiki.url("/home"));
+}
+
+#[test]
+fn a_start_at_login_shows_no_window() {
+    let world = World::new();
+    let dir = App::start(Some(&world.shiki.origin())).stop();
+    let hits = world.shiki.hits().len();
+    let app = App::start_with(dir, &["--hidden"]);
+    // 答えが返るのは、起動が終わってから。
+    assert_eq!(app.windows(), Vec::<String>::new());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(app.windows(), Vec::<String>::new());
+    assert_eq!(world.shiki.hits().len(), hits);
+    app.menu("open");
+    wait_for("本体の窓", || app.windows() == ["web"]);
+    app.wait_look("web", "visible", true);
+}
+
+fn near(look: &Value, key: &str, expected: f64) -> bool {
+    (look[key].as_f64().unwrap() - expected).abs() <= 2.0
+}
+
+fn saved(dir: &Path) -> Value {
+    let bytes = fs::read(dir.join("window.json")).unwrap_or_default();
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[test]
+fn the_size_and_place_come_back() {
+    let world = World::new();
+    let app = connected(&world);
+    let place = json!({ "window": "web", "x": 90, "y": 70, "width": 700, "height": 520 });
+    app.command(json!({ "place": place }));
+    let placed = |app: &App| {
+        let look = app.look("web");
+        let near = |key, expected| near(&look, key, expected);
+        near("x", 90.0) && near("y", 70.0) && near("width", 700.0) && near("height", 520.0)
+    };
+    wait_for("窓が動く", || placed(&app));
+    wait_for("覚える", || near(&saved(app.dir()), "width", 700.0));
+
+    let app = App::start_in(app.stop());
+    wait_for("本体の窓", || app.windows() == ["web"]);
+    wait_for("前の場所", || placed(&app));
+
+    app.command(json!({ "maximize": { "window": "web" } }));
+    app.wait_look("web", "maximized", true);
+    // 動きが落ち着いてから閉じる。
+    std::thread::sleep(Duration::from_secs(1));
+    hide(&app);
+    let app = App::start_in(app.stop());
+    wait_for("本体の窓", || app.windows() == ["web"]);
+    app.wait_look("web", "maximized", true);
+    std::thread::sleep(Duration::from_secs(1));
+    // 元に戻したときの大きさは、最大化する前のもの。
+    let dir = app.stop();
+    let saved = saved(&dir);
+    assert_eq!(saved["maximized"], json!(true));
+    assert!(near(&saved, "width", 700.0), "{saved}");
+}
+
+#[test]
+fn a_lost_or_broken_place_still_opens_on_the_screen() {
+    let world = World::new();
+    let mut dir = App::start(Some(&world.shiki.origin())).stop();
+    let far = json!({ "x": 90000, "y": -90000, "width": 700, "height": 520 });
+    for file in [far.to_string(), "{\"x\":".to_owned(), String::new()] {
+        fs::write(dir.join("window.json"), &file).unwrap();
+        let app = App::start_in(dir);
+        wait_for("本体の窓", || app.windows() == ["web"]);
+        app.wait_look("web", "visible", true);
+        let look = app.look("web");
+        for key in ["x", "y"] {
+            let at = look[key].as_f64().unwrap();
+            assert!((-100.0..3000.0).contains(&at), "{file}: {look}");
+        }
+        dir = app.stop();
+    }
+}
+
+#[test]
+fn a_new_server_leaves_nothing_of_the_old_one() {
+    let (first, second) = (World::new(), World::new());
+    let app = connected(&first);
+    write_draft(&app);
+    app.eval("web", "window.name = 'old'; sessionStorage.old = 1");
+    hide(&app);
+    app.menu("change-address");
+    app.wait_text("form", "キャンセル");
+    // やめたら、隠れたまま。
+    app.eval("setup", "document.getElementById('cancel').click(); 1");
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    assert_eq!(app.look("web")["visible"], json!(false));
+
+    app.menu("change-address");
+    app.wait_text("form", "キャンセル");
+    app.eval("setup", &format!(
+        "document.getElementById('address').value = '{}'; document.querySelector('[type=submit]').click(); 1",
+        second.shiki.origin(),
+    ));
+    second.shiki.wait_hit("/");
+    app.wait_url("web", &second.shiki.url("/"));
+    app.wait_look("web", "visible", true);
+    app.go("web", "/home");
+    // 窓を作り直したので、前の画面の名残（戻る先と窓の名前）が無い。
+    assert_eq!(app.eval("web", "window.name"), json!(""));
+    assert_eq!(app.eval("web", DRAFT), Value::Null);
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+}
+
+#[test]
+fn opening_while_the_server_is_down_shows_the_reason() {
+    let world = World::new();
+    let app = connected(&world);
+    write_draft(&app);
+    hide(&app);
+    let port = world.shiki.port();
+    world.shiki.stop();
+    app.menu("open");
+    app.wait_text("failure", "動いていない");
+    app.wait_text("failure", "もう一度");
+
+    // 戻ったら、出ていた画面と書きかけのまま続けられる。
+    let shiki = Site::shiki_on(port, &world.login);
+    app.eval("setup", RETRY);
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    assert_eq!(app.eval("web", DRAFT), json!("書きかけ"));
+    assert_eq!(shiki.hits(), Vec::<String>::new());
+
+    // 隠れているあいだに読み込みが失敗しても、窓は出さない。開いたときに知らせる。
+    hide(&app);
+    shiki.set_unavailable(true);
+    app.act("web", "location.reload()");
+    shiki.wait_hit("/home");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(app.windows(), ["web"]);
+    app.menu("open");
+    app.wait_text("failure", "エラー 503");
+    shiki.set_unavailable(false);
+    app.eval("setup", RETRY);
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    wait_for("画面の読み直し", || {
+        app.eval("web", "document.querySelector('h1')?.innerText") == json!("ok")
+    });
+}
+
+/// WebView の子プロセス。
+fn webview_processes() -> BTreeSet<u32> {
+    let output = if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }",
+            ])
+            .output()
+    } else {
+        Command::new("sh")
+            .args([
+                "-c",
+                "ps -axo pid=,command= | grep -E 'com\\.apple\\.WebKit|WebKit(Web|Network)Process' | grep -v grep | awk '{print $1}'",
+            ])
+            .output()
+    };
+    let output = String::from_utf8(output.unwrap().stdout).unwrap();
+    output
+        .split_whitespace()
+        .map(|id| id.parse().unwrap())
+        .collect()
+}
+
+/// `end` で終わり、WebView の子プロセスも残らないことを確かめる。
+fn assert_ends_cleanly(end: impl FnOnce(&App)) {
+    let world = World::new();
+    let before = webview_processes();
+    let mut app = connected(&world);
+    hide(&app);
+    let own: BTreeSet<_> = webview_processes().difference(&before).copied().collect();
+    assert!(!own.is_empty());
+    end(&app);
+    wait_for("アプリの終了", || !app.is_running());
+    wait_for("WebView の子プロセスの終了", || {
+        webview_processes().is_disjoint(&own)
+    });
+}
+
+#[test]
+fn quitting_leaves_no_process() {
+    assert_ends_cleanly(|app| app.menu("quit"));
+}
+
+/// ログアウトと PC の終了のとき、OS がアプリに送るもの。
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_computer_can_shut_down_without_being_asked() {
+    assert_ends_cleanly(|app| end_session(app.id()));
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn end_session(process: u32) {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_NORMAL, WM_ENDSESSION,
+        WM_QUERYENDSESSION,
+    };
+
+    unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
+        let found = &mut *(found.0 as *mut Vec<HWND>);
+        found.push(window);
+        true.into()
+    }
+    // SAFETY: 渡した Vec は、この呼び出しの中でだけ使われる。
+    unsafe {
+        let mut windows: Vec<HWND> = Vec::new();
+        EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)).unwrap();
+        windows.retain(|window| {
+            let mut owner = 0;
+            GetWindowThreadProcessId(*window, Some(&mut owner));
+            owner == process
+        });
+        assert!(!windows.is_empty());
+        let send = |window: HWND, message, end: usize| {
+            let mut answer = 0;
+            let sent = SendMessageTimeoutW(
+                window,
+                message,
+                WPARAM(end),
+                LPARAM(0),
+                SMTO_NORMAL,
+                5000,
+                Some(&mut answer),
+            );
+            (sent.0 != 0).then_some(answer)
+        };
+        // 1 つでも断れば、Windows は終了を止めて利用者に尋ねる。
+        for window in &windows {
+            assert_eq!(send(*window, WM_QUERYENDSESSION, 0), Some(1));
+        }
+        // 途中でプロセスが終わるので、返事は無くてよい。
+        for window in &windows {
+            send(*window, WM_ENDSESSION, 1);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn end_session(process: u32) {
+    let id = i32::try_from(process).unwrap();
+    let app = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(id);
+    assert!(app.unwrap().terminate());
+}
+
+#[cfg(windows)]
+#[test]
+fn starting_at_login_follows_the_windows_settings() {
+    use windows_registry::{Type, CURRENT_USER};
+
+    let app = App::start(None);
+    let name = format!(
+        "app.imanect.shiki.desktop.preview.{}",
+        app.dir().file_name().unwrap().to_string_lossy()
+    );
+    let windows = r"Software\Microsoft\Windows\CurrentVersion";
+    let run = CURRENT_USER.create(format!(r"{windows}\Run")).unwrap();
+    let approved = CURRENT_USER
+        .create(format!(r"{windows}\Explorer\StartupApproved\Run"))
+        .unwrap();
+    let checked = || app.command(json!("autostart"));
+
+    assert_eq!(checked(), json!(false));
+    app.menu("autostart");
+    assert_eq!(checked(), json!(true));
+    let command = run.get_string(&name).unwrap();
+    assert!(
+        command.ends_with("shiki-desktop.exe\" --hidden"),
+        "{command}"
+    );
+
+    // タスクマネージャーで外したときに付く印。
+    let mark = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+    approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
+    assert_eq!(checked(), json!(false));
+    app.menu("autostart");
+    assert_eq!(checked(), json!(true));
+    assert!(approved.get_value(&name).is_err());
+
+    app.menu("autostart");
+    assert_eq!(checked(), json!(false));
+    assert!(run.get_value(&name).is_err());
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_right_click_menu_has_no_browser_items() {
+    let world = World::new();
+    let app = connected(&world);
+    // 戻る先を作っておく（無いと「戻る」は元から出ない）。
+    app.go("web", "/next");
+    app.eval(
+        "web",
+        "document.body.style.margin = 0; document.body.innerHTML = '\
+         <a href=\"/link\" style=\"display:block;height:60px\">リンク</a>\
+         <textarea style=\"display:block;height:60px;width:300px\">文字</textarea>\
+         <div style=\"height:200px\"></div>'; 1",
+    );
+    let logged = |kind: &str| -> Vec<String> {
+        let events = app.events();
+        let of_kind = events.iter().filter_map(|e| e.strip_prefix(kind));
+        of_kind.map(str::to_owned).collect()
+    };
+    let mut before = String::new();
+    for (number, y) in [30, 90, 200].into_iter().enumerate() {
+        app.command(json!({ "right_click": { "window": "web", "x": 20, "y": y } }));
+        wait_for("右クリックのメニュー", || {
+            logged("context-menu ").len() > number
+        });
+        before = logged("context-menu-before ")[number].to_lowercase();
+        let after = logged("context-menu ")[number].to_lowercase();
+        println!("{y}: {before} → {after}");
+        for name in [
+            "back",
+            "forward",
+            "reload",
+            "inspect",
+            "print",
+            "newwindow",
+            "saveas,",
+        ] {
+            assert!(!after.contains(name), "{name}: {after}");
+        }
+        match y {
+            30 => assert!(after.contains("copylink"), "{after}"),
+            90 => assert!(after.contains("paste"), "{after}"),
+            _ => assert_eq!(after, ""),
+        }
+    }
+    // 元のメニューには出ていたことも確かめる（出ていないものを「外せた」と数えない）。
+    assert!(before.contains("reload"), "{before}");
+
+    // Web の画面が自分のメニューを出す所では、何もしない。
+    app.eval(
+        "web",
+        "addEventListener('contextmenu', (e) => { e.preventDefault(); window.own = true }); 1",
+    );
+    app.command(json!({ "right_click": { "window": "web", "x": 20, "y": 200 } }));
+    wait_for("画面のメニュー", || {
+        app.eval("web", "window.own") == json!(true)
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(logged("context-menu ").len(), 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_full_screen_window_is_hidden_after_it_leaves_full_screen() {
+    let world = World::new();
+    let app = connected(&world);
+    app.command(json!({ "fullscreen": { "window": "web" } }));
+    app.wait_look("web", "fullscreen", true);
+    std::thread::sleep(Duration::from_secs(3));
+    hide(&app);
+    app.menu("open");
+    app.wait_look("web", "visible", true);
+    assert_eq!(app.look("web")["fullscreen"], json!(false));
+}

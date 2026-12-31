@@ -37,7 +37,43 @@ enum Command {
     LiveWebviews,
     /// 開いている窓と URL。
     Windows,
+    /// 窓が見えているか・前にあるか・大きさ・場所・最大化。
+    Look {
+        window: String,
+    },
+    /// 窓を動かし、大きさを変える（画面の拡大率に依らない値）。
+    Place {
+        window: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    Maximize {
+        window: String,
+    },
+    Fullscreen {
+        window: String,
+    },
+    /// 窓の中の点（左上から）を右クリックする。
+    #[cfg(any(windows, target_os = "macos"))]
+    RightClick {
+        window: String,
+        x: f64,
+        y: f64,
+    },
+    /// ログイン時の起動の、今の印。
+    Autostart,
     Exit,
+}
+
+/// 同じ PC で動いている、ふだんのアプリやほかのテストと「1 つだけ」を取り合わないようにする。
+pub fn isolate(context: &mut tauri::Context) {
+    let name = dir().and_then(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()));
+    if let Some(name) = name {
+        let identifier = &mut context.config_mut().identifier;
+        *identifier = format!("{identifier}.{name}");
+    }
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -156,9 +192,90 @@ fn run(app: &AppHandle, command: Command) -> Value {
                 .collect();
             json!({ "value": windows })
         }
+        Command::Look { window } => on(app, &window, |window| {
+            let scale = window.scale_factor()?;
+            let size = window.inner_size()?.to_logical::<f64>(scale);
+            let position = window.outer_position()?.to_logical::<f64>(scale);
+            Ok(json!({
+                "visible": window.is_visible()?,
+                "focused": window.is_focused()?,
+                "maximized": window.is_maximized()?,
+                "fullscreen": window.is_fullscreen()?,
+                "x": position.x, "y": position.y,
+                "width": size.width, "height": size.height,
+            }))
+        }),
+        Command::Place {
+            window,
+            x,
+            y,
+            width,
+            height,
+        } => on(app, &window, |window| {
+            window.set_position(tauri::LogicalPosition::new(x, y))?;
+            window.set_size(tauri::LogicalSize::new(width, height))?;
+            Ok(json!(null))
+        }),
+        Command::Maximize { window } => on(app, &window, |window| {
+            window.maximize()?;
+            Ok(json!(null))
+        }),
+        Command::Fullscreen { window } => on(app, &window, |window| {
+            window.set_fullscreen(true)?;
+            Ok(json!(null))
+        }),
+        #[cfg(any(windows, target_os = "macos"))]
+        Command::RightClick { window, x, y } => on(app, &window, |window| {
+            window.with_webview(move |webview| right_click(&webview, x, y))?;
+            Ok(json!(null))
+        }),
+        Command::Autostart => {
+            crate::tray::refresh(app);
+            json!({ "value": crate::tray::autostart_checked(app) })
+        }
         Command::Exit => {
             app.exit(0);
             json!({})
+        }
+    }
+}
+
+fn on(
+    app: &AppHandle,
+    window: &str,
+    act: impl FnOnce(&tauri::WebviewWindow) -> tauri::Result<Value>,
+) -> Value {
+    let Some(window) = app.get_webview_window(window) else {
+        return json!({ "error": "窓が無い" });
+    };
+    match act(&window) {
+        Ok(value) => json!({ "value": value }),
+        Err(error) => json!({ "error": error.to_string() }),
+    }
+}
+
+#[cfg(target_os = "macos")]
+use crate::macos::right_click;
+
+/// 開発者向けの口で、人の右クリックと同じ入力を起こす。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn right_click(webview: &tauri::webview::PlatformWebview, x: f64, y: f64) {
+    use windows::core::HSTRING;
+    for kind in ["mousePressed", "mouseReleased"] {
+        let input = json!({ "type": kind, "x": x, "y": y, "button": "right", "clickCount": 1 });
+        // SAFETY: Tauri が渡す、生きている窓の WebView2 を主スレッドで使う。
+        let sent = unsafe {
+            webview.controller().CoreWebView2().and_then(|core| {
+                core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Input.dispatchMouseEvent"),
+                    &HSTRING::from(input.to_string()),
+                    None,
+                )
+            })
+        };
+        if let Err(error) = sent {
+            eprintln!("e2e: 右クリックできない: {error}");
         }
     }
 }

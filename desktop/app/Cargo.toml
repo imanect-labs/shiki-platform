@@ -20,13 +20,24 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 serde.workspace = true
 serde_json.workspace = true
 # dynamic-acl（実行中に権限を足す機能）は既定で入るが、外す。権限は capabilities/ だけで決まる。
-tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
+tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2.5"
+tokio = { version = "1", features = ["time"] }
 url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.9"
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.101"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
+objc2-service-management = "0.3"
+objc2-user-notifications = "0.3"
 objc2-web-kit = "0.3"
 
 [build-dependencies]
