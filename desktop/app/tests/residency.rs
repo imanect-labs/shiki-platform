@@ -485,7 +485,7 @@ fn the_right_click_menu_has_no_browser_items() {
     // 元のメニューには出ていたことも確かめる（出ていないものを「外せた」と数えない）。
     assert!(before.contains("reload"), "{before}");
 
-    // Web の画面が自分のメニューを出す所では、何もしない。
+    // ページが独自のメニューを出したときは、何もしない。
     app.eval(
         "web",
         "addEventListener('contextmenu', (e) => { e.preventDefault(); window.own = true }); 1",
