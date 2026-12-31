@@ -964,8 +964,8 @@
       "path": "crates/chat/src/store/approval.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "message",
-      "fingerprint": "d61d17c36236a682"
+      "table": "generation_run",
+      "fingerprint": "8fbf4254ae418429"
     },
     {
       "path": "crates/chat/src/store/approval.rs",
@@ -980,6 +980,20 @@
       "rule": "scope/missing-predicate",
       "table": "message",
       "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "run_approval",
+      "fingerprint": "9e569aaddde7cd0f"
     },
     {
       "path": "crates/chat/src/store/approval.rs",
@@ -1015,6 +1029,13 @@
       "rule": "scope/missing-predicate",
       "table": "thread",
       "fingerprint": "c905daa7d6aca959"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "run_approval",
+      "fingerprint": "8fbf4254ae418429"
     },
     {
       "path": "crates/chat/src/store/autonomous.rs",

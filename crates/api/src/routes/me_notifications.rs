@@ -47,7 +47,8 @@ pub enum NotificationKind {
     AnswerReady,
     /// 自分の発話への生成が失敗した（停止の要求があった run は除く）。
     AnswerFailed,
-    /// 閲覧できるワークフローの run が失敗した。
+    /// 自分が所有するワークフローの run（予定・イベントでの起動を含む）か、自分が起動した run が失敗した。共有された
+    /// だけのワークフローの、ほかの起動の失敗は含めない。
     WorkflowFailed,
     /// ミニアプリの `notify.send` を受け取った（`count` に集約し、`target` は付かない）。
     AppNotification,
@@ -168,7 +169,12 @@ pub async fn list_notifications(
     let mut found: Vec<Found> = Vec::new();
     if resumed {
         for _ in 0..MAX_PAGES {
-            if cursor.caught_up(&now) || found.len() > PAGE {
+            if cursor.caught_up(&now) {
+                // 照会は省いても、時刻は今に進める（7 日の期限を、取得しているのに迎えないように）。
+                cursor = Cursor::start(now.clone());
+                break;
+            }
+            if found.len() > PAGE {
                 break;
             }
             read_page(&state, &ctx, &roles, &mut cursor, &now, &mut found).await?;
@@ -271,7 +277,8 @@ async fn read_page(
     let mut found = answers(state, ctx, &window, pos).await?;
     let (approvals, approval_keys) = approvals(state, ctx, roles, &window, pos).await?;
     found.extend(approvals);
-    found.extend(workflow_failures(state, ctx, &window, pos).await?);
+    let (failures, started_by_me) = workflow_failures(state, ctx, &window, pos).await?;
+    found.extend(failures);
     found.extend(chat_approvals(state, ctx, &window, pos).await?);
     found.sort_by_key(|c| c.pos);
     let more = found.len() > PAGE;
@@ -302,8 +309,18 @@ async fn read_page(
         ),
         None => (HashSet::new(), HashSet::new()),
     };
-    let seen_workflows =
-        readable_workflows(state, ctx, of(&[NotificationKind::WorkflowFailed])).await?;
+    // 自分が起動した run は、いまも閲覧できれば載せる。それ以外は、いまも所有者のときだけ載せる。
+    let failed = |mine: bool| -> Vec<Uuid> {
+        let ids: HashSet<Uuid> = found
+            .iter()
+            .filter(|c| c.kind == NotificationKind::WorkflowFailed)
+            .filter(|c| started_by_me.contains(&c.pos.id) == mine)
+            .map(|c| c.target.id)
+            .collect();
+        ids.into_iter().collect()
+    };
+    let seen_workflows = held_workflows(state, ctx, failed(true), Relation::Viewer).await?;
+    let own_workflows = held_workflows(state, ctx, failed(false), Relation::Owner).await?;
     let wanted = of(&[NotificationKind::WorkflowApproval]);
     let keys: Vec<_> = approval_keys
         .into_iter()
@@ -321,7 +338,10 @@ async fn read_page(
                     viewable.contains(&c.target.id)
                 }
                 NotificationKind::WorkflowApproval => seen_approvals.contains(&c.target.id),
-                NotificationKind::WorkflowFailed => seen_workflows.contains(&c.target.id),
+                NotificationKind::WorkflowFailed if started_by_me.contains(&c.pos.id) => {
+                    seen_workflows.contains(&c.target.id)
+                }
+                NotificationKind::WorkflowFailed => own_workflows.contains(&c.target.id),
                 // 候補にならない（別に集約する）。
                 NotificationKind::AppNotification => false,
             })
@@ -457,20 +477,26 @@ async fn approvals(
     Ok((candidates, keys))
 }
 
-/// 組織のワークフローの実行の失敗（全員の分が候補になる。見えるかは [`readable_workflows`] で確かめる）。
+/// 本人のワークフローの run か、本人が起動した run の失敗（と、そのうち本人が起動した run。どの権限を確かめるかが
+/// 違う・[`held_workflows`]）。
 async fn workflow_failures(
     state: &AppState,
     ctx: &AuthContext,
     window: &CommitWindow,
     pos: Option<EventPos>,
-) -> Result<Vec<Candidate>, ApiError> {
+) -> Result<(Vec<Candidate>, HashSet<Uuid>), ApiError> {
     let after = pos.map(|p| p.for_rank(RANK_WORKFLOW));
     let rows = state
         .workflow_summaries
         .failures_in(ctx, window, after, fetch_limit())
         .await
         .map_err(internal)?;
-    Ok(rows
+    let started_by_me = rows
+        .iter()
+        .filter(|r| r.started_by_me)
+        .map(|r| r.run_id)
+        .collect();
+    let candidates = rows
         .into_iter()
         .map(|r| Candidate {
             pos: EventPos {
@@ -485,14 +511,16 @@ async fn workflow_failures(
                 run_id: Some(r.run_id),
             },
         })
-        .collect())
+        .collect();
+    Ok((candidates, started_by_me))
 }
 
-/// 本人がいま見られるワークフロー（無ければ OpenFGA に聞かない）。
-async fn readable_workflows(
+/// 本人がいま `relation` を持つワークフロー（無ければ OpenFGA に聞かない）。
+async fn held_workflows(
     state: &AppState,
     ctx: &AuthContext,
     ids: Vec<Uuid>,
+    relation: Relation,
 ) -> Result<HashSet<Uuid>, ApiError> {
     let objects: Vec<_> = ids
         .iter()
@@ -501,7 +529,7 @@ async fn readable_workflows(
     let allowed = authz::visible::holds_any(
         state.authz.as_ref(),
         &ctx.subject(),
-        &[Relation::Viewer],
+        &[relation],
         &objects,
         Consistency::HigherConsistency,
     )

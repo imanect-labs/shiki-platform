@@ -148,7 +148,7 @@ impl Env {
             .await
             .unwrap());
         assert!(chat
-            .ensure_pending_approval(run, fence, call, tool)
+            .set_pending_approval(run, fence, call, tool)
             .await
             .unwrap());
         assert!(self
@@ -223,6 +223,44 @@ impl Env {
             .unwrap();
     }
 
+    /// `who` が作ったワークフローにする（作成者の列と owner のタプル）。
+    async fn own_workflow(&self, wf: Uuid, who: &AuthContext) {
+        sqlx::query("UPDATE artifact SET owner = $2 WHERE id = $1")
+            .bind(wf)
+            .bind(&who.principal().id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        self.fga
+            .write_tuple(
+                &who.subject(),
+                Relation::Owner,
+                &who.ns().artifact(&wf.to_string()),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// `from` を写して、`who` が画面から起動して失敗した実行を作る。
+    async fn failed_run_by(&self, from: Uuid, who: &AuthContext) -> Uuid {
+        let run = sqlx::query_scalar(
+            "INSERT INTO workflow_run \
+             SELECT (jsonb_populate_record(NULL::workflow_run, to_jsonb(r) || jsonb_build_object( \
+                     'run_id', gen_random_uuid(), 'status', 'running', 'trigger_id', NULL, \
+                     'trigger_kind', 'interactive', 'delegator', NULL, \
+                     'principal', $3::text, 'principal_kind', 'user'))).* \
+             FROM workflow_run r WHERE r.tenant_id = $1 AND r.run_id = $2 RETURNING run_id",
+        )
+        .bind(&self.tenant)
+        .bind(from)
+        .bind(&who.principal().id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        self.fail_run(run).await;
+        run
+    }
+
     async fn install_app(&self) -> Uuid {
         let app = Uuid::new_v4();
         sqlx::query(
@@ -283,7 +321,7 @@ async fn every_kind_arrives_once_without_its_contents() {
     env.finish(runs[0], RunStatus::Done).await;
     env.finish(runs[1], RunStatus::Failed).await;
     env.wait_for_approval(runs[2], "tc-1").await;
-    env.share_workflow(wf, bob).await;
+    env.own_workflow(wf, bob).await;
     let failed = env.failed_run(env.run_of(wf, old).await).await;
     let app = env.install_app().await;
     env.notify(app, bob).await;
@@ -375,7 +413,7 @@ async fn every_kind_arrives_once_without_its_contents() {
     let retaken = env.poll(bob, Some(&again.cursor())).await;
     assert!(retaken.events().is_empty(), "{}", retaken.body);
     assert_eq!(retaken.count("chat_approval"), 1);
-    // 同じ id で別のツールになった: 別の承認として知らせ、照合と監査に使う中身も今回のものになる。
+    // 同じ id で別のツールになった: 別の承認として知らせ、記録の中身も今回のものになる。
     env.retake(runs[2]).await;
     env.wait_for(runs[2], "tc-1b", "other.tool").await;
     let swapped = env.poll(bob, Some(&retaken.cursor())).await;
@@ -395,6 +433,16 @@ async fn every_kind_arrives_once_without_its_contents() {
     env.wait_for_approval(runs[2], "tc-2").await;
     let next = env.poll(bob, Some(&swapped.cursor())).await;
     assert_eq!(next.kinds(), ["chat_approval"]);
+    // 取得する前に決めた承認は、ワーカーが拾う前でも載らない。
+    env.resume(runs[2]).await;
+    env.wait_for_approval(runs[2], "tc-3").await;
+    assert!(env
+        .chat
+        .submit_approval(bob, thread, runs[2], "tc-3", SECRET, true, None)
+        .await
+        .unwrap());
+    let decided = env.poll(bob, Some(&next.cursor())).await;
+    assert!(decided.events().is_empty(), "{}", decided.body);
     env.cleanup().await;
 }
 
@@ -654,7 +702,7 @@ async fn pages_across_kinds_and_a_run_ends_only_once() {
     let record = env.submit(table, SECRET, bob).await;
     env.settle().await;
     let run = env.run_of(wf, record).await;
-    env.share_workflow(wf, bob).await;
+    env.own_workflow(wf, bob).await;
     let thread = env.thread(bob).await;
     let answer = env.running(bob, thread).await;
     let start = env.poll(bob, None).await;
@@ -760,7 +808,7 @@ async fn an_authz_outage_does_not_lose_events() {
     );
     let table = env.expense_table().await;
     let wf = env.enable(table, None).await;
-    env.share_workflow(wf, bob).await;
+    env.own_workflow(wf, bob).await;
     let mut cursor = env.poll(bob, None).await.cursor();
     for kind in [
         "answer_ready",
@@ -977,7 +1025,7 @@ async fn workflow_failures_survive_resume_and_later_writes() {
     let wf = env.enable(table, None).await;
     let record = env.submit(table, SECRET, &env.dave).await;
     env.settle().await;
-    env.share_workflow(wf, bob).await;
+    env.own_workflow(wf, bob).await;
     let from = env.run_of(wf, record).await;
     let start = env.poll(bob, None).await;
     let run = env.failed_run(from).await;
@@ -1005,94 +1053,66 @@ async fn workflow_failures_survive_resume_and_later_writes() {
     env.cleanup().await;
 }
 
-/// 前の承認要求への決定は、同じ tool_call_id の次の要求（取り直した run・次のステップ）には効かず、もう一度知らせる。
+/// 失敗は、ワークフローの所有者（予定・イベントでの起動も）と、その実行を起動した本人だけに届く。共有されただけの人には
+/// 届かない。権限は届ける時点のものを見る。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_decision_only_answers_the_request_it_was_made_for() {
+async fn workflow_failures_reach_only_the_owner_and_the_starter() {
     let _serial = SERIAL.lock().await;
     let Some(env) = setup().await else { return };
-    let bob = &env.bob;
-    let thread = env.thread(bob).await;
-    let run = env.running(bob, thread).await;
-    let start = env.poll(bob, None).await;
-    let decide = |tool: &'static str, approved: bool| {
-        env.chat
-            .submit_approval(bob, thread, run, "call_0", tool, approved, None)
-    };
-    let answer = || async {
-        let fence = env.fence(run).await;
-        env.chat.poll_approval(run, fence, "call_0").await.unwrap()
-    };
-    // 取得する前に決めた承認は、ワーカーが拾う前でも載らない。
-    env.wait_for(run, "call_0", "drive.move").await;
-    assert_eq!(answer().await, None);
-    assert!(decide("drive.move", true).await.unwrap());
-    assert!(
-        !decide("drive.move", false).await.unwrap(),
-        "同じ要求には先勝ち"
-    );
-    assert_eq!(answer().await, Some(true));
-    let decided = env.poll(bob, Some(&start.cursor())).await;
-    assert!(decided.events().is_empty(), "{}", decided.body);
-    // 決定を拾う前にワーカーが止まり、次のワーカーが同じ id で別のツールの承認を求めた。
-    let before = env.fence(run).await;
-    env.retake(run).await;
-    assert_eq!(
-        env.chat.poll_approval(run, before, "call_0").await.unwrap(),
-        None,
-        "リースを失ったワーカーには返さない"
-    );
-    env.wait_for(run, "call_0", "drive.delete").await;
-    assert_eq!(answer().await, None, "前の決定を別のツールに当てない");
-    let asked = env.poll(bob, Some(&decided.cursor())).await;
-    assert_eq!(asked.kinds(), ["chat_approval"], "{}", asked.body);
-    assert!(decide("drive.delete", false).await.unwrap());
-    assert_eq!(answer().await, Some(false));
-    // 同じワーカーの次のステップが、同じ id で同じツールを求めても、前の決定は使わない。
-    env.resume(run).await;
-    env.wait_for(run, "call_0", "drive.delete").await;
-    assert_eq!(answer().await, None);
-    // sink が記録した後、approver が待ち始める前に届いた決定は、失われない。
-    env.resume(run).await;
-    let fence = env.fence(run).await;
-    let chat = &env.chat;
-    assert!(chat
-        .set_pending_approval(run, fence, "call_0", "drive.move")
-        .await
-        .unwrap());
-    assert!(decide("drive.move", true).await.unwrap());
-    assert!(chat
-        .ensure_pending_approval(run, fence, "call_0", "drive.move")
-        .await
-        .unwrap());
-    assert_eq!(answer().await, Some(true));
-    // その要求が待たずに却下され（過負荷）、記録も消せなかった。次の要求は、同じ id・同じツールでも新しい。
-    assert!(chat
-        .set_pending_approval(run, fence, "call_0", "drive.move")
-        .await
-        .unwrap());
-    assert_eq!(answer().await, None);
-    // 前の版の API が受けた決定（request_id が無い）は、この要求の後の、同じツールへのものだけを使う。
-    for (tool, at, want) in [
-        ("drive.move", "now() - interval '1 hour'", None),
-        ("drive.delete", "clock_timestamp()", None),
-        ("drive.move", "clock_timestamp()", Some(true)),
-    ] {
-        sqlx::query(&format!(
-            "UPDATE run_approval SET request_id = NULL, decision = 'approved', tool_name = $2, \
-                    decided_at = {at} WHERE run_id = $1"
-        ))
-        .bind(run)
-        .bind(tool)
-        .execute(&env.pool)
-        .await
-        .unwrap();
-        assert_eq!(answer().await, want, "{tool} {at}");
+    let (alice, bob, dave) = (&env.alice, &env.bob, &env.dave);
+    let table = env.expense_table().await;
+    let wf = env.enable(table, None).await;
+    let record = env.submit(table, SECRET, dave).await;
+    env.settle().await;
+    env.share_workflow(wf, bob).await;
+    let from = env.run_of(wf, record).await;
+    let mut owner = env.poll(alice, None).await.cursor();
+    let mut shared = env.poll(bob, None).await.cursor();
+
+    let by_event = env.failed_run(from).await;
+    let by_schedule = env.failed_run(from).await;
+    env.exec(
+        "UPDATE workflow_run SET trigger_kind = 'schedule' WHERE run_id = $1",
+        by_schedule,
+    )
+    .await;
+    let by_dave = env.failed_run_by(from, dave).await;
+    let by_bob = env.failed_run_by(from, bob).await;
+    // 実行主体の種類が利用者でなければ、id が同じでも本人の起動ではない。
+    let namesake = env.failed_run_by(from, bob).await;
+    env.exec(
+        "UPDATE workflow_run SET principal_kind = 'workflow' WHERE run_id = $1",
+        namesake,
+    )
+    .await;
+
+    let got = env.poll(alice, Some(&owner)).await;
+    let mut all = vec![by_event, by_schedule, by_dave, by_bob, namesake];
+    let mut runs = got.runs();
+    all.sort_unstable();
+    runs.sort_unstable();
+    assert_eq!(runs, all, "所有者には全部: {}", got.body);
+    owner = got.cursor();
+    let got = env.poll(bob, Some(&shared)).await;
+    assert_eq!(got.kinds(), ["workflow_failed"], "{}", got.body);
+    assert_eq!(got.runs(), [by_bob], "共有された人には自分の起動だけ");
+    shared = got.cursor();
+
+    // 共有を外された後は、自分が起動した実行の失敗も届かない。所有者でなくなった人にも届かない。
+    env.failed_run_by(from, bob).await;
+    let object = alice.ns().artifact(&wf.to_string());
+    for (who, relation) in [(bob, Relation::Viewer), (alice, Relation::Owner)] {
+        env.fga
+            .delete_tuple(&who.subject(), relation, &object)
+            .await
+            .unwrap();
     }
-    // 待った後の記録を消せないまま次の要求になっても、同じ。
-    env.wait_for(run, "call_0", "drive.delete").await;
-    assert!(decide("drive.delete", true).await.unwrap());
-    env.wait_for(run, "call_0", "drive.delete").await;
-    assert_eq!(answer().await, None);
+    // 閲覧だけが残っても、所有者としては扱わない。
+    env.share_workflow(wf, alice).await;
+    for (who, cursor) in [(bob, &shared), (alice, &owner)] {
+        let got = env.poll(who, Some(cursor)).await;
+        assert!(got.events().is_empty(), "{}", got.body);
+    }
     env.cleanup().await;
 }
 

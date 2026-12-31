@@ -218,9 +218,9 @@ impl Cursor {
             && self.page.as_ref().is_none_or(|(p, _)| reached(p))
     }
 
-    /// `now` までの出来事を読み終えたか。
+    /// `now` までの出来事を読み終えたか。スナップショットが同じなら、間に確定した行は無い（時刻だけが進む）。
     pub(super) fn caught_up(&self, now: &CommitPoint) -> bool {
-        self.page.is_none() && self.after == *now
+        self.page.is_none() && self.after.snapshot == now.snapshot
     }
 }
 
@@ -309,5 +309,16 @@ mod tests {
         assert!(at(99, 400).usable(&now));
         assert!(!at(92, 400).usable(&now));
         assert!(!at(99, 501).usable(&now));
+    }
+
+    /// 間に何も確定していなければ、時刻が進んでいても読み終えている。読みかけのページがあれば続きを読む。
+    #[test]
+    fn an_unchanged_snapshot_has_nothing_to_read() {
+        let mut c = Cursor::start(point(2, 100, 120, vec![100]));
+        assert!(c.caught_up(&point(9, 100, 120, vec![100])));
+        assert!(!c.caught_up(&point(9, 100, 120, vec![])));
+        assert!(!c.caught_up(&point(9, 100, 121, vec![100])));
+        c.page = Some((c.after.clone(), EventPos::START));
+        assert!(!c.caught_up(&point(9, 100, 120, vec![100])));
     }
 }

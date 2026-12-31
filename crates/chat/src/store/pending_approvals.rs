@@ -153,9 +153,7 @@ impl ChatStore {
                    AND r.status IN ('running', 'waiting_approval') \
                    AND NOT EXISTS (SELECT 1 FROM run_approval a \
                                    WHERE a.tenant_id = $1 AND a.org = $2 AND a.run_id = r.run_id \
-                                     AND a.tool_call_id = r.pending_approval->>'tool_call_id' \
-                                     AND a.request_id IS NOT DISTINCT FROM \
-                                         (r.pending_approval->>'request_id')::uuid) \
+                                     AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
                    AND pg_visible_in_snapshot( \
                            (r.pending_approval->>'waiting_xid')::xid8, $5::pg_snapshot) \
                    AND NOT pg_visible_in_snapshot( \

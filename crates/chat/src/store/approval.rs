@@ -31,8 +31,7 @@ fn map_db(e: &sqlx::Error) -> ChatError {
 impl ChatStore {
     /// ユーザーの承認/却下を記録する（API 経由・thread editor 権限）。
     ///
-    /// 1 つの承認要求に 1 決定（先勝ち・二重承認を拒否）。同じ tool_call_id でも別の要求なら、前の決定を置き換える。
-    /// 判定は監査へ記録する。
+    /// `(run_id, tool_call_id)` で 1 決定に潰す（先勝ち・二重承認を拒否）。判定は監査へ記録する。
     /// 戻り `true` = 今回の決定が採用された、`false` = 既に決定済み（competing）。
     #[allow(clippy::too_many_arguments)] // ctx＋thread/run/tool_call/tool_name/approved/trace は本質的。
     pub async fn submit_approval(
@@ -58,17 +57,15 @@ impl ChatStore {
         // よって**承認は run の actor 本人に限定**する（起案者が自分の権限使用を確認する）。
         // 監査の trace_id は承認 POST のものではなく **run の trace_id** を使う（同じ trace_id で
         // 生成〜承認の判定を突き合わせられるように・#666）。run に無い（NULL）ときだけリクエストの値。
-        // 照合から決定の保存まで run の行をロックする（間に別のワーカーが取り直して、違う要求に差し替わらないように）。
-        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         let row: Option<RunApprovalRow> = sqlx::query_as(
             "SELECT actor, pending_approval, trace_id FROM generation_run \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 FOR UPDATE",
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
         let (pending, run_trace_id) = match row {
@@ -97,7 +94,7 @@ impl ChatStore {
             .bind(run_id)
             .bind(tool_call_id)
             .bind(ctx.tenant_id())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&self.db)
             .await
             .map_err(|e| map_db(&e))?;
             if decided.is_some() {
@@ -121,20 +118,13 @@ impl ChatStore {
         let decision = if approved { "approved" } else { "rejected" };
         // 台帳の INSERT と監査を**同じトランザクション**で確定する。別々だと監査だけ失敗したときに
         // 決定だけが残り（ワーカーは台帳を読んで再開する）、再送は既決扱いで監査を補えない。
-        // 同じ tool_call_id の前の決定は、別の承認要求（`request_id` が違う）のものなら置き換える（id を使い回す
-        // プロバイダがある。前の決定は監査ログに残る）。同じ要求への 2 回目の決定は、これまでどおり先勝ち。
-        // querylint: allow(scope/conflict-target) run_id は全体で一意で、上で run の行をテナントと組織で確かめてロックしてある
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         let inserted = sqlx::query(
             "INSERT INTO run_approval \
-                 (run_id, org, tenant_id, tool_call_id, tool_name, decision, decided_by, request_id) \
-             SELECT $1, $8, $7, $3, $4, $5, $6, (pending_approval->>'request_id')::uuid \
-             FROM generation_run \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $7 AND org = $8 \
-             ON CONFLICT (run_id, tool_call_id) DO UPDATE SET \
-                 tool_name = EXCLUDED.tool_name, decision = EXCLUDED.decision, \
-                 decided_by = EXCLUDED.decided_by, decided_at = now(), \
-                 request_id = EXCLUDED.request_id \
-             WHERE run_approval.request_id IS DISTINCT FROM EXCLUDED.request_id",
+                 (run_id, org, tenant_id, tool_call_id, tool_name, decision, decided_by) \
+             SELECT $1, org, tenant_id, $3, $4, $5, $6 FROM generation_run \
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $7 \
+             ON CONFLICT (run_id, tool_call_id) DO NOTHING",
         )
         .bind(run_id)
         .bind(thread_id)
@@ -143,7 +133,6 @@ impl ChatStore {
         .bind(decision)
         .bind(&ctx.principal().id)
         .bind(ctx.tenant_id())
-        .bind(ctx.org())
         .execute(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
@@ -172,33 +161,17 @@ impl ChatStore {
         Ok(inserted.rows_affected() == 1)
     }
 
-    /// いま待っている承認要求への決定を引く（待機中ワーカーのポーリング用・`Some(approved)`）。
-    ///
-    /// run に記録されている要求（`request_id`）への決定だけを返す。同じ tool_call_id でも、前の要求への決定
-    /// （取り直しの前・前のステップ）は使わない。リースを失ったワーカーには返さない。
-    ///
-    /// ローリング更新の間に `request_id` を書かない前の版の API が受けた決定は、この要求を出した後の、同じツールへの
-    /// ものに限って使う（使わないと、利用者が決めたのに時間切れまで待つ）。
+    /// あるツール呼び出しの決定を引く（待機中ワーカーのポーリング用・`Some(approved)`）。
     pub async fn poll_approval(
         &self,
         run_id: Uuid,
-        fencing_token: i64,
         tool_call_id: &str,
     ) -> Result<Option<bool>, ChatError> {
         let d: Option<String> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカー内部の run_id で承認をポーリング)
-            // org-sql: allow(ワーカー内部の run_id で承認をポーリング)
-            "SELECT a.decision FROM run_approval a \
-             JOIN generation_run r ON r.tenant_id = a.tenant_id AND r.run_id = a.run_id \
-             WHERE a.run_id = $1 AND a.tool_call_id = $3 AND r.fencing_token = $2 \
-               AND r.pending_approval->>'tool_call_id' = $3 \
-               AND (a.request_id IS NOT DISTINCT FROM (r.pending_approval->>'request_id')::uuid \
-                    OR (a.request_id IS NULL \
-                        AND a.tool_name = r.pending_approval->>'tool_name' \
-                        AND a.decided_at >= (r.pending_approval->>'issued_at')::timestamptz))",
+            "SELECT decision FROM run_approval WHERE run_id = $1 AND tool_call_id = $2",
         )
         .bind(run_id)
-        .bind(fencing_token)
         .bind(tool_call_id)
         .fetch_optional(&self.db)
         .await
@@ -206,15 +179,15 @@ impl ChatStore {
         Ok(d.map(|s| s == "approved"))
     }
 
-    /// 新しい承認要求を run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
+    /// 承認待ちのツール呼び出しを run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
     ///
-    /// 要求ごとに `request_id` を発行し、決定（`run_approval`）をこれで照合する。tool_call_id は、id を使い回す
-    /// プロバイダや、取り直したワーカーの生成し直しで、別の呼び出しと重なり得る。
+    /// 記録の中身（ツール呼び出しの id・ツール名）は、必ず今回のものにする（承認の照合と監査はこの値を使う。id を
+    /// 使い回すプロバイダでは、生成し直した呼び出しが同じ id で別のツールになり得る）。
     ///
-    /// 別のワーカーが、未決のまま待っていた run を取り直し、同じツールの承認を求め直したときは、
-    /// [`Self::set_run_status_fenced`] の印（`waiting_xid`）と最初に求めた時刻を引き継ぐ（起案者から見て続いている
-    /// 1 回の承認待ちとみなし、通知を増やさない）。別のツールになったときと、前の要求が決定済みのとき（その決定は
-    /// 新しい要求には効かない）は引き継がず、もう一度知らせる。
+    /// 前の記録が未決のまま残っているのは、待っている間に別のワーカーが run を取り直したとき（ふつうの決着は
+    /// [`Self::clear_pending_approval`] を通る）。同じツールの承認を求め直したなら、[`Self::set_run_status_fenced`] の
+    /// 印（`waiting_xid`）と最初に求めた時刻だけを引き継ぎ、起案者から見て続いている 1 回の承認待ちとして扱う。別の
+    /// ツールになったら引き継がない（新しい承認待ちとして、もう一度通知する）。
     pub async fn set_pending_approval(
         &self,
         run_id: Uuid,
@@ -222,54 +195,20 @@ impl ChatStore {
         tool_call_id: &str,
         tool_name: &str,
     ) -> Result<bool, ChatError> {
-        self.write_pending_approval(run_id, fencing_token, tool_call_id, tool_name, false)
-            .await
-    }
-
-    /// 待ち始める直前に、承認要求の記録があることを確かめる（approver 用）。直前に [`Self::set_pending_approval`] が
-    /// 書いた同じ要求（同じワーカー・呼び出し・ツールで、まだ待っていない）なら残し、無ければ記録する。間に届いた
-    /// 決定を失わないため、同じ要求の `request_id` は変えない。
-    pub async fn ensure_pending_approval(
-        &self,
-        run_id: Uuid,
-        fencing_token: i64,
-        tool_call_id: &str,
-        tool_name: &str,
-    ) -> Result<bool, ChatError> {
-        self.write_pending_approval(run_id, fencing_token, tool_call_id, tool_name, true)
-            .await
-    }
-
-    async fn write_pending_approval(
-        &self,
-        run_id: Uuid,
-        fencing_token: i64,
-        tool_call_id: &str,
-        tool_name: &str,
-        keep_same: bool,
-    ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
             // org-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run r SET updated_at = now(), pending_approval = CASE \
-                 WHEN $4 AND r.pending_approval->'fencing' = $3->'fencing' \
-                      AND r.pending_approval->'tool_call_id' = $3->'tool_call_id' \
-                      AND r.pending_approval->'tool_name' = $3->'tool_name' \
-                      AND NOT r.pending_approval ? 'waited' THEN r.pending_approval \
                  WHEN r.pending_approval ? 'waiting_xid' \
                       AND r.pending_approval->'tool_name' = $3->'tool_name' \
-                      AND r.pending_approval->'fencing' IS DISTINCT FROM $3->'fencing' \
                       AND NOT EXISTS ( \
                           SELECT 1 FROM run_approval a \
                           WHERE a.tenant_id = r.tenant_id AND a.run_id = r.run_id \
-                            AND a.tool_call_id = r.pending_approval->>'tool_call_id' \
-                            AND a.request_id IS NOT DISTINCT FROM \
-                                (r.pending_approval->>'request_id')::uuid) \
+                            AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
                      THEN $3 || jsonb_build_object( \
-                              'issued_at', clock_timestamp(), \
                               'waiting_xid', r.pending_approval->'waiting_xid', \
                               'requested_at', r.pending_approval->'requested_at') \
-                 ELSE $3 || jsonb_build_object('issued_at', clock_timestamp()) END \
+                 ELSE $3 END \
              WHERE r.run_id = $1 AND r.fencing_token = $2 \
                AND r.status IN ('running', 'waiting_approval')",
         )
@@ -279,10 +218,7 @@ impl ChatStore {
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
             "requested_at": chrono::Utc::now(),
-            "request_id": Uuid::new_v4(),
-            "fencing": fencing_token,
         })))
-        .bind(keep_same)
         .execute(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
@@ -331,9 +267,7 @@ impl ChatStore {
 
     /// run の status を fencing 一致時のみ更新する（waiting_approval ⇄ running）。
     ///
-    /// 承認待ちに入るときは、その Tx の番号を承認待ちの記録に残す（`waiting_xid`・前のワーカーから引き継いだ番号が
-    /// あればそのまま）。この要求で待ち始めたこと（`waited`）も残し、[`Self::set_pending_approval`] が、待った後の記録を
-    /// 次の要求に使い回さないようにする。
+    /// 承認待ちに入るときは、その Tx の番号を承認待ちの記録に残す（`waiting_xid`・1 つの呼び出しで最初の 1 回だけ）。
     /// 待っている間も run の行はハートビートで書き換わるので、いつ待ちに入ったかは行の xmin からは分からない
     /// （[`super::pending_approvals`]）。
     /// 戻り `true` = 更新された、`false` = fencing 不一致（ゾンビ）で no-op。
@@ -347,9 +281,9 @@ impl ChatStore {
             // tenant-sql: allow(fencing 付きの内部 run_id で状態更新)
             // org-sql: allow(fencing 付きの内部 run_id で状態更新)
             "UPDATE generation_run SET status = $3, updated_at = now(), pending_approval = \
-                 CASE WHEN $3 = 'waiting_approval' \
-                      THEN jsonb_build_object('waiting_xid', pg_current_xact_id()::text) \
-                           || pending_approval || jsonb_build_object('waited', true) \
+                 CASE WHEN $3 = 'waiting_approval' AND NOT pending_approval ? 'waiting_xid' \
+                      THEN pending_approval || jsonb_build_object( \
+                               'waiting_xid', pg_current_xact_id()::text) \
                       ELSE pending_approval END \
              WHERE run_id = $1 AND fencing_token = $2 \
                AND status IN ('running', 'waiting_approval')",
