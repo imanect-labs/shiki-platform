@@ -40,6 +40,23 @@ export async function createSheet(input: {
   return (await res.json()) as NodeResponse;
 }
 
+/// PowerPoint（.pptx）を空テンプレ（16:9・表紙 1 枚）から作成する。開くのは Collabora Impress。
+/// AI で作るスライドは自前の `.slide`（createSlide）で、これは最初から pptx で作りたい人向け。
+export async function createPresentation(input: {
+  parentId?: string | null;
+  name: string;
+}): Promise<NodeResponse> {
+  const res = await apiFetch("/presentations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parent_id: input.parentId ?? null, name: input.name }),
+  });
+  if (!res.ok) {
+    throw new Error(`PowerPoint の作成に失敗しました (${res.status})`);
+  }
+  return (await res.json()) as NodeResponse;
+}
+
 /// Markdown を .docx に変換する（POST /documents/export・変換は worker）。ドライブには置かない。
 /// ノートの Word エクスポート（#334）とチャットの回答の書き出し（#1048）で使う。
 export async function markdownToDocx(input: { name: string; markdown: string }): Promise<Blob> {

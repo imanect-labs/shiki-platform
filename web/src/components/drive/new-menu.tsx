@@ -28,6 +28,7 @@ export type CreateHandlers = {
   note: () => void;
   document: () => void;
   sheet: () => void;
+  presentation: () => void;
   slide: () => void;
   csv: () => void;
 };
@@ -50,6 +51,13 @@ const CREATE_ITEMS: CreateItem[] = [
     color: "text-emerald-600",
     testId: "new-sheet",
   },
+  {
+    key: "presentation",
+    label: "プレゼンテーション（PowerPoint）",
+    icon: Presentation,
+    color: "text-red-600",
+    testId: "new-presentation",
+  },
   { key: "slide", label: "スライド", icon: Presentation, color: "text-orange-500", testId: "new-slide" },
   { key: "csv", label: "CSV（表・SQL 分析）", icon: FileSpreadsheet, color: "text-green-600", testId: "new-csv" },
 ];
@@ -63,7 +71,7 @@ export function NewMenuDesktop({ create }: { create: CreateHandlers }) {
           <Plus className="size-5" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-52">
+      <DropdownMenuContent align="start" className="w-max min-w-52">
         <DropdownMenuLabel>新規作成</DropdownMenuLabel>
         {CREATE_ITEMS.map((item) => (
           <DropdownMenuItem key={item.key} onSelect={() => create[item.key]()} data-testid={item.testId}>

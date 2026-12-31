@@ -1,7 +1,7 @@
 # Phase 11 — スライド（自前）＋ Office 統合（Collabora）
 
 > 目的: **スライドを自前の第一級ドキュメント**（GrapesJS＋Yjs＋pptx エクスポート・design §4.8.3）として提供し、
-> Office 互換ファイル（docx/xlsx/既存 pptx）のブラウザ内編集・共同編集を **Collabora Online**
+> Office 互換ファイル（docx/xlsx/pptx。pptx は既存ファイルと「新規作成」の空テンプレ）のブラウザ内編集・共同編集を **Collabora Online**
 > （ソース自前ビルド・共同編集は内蔵に委任）で提供する。
 > **「人間編集中は AI 編集不可」は撤廃**: ネイティブ3種（ノート/スライド/CSV）は AI が共同編集エンジンに
 > 常時参加。Collabora 文書のみ、セッション中の AI 編集は提案バージョン保存に落とす（design §4.8）。

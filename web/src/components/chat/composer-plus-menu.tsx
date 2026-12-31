@@ -228,7 +228,7 @@ function DesktopPlusMenu({
             <FilePlus2 className="text-muted-foreground" />
             作成
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-56 p-1.5">
+          <DropdownMenuSubContent className="w-max min-w-56 p-1.5">
             {CREATE_ITEMS.map((item) => (
               <DropdownMenuItem
                 key={item.key}
@@ -298,6 +298,7 @@ type CreateFn =
   | "createNoteAndOpen"
   | "createDocumentAndOpen"
   | "createSheetAndOpen"
+  | "createPresentationAndOpen"
   | "createSlideAndOpen"
   | "createCsvAndOpen";
 
@@ -326,6 +327,14 @@ const CREATE_ITEMS: {
     icon: FileSpreadsheet,
     iconClass: "text-emerald-600 dark:text-emerald-400",
     fn: "createSheetAndOpen",
+  },
+  {
+    key: "presentation",
+    label: "プレゼンテーション（PowerPoint）",
+    short: "PowerPoint",
+    icon: Presentation,
+    iconClass: "text-red-600 dark:text-red-400",
+    fn: "createPresentationAndOpen",
   },
   {
     key: "slide",

@@ -189,8 +189,15 @@ export function cleanupQueue(): {
 /// [`cleanupQueue`] が返す登録簿。
 export type CleanupQueue = ReturnType<typeof cleanupQueue>;
 
-/// ドライブに新しいファイルを作る画面の要求（ノート・スライド・Word・Excel・CSV の新規作成と下書きの保存）。
-const FILE_CREATE_PATHS = new Set(["/api/notes", "/api/slides", "/api/documents", "/api/sheets", "/api/tabular/save"]);
+/// ドライブに新しいファイルを作る画面の要求（ノート・スライド・Word・Excel・PowerPoint・CSV の新規作成と下書きの保存）。
+const FILE_CREATE_PATHS = new Set([
+  "/api/notes",
+  "/api/slides",
+  "/api/documents",
+  "/api/sheets",
+  "/api/presentations",
+  "/api/tabular/save",
+]);
 
 /// 画面の操作で作られたもの（ブラウザーからの作成の応答）を、片付けの登録簿に積む（一覧の「新しいワークフロー」・
 /// アプリの作成・会話の「アプリとして保存」・スキルの作成・テーブルの作成・ドライブのフォルダーの作成・ドライブの
