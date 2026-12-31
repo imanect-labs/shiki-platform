@@ -48,6 +48,14 @@ impl NodePorts {
         let set = list.iter().cloned().collect();
         NodePorts { list, set }
     }
+
+    /// ノード id で引く出口（導けないノードは載せない）。
+    fn by_id(ir: &WorkflowIr) -> HashMap<&str, NodePorts> {
+        ir.nodes
+            .iter()
+            .filter_map(|n| Some((n.id.as_str(), NodePorts::new(output_ports(n)?))))
+            .collect()
+    }
 }
 
 /// V2 検証を実行しエラーを収集する。
@@ -109,12 +117,7 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
         .map(|n| (n.id.as_str(), n.parent.as_deref()))
         .collect();
     let nodes_by_id: HashMap<&str, &Node> = ir.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    // ノードの出口（ノード id で引く）。
-    let ports_of: HashMap<&str, NodePorts> = ir
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.id.as_str(), NodePorts::new(output_ports(n)?))))
-        .collect();
+    let ports_of = NodePorts::by_id(ir);
     let mut in_edges: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, e) in ir.edges.iter().enumerate() {
         let edge_label = format!("{} -> {}", e.from, e.to);
@@ -553,7 +556,7 @@ mod tests {
     /// 線の誤りの文に入れる名前は、ブロックが見つからないときの id も上限の長さまで。
     #[test]
     fn region_errors_limit_the_length_of_names() {
-        let parent = "p".repeat(super::super::MAX_SHOWN_CHARS + 1);
+        let parent = "p".repeat(super::super::lengths::MAX_SHOWN_CHARS + 1);
         let mut errs = Vec::new();
         check(
             &ir(json!({

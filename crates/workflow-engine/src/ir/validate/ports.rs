@@ -9,6 +9,7 @@
 //! ai.decide の `out`）は含めない。
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 
 use super::shorten;
 use crate::ir::params::AiDecideParams;
@@ -110,7 +111,7 @@ pub(super) fn unknown_port_message(node: &Node, port: &str, ports: &[String]) ->
         .collect::<Vec<_>>()
         .join(", ");
     if let Some(rest) = ports.len().checked_sub(MAX_LISTED_PORTS).filter(|n| *n > 0) {
-        list.push_str(&format!(" ほか {rest} 個"));
+        let _ = write!(list, " ほか {rest} 個");
     }
     let decide = node.node_type == NodeType::AiDecide.as_str();
     let hint = match port {
