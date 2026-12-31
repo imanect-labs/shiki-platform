@@ -12,7 +12,7 @@
 crates/        Rust ワークスペース（api / authz / chat / agent-core / llm-gateway /
                storage / rag / sandbox-client / sandbox-orchestrator / fuse）
 web/           Next.js (App Router, TypeScript) — フロント・OIDC ログイン
-ingestion-worker/  Python ワーカー（後続フェーズ）
+ingestion-worker/  Python ワーカー（文書の解析・埋め込み・リランク）
 deploy/        docker compose / Keycloak realm / OTel スタック設定
 scripts/       型生成などの補助スクリプト
 docs/          設計・要件・ロードマップ
@@ -21,6 +21,7 @@ docs/          設計・要件・ロードマップ
 ## 必要環境
 
 - Rust（`rust-toolchain.toml` 固定版）, Docker / docker compose, Node.js + pnpm（`corepack enable pnpm`）。
+- Rust のテストには [cargo-nextest](https://nexte.st/)（`cargo install cargo-nextest --locked`）。
 
 ## クイックスタート
 
@@ -69,7 +70,7 @@ Keycloak 管理コンソール `http://localhost:8081`、RustFS コンソール 
 # Rust
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+cargo nextest run --workspace --all-features
 cargo build
 
 # Web
