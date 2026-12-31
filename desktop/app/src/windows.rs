@@ -149,8 +149,9 @@ pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
 
 /// 同梱画面を閉じる。
 ///
-/// 動いている画面をすぐに捨てると、macOS の WebKit が残りの描画を受け取ってときどき落ちる
-/// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`）。先に隠して描画を止めさせ、少し後に捨てる。
+/// macOS では、起動して本体の窓に替わるころに WebKit の中で落ちることが、まれにある
+/// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`。docs/desktop/webview-poc.md §4）。描いている最中の画面を
+/// 捨てないよう、先に隠して描画を止めさせ、少し後に捨てる。
 #[cfg(target_os = "macos")]
 pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
     setup.hide()?;
