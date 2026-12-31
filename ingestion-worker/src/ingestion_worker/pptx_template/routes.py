@@ -1,0 +1,205 @@
+"""見本を読む口と、枠に入れる口（どちらも bytes を受け取って返すだけ）。"""
+
+import base64
+import binascii
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from ..settings import get_settings
+from . import fill as filling
+from .model import open_template, read_page, text_capacity
+from .package import TemplateError
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/pptx/template")
+
+_MAX_PAGES = 50
+_MAX_ROWS = 500
+_EMU_PER_MM = 36000
+
+
+class TemplateRequest(BaseModel):
+    tenant_id: str = Field(min_length=1)
+    data_base64: str = Field(min_length=1)
+
+
+class SlotInfo(BaseModel):
+    """枠。`max_chars` は全角で数えた字数の目安、`columns`・`max_rows` は表だけ。"""
+
+    name: str
+    kind: str
+    description: str
+    max_chars: int | None = None
+    columns: list[str] | None = None
+    max_rows: int | None = None
+
+
+class ProblemInfo(BaseModel):
+    page: int
+    shape: str
+    code: str
+    message: str
+    blocking: bool
+
+
+class PageInfo(BaseModel):
+    page: int
+    usage: str
+    slots: list[SlotInfo]
+    values: list[str]
+    problems: list[ProblemInfo]
+
+
+class ReadResponse(BaseModel):
+    width_mm: int
+    height_mm: int
+    total_pages: int
+    pages: list[PageInfo]
+
+
+class TextInput(BaseModel):
+    slot: str = Field(max_length=200)
+    text: str = Field(max_length=20_000)
+
+
+class TableInput(BaseModel):
+    slot: str = Field(max_length=200)
+    columns: list[str] = Field(max_length=100)
+    rows: list[list[str]] = Field(max_length=_MAX_ROWS)
+
+
+class ValueInput(BaseModel):
+    name: str = Field(max_length=200)
+    value: str = Field(max_length=20_000)
+
+
+class PictureInput(BaseModel):
+    slot: str = Field(max_length=200)
+    data_base64: str
+    alt: str = ""
+
+
+class FillRequest(TemplateRequest):
+    page: int
+    texts: list[TextInput] = Field(default_factory=list, max_length=200)
+    tables: list[TableInput] = Field(default_factory=list, max_length=50)
+    values: list[ValueInput] = Field(default_factory=list, max_length=500)
+    pictures: list[PictureInput] = Field(default_factory=list, max_length=50)
+    # false なら、入るかどうかだけを確かめる。
+    output: bool = False
+
+
+class FillResponse(BaseModel):
+    """`problems` があればファイルは無い。`texts` などは、実際に入れる形に整えた中身。"""
+
+    problems: list[dict[str, Any]]
+    notes: list[str]
+    texts: list[TextInput]
+    tables: list[TableInput]
+    values: list[ValueInput]
+    alts: list[str]
+    data_base64: str | None = None
+
+
+def _refuse(error: str, detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={"error": error, "detail": detail})
+
+
+def _decode(raw: str) -> bytes:
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise _refuse("invalid_base64", "データをデコードできません") from exc
+    limit = get_settings().max_edit_bytes
+    if len(data) > limit:
+        raise _refuse("too_large", f"ファイルが大きすぎます（最大 {limit // (1024 * 1024)} MB）。")
+    return data
+
+
+@router.post("/read")
+def read(req: TemplateRequest) -> ReadResponse:
+    """見本のページごとに、枠・値の名前・使い方・見本の誤りを返す。"""
+    data = _decode(req.data_base64)
+    logger.info("pptx template read tenant=%s bytes=%d", req.tenant_id, len(data))
+    try:
+        prs = open_template(data)
+        total = len(prs.slides)
+        pages = [_page_info(prs, number) for number in range(1, min(total, _MAX_PAGES) + 1)]
+    except TemplateError as exc:
+        raise _refuse(exc.code, exc.message) from exc
+    except (
+        Exception
+    ) as exc:  # 想定外の形の見本は、内部エラー（再試行）ではなく見本の誤りとして返す。
+        logger.warning("pptx template read failed: %s", type(exc).__name__)
+        raise _refuse("broken", _UNREADABLE) from exc
+    return ReadResponse(
+        width_mm=round(prs.slide_width / _EMU_PER_MM),
+        height_mm=round(prs.slide_height / _EMU_PER_MM),
+        total_pages=total,
+        pages=pages,
+    )
+
+
+_UNREADABLE = "見本を読めません。PowerPoint で開いて保存し直してください。"
+
+
+def _page_info(prs: Any, number: int) -> PageInfo:
+    page = read_page(prs, number)
+    broken = {p.shape for p in page.problems if p.blocking}
+    slots = []
+    for slot in page.slots:
+        info = SlotInfo(name=slot.name, kind=slot.kind, description=slot.description)
+        if slot.placed[0].shape.name not in broken:
+            if slot.kind == "text":
+                info.max_chars = text_capacity(slot, page.slide.part)
+            elif slot.kind == "table":
+                info.columns, info.max_rows = filling.table_info(slot, page.slide.part)
+        slots.append(info)
+    return PageInfo(
+        page=number,
+        usage=page.usage,
+        slots=slots,
+        values=page.values,
+        problems=[ProblemInfo(**vars(p)) for p in page.problems],
+    )
+
+
+@router.post("/fill")
+def fill(req: FillRequest) -> FillResponse:
+    """枠に入れて、入るか確かめる。`output` なら、できたファイルも返す。"""
+    data = _decode(req.data_base64)
+    content = filling.Content(
+        texts=[(t.slot, t.text) for t in req.texts],
+        tables=[filling.Table(t.slot, t.columns, t.rows) for t in req.tables],
+        values=[(v.name, v.value) for v in req.values],
+        pictures=[filling.Picture(p.slot, _decode(p.data_base64), p.alt) for p in req.pictures],
+    )
+    if any(len(row) != len(t.columns) for t in req.tables for row in t.rows):
+        raise _refuse("invalid_table", "表の行と列の数が合っていません。")
+    logger.info(
+        "pptx template fill tenant=%s page=%d output=%s", req.tenant_id, req.page, req.output
+    )
+    try:
+        done = filling.fill(data, req.page, content, req.output)
+    except TemplateError as exc:
+        raise _refuse(exc.code, exc.message) from exc
+    except Exception as exc:
+        logger.warning("pptx template fill failed: %s", type(exc).__name__)
+        raise _refuse("broken", _UNREADABLE) from exc
+    if done.data is not None and len(done.data) > get_settings().max_edit_bytes:
+        raise _refuse("too_large", "できたファイルが大きすぎます。画像を小さくしてください。")
+    return FillResponse(
+        problems=done.problems,
+        notes=done.notes,
+        texts=[TextInput(slot=s, text=t) for s, t in done.content.texts],
+        tables=[
+            TableInput(slot=t.slot, columns=t.columns, rows=t.rows) for t in done.content.tables
+        ],
+        values=[ValueInput(name=n, value=v) for n, v in done.content.values],
+        alts=[p.alt for p in done.content.pictures],
+        data_base64=base64.b64encode(done.data).decode("ascii") if done.data else None,
+    )

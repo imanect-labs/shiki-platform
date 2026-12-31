@@ -19,6 +19,7 @@ from opentelemetry.trace import TracerProvider
 
 from . import edit, embed, parse, rerank
 from .model_registry import get_registry
+from .pptx_template import routes as pptx_routes
 from .security import log_security_posture, require_worker_token
 from .settings import get_settings
 from .telemetry import setup_tracing
@@ -37,7 +38,13 @@ def create_app(tracer_provider: TracerProvider | None = None) -> FastAPI:
     log_security_posture()
     # /healthz（compose の healthcheck・dev-up の疎通確認）以外は共有トークンを要求する（#812）。
     authed = [Depends(require_worker_token)]
-    for router in (parse.router, edit.router, embed.router, rerank.router):
+    for router in (
+        parse.router,
+        edit.router,
+        pptx_routes.router,
+        embed.router,
+        rerank.router,
+    ):
         app.include_router(router, dependencies=authed)
 
     @app.get("/healthz")
