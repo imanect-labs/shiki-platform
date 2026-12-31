@@ -1,0 +1,505 @@
+"""/embed/image・/embed/image-query のテスト。
+
+画像の展開は本物の子プロセスで行い、モデルだけをフェイクに差し替える（CI 常時実行）。
+実モデルの確認は末尾の slow（WORKER_MODEL_TESTS=1）。
+"""
+
+import asyncio
+import base64
+import io
+import os
+import signal
+import struct
+import threading
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from conftest import TEST_ALLOWED_HOSTS, TEST_WORKER_TOKEN, FakeRegistry
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from ingestion_worker import image_decode, image_embed, model_registry
+from ingestion_worker import parse as parse_mod
+from ingestion_worker.main import create_app
+from ingestion_worker.model_registry import ModelRegistry, unit_vector
+from ingestion_worker.settings import Settings, get_settings
+
+VERSION = "google/embeddinggemma-2@f9972ac2:768d:70t"
+RED, BLUE = (255, 0, 0), (0, 0, 255)
+
+
+@pytest.fixture
+def image_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WORKER_ROLE", "image")
+    monkeypatch.setenv("WORKER_AUTH_TOKEN", TEST_WORKER_TOKEN)
+    monkeypatch.setenv("SOURCE_URL_ALLOWED_HOSTS", TEST_ALLOWED_HOSTS)
+    get_settings.cache_clear()
+    yield monkeypatch
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def registry():
+    original = model_registry.get_registry()
+    fake = FakeRegistry()
+    model_registry.set_registry_for_tests(fake)
+    yield fake
+    model_registry.set_registry_for_tests(original)
+
+
+@pytest.fixture
+def image_client(image_env, registry) -> TestClient:
+    return TestClient(create_app(), headers={"Authorization": f"Bearer {TEST_WORKER_TOKEN}"})
+
+
+def _encode(image: Image.Image, fmt: str, **kwargs) -> bytes:
+    out = io.BytesIO()
+    image.save(out, format=fmt, **kwargs)
+    return out.getvalue()
+
+
+def _two_tone(size: tuple[int, int] = (80, 40)) -> Image.Image:
+    """左半分が赤、右半分が青の画像（向きが分かる）。"""
+    image = Image.new("RGB", size, RED)
+    image.paste(BLUE, (size[0] // 2, 0, size[0], size[1]))
+    return image
+
+
+def _post(client: TestClient, data: bytes):
+    body = {"tenant_id": "a-corp", "content_base64": base64.b64encode(data).decode()}
+    return client.post("/embed/image", json=body)
+
+
+def _error(resp) -> tuple[int, str]:
+    return resp.status_code, resp.json()["detail"]["error"]
+
+
+def _close(actual: tuple[int, ...], expected: tuple[int, ...]) -> bool:
+    return all(abs(a - e) < 40 for a, e in zip(actual, expected, strict=True))
+
+
+def _png_with_header(width: int, height: int) -> bytes:
+    """縦横だけを大きく名乗る小さな PNG（展開すると巨大になる）。"""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + crc
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = zlib.compress(b"\0" * 1000)
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        [chunk(b"IHDR", header), chunk(b"IDAT", pixels), chunk(b"IEND", b"")]
+    )
+
+
+# --- 役割の切り替え ---
+
+
+def test_default_role_has_no_image_endpoint_and_never_loads_the_model(client: TestClient) -> None:
+    assert Settings().worker_role == "document"
+    assert _post(client, _encode(_two_tone(), "PNG")).status_code == 404
+    query = {"tenant_id": "a", "query": "猫"}
+    assert client.post("/embed/image-query", json=query).status_code == 404
+    assert "image_embed" not in client.get("/healthz").json()["models"]
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"), [("document", {"embedding", "reranker"}), ("image", {"image_embedding"})]
+)
+def test_warmup_loads_only_the_models_of_the_role(image_env, role: str, expected: set[str]) -> None:
+    image_env.setenv("WORKER_ROLE", role)
+    get_settings.cache_clear()
+    loaded: set[str] = set()
+
+    class Recording(ModelRegistry):
+        def embedding(self):
+            loaded.add("embedding")
+
+        def reranker(self):
+            loaded.add("reranker")
+
+        def image_embedding(self):
+            loaded.add("image_embedding")
+
+    Recording().warmup()
+    assert loaded == expected
+
+
+def test_image_role_serves_only_image_endpoints(image_client: TestClient) -> None:
+    body = {"tenant_id": "a", "input_type": "query", "texts": ["x"]}
+    for path in ("/embed", "/rerank", "/parse", "/edit"):
+        assert image_client.post(path, json=body).status_code == 404
+    model = image_client.get("/healthz").json()["models"]
+    assert model == {"image_embed": {"id": VERSION, "loaded": True}}
+
+
+def test_image_endpoints_require_the_worker_token(image_client: TestClient) -> None:
+    headers = {"Authorization": "Bearer wrong"}
+    for path in ("/embed/image", "/embed/image-query"):
+        assert image_client.post(path, json={}, headers=headers).status_code == 401
+
+
+# --- 形式と向き ---
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "GIF", "WEBP"])
+def test_supported_formats_reach_the_model_as_rgb(image_client, registry, fmt: str) -> None:
+    resp = _post(image_client, _encode(_two_tone(), fmt))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "vector": [1.0, 0.0],
+        "model_version": VERSION,
+        "dimension": 2,
+    }
+    (image,) = registry._image_embedding.images
+    assert (image.mode, image.size) == ("RGB", (80, 40))
+    assert _close(image.getpixel((10, 20)), RED) and _close(image.getpixel((70, 20)), BLUE)
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_exif_orientation_is_applied(image_client, registry, orientation: int) -> None:
+    """どの向きで保存した写真も、見たままの向き（左が赤・右が青の横長）でモデルに渡る。"""
+    undo = {
+        1: None,
+        2: Image.Transpose.FLIP_LEFT_RIGHT,
+        3: Image.Transpose.ROTATE_180,
+        4: Image.Transpose.FLIP_TOP_BOTTOM,
+        5: Image.Transpose.TRANSPOSE,
+        6: Image.Transpose.ROTATE_90,
+        7: Image.Transpose.TRANSVERSE,
+        8: Image.Transpose.ROTATE_270,
+    }[orientation]
+    upright = _two_tone()
+    upright.paste((0, 255, 0), (0, 0, 40, 20))  # 左上だけ緑（上下の反転も見分ける）
+    stored = upright if undo is None else upright.transpose(undo)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    assert _post(image_client, _encode(stored, "JPEG", exif=exif, quality=95)).status_code == 200
+    (image,) = registry._image_embedding.images
+    assert image.size == (80, 40)
+    assert _close(image.getpixel((10, 8)), (0, 255, 0))
+    assert _close(image.getpixel((10, 32)), RED)
+    assert _close(image.getpixel((70, 20)), BLUE)
+
+
+def test_broken_exif_does_not_reject_the_image(image_client) -> None:
+    data = _encode(_two_tone(), "JPEG", exif=b"Exif\0\0II*\0\xff\xff\xff\xff")
+    assert _post(image_client, data).status_code == 200
+
+
+def test_gif_uses_the_first_frame(image_client, registry) -> None:
+    frames = [Image.new("RGB", (20, 20), c) for c in (RED, BLUE)]
+    data = _encode(frames[0], "GIF", save_all=True, append_images=frames[1:])
+    assert _post(image_client, data).status_code == 200
+    assert _close(registry._image_embedding.images[0].getpixel((5, 5)), RED)
+
+
+def test_transparent_area_becomes_white(image_client, registry) -> None:
+    assert _post(image_client, _encode(Image.new("RGBA", (9, 9)), "PNG")).status_code == 200
+    assert registry._image_embedding.images[0].getpixel((4, 4)) == (255, 255, 255)
+
+
+def test_16bit_transparent_color_becomes_white(image_client, registry) -> None:
+    gray = Image.new("I;16", (9, 9), 100)
+    gray.putpixel((0, 0), 101)  # 8 bit に縮めると同じ値になる隣の色は、透明にしない。
+    assert _post(image_client, _encode(gray, "PNG", transparency=100)).status_code == 200
+    image = registry._image_embedding.images[0]
+    assert (image.getpixel((4, 4)), image.getpixel((0, 0))) == ((255, 255, 255), (0, 0, 0))
+
+
+def test_16bit_gray_keeps_its_brightness(image_client, registry) -> None:
+    gray = Image.new("I;16", (9, 9), 128 * 256)
+    assert _post(image_client, _encode(gray, "PNG")).status_code == 200
+    assert _close(registry._image_embedding.images[0].getpixel((4, 4)), (128, 128, 128))
+
+
+def test_large_photo_is_shrunk_before_the_model(image_client, registry) -> None:
+    assert _post(image_client, _encode(_two_tone((4000, 3000)), "JPEG")).status_code == 200
+    assert registry._image_embedding.images[0].size == (2048, 1536)
+
+
+# --- 信用できない入力 ---
+
+_JPEG = _encode(_two_tone((400, 300)), "JPEG")
+_PNG = _encode(_two_tone((400, 300)), "PNG")
+
+BAD_IMAGES = {
+    "0 バイト": (b"", "empty_image"),
+    "HTML": (b"<html><script>alert(1)</script></html>", "unsupported_image_type"),
+    "SVG": (b"<svg xmlns='http://www.w3.org/2000/svg'/>", "unsupported_image_type"),
+    "PDF": (b"%PDF-1.7\n", "unsupported_image_type"),
+    "TIFF": (_encode(_two_tone(), "TIFF"), "unsupported_image_type"),
+    "先頭だけ PNG": (b"\x89PNG\r\n\x1a\n" + b"junk" * 50, "invalid_image"),
+    "先頭だけ JPEG": (b"\xff\xd8\xff" + b"junk" * 50, "invalid_image"),
+    "先頭だけ GIF": (b"GIF89a", "invalid_image"),
+    "先頭だけ WebP": (b"RIFF\x10\0\0\0WEBPVP8 junkjunk", "invalid_image"),
+    "途中で切れた JPEG": (_JPEG[: len(_JPEG) // 2], "invalid_image"),
+    "途中で切れた PNG": (_PNG[: len(_PNG) // 2], "invalid_image"),
+    "画素数が多すぎる": (_png_with_header(19_000, 19_000), "image_too_large"),
+    "1 辺が長すぎる": (_png_with_header(20_001, 1), "image_too_large"),
+}
+
+
+@pytest.mark.parametrize("name", BAD_IMAGES)
+def test_bad_image_is_a_clear_error_and_the_next_one_works(
+    image_client, registry, name: str
+) -> None:
+    data, expected = BAD_IMAGES[name]
+    assert _error(_post(image_client, data)) == (422, expected)
+    assert registry._image_embedding.images == []
+    assert _post(image_client, _PNG).status_code == 200
+
+
+def test_too_many_bytes_are_rejected(image_client, image_env) -> None:
+    image_env.setenv("MAX_IMAGE_BYTES", "100")
+    get_settings.cache_clear()
+    assert _error(_post(image_client, _PNG)) == (422, "source_too_large")
+
+
+def test_image_url_must_be_on_the_allow_list(image_client) -> None:
+    body = {"tenant_id": "a", "source_url": "http://qdrant:6333/collections"}
+    resp = image_client.post("/embed/image", json=body)
+    assert _error(resp) == (422, "source_url_not_allowed")
+
+
+def test_image_url_is_downloaded_with_the_image_limit(image_client, monkeypatch) -> None:
+    limits: list[int] = []
+
+    async def fake_download(_url: str, *, limit: int) -> bytes:
+        limits.append(limit)
+        return _PNG
+
+    monkeypatch.setattr(parse_mod, "_download", fake_download)
+    body = {"tenant_id": "a", "source_url": "http://minio:9000/x"}
+    assert image_client.post("/embed/image", json=body).status_code == 200
+    assert limits == [20 * 1024 * 1024]
+
+
+def _many_scans_jpeg(size: tuple[int, int], repeat: int) -> bytes:
+    """最後の走査を何度も繰り返したプログレッシブ JPEG（小さいのに展開の CPU だけが増える）。"""
+    data = _encode(Image.new("L", size, 90), "JPEG", progressive=True)
+    last_scan = data[data.rindex(b"\xff\xda") : -2]
+    return data[:-2] + last_scan * repeat + data[-2:]
+
+
+@pytest.mark.parametrize(
+    ("override", "data", "expected"),
+    [
+        (
+            {"IMAGE_DECODE_CPU_SECONDS": "1"},
+            _many_scans_jpeg((7000, 7000), 200),
+            "image_decode_timeout",
+        ),
+        (
+            {"IMAGE_DECODE_MEMORY_BYTES": str(150 * 1024 * 1024)},
+            _encode(Image.new("RGB", (7000, 7000)), "PNG"),
+            "image_too_large",
+        ),
+    ],
+    ids=["cpu", "memory"],
+)
+def test_decoder_limits_stop_only_that_image(
+    image_client, image_env, override: dict, data: bytes, expected: str
+) -> None:
+    for key, value in override.items():
+        image_env.setenv(key, value)
+    get_settings.cache_clear()
+    assert len(data) < 5 * 1024 * 1024
+    assert _error(_post(image_client, data)) == (422, expected)
+    assert _post(image_client, _PNG).status_code == 200
+
+
+def test_wall_clock_timeout_kills_the_child(monkeypatch) -> None:
+    children = []
+    original = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        children.append(await original(*args, **kwargs))
+        return children[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    limits = image_decode.DecodeLimits(1000, 10**6, 5, 10**9, 0.001)
+    with pytest.raises(image_decode.ImageDecodeUnavailableError):
+        asyncio.run(image_decode.decode_image(_PNG, limits))
+    assert [c.returncode for c in children] == [-signal.SIGKILL]
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("os.kill(os.getpid(), signal.SIGKILL)", (503, "image_decoder_failed")),
+        ("raise ImportError", (503, "image_decoder_failed")),
+        ("os.kill(os.getpid(), signal.SIGSEGV)", (422, "invalid_image")),
+    ],
+)
+def test_abnormal_exit_blames_the_image_only_for_crashes(
+    image_client, monkeypatch, script: str, expected: tuple[int, str]
+) -> None:
+    original = asyncio.create_subprocess_exec
+
+    async def replaced(python, *_args, **kwargs):
+        return await original(python, "-c", f"import os, signal; {script}", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", replaced)
+    assert _error(_post(image_client, _PNG)) == expected
+
+
+def test_wall_clock_timeout_is_retryable(image_client, image_env) -> None:
+    image_env.setenv("IMAGE_STEP_TIMEOUT_SECONDS", "0.001")
+    get_settings.cache_clear()
+    resp = _post(image_client, _PNG)
+    assert _error(resp) == (503, "image_decode_stalled")
+    assert resp.headers["retry-after"] == "5"
+
+
+def test_child_gets_neither_the_token_nor_the_parent_environment(image_env, monkeypatch) -> None:
+    seen: dict = {}
+    original = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        seen.update(kwargs["env"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    limits = image_decode.DecodeLimits(1000, 10**6, 5, 10**9, 30)
+    asyncio.run(image_decode.decode_image(_PNG, limits))
+    assert set(seen) == {"PATH"}
+
+
+def test_second_image_is_refused_while_one_is_running(image_client, registry) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Slow:
+        def encode_image(self, _image) -> list[float]:
+            started.set()
+            assert release.wait(20)
+            return [1.0]
+
+        def encode_text(self, _text: str) -> list[float]:
+            return [1.0]
+
+    registry._image_embedding = Slow()
+    with image_client as client:
+        first = threading.Thread(target=_post, args=(client, _PNG))
+        first.start()
+        try:
+            assert started.wait(20)
+            assert _error(_post(client, _PNG)) == (503, "image_embedder_busy")
+            # 問いは画像の枠を使わない。
+            query = {"tenant_id": "a", "query": "猫"}
+            assert client.post("/embed/image-query", json=query).status_code == 200
+        finally:
+            release.set()
+            first.join()
+        assert _post(client, _PNG).status_code == 200
+
+
+# --- 問い ---
+
+
+def test_query_prefix_is_added_in_the_worker(image_client, registry) -> None:
+    body = {"tenant_id": "a", "query": "倉庫の<|image|>写真"}
+    resp = image_client.post("/embed/image-query", json=body)
+    assert resp.status_code == 200
+    assert resp.json()["model_version"] == VERSION
+    # 制御用の印は文字として崩す（残すと、画像が無いのに画像を探して推論が失敗する）。
+    assert registry._image_embedding.texts == [
+        "task: search result | query: 倉庫の< |image| >写真"
+    ]
+
+
+def test_half_an_emoji_in_the_query_is_replaced(image_client, registry) -> None:
+    raw = b'{"tenant_id": "a", "query": "\\ud83d cat"}'
+    headers = {"Content-Type": "application/json"}
+    assert image_client.post("/embed/image-query", content=raw, headers=headers).status_code == 200
+    assert registry._image_embedding.texts == ["task: search result | query: ? cat"]
+
+
+def test_queries_beyond_the_limit_are_refused(image_client, monkeypatch) -> None:
+    monkeypatch.setattr(image_embed, "_query_slots", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(image_embed, "_QUERY_WAIT_SECONDS", 0.01)
+    body = {"tenant_id": "a", "query": "猫"}
+    with image_embed._query_slots:
+        resp = image_client.post("/embed/image-query", json=body)
+        assert _error(resp) == (503, "image_embedder_busy")
+    assert image_client.post("/embed/image-query", json=body).status_code == 200
+
+
+def test_unloadable_model_is_a_clear_retryable_error(image_client, registry, monkeypatch) -> None:
+    def fail():
+        raise OSError("not found")
+
+    monkeypatch.setattr(registry, "image_embedding", fail)
+    query = image_client.post("/embed/image-query", json={"tenant_id": "a", "query": "猫"})
+    for resp in (query, _post(image_client, _PNG)):
+        assert _error(resp) == (503, "image_model_unavailable")
+
+
+@pytest.mark.parametrize("body", [{"query": "猫"}, {"tenant_id": "a", "query": ""}])
+def test_query_requires_tenant_and_text(image_client, body: dict) -> None:
+    assert image_client.post("/embed/image-query", json=body).status_code == 422
+
+
+def test_too_long_query_is_rejected(image_client) -> None:
+    body = {"tenant_id": "a", "query": "猫" * 1001}
+    assert image_client.post("/embed/image-query", json=body).status_code == 422
+
+
+# --- 版の名前とベクタの長さ ---
+
+
+def test_version_changes_with_dimension_and_tokens() -> None:
+    base = Settings().image_embed_version
+    assert Settings(image_embed_dimension=256).image_embed_version != base
+    assert Settings(image_embed_tokens=140).image_embed_version != base
+    assert Settings(image_embed_revision="other").image_embed_version != base
+
+
+@pytest.mark.parametrize("bad", [{"image_embed_dimension": 300}, {"image_embed_tokens": 71}])
+def test_unsupported_dimension_and_tokens_fail_at_startup(bad: dict) -> None:
+    with pytest.raises(ValueError, match="どれかにしてください"):
+        Settings(**bad)
+
+
+def test_shortened_vector_is_unit_length_again() -> None:
+    assert unit_vector([0.6, 0.0, 0.8], 2) == [1.0, 0.0]
+    for bad in ([float("nan"), 1.0], [0.0, 0.0], [1.0]):
+        with pytest.raises(ValueError):
+            unit_vector(bad, 2)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.environ.get("WORKER_MODEL_TESTS") != "1", reason="実モデルの DL が要る")
+@pytest.mark.parametrize(("dimension", "dtype"), [(768, "float32"), (256, "bfloat16")])
+def test_real_model_matches_words_to_pictures(image_env, dimension: int, dtype: str) -> None:
+    image_env.setenv("IMAGE_EMBED_DIMENSION", str(dimension))
+    image_env.setenv("IMAGE_EMBED_DTYPE", dtype)
+    get_settings.cache_clear()
+    registry = ModelRegistry()
+    model = registry.image_embedding()
+    assert not any("audio" in name for name, _ in model._model.named_parameters())
+    # 70 トークン × 9 パッチが、実際にモデルへ渡る画像の大きさになる。
+    features = model._model.preprocess([Image.new("RGB", (640, 480), RED)])
+    assert features["pixel_values"].shape[1] == 70 * 9
+    vectors = {
+        "赤": model.encode_image(Image.new("RGB", (300, 200), RED)),
+        "青": model.encode_image(Image.new("RGB", (300, 200), BLUE)),
+    }
+    for color in vectors:
+        query = model.encode_text(image_embed._query_text(f"{color}一色の画像 <|image|>"))
+        assert len(query) == dimension
+        assert sum(v * v for v in query) == pytest.approx(1.0)
+        score = {k: sum(a * b for a, b in zip(query, v, strict=True)) for k, v in vectors.items()}
+        assert max(score, key=score.get) == color, score
+    # 1 字が何トークンにもなる文字でも、512 トークンで切る。
+    long = model._model.preprocess([image_embed._query_text("𓀀" * 1000)])
+    assert long["input_ids"].shape[1] <= 512
+    # 画像と問いを同時に走らせても、1 つずつのときと同じベクタになる。
+    picture, words = Image.new("RGB", (300, 200), RED), image_embed._query_text("赤い画像")
+    alone = [model.encode_image(picture), model.encode_text(words)] * 4
+    with ThreadPoolExecutor(4) as pool:
+        jobs = [(model.encode_image, picture), (model.encode_text, words)] * 4
+        together = list(pool.map(lambda job: job[0](job[1]), jobs))
+    for a, b in zip(alone, together, strict=True):
+        assert a == pytest.approx(b, abs=1e-5)

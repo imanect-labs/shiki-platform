@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from opentelemetry.trace import TracerProvider
 
-from . import edit, embed, parse, rerank
+from . import edit, embed, image_embed, parse, rerank
 from .model_registry import get_registry
 from .security import log_security_posture, require_worker_token
 from .settings import get_settings
@@ -37,13 +37,24 @@ def create_app(tracer_provider: TracerProvider | None = None) -> FastAPI:
     log_security_posture()
     # /healthz（compose の healthcheck・dev-up の疎通確認）以外は共有トークンを要求する（#812）。
     authed = [Depends(require_worker_token)]
-    for router in (parse.router, edit.router, embed.router, rerank.router):
+    # 役割はプロセスごとに 1 つ（settings.py の worker_role）。使わない側の口は登録しない。
+    if get_settings().worker_role == "image":
+        routers = (image_embed.router,)
+    else:
+        routers = (parse.router, edit.router, embed.router, rerank.router)
+    for router in routers:
         app.include_router(router, dependencies=authed)
 
     @app.get("/healthz")
     def healthz() -> dict:
         registry = get_registry()
         settings = get_settings()
+        if settings.worker_role == "image":
+            image_model = {
+                "id": settings.image_embed_version,
+                "loaded": registry.image_embedding_loaded,
+            }
+            return {"status": "ok", "models": {"image_embed": image_model}}
         return {
             "status": "ok",
             "models": {

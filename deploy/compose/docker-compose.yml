@@ -331,6 +331,58 @@ services:
       retries: 30
       start_period: 30s
 
+  # 画像の埋め込み（画像検索用）。ingestion-worker と同じイメージを、画像の口だけの役割で動かす。
+  # 既定では起動しない。使う環境だけ `docker compose --profile image-search up -d image-embedding-worker`。
+  # モデル（約 1.5 GB）を前もって置く手順は ingestion-worker/README.md。
+  image-embedding-worker:
+    restart: unless-stopped
+    profiles: ["image-search"]
+    build:
+      context: ../../ingestion-worker
+    # 文書の検索と同じ CPU を使うので、いちばん低い優先度で動かす（CPU が空いていれば全速で動く）。
+    # cpu_shares（既定 1024・最小 2）と chrt --idle（SCHED_IDLE）の**両方が要る**。画像を流している間の、文書の
+    # 問い 1 件の埋め込み（4 コア・流していないときは中央値 13ms / p95 16ms）:
+    #   nice 19 だけ 573 / 617ms（nice はコンテナをまたぐと効かない）、chrt --idle だけ 541 / 612ms、
+    #   cpu_shares + nice 19 で 58 / 254ms、cpu_shares + chrt --idle で 15〜16 / 53〜68ms。
+    cpu_shares: 2
+    command: ["chrt", "--idle", "0", "uv", "run", "--no-sync", "uvicorn", "ingestion_worker.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      WORKER_ROLE: image
+      HF_HOME: /models
+      # 1 にすると配布元へ一切つながない（モデルを前もって置いた環境・外に出られない環境）。
+      HF_HUB_OFFLINE: ${IMAGE_EMBED_OFFLINE:-0}
+      # 次元・トークン数を変えると応答の版の名前が変わり、それまでのベクタとは比べられなくなる。
+      IMAGE_EMBED_DIMENSION: ${IMAGE_EMBED_DIMENSION:-768}
+      IMAGE_EMBED_TOKENS: ${IMAGE_EMBED_TOKENS:-70}
+      IMAGE_EMBED_DTYPE: ${IMAGE_EMBED_DTYPE:-float32}
+      IMAGE_EMBED_THREADS: ${IMAGE_EMBED_THREADS:-2}
+      # 認証・取得先の制限・トレースは ingestion-worker と同じ。
+      WORKER_AUTH_TOKEN: ${INGESTION_WORKER_AUTH_TOKEN:-shiki-worker-dev-token}
+      SOURCE_URL_ALLOWED_HOSTS: ${INGESTION_SOURCE_URL_ALLOWED_HOSTS-rustfs:9000}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: image-embedding-worker
+    volumes:
+      - hf-cache:/models
+    ports:
+      # ingestion-worker と同じ理由で、ホスト公開はローカルに限る。
+      - "127.0.0.1:8001:8000"
+    deploy:
+      resources:
+        limits:
+          memory: 5g
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
   # サンドボックス orchestrator（非特権・code_interpreter 用）。gRPC を compose 網内で待ち受ける。
   # per-sandbox の secure-exec-sidecar 子プロセスを spawn する。ストレージ/DB クレデンシャルは持たない。
   sandbox-orchestrator:
