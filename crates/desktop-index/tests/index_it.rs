@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use common::{file, found, manual, path, put, search, Sources, A, B};
 use desktop_index::{
-    Config, DesktopIndex, IndexError, Location, SearchRequest, SearchTarget, WriteState,
-    MAX_PASSAGE_BYTES, MAX_QUERY_CHARS,
+    Config, DesktopIndex, Digest, FolderId, IndexError, Location, RelPath, SearchRequest,
+    SearchTarget, SourceCheck, WriteState, MAX_PASSAGE_BYTES, MAX_QUERY_CHARS,
 };
 
 const TEXT: SearchTarget = SearchTarget::Text;
@@ -92,7 +92,7 @@ fn revoked_folder_never_appears() {
         let out = search(&index, &s, target, query);
         assert_eq!(out.hits.len(), 1);
         assert_eq!(out.hits[0].folder, B);
-        assert!(out.unavailable.is_empty() && out.stale_files == 0);
+        assert!(out.unavailable.is_empty());
     }
     // 許可されていないフォルダのファイルは、確かめにも行かない。
     assert!(s
@@ -113,6 +113,46 @@ fn folder_revoked_while_checking_digests_is_dropped() {
     let out = search(&index, &s, TEXT, "売上");
     assert_eq!(out.hits.len(), 1);
     assert_eq!(out.hits[0].folder, B);
+    assert!(out.truncated, "外した分があることを知らせる");
+}
+
+/// 1 件目を確かめた後、ほかを確かめている間に 1 件目の原本が変わったら、古い本文を返さない。
+#[test]
+fn file_changed_while_checking_others_is_dropped() {
+    struct ChangesLater(Sources);
+    impl SourceCheck for ChangesLater {
+        fn folder_allowed(&self, folder: FolderId) -> bool {
+            self.0.folder_allowed(folder)
+        }
+        fn current_digest(&self, folder: FolderId, path: &RelPath) -> Option<Digest> {
+            let answer = self.0.current_digest(folder, path);
+            if path.as_str() == "b.txt" {
+                self.0.set(folder, &file("a.txt", 2, &[]));
+            }
+            answer
+        }
+    }
+    let (_dir, index, s) = setup();
+    // a のほうが短く、点数が高いので、先に確かめる。
+    put(&index, &s, A, &file("a.txt", 1, &["売上の話。"]));
+    put(
+        &index,
+        &s,
+        A,
+        &file("b.txt", 1, &["売上の話が、ここから長く続く。"]),
+    );
+    index.commit().unwrap();
+    assert_eq!(found(&index, &s, TEXT, "売上"), ["a.txt", "b.txt"]);
+
+    let request = SearchRequest {
+        folders: &[A],
+        query: "売上",
+        target: TEXT,
+        limit: 10,
+    };
+    let out = index.search(&request, &ChangesLater(s)).unwrap();
+    let paths: Vec<_> = out.hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["b.txt"]);
     assert!(out.truncated, "外した分があることを知らせる");
 }
 
@@ -137,12 +177,11 @@ fn changed_missing_or_unknown_sources_are_withheld() {
         let out = search(&index, &s, target, query);
         let paths: Vec<_> = out.hits.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(paths, ["same.txt"]);
-        assert_eq!(out.stale_files, 2);
     }
 }
 
 #[test]
-fn stale_candidates_are_replaced_and_checked_once() {
+fn stale_candidates_are_replaced_with_the_next_ones() {
     let (_dir, index, s) = setup();
     // 古いファイルのほうが点数が高い（短くて、同じ語が続く）。
     let stale = ["売上売上売上"; 45];
@@ -160,11 +199,15 @@ fn stale_candidates_are_replaced_and_checked_once() {
     let out = index.search(&request, &s).unwrap();
     assert_eq!(out.hits[0].path.as_str(), "fresh.txt");
     assert!(!out.truncated);
-    assert_eq!(
-        s.asked.lock().unwrap().len(),
-        2,
-        "同じファイルは 1 度だけ聞く"
-    );
+    // 当たるまとまりが多くても、聞くのは 1 ファイルに 1 度。返すものだけ、直前にもう 1 度。
+    let asked: Vec<_> = s
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    assert_eq!(asked, ["stale.txt", "fresh.txt", "fresh.txt"]);
 
     // 古い候補が多すぎるときは、途中でやめたことを返す。
     let many = vec!["売上売上売上"; 300];
@@ -230,7 +273,11 @@ fn writes_are_batched_by_count_size_and_time() {
     let dir = tempfile::tempdir().unwrap();
     let s = Sources::new(&[A]);
     let open = |config| DesktopIndex::open(dir.path(), config).unwrap();
-    let f = |i: u8| file(&format!("{i}.txt"), 1, &["売上"]);
+    let f = |i: u8| {
+        let f = file(&format!("{i}.txt"), 1, &["売上"]);
+        s.set(A, &f);
+        f
+    };
 
     let index = open(Config {
         batch_files: 2,
@@ -238,9 +285,8 @@ fn writes_are_batched_by_count_size_and_time() {
     });
     assert_eq!(index.put(A, &f(1)), Ok(WriteState::Pending));
     assert!(found(&index, &s, TEXT, "売上").is_empty());
-    assert_eq!(search(&index, &s, TEXT, "売上").stale_files, 0);
     assert_eq!(index.put(A, &f(2)), Ok(WriteState::Committed));
-    assert_eq!(search(&index, &s, TEXT, "売上").stale_files, 2);
+    assert_eq!(found(&index, &s, TEXT, "売上").len(), 2);
     drop(index);
 
     let index = open(Config {
@@ -257,7 +303,7 @@ fn writes_are_batched_by_count_size_and_time() {
     index.put(A, &f(4)).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     index.maintain().unwrap();
-    assert_eq!(search(&index, &s, TEXT, "売上").stale_files, 4);
+    assert_eq!(found(&index, &s, TEXT, "売上").len(), 4);
 }
 
 #[test]

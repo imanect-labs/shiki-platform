@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 version = "0.0.0"
 
-# PC の中だけで使う全文検索の索引（docs/shiki-desktop.md §4.2.1）。PC のアプリに組み込むので、サーバーのクレート
+# PC 側の検索索引のうち、全文検索の部分（docs/shiki-desktop.md §4.2.1）。PC のアプリに組み込むので、サーバーのクレート
 # （rag・storage・authz）・DB・通信に依存させない。
 [lib]
 name = "desktop_index"

@@ -51,7 +51,6 @@ pub(crate) fn run(
     let page = limit.max(MIN_PAGE);
     let mut tokenizer = schema::text_tokenizer()?;
     let mut verdicts: HashMap<(FolderId, RelPath), Option<crate::Digest>> = HashMap::new();
-    let mut stale: HashSet<(FolderId, RelPath)> = HashSet::new();
     let mut seen: HashSet<(FolderId, RelPath, Option<u64>)> = HashSet::new();
 
     outcome.truncated = true;
@@ -63,7 +62,6 @@ pub(crate) fn run(
                 .entry(key.clone())
                 .or_insert_with(|| check.current_digest(r.folder, &r.candidate.path));
             if current != Some(r.candidate.digest) {
-                stale.insert(key);
                 continue;
             }
             // 取り直しの間に索引が変わると、同じ候補がもう一度来ることがある。
@@ -92,19 +90,26 @@ pub(crate) fn run(
         }
     }
 
+    // 上の確かめは、代わりの候補を探すためのもの。ほかのファイルを確かめている間に原本が変わることがあるので、
+    // 返すと決めたファイルは、ここでもう一度聞く。
+    let before = outcome.hits.len();
+    let mut latest: HashMap<(FolderId, RelPath), Option<crate::Digest>> = HashMap::new();
+    outcome.hits.retain(|h| {
+        *latest
+            .entry((h.folder, h.path.clone()))
+            .or_insert_with(|| check.current_digest(h.folder, &h.path))
+            == Some(h.digest)
+    });
     // digest を確かめている間に許可が外れた・索引が消えたフォルダの分は返さない。
     let revoked: HashSet<FolderId> = folders
         .iter()
         .filter(|f| f.is_removed() || !check.folder_allowed(f.id))
         .map(|f| f.id)
         .collect();
-    let before = outcome.hits.len();
     outcome.hits.retain(|h| !revoked.contains(&h.folder));
     // 外した分の代わりは探し直さない。呼ぶ側がもう一度検索できるように知らせる。
     outcome.truncated |= outcome.hits.len() < before;
-    stale.retain(|(f, _)| !revoked.contains(f));
     outcome.unavailable.retain(|(f, _)| !revoked.contains(f));
-    outcome.stale_files = stale.len();
     Ok(outcome)
 }
 

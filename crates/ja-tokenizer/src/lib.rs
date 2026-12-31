@@ -1,6 +1,6 @@
 //! 日本語の文章を、全文検索の索引に入れる語に区切る（Lindera ＋ 埋め込みの IPADIC）。
 //!
-//! サーバーの検索（`crates/rag`）と、PC の中だけで使う索引（`crates/desktop-index`）が共有する。区切りが食い違うと、
+//! サーバーの検索（`crates/rag`）と、PC 側の検索索引（`crates/desktop-index`）が共有する。区切りが食い違うと、
 //! 同じ文書が片方でだけ見つからなくなるので、実装をここの 1 つにする。期待する区切りは `testdata/segmentation.txt`。
 
 use std::sync::{Arc, OnceLock};
