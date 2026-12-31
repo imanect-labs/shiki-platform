@@ -230,6 +230,19 @@ impl Drop for App {
             let answer = self.send(&json!("windows"));
             std::thread::sleep(Duration::from_secs(2));
             let windows = fs::read_to_string(answer).unwrap_or("答えない".to_owned());
+            if cfg!(target_os = "macos") {
+                // 主スレッドがどこで止まっているか。
+                let sample = Command::new("sample")
+                    .args([&self.process.id().to_string(), "1"])
+                    .output();
+                let sample = sample.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                let sample = sample.unwrap_or_default();
+                let lines: Vec<_> = sample
+                    .lines()
+                    .skip_while(|l| !l.contains("Thread_"))
+                    .collect();
+                eprintln!("{}", lines[..lines.len().min(60)].join("\n"));
+            }
             eprintln!("最後の様子: {windows}\n{}", self.events().join("\n"));
         }
         // すでに終わっていれば失敗してよい。

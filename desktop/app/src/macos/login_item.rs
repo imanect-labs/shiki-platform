@@ -9,8 +9,6 @@ use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use tauri::AppHandle;
 
-use crate::autostart::State;
-
 const fn code(text: [u8; 4]) -> u32 {
     u32::from_be_bytes(text)
 }
@@ -39,19 +37,13 @@ pub fn launched_at_login() -> bool {
     }
 }
 
-fn available() -> bool {
+pub fn available() -> bool {
     AnyClass::get(c"SMAppService").is_some()
 }
 
-pub fn state(_: &AppHandle) -> State {
-    if !available() {
-        return State::Unavailable;
-    }
-    // SAFETY: クラスがあることを確かめた。引数の無い、状態を読むだけの呼び出し。
-    match unsafe { SMAppService::mainAppService().status() } {
-        SMAppServiceStatus::Enabled => State::On,
-        _ => State::Off,
-    }
+pub fn is_on(_: &AppHandle) -> bool {
+    // SAFETY: クラスがあることを先に確かめる。引数の無い、状態を読むだけの呼び出し。
+    available() && unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled
 }
 
 pub fn set(_: &AppHandle, on: bool) -> Result<(), String> {

@@ -4,18 +4,14 @@
 
 use tauri::AppHandle;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// どの値を返すかは OS ごとに違う。
-#[allow(dead_code)]
-pub enum State {
-    On,
-    Off,
-    /// この OS では使えない。
-    Unavailable,
+/// この OS で使えるか。
+pub fn available() -> bool {
+    platform::available()
 }
 
-pub fn state(app: &AppHandle) -> State {
-    platform::state(app)
+/// OS に聞くので、主スレッドからは呼ばない。
+pub fn is_on(app: &AppHandle) -> bool {
+    platform::is_on(app)
 }
 
 pub fn set(app: &AppHandle, on: bool) -> Result<(), String> {
@@ -27,8 +23,6 @@ pub fn set(app: &AppHandle, on: bool) -> Result<(), String> {
 mod platform {
     use tauri::AppHandle;
     use windows_registry::{Result, CURRENT_USER};
-
-    use super::State;
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const APPROVED: &str =
@@ -42,7 +36,11 @@ mod platform {
         &app.package_info().name
     }
 
-    pub fn state(app: &AppHandle) -> State {
+    pub fn available() -> bool {
+        true
+    }
+
+    pub fn is_on(app: &AppHandle) -> bool {
         let name = name(app);
         let registered = CURRENT_USER
             .open(RUN)
@@ -53,11 +51,7 @@ mod platform {
             .and_then(|key| key.get_value(name));
         // 先頭が奇数なら外されている。印が無ければ、入ったまま。
         let disabled = approved.is_ok_and(|v| v.first().is_some_and(|flag| flag % 2 == 1));
-        if registered && !disabled {
-            State::On
-        } else {
-            State::Off
-        }
+        registered && !disabled
     }
 
     pub fn set(app: &AppHandle, on: bool) -> Result<()> {
@@ -83,17 +77,19 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    pub use crate::macos::login_item::{set, state};
+    pub use crate::macos::login_item::{available, is_on, set};
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use tauri::AppHandle;
 
-    use super::State;
+    pub fn available() -> bool {
+        false
+    }
 
-    pub fn state(_: &AppHandle) -> State {
-        State::Unavailable
+    pub fn is_on(_: &AppHandle) -> bool {
+        false
     }
 
     pub fn set(_: &AppHandle, _: bool) -> Result<(), &'static str> {

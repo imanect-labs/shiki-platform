@@ -229,10 +229,7 @@ fn run(app: &AppHandle, command: Command) -> Value {
             window.with_webview(move |webview| right_click(&webview, x, y))?;
             Ok(json!(null))
         }),
-        Command::Autostart => {
-            crate::tray::refresh(app);
-            json!({ "value": crate::tray::autostart_checked(app) })
-        }
+        Command::Autostart => json!({ "value": crate::tray::autostart_checked(app) }),
         Command::Exit => {
             app.exit(0);
             json!({})

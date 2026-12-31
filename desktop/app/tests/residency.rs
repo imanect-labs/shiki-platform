@@ -406,11 +406,15 @@ fn starting_at_login_follows_the_windows_settings() {
     let approved = CURRENT_USER
         .create(format!(r"{windows}\Explorer\StartupApproved\Run"))
         .unwrap();
-    let checked = || app.command(json!("autostart"));
+    let wait_checked = |on: bool| {
+        wait_for(&format!("起動の印が {on}"), || {
+            app.command(json!("autostart")) == json!(on)
+        });
+    };
 
-    assert_eq!(checked(), json!(false));
+    wait_checked(false);
     app.menu("autostart");
-    assert_eq!(checked(), json!(true));
+    wait_checked(true);
     let command = run.get_string(&name).unwrap();
     assert!(
         command.ends_with("shiki-desktop.exe\" --hidden"),
@@ -420,13 +424,13 @@ fn starting_at_login_follows_the_windows_settings() {
     // タスクマネージャーで外したときに付く印。
     let mark = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
     approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
-    assert_eq!(checked(), json!(false));
+    wait_checked(false);
     app.menu("autostart");
-    assert_eq!(checked(), json!(true));
+    wait_checked(true);
     assert!(approved.get_value(&name).is_err());
 
     app.menu("autostart");
-    assert_eq!(checked(), json!(false));
+    wait_checked(false);
     assert!(run.get_value(&name).is_err());
 }
 
