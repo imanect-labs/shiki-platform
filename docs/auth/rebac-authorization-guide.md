@@ -613,6 +613,10 @@ run_to_end(async move {                                                  // 別�
   生きている、自分が作っていないノードを新しい順に 200 件ずつ引いて BatchCheck で絞る（`list_objects` が返した分は問い直さない・
   1 回の頼みで問うのは 1,000 問まで）。届いたら見つけた分と続きの位置を返す（**ページが空でも `next_cursor` があれば続きがある**）。
   続きの位置は見えないノードを指しうるので、API がテナントに束縛して暗号化する（読めない位置は `cursor_invalid`・BUG-162）。
+- 自分に共有された会話の一覧（`GET /threads/shared-with-me`・`crates/chat/src/store/shared_with_me.rs`・#649）も同じ形で絞る。
+  部署・ロールへの共有も含み、自分が持ち主の会話を除く。返す直前にページの会話の viewer・commenter・editor を BatchCheck
+  （強整合）1 回で問い、見られない会話を落として、残りに自分の権限（`my_role`）を付ける。続きの位置はテナントと一覧の種類に
+  束縛して暗号化する。
 - アーティファクトの一覧（`GET /artifacts`）とワークフローの一覧（`GET /workflows`）の共有分も同じ形で絞る
   （`crates/artifact/src/shared.rs`）。どちらも同じ入口（`crates/api/src/routes/artifact_list.rs`）で、先頭のページは所有分と
   共有分を合わせて返し、続きの位置はそれぞれ別に返す。共有分に続きがあれば `shared_next_cursor` を返し、`shared_cursor` に

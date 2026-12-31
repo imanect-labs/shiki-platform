@@ -170,16 +170,16 @@ const GROUP_ORDER = ["今日", "昨日", "過去 7 日間", "それ以前"] as c
 export type ThreadGroupLabel = (typeof GROUP_ORDER)[number];
 
 /// スレッドを更新日で「今日 / 昨日 / 過去 7 日間 / それ以前」に分ける（サイドバー共用）。
-export function groupThreadsByDate(
-  threads: Thread[],
+export function groupThreadsByDate<T extends { updatedAt: string }>(
+  threads: T[],
   now = Date.now(),
-): { label: ThreadGroupLabel; threads: Thread[] }[] {
+): { label: ThreadGroupLabel; threads: T[] }[] {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();
   const yesterday = today - DAY_MS;
   const week = today - 6 * DAY_MS;
-  const buckets: Record<ThreadGroupLabel, Thread[]> = {
+  const buckets: Record<ThreadGroupLabel, T[]> = {
     今日: [],
     昨日: [],
     "過去 7 日間": [],
@@ -282,6 +282,57 @@ export async function listThreads(
     await apiFetch(`/threads${qs}`),
   );
   return { threads: data.threads.map(toThread), nextCursor: data.next_cursor };
+}
+
+/// 自分に共有された会話 1 件（一覧に出す分だけ）。
+export type SharedThread = {
+  id: string;
+  title: string;
+  /// 持ち主の表示名（引けなければ null）。
+  ownerName: string | null;
+  /// 自分の実効の権限。
+  myRole: ThreadRole;
+  updatedAt: string;
+};
+
+/// 続きを読みにいく回数の上限（[`listSharedThreads`]）。
+const SHARED_MAX_PAGES = 5;
+const SHARED_PAGE_SIZE = 30;
+
+/// 自分に共有された会話を、1 画面分たまるか続きが無くなるまで読む（新しい順・往復は最大 5 回）。
+///
+/// 見られる会話が多い人では、1 ページが短いか 0 件のまま続きの位置だけが付いて返ることがある（サーバーが OpenFGA に
+/// 問う数を抑えるため）。往復の上限で止まったら `next_cursor` を返す。
+export async function listSharedThreads(
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<{ items: SharedThread[]; next_cursor: string | null }> {
+  const items: SharedThread[] = [];
+  let next = cursor;
+  for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
+    const params = new URLSearchParams({ limit: String(SHARED_PAGE_SIZE - items.length) });
+    if (next) params.set("cursor", next);
+    let data: components["schemas"]["SharedThreadListResponse"];
+    try {
+      data = await ok(await apiFetch(`/threads/shared-with-me?${params.toString()}`, { signal }));
+    } catch (e) {
+      // 途中の往復で失敗したら、それまでに見つけた分を返す（続きは失敗したページから読み直せる）。
+      if (items.length === 0 || signal?.aborted) throw e;
+      break;
+    }
+    for (const t of data.items) {
+      items.push({
+        id: t.id,
+        title: t.title,
+        ownerName: t.owner_name ?? null,
+        myRole: t.my_role,
+        updatedAt: t.updated_at,
+      });
+    }
+    next = data.next_cursor ?? undefined;
+    if (!next || items.length >= SHARED_PAGE_SIZE) break;
+  }
+  return { items, next_cursor: next ?? null };
 }
 
 export async function createThread(

@@ -248,6 +248,25 @@ fn bad_request(detail: &str) -> ApiError {
     }))
 }
 
+/// 自分に共有された会話 1 件（一覧に出す分だけ・由来の文書や生成の状態は載せない）。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SharedThreadEntry {
+    pub id: Uuid,
+    pub title: String,
+    /// 持ち主の表示名（呼び出し元テナント・org のディレクトリから引く。引けなければ `null`）。
+    pub owner_name: Option<String>,
+    /// 自分の実効の権限。
+    pub my_role: ThreadRole,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 自分に共有された会話の一覧。`next_cursor` があれば、`items` が空でも続きがある。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SharedThreadListResponse {
+    pub items: Vec<SharedThreadEntry>,
+    pub next_cursor: Option<String>,
+}
+
 /// 発話送信レスポンス（202・生成は接続非依存ジョブで継続）。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PostMessageResponse {
