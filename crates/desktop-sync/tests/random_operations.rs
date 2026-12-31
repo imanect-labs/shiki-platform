@@ -468,8 +468,11 @@ proptest! {
             world.lost_after_plan.clear();
             for (number, step) in world.plan().steps.iter().enumerate() {
                 if let Some((_, op)) = next.take_if(|(after, _)| *after <= number) {
-                    if matches!(op, Op::StopPartway(..)) {
-                        // ここで止まり、判断からやり直す。
+                    if matches!(op, Op::StopPartway(..) | Op::SwitchMode) {
+                        // ここで止まり、判断からやり直す（モードを変えたときも）。
+                        if matches!(op, Op::SwitchMode) {
+                            world.act(&op);
+                        }
                         next = meanwhile.next();
                         continue 'plan;
                     }

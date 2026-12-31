@@ -291,7 +291,7 @@ pub enum Action {
         item: Removal<PcFile, PcFolder>,
         gone: DriveGone,
     },
-    /// 権限を失ったものを PC から消す。**ごみ箱にも退避にも残さず、アプリが残した前の版の退避も消す**（§5.4）。
+    /// 権限を失ったものを PC から消す（一方向では、Drive から PC に置いたものだけ）。**ごみ箱にも退避にも残さず、アプリが残した前の版の退避も消す**（§5.4）。
     PurgeFromPc {
         item: Removal<PcFile, PcFolder>,
         lost: DriveGone,
@@ -369,6 +369,9 @@ pub enum HoldReason {
     /// 権限を失ったが、Drive に送っていない編集か、新しいファイルがある。消さずに残してある。権限が戻れば、ふつうの
     /// 同期に戻る。
     AccessLostWithUnsentEdit,
+    /// 一方向: 権限を失ったが、元から PC にあったものなので消さずに残し、同期の対象から外している。権限が戻れば、ふつうの
+    /// 同期に戻る。
+    AccessLostInOneWay,
     /// ファイルとフォルダ（またはリンク）が入れ替わっている。
     KindChanged,
 
@@ -433,7 +436,8 @@ impl HoldReason {
             | Self::AccessLostWithUnsentEdit
             | Self::ChangedWhileReplacing
             | Self::KindChanged => Attention::Ask,
-            Self::DeletionNotSent
+            Self::AccessLostInOneWay
+            | Self::DeletionNotSent
             | Self::ChangedOnDriveFirst
             | Self::DifferentFileOnDrive
             | Self::ViewOnly

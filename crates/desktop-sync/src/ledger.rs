@@ -39,6 +39,16 @@ pub struct LedgerEntry {
     pub backups_purged: bool,
     /// 入っているフォルダが Drive で変わったので、PC に戻している途中。PC に無くても、本人が消したとはみなさない。
     pub restoring: bool,
+    pub origin: Origin,
+}
+
+/// 同期の対象になったときに、どちら側にあったか。その後の更新や改名では変わらない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// 元から PC にあった（両側に同じものがあったときも）。一方向では、権限を失っても PC から消さない。
+    Pc,
+    /// Drive にあったものを PC に置いた。PC の同じ場所に別の内容があり、それを別名で残して置いたときも含む。
+    Drive,
 }
 
 /// PC に置いている途中のもの。
@@ -178,6 +188,7 @@ impl Ledger {
             let version = self.version(&target.id, target.version)?;
             let entry = LedgerEntry {
                 digest,
+                origin: Origin::Drive,
                 ..folder_entry(path, version, None)
             };
             self.insert(target.id.clone(), entry);
@@ -231,10 +242,11 @@ impl Ledger {
                 },
                 Receipt::CreatedDriveFolder { id, version },
             ) => {
+                let mut entry = folder_entry(&source.path, *version, Some(&source.file_id));
                 if let Some(old) = replaces {
+                    entry.origin = self.entry(old)?.origin;
                     self.remove(old)?;
                 }
-                let entry = folder_entry(&source.path, *version, Some(&source.file_id));
                 self.put(id.clone(), entry);
             }
             (Action::MoveOnDrive { item, to, on_pc }, Receipt::MovedOnDrive { version }) => {
@@ -333,8 +345,11 @@ impl Ledger {
     }
 
     /// 項目を書く。ほかの項目が同じファイル ID を持っていたら、そちらは古くなっているので消す（その ID のファイルが
-    /// どこにあるかは、今書いたほうが新しい）。残すと、次の判断が 2 つの項目を取り違える。
-    fn put(&mut self, id: DriveId, entry: LedgerEntry) {
+    /// どこにあるかは、今書いたほうが新しい）。残すと、次の判断が 2 つの項目を取り違える。出どころは、前の記録のまま。
+    fn put(&mut self, id: DriveId, mut entry: LedgerEntry) {
+        if let Some(old) = self.entries.get(&id) {
+            entry.origin = old.origin;
+        }
         let holder = entry.file_id.as_ref().and_then(|f| self.by_file_id.get(f));
         if let Some(stale) = holder.filter(|h| **h != id).cloned() {
             if let Some(stale) = self.entries.get_mut(&stale) {
@@ -373,6 +388,9 @@ impl Ledger {
 
     fn record(&mut self, record: &Record) -> Result<(), CommitError> {
         let version = self.version(&record.id, record.version)?;
+        // 作り直されたフォルダは、前の ID のものの出どころを引き継ぐ。
+        let known = record.replaces.as_ref().unwrap_or(&record.id);
+        let origin = self.entries.get(known).map_or(Origin::Pc, |e| e.origin);
         if let Some(old) = &record.replaces {
             self.relocate(old, &record.path)?;
             self.remove(old)?;
@@ -388,6 +406,7 @@ impl Ledger {
             arriving: None,
             backups_purged: false,
             restoring: false,
+            origin,
         };
         self.put(record.id.clone(), entry);
         Ok(())
@@ -458,5 +477,6 @@ fn folder_entry(path: &RelPath, version: Version, file_id: Option<&FileId>) -> L
         arriving: None,
         backups_purged: false,
         restoring: false,
+        origin: Origin::Pc,
     }
 }

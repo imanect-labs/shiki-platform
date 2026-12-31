@@ -12,8 +12,8 @@ use std::time::Instant;
 use common::{digest, naming, path, NO_LIMIT};
 use desktop_sync::{
     decide, Access, Action, DriveContent, DriveId, DriveItem, DriveListing, DriveSnapshot, FileId,
-    Input, Ledger, LedgerEntry, LedgerSource, Mode, PcContent, PcItem, PcListing, PcSnapshot, Plan,
-    Receipt, Version,
+    Input, Ledger, LedgerEntry, LedgerSource, Mode, Origin, PcContent, PcItem, PcListing,
+    PcSnapshot, Plan, Receipt, Version,
 };
 
 const FOLDERS: usize = 200;
@@ -51,6 +51,7 @@ fn synced() -> Listings {
             arriving: None,
             backups_purged: false,
             restoring: false,
+            origin: Origin::Pc,
         };
         entries.insert(id.clone(), entry);
         let content = digest.map_or(PcContent::Folder, PcContent::File);

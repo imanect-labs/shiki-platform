@@ -1,6 +1,6 @@
 //! 判断の全体の進め方。
 //!
-//! 1. 権限を失ったファイルを消す。
+//! 1. 権限を失ったファイルを消す（一方向では、元から PC にあったものを除く）。
 //! 2. 作る・送る・動かすを、決められるものから順に決める。親や置き先が片付いていなければ待たせ、片付いたら起こす。
 //! 3. 削除を**最後に**決める（追加してから削除）。削除で置き先が空いたら 2 に戻る。
 //! 4. 最後まで待ったままのもの（互いに相手の場所を待っているもの）は、触らずに返す。
@@ -52,6 +52,8 @@ pub(crate) struct Planner<'a> {
     copies: Option<Copies>,
     /// この計画で、中身ごと PC に戻したフォルダ。
     pub(crate) restored: HashSet<usize>,
+    /// 台帳の項目が、判断を始めたときに入っていたフォルダ。
+    first_parents: Vec<usize>,
     /// この計画で作ったフォルダと、作った操作の番号。
     pub(crate) created: HashMap<(Side, usize), usize>,
     /// フォルダと、番号を付けない別名 → 次に試す番号。長い名前を短くすると、別のファイルのコピーと同じ名前になる。
@@ -73,6 +75,10 @@ impl<'a> Planner<'a> {
             Some((parent, path.name().into()))
         };
         let refused = refused.iter().filter_map(place).collect();
+        let ledger = &world.ledger;
+        let first_parents = (0..ledger.len())
+            .map(|node| ledger.owner(ledger.parent(node)))
+            .collect();
         Self {
             world,
             mode,
@@ -83,6 +89,7 @@ impl<'a> Planner<'a> {
             waiting: HashMap::new(),
             copies: None,
             restored: HashSet::new(),
+            first_parents,
             created: HashMap::new(),
             next_number: HashMap::new(),
         }
@@ -175,7 +182,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// 権限を失ったファイルを消す。大量の削除で止まるときも消すので、ほかの操作に頼らないように最初に出す。
+    /// 権限を失ったファイルを消す（一方向では、元から PC にあったものを除く）。大量の削除で止まるときも消すので、ほかの操作に頼らないように最初に出す。
     fn purge_lost_files(&mut self) {
         for index in 1..self.world.entities.len() {
             let entity = &self.world.entities[index];
@@ -194,7 +201,7 @@ impl<'a> Planner<'a> {
             let here = entity.pc.as_ref().map(|pc| pc.content);
             let unchanged =
                 last.is_some_and(|last| here.is_none_or(|here| here == PcContent::File(last)));
-            if unchanged && !uncertain {
+            if unchanged && !uncertain && !entity.stays_without_access(self.mode) {
                 self.remove(index);
             } else {
                 self.purge_backups(index);
@@ -253,6 +260,19 @@ impl<'a> Planner<'a> {
                 StepReason::RestoredOnPc,
             );
         }
+    }
+
+    /// この計画で中身ごと戻すフォルダに入っていたか。台帳に「戻す途中」の印が付くので（[`crate::Ledger::prepare`]）、
+    /// PC で外へ動かしてあったものは、台帳を書き直して印を消す。
+    pub(crate) fn was_inside_restored(&self, index: usize) -> bool {
+        let mut at = index;
+        while !self.restored.is_empty() && at != ROOT {
+            at = self.first_parents.get(at).copied().unwrap_or(ROOT);
+            if self.restored.contains(&at) {
+                return true;
+            }
+        }
+        false
     }
 
     /// 両側にあるフォルダが、Drive で動かされたか、復元などで版だけ進んでいるか。PC でも同じ場所にあるときは、この部品が
@@ -326,6 +346,9 @@ impl<'a> Planner<'a> {
                     .record
                     .as_ref()
                     .is_none_or(|r| self.world.ledger.is_empty(r.node));
+            if entity.stays_without_access(self.mode) {
+                continue;
+            }
             if entity.state == State::Removing && empty {
                 self.remove(index);
             } else if matches!(entity.state, State::Pending | State::Removing) {
@@ -354,6 +377,9 @@ impl<'a> Planner<'a> {
         for entity in &self.world.entities[1..] {
             let reason = match entity.state {
                 State::Held(reason) => reason,
+                State::Removing if entity.stays_without_access(self.mode) => {
+                    HoldReason::AccessLostInOneWay
+                }
                 State::Removing => HoldReason::FolderNotEmpty,
                 State::Pending | State::Settled | State::Removed => continue,
             };

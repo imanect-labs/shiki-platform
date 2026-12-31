@@ -239,6 +239,9 @@ impl Planner<'_> {
             if Some(readable(pc).map_err(Stop::Hold)?) != last {
                 return Err(Stop::Hold(HoldReason::AccessLostWithUnsentEdit));
             }
+            if entity.stays_without_access(self.mode) {
+                return Err(Stop::Hold(HoldReason::AccessLostInOneWay));
+            }
         }
         Ok(State::Removing)
     }

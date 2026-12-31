@@ -729,6 +729,28 @@ fn deleted_inside_a_folder_changed_on_drive_comes_back() {
 }
 
 #[test]
+fn moved_out_of_a_folder_that_comes_back_is_not_left_marked() {
+    // 中のフォルダを外へ動かしてから、元のフォルダを消した。Drive では、元のフォルダが復元されていた。
+    let mut world = World::new(Mode::TwoWay);
+    for folder in ["d", "d/e", "d/e/k"] {
+        world.pc_mkdir(folder);
+    }
+    world.pc_write("d/e/a.txt");
+    world.sync();
+    world.pc_move("d/e", "x");
+    world.pc_delete("d");
+    world.drive_at("d").version += 2;
+    world.sync();
+    world.assert_same_on_both();
+    assert!(world.ledger.entries().values().all(|e| !e.restoring));
+    // 戻す途中の印が残っていると、後で消したものが戻ってしまう。
+    world.pc_delete("x/a.txt");
+    world.sync();
+    assert_eq!(world.drive_digest("x/a.txt"), None);
+    assert_eq!(world.drive.len(), 3);
+}
+
+#[test]
 fn deleted_inside_a_folder_renamed_on_pc_is_still_deleted() {
     let mut world = World::new(Mode::TwoWay);
     world.pc_mkdir("d");
@@ -1455,6 +1477,83 @@ fn new_files_are_not_sent_into_a_folder_whose_access_is_lost() {
         ("d/new.txt", HoldReason::AccessLostWithUnsentEdit),
     ];
     assert_eq!(held(&plan), want);
+}
+
+#[test]
+fn one_way_keeps_what_was_on_pc_when_access_is_lost() {
+    // 全体の権限を失ったときも、しきい値に関わらず、元から PC にあったものは残る。
+    let mut world = World::new(Mode::OneWay);
+    world.pc_mkdir("d");
+    world.pc_mkdir("d/empty");
+    let mine = world.pc_write("d/a.txt");
+    world.pc_write("d/edited.txt");
+    world.sync();
+    let before = world.clone();
+    world.drive_lose_access("d");
+    let edit = world.pc_write("d/edited.txt");
+    world.pc_write("d/new.txt");
+    let plan = world.sync();
+    let kept = HoldReason::AccessLostInOneWay;
+    let unsent = HoldReason::AccessLostWithUnsentEdit;
+    let mut reasons = held(&plan);
+    reasons.sort_unstable();
+    assert_eq!(
+        reasons,
+        [
+            ("d", kept),
+            ("d/a.txt", kept),
+            ("d/edited.txt", unsent),
+            ("d/empty", kept),
+            ("d/new.txt", unsent)
+        ]
+    );
+    assert_eq!(kept.attention(), Attention::Tell);
+    assert_eq!(world.pc_digest("d/a.txt"), Some(mine));
+    assert_eq!(world.pc_digest("d/edited.txt"), Some(edit));
+    assert_eq!(world.pc.len(), 5);
+    // 権限が戻れば、ふつうの同期に戻る。
+    for node in world.drive.values_mut() {
+        node.hidden = false;
+    }
+    assert_eq!(world.sync().held, []);
+    world.assert_same_on_both();
+
+    let (pc, _) = before.snapshots();
+    let plan = decide(&Input {
+        ledger: LedgerSource::Loaded(&before.ledger),
+        pc: &pc,
+        drive: &DriveSnapshot::AccessLost,
+        mode: Mode::OneWay,
+        limits: DeletionLimits::default(),
+        naming: &common::naming(),
+    });
+    let purges = count(&plan, |a| matches!(a, Action::PurgeFromPc { .. }));
+    assert_eq!((purges, plan.held.len(), plan.halt), (0, 4, None));
+}
+
+#[test]
+fn one_way_still_purges_what_came_from_drive() {
+    // 双方向のときに Drive から来たものは、更新や改名をはさんで一方向に戻しても、元から PC にあったことにはならない。
+    let mut world = World::new(Mode::TwoWay);
+    world.drive_mkdir("d");
+    world.drive_write("d/theirs.txt");
+    world.sync();
+    world.pc_write("d/theirs.txt");
+    world.pc_move("d/theirs.txt", "d/renamed.txt");
+    let mine = world.pc_write("d/mine.txt");
+    world.sync();
+    // 元から PC にあったものは、Drive の版に置き換わっても、そのまま。
+    let updated = world.drive_write("d/mine.txt");
+    world.sync();
+    assert_ne!(mine, updated);
+    world.mode = Mode::OneWay;
+    world.sync();
+    world.drive_lose_access("d");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::PurgeFromPc { .. })), 1);
+    assert_eq!(world.pc_digest("d/renamed.txt"), None);
+    assert_eq!(world.pc_digest("d/mine.txt"), Some(updated));
+    assert!(held(&plan).contains(&("d/mine.txt", HoldReason::AccessLostInOneWay)));
 }
 
 #[test]

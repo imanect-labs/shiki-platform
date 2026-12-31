@@ -1,6 +1,7 @@
 //! 決めたことを操作にして積み、同じことを木にも当てる。条件は、**その操作の番が来たときの姿**で作る。
 
 use crate::input::{Access, Digest, DriveContent, ItemKind, PcContent};
+use crate::ledger::Origin;
 use crate::names::{is_copy_of, CopyKind};
 use crate::plan::{
     Action, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant, ExpectedVersion,
@@ -327,7 +328,7 @@ impl Planner<'_> {
                 && !r.missing
                 && r.coming == Coming::No
         });
-        if fresh && self.recorded_place(index) == Some(here) {
+        if fresh && self.recorded_place(index) == Some(here) && !self.was_inside_restored(index) {
             return;
         }
         let old = entity.record.as_ref().map(|r| r.id.clone());
@@ -598,6 +599,7 @@ impl Planner<'_> {
             .id
             .clone()
             .or_else(|| entity.record.as_ref().map(|r| r.id.clone()));
+        let origin = entity.record.as_ref().map_or(Origin::Pc, |r| r.origin);
         entity.record = Some(Recorded {
             node,
             // 新しく作ったものの ID はまだ無い。この計画の中では、もう使わない。
@@ -608,6 +610,7 @@ impl Planner<'_> {
             missing: false,
             coming: Coming::No,
             backups_purged: false,
+            origin,
         });
     }
 }

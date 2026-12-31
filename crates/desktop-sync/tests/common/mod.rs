@@ -61,6 +61,8 @@ pub(crate) struct World {
     pub(crate) lost_after_plan: BTreeSet<DriveId>,
     /// ほかの人が Drive で書いた内容。
     pub(crate) written_on_drive: BTreeSet<Digest>,
+    /// 元から PC にあり、同期エンジンが Drive に作った項目。
+    pub(crate) from_pc: BTreeSet<DriveId>,
     /// 同期エンジンが作った別名のコピーの、ファイル ID。
     pub(crate) copies: BTreeSet<u64>,
     /// Drive が一度でも持った内容（前の版とごみ箱に残る）。
@@ -120,6 +122,7 @@ impl World {
             lost_after_plan: BTreeSet::new(),
             written_on_drive: BTreeSet::new(),
             copies: BTreeSet::new(),
+            from_pc: BTreeSet::new(),
             drive_history: BTreeSet::new(),
             written_on_pc: BTreeSet::new(),
             next: 1,
@@ -500,6 +503,7 @@ impl World {
                 self.check_can_add(to, returned)?;
                 self.check_not_lost(source.digest());
                 let (id, version) = self.drive_add(to.path().as_str(), file(source.digest()));
+                self.from_pc.insert(id.clone());
                 Ok(Receipt::SentNew {
                     id,
                     version,
@@ -517,10 +521,20 @@ impl World {
                     file_id,
                 })
             }
-            Action::CreateDriveFolder { source, to, .. } => {
+            Action::CreateDriveFolder {
+                source,
+                to,
+                replaces,
+            } => {
                 self.check_pc(&PcTarget::Folder(source.clone()))?;
                 self.check_can_add(to, returned)?;
                 let (id, version) = self.drive_add(to.path().as_str(), DriveContent::Folder);
+                if replaces
+                    .as_ref()
+                    .is_none_or(|old| self.from_pc.contains(old))
+                {
+                    self.from_pc.insert(id.clone());
+                }
                 Ok(Receipt::CreatedDriveFolder { id, version })
             }
             Action::MoveOnDrive { item, to, on_pc } => {
@@ -572,6 +586,7 @@ impl World {
             Action::PlaceOnPc { source, to } => {
                 self.check_drive_file(source, returned)?;
                 self.check_pc_free(to, None, returned)?;
+                self.forget_origin(source.target().id());
                 Ok(self.put_on_pc(to.path().as_str(), PcContent::File(source.digest())))
             }
             Action::ReplaceOnPc { source, over, copy } => {
@@ -580,12 +595,14 @@ impl World {
                 }
                 self.check_drive_file(source, returned)?;
                 self.check_pc_file(over.path(), over.digest())?;
+                self.forget_origin(source.target().id());
                 self.backups.insert(source.target().id().clone());
                 Ok(self.put_on_pc(over.path().as_str(), PcContent::File(source.digest())))
             }
             Action::CreatePcFolder { source, to, .. } => {
                 self.check_drive(source, returned)?;
                 self.check_pc_free(to, None, returned)?;
+                self.forget_origin(source.id());
                 Ok(self.put_on_pc(to.path().as_str(), PcContent::Folder))
             }
             Action::CopyOnPc { source, to } => {
@@ -618,6 +635,10 @@ impl World {
                 if !self.drive.get(lost.id()).is_some_and(|n| n.hidden) {
                     return Err("権限を失っていない".into());
                 }
+                assert!(
+                    self.mode == Mode::TwoWay || !self.from_pc.contains(lost.id()),
+                    "一方向で、PC の原本を消した: {item:?}\n{self:#?}"
+                );
                 self.backups.remove(lost.id());
                 self.remove_from_pc(item)
             }
@@ -633,6 +654,15 @@ impl World {
             | Action::ForgetInLedger { .. }
             | Action::MarkMissingInLedger { .. }
             | Action::SetLedgerMode { .. } => Ok(Receipt::Done),
+        }
+    }
+
+    /// 送ったことを台帳に書けないうちに PC で消えるか入れ替わり、Drive の版を初めて置くことになったら、元から PC にあった
+    /// とはみなさない。
+    fn forget_origin(&mut self, id: &DriveId) {
+        let entry = self.ledger.entries().get(id);
+        if entry.is_some_and(|e| e.arriving.is_some_and(|a| a.first)) {
+            self.from_pc.remove(id);
         }
     }
 

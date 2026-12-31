@@ -6,7 +6,7 @@ use crate::input::{
     Access, Digest, DriveContent, DriveId, DriveItem, DriveListing, FileId, Gone, ItemKind, Mode,
     PcContent, PcItem, PcListing,
 };
-use crate::ledger::{Arriving, Ledger, LedgerEntry};
+use crate::ledger::{Arriving, Ledger, LedgerEntry, Origin};
 use crate::names::{is_os_managed, is_temporary, name_problem};
 use crate::plan::{ExpectedVersion, HoldReason};
 use crate::tree::{Tree, ROOT, UNOWNED};
@@ -34,6 +34,7 @@ pub(crate) struct Recorded {
     pub(crate) coming: Coming,
     /// 権限を失った後、前の版の退避を消してある。
     pub(crate) backups_purged: bool,
+    pub(crate) origin: Origin,
 }
 
 /// PC に置いている途中だったか。途中なら、PC に無くても、本人が消したとはみなさない。
@@ -89,6 +90,14 @@ pub(crate) enum State {
 }
 
 impl Entity {
+    /// 一方向では、元から PC にあったものは、Drive の権限を失っても消さない（PC のものが原本のため）。
+    pub(crate) fn stays_without_access(&self, mode: Mode) -> bool {
+        mode == Mode::OneWay
+            && matches!(self.drive, OnDrive::AccessLost)
+            && self.pc.is_some()
+            && self.record.as_ref().is_some_and(|r| r.origin == Origin::Pc)
+    }
+
     pub(crate) fn drive_at(&self) -> Option<&DriveAt> {
         match &self.drive {
             OnDrive::At(at) => Some(at),
@@ -352,6 +361,7 @@ impl<'a> Matcher<'a> {
                         (false, None) => Coming::No,
                     },
                     backups_purged: entry.backups_purged,
+                    origin: entry.origin,
                 }),
                 pc: None,
                 drive: on_drive,

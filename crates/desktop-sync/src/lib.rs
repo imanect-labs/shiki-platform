@@ -11,6 +11,7 @@
 //!    （[`Halt::TooManyDeletions`] では、権限を失ったものを消す操作だけが残っている。やめると、見せてはいけない内容が残る）。
 //! 3. [`Plan::steps`] を上から順に実行する。**実行の直前に、操作が持つ条件を確かめる。** 外れていたら、そこでやめて
 //!    1 に戻る。1 つごとに、実行する前に [`Ledger::prepare`]、終わったら [`Ledger::commit`] で台帳に書いて保存する。
+//!    実行している間にモードを変えたときも、そこでやめて 1 に戻る（残りは、前のモードの規則で決めたもの）。
 //! 4. [`Plan::held`] を、理由に応じて画面に出す（[`HoldReason::attention`]）。
 //!
 //! # 使う側の責任
@@ -39,7 +40,7 @@ pub use input::{
     FileId, Gone, Input, ItemKind, LedgerSource, Mode, PcContent, PcItem, PcListing, PcSnapshot,
     Version,
 };
-pub use ledger::{Arriving, CommitError, Ledger, LedgerEntry, Receipt};
+pub use ledger::{Arriving, CommitError, Ledger, LedgerEntry, Origin, Receipt};
 pub use names::{is_os_managed, is_temporary, name_problem, CopyNaming, Date, NameProblem};
 pub use path::{InvalidPath, RelPath};
 pub use plan::{
