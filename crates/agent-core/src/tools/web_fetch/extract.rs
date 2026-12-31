@@ -172,7 +172,7 @@ fn byline(s: &str) -> Option<String> {
 /// - リンク URL が本文より長いことは珍しくない。テキストとして意味のないリンクは畳む。
 /// - 表のセルは htmd が列幅まで空白で埋める（MDN の属性一覧は 23 万字の 97% が表の空白だった）ので詰める。
 /// - 空行の連続・行末空白は素直に潰す。
-fn normalize(markdown: &str) -> String {
+pub(super) fn normalize(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut blank_run = 0usize;
     // 開いているフェンスの記号と長さ。htmd はコードの中のバッククォートより長いフェンスで囲むので、

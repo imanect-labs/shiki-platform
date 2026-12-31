@@ -56,6 +56,7 @@ mod extract_dom;
 mod extract_limits;
 mod extract_markdown;
 mod extract_sink;
+mod extract_table;
 mod input;
 mod render;
 mod sections;
