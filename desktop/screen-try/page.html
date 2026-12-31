@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>t</title><style>body{font:20px sans-serif}textarea{width:600px;height:120px;font-size:24px}</style>
+<textarea id=a autofocus></textarea><pre id=l></pre><script>
+for (const k of ['keydown','compositionstart','compositionupdate','compositionend','input'])
+ a.addEventListener(k,e=>{l.textContent=(k+' '+(e.key??'')+' '+(e.data??'')+' c='+e.isComposing+' kc='+(e.keyCode??'')+' v='+a.value+'\n'+l.textContent).slice(0,1500)});a.focus()</script>
