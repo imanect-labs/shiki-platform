@@ -213,6 +213,47 @@ fn blocks_inside_checklists_survive_the_round_trip() {
     assert_eq!(parse_markdown(&out), blocks);
 }
 
+/// 項目の中の段落のすぐ後に来るリストは、開始番号や中身にかかわらずリストのまま残る。
+#[test]
+fn lists_after_a_paragraph_in_an_item_stay_lists() {
+    let ordered = |start, content| Block::OrderedList {
+        start,
+        items: vec![content],
+    };
+    let task = |content| {
+        Block::TaskList(vec![TaskItem {
+            checked: false,
+            content,
+        }])
+    };
+    let x = || vec![para("子".into())];
+    for (list, tight) in [
+        (ordered(1, x()), true),
+        (ordered(2, x()), false),
+        (ordered(0, x()), false),
+        (ordered(10, x()), false),
+        (ordered(1, vec![]), false),
+        (Block::BulletList(vec![x()]), true),
+        (Block::BulletList(vec![vec![]]), false),
+        (Block::BulletList(vec![vec![], x()]), false),
+        (task(x()), true),
+    ] {
+        let content = vec![para("親".into()), list.clone(), para("続き。".into())];
+        for outer in [
+            Block::BulletList(vec![content.clone()]),
+            ordered(1, content.clone()),
+            ordered(3, content.clone()),
+            task(content.clone()),
+        ] {
+            let md = render_markdown(std::slice::from_ref(&outer));
+            assert_eq!(parse_markdown(&md), vec![outer], "{md}");
+            assert_eq!(normalize_markdown(&md), md);
+            let second = md.lines().nth(1).unwrap();
+            assert_eq!(!second.is_empty(), tight, "空行は要るときだけ: {md}");
+        }
+    }
+}
+
 /// 強制改行の後の行頭が記号でも、段落の続きのまま残る。
 #[test]
 fn lines_after_a_hard_break_stay_in_the_paragraph() {
@@ -224,7 +265,17 @@ fn lines_after_a_hard_break_stay_in_the_paragraph() {
             text: s.into(),
             marks: Marks::default(),
         };
-        let para = Block::Paragraph(vec![text("A"), Inline::HardBreak, text(second)]);
+        // 改行が何回あっても、どの行も見る。
+        let para = Block::Paragraph(vec![
+            text("A"),
+            Inline::HardBreak,
+            text(second),
+            Inline::HardBreak,
+            text("B"),
+            Inline::HardBreak,
+            Inline::HardBreak,
+            text(second),
+        ]);
         for block in [
             para.clone(),
             Block::BulletList(vec![vec![para.clone()]]),

@@ -93,18 +93,16 @@ function renderBlock(node: PMNode): string {
       // 段落の先頭行がブロック記法（見出し #・箇条書き -/+・番号 1.）に一致すると、
       // 素テキストで貼り戻したとき別ブロックに再解釈される。先頭行だけエスケープして
       // 往復で意味が変わらないようにする（強制改行の後の行頭は、すぐ下で見る）。
-      let rendered = renderInlineChildren(node);
       // 強制改行の後の行頭も、別のブロック（引用・リスト・水平線・フェンスなど）や下線の見出し
-      // （`---`・`===`）にしない（Rust の `render_paragraph` と同じ）。
-      rendered = rendered.replace(
-        /(\\\n)([^\n]*)/g,
-        (_, br: string, line: string) =>
-          br + (/^\s*(-+|=+)\s*$/.test(line) ? line.replace(/[-=]/, "\\$&") : escapeBlockStart(line)),
-      );
-      const nl = rendered.indexOf("\n");
-      return nl === -1
-        ? escapeBlockStart(rendered)
-        : escapeBlockStart(rendered.slice(0, nl)) + rendered.slice(nl);
+      // （`---`・`===`）にしない（Rust の `render_paragraph` と同じ）。改行ごとに 1 行ずつ見る。
+      return renderInlineChildren(node)
+        .split("\n")
+        .map((line, i) =>
+          i > 0 && /^\s*(-+|=+)\s*$/.test(line)
+            ? line.replace(/[-=]/, "\\$&")
+            : escapeBlockStart(line),
+        )
+        .join("\n");
     }
     case "heading": {
       const level = clampLevel(node.attrs.level);
@@ -174,14 +172,21 @@ function renderListItemBody(item: PMNode): string {
   const children = collectBlocks(item.content);
   const parts: string[] = [];
   children.forEach((child, i) => {
-    const isNestedList =
-      child.type.name === "bulletList" ||
-      child.type.name === "orderedList" ||
-      child.type.name === "taskList";
-    const sep = i > 0 && !isNestedList ? "\n\n" : i > 0 ? "\n" : "";
+    const sep = i === 0 ? "" : canFollowParagraph(child) ? "\n" : "\n\n";
     parts.push(sep + renderBlock(child));
   });
   return parts.join("");
+}
+
+/// 空行なしで段落の次の行に置いても、リストとして読まれるか。1 以外から始まる番号付きリストと、
+/// 最初の項目が空のリストは、段落の続きの文字として読まれるので空行が要る（Rust と同じ）。
+function canFollowParagraph(node: PMNode): boolean {
+  if (node.type.name === "taskList") return true;
+  if (node.type.name !== "bulletList" && node.type.name !== "orderedList") return false;
+  if (node.type.name === "orderedList" && numberAttr(node.attrs.start, 1) !== 1) return false;
+  const first = node.firstChild?.firstChild;
+  if (!first) return false;
+  return first.type.name !== "paragraph" || renderInlineChildren(first).trim().length > 0;
 }
 
 /// GFM テーブルを描画する（ヘッダ＋区切り＋データ行）。

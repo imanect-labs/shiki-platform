@@ -200,11 +200,7 @@ fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize,
     for (i, b) in item.iter().enumerate() {
         // 段落直後のネストリストは tight（空行なし）で続ける（正規形）。
         // それ以外のブロック間は空行区切り（loose）。
-        let tight_list = matches!(
-            b,
-            Block::BulletList(_) | Block::OrderedList { .. } | Block::TaskList(_)
-        );
-        if i > 0 && !tight_list {
+        if i > 0 && !can_follow_paragraph(b) {
             inner.push('\n');
         }
         render_block(&mut inner, b, "");
@@ -282,6 +278,21 @@ fn block_marker_at(line: &str) -> Option<usize> {
         return Some(start + digits);
     }
     None
+}
+
+/// 空行なしで段落の次の行に置いても、リストとして読まれるか。1 以外から始まる番号付きリストと、
+/// 最初の項目が空のリストは、段落の続きの文字として読まれる（CommonMark）ので空行が要る。
+fn can_follow_paragraph(block: &Block) -> bool {
+    let first = match block {
+        Block::BulletList(items) | Block::OrderedList { start: 1, items } => items.first(),
+        Block::TaskList(_) => return true,
+        _ => return false,
+    };
+    match first.and_then(|item| item.first()) {
+        Some(Block::Paragraph(inlines)) => !render_inlines(inlines).trim().is_empty(),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// 複数行文字列を prefix 付きで out へ（末尾に改行 1 つ）。

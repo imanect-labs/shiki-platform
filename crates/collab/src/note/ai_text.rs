@@ -142,10 +142,55 @@ struct Hit {
     found: String,
     /// 一致がその段落・見出しの文字全体か（強制改行も他の要素も無い）。
     whole_block: bool,
-    /// Markdown の記号を外した語句で一致したか（差し替える側も同じく外す）。
-    bare: bool,
+    /// どう読み替えた語句で一致したか（差し替える側も同じく読み替える）。
+    reading: Reading,
     /// コードブロックの中か（コードの文字は書式＝提案の印を持てない）。
     in_code: bool,
+}
+
+/// 渡された語句の読み替え方。AI は `document.read` の Markdown から写すので、本文の文字と、
+/// 記号（`**`・行頭の `- ` 等）やエスケープ（`\-`・`\*` 等）の分だけ違うことがある。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    /// Markdown の記号を外す。
+    strip: bool,
+    /// エスケープを解く。
+    unescape: bool,
+}
+
+impl Reading {
+    fn apply(self, s: &str) -> String {
+        let s = if self.strip {
+            strip_markdown(s)
+        } else {
+            s.to_string()
+        };
+        if self.unescape {
+            unescape_markdown(&s)
+        } else {
+            s
+        }
+    }
+}
+
+/// 探す語句 1 つ。
+struct Needle {
+    text: String,
+    reading: Reading,
+}
+
+/// 一緒に探す語句（渡された文字どおりと、エスケープを解いたもの）。どちらの読み方でも当たる
+/// 場所を合わせて数え、一意でなければ選ばない。
+fn needles(find: &str, strip: bool) -> Vec<Needle> {
+    let mut out: Vec<Needle> = Vec::new();
+    for unescape in [false, true] {
+        let reading = Reading { strip, unescape };
+        let text = reading.apply(find);
+        if !text.trim().is_empty() && out.iter().all(|n| n.text != text) {
+            out.push(Needle { text, reading });
+        }
+    }
+    out
 }
 
 /// 重なりも含めた一致の開始位置（「ababa」の「aba」は 0 と 2 の 2 件）。一意かどうかを
@@ -181,12 +226,6 @@ fn find_unique(
         Some(h) => section(txn, fragment, h)?,
         None => (0, fragment.len(txn)),
     };
-    // 本文の文字どおりで探し、無ければ Markdown の記号（`**`・行頭の `- ` 等）を外して探す。
-    let mut needles = vec![find.to_string()];
-    let bare = strip_markdown(find);
-    if !bare.is_empty() && bare != find {
-        needles.push(bare);
-    }
     // 最上位のブロックは 1 回の走査で辿る（`get(i)` は先頭から数え直すので O(n²) になる）。
     let tops: Vec<(u32, XmlElementRef)> = fragment
         .children(txn)
@@ -199,17 +238,17 @@ fn find_unique(
         })
         .collect();
     let root = Parent::Root(fragment.clone());
-    for (i, needle) in needles.iter().enumerate() {
+    // 渡された文字（とエスケープを解いたもの）で探し、無ければ Markdown の記号（`**`・行頭の
+    // `- ` 等）を外して探す。
+    for strip in [false, true] {
+        let needles = needles(find, strip);
         let mut found = Found::default();
         for (top, el) in &tops {
-            collect(txn, &root, *top, el, needle, &mut found);
+            collect(txn, &root, *top, el, &needles, &mut found);
         }
         match (found.first, found.tops.len()) {
             (None, _) => {}
-            (Some(mut hit), 1) => {
-                hit.bare = i > 0;
-                return Ok(hit);
-            }
+            (Some(hit), 1) => return Ok(hit),
             (Some(_), n) => {
                 let mut places: Vec<String> = sections_of(txn, fragment, &found.tops)
                     .into_iter()
@@ -240,13 +279,13 @@ struct Found {
     tops: Vec<u32>,
 }
 
-/// 最上位の要素 `el` の中の段落・見出し・コードを辿り、`needle` の一致を集める。
+/// 最上位の要素 `el` の中の段落・見出し・コードを辿り、`needles` の一致を集める。
 fn collect(
     txn: &TransactionMut<'_>,
     root: &Parent,
     top: u32,
     el: &XmlElementRef,
-    needle: &str,
+    needles: &[Needle],
     found: &mut Found,
 ) {
     let mut path = vec![(root.clone(), top)];
@@ -256,7 +295,7 @@ fn collect(
     loop {
         if let Some(el) = next.take() {
             if matches!(&**el.tag(), "paragraph" | "heading" | "codeBlock") {
-                collect_in_block(txn, &el, &path, top, needle, found);
+                collect_in_block(txn, &el, &path, top, needles, found);
                 path.pop();
             } else {
                 let children = el.children(txn).enumerate();
@@ -286,7 +325,7 @@ fn collect_in_block(
     el: &XmlElementRef,
     path: &[(Parent, u32)],
     top: u32,
-    needle: &str,
+    needles: &[Needle],
     found: &mut Found,
 ) {
     let in_code = &**el.tag() == "codeBlock";
@@ -299,19 +338,27 @@ fn collect_in_block(
         let Some(segment) = Segment::read(txn, text) else {
             continue;
         };
-        for start in overlapping_matches(&segment.plain, needle) {
-            found.tops.push(top);
-            if found.first.is_none() {
-                found.first = Some(Hit {
-                    top,
-                    path: path.to_vec(),
-                    whole_block: single && needle.len() == segment.plain.len(),
-                    start,
-                    found: needle.to_string(),
-                    segment: segment.clone(),
-                    bare: false,
-                    in_code,
-                });
+        // 前の読み方で当たった範囲（同じ場所を読み方の分だけ数えない）。
+        let mut taken: Vec<(usize, usize)> = Vec::new();
+        for needle in needles {
+            let len = needle.text.len();
+            let mut starts = overlapping_matches(&segment.plain, &needle.text);
+            starts.retain(|s| taken.iter().all(|(from, to)| s + len <= *from || to <= s));
+            taken.extend(starts.iter().map(|s| (*s, s + len)));
+            for start in starts {
+                found.tops.push(top);
+                if found.first.is_none() {
+                    found.first = Some(Hit {
+                        top,
+                        path: path.to_vec(),
+                        whole_block: single && len == segment.plain.len(),
+                        start,
+                        found: needle.text.clone(),
+                        segment: segment.clone(),
+                        reading: needle.reading,
+                        in_code,
+                    });
+                }
             }
         }
     }
@@ -330,15 +377,10 @@ pub(super) fn replace_text(
         return Err("replace に改行は入れられない（段落を分けるなら replace_block）".into());
     }
     let hit = find_unique(txn, fragment, find, heading)?;
-    // `## 課題` → `## 主な課題` のように記号ごと渡されたら、入れる側の記号も外す
+    // `## 課題` → `## 主な課題` のように記号やエスケープごと渡されたら、入れる側も同じく読み替える
     // （外さないと見出しの文字に `## ` が入る）。
-    let bare;
-    let replace = if hit.bare {
-        bare = strip_markdown(replace);
-        bare.as_str()
-    } else {
-        replace
-    };
+    let replace = hit.reading.apply(replace);
+    let replace = replace.as_str();
     let old = hit.found.as_str();
     if old == replace {
         return Ok(());
@@ -602,6 +644,22 @@ fn strip_markdown(s: &str) -> String {
         .replace("__", "")
         .replace("~~", "")
         .replace('`', "")
+}
+
+/// Markdown のエスケープ（`\` ＋ ASCII の記号）を解く。
+fn unescape_markdown(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next_if(char::is_ascii_punctuation) {
+                out.push(next);
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 各 `tops`（昇順）より前で一番近い見出しの文字（本文を 1 回だけ前から辿る）。

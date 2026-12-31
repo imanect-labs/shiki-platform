@@ -706,3 +706,82 @@ fn overlapping_occurrences_are_not_unique() {
     assert_eq!(report.applied, 0);
     assert!(report.skipped[0].contains("2 箇所"), "{:?}", report.skipped);
 }
+
+/// `document.read` の行をそのまま写した語句（エスケープ付き）で、本文のその行を直せる。
+#[test]
+fn escaped_text_copied_from_the_markdown_finds_the_line() {
+    for line in [
+        "- C", "+ C", "# C", "### C", "1. C", "12) C", "---", "a*b_c", "[x] `y`", "C:\\dir",
+    ] {
+        let live = live("前の段落。\n");
+        {
+            // 強制改行の後に `line` がある段落を、人の画面から足す。
+            let doc = client_of(&live);
+            let before = doc.transact().state_vector();
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            {
+                let mut txn = doc.transact_mut();
+                let p = fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+                p.push_back(&mut txn, XmlTextPrelim::new("A"));
+                p.push_back(&mut txn, XmlElementPrelim::empty("hardBreak"));
+                p.push_back(&mut txn, XmlTextPrelim::new(line));
+            }
+            let update = doc.transact().encode_state_as_update_v1(&before);
+            live.apply_update_bytes(&update).unwrap();
+        }
+        let before = md(&live);
+        let copied = before.lines().last().unwrap();
+        // 本文の文字どおりでも、写したままでも当たる。
+        for find in [line, copied] {
+            let live = self::live(&before);
+            let report = edit(
+                &live,
+                vec![text(find, &format!("{find} 済み"))],
+                EditMode::Direct,
+            );
+            assert_eq!(report.applied, 1, "{find}: {:?}", report.skipped);
+            let after = md(&live);
+            assert_eq!(after.matches("済み").count(), 1, "{find}");
+            // 入れた側のエスケープも本文の文字には残らない（二重にならない）。
+            assert!(
+                !after.contains("\\\\-") && !after.contains("\\\\#"),
+                "{after}"
+            );
+            assert_eq!(after.lines().count(), before.lines().count(), "{after}");
+        }
+    }
+}
+
+/// 写した語句が、本文の文字とコードの文字のどちらにも当たるなら、選ばずに知らせる。
+#[test]
+fn escaped_text_that_matches_two_places_is_not_applied() {
+    let source = "A\\\n\\- C\n\n別の段落 `\\- C` です。\n";
+    let live = live(source);
+    let before = md(&live);
+    assert_eq!(before, source);
+    let ops: [EditOp; 3] = [
+        text("\\- C", "\\- D"),
+        EditOp::ReplaceBlock {
+            find: "\\- C".into(),
+            markdown: "x".into(),
+            heading: None,
+        },
+        EditOp::InsertAfter {
+            find: "\\- C".into(),
+            markdown: "x".into(),
+            heading: None,
+        },
+    ];
+    for op in ops {
+        let report = edit(&live, vec![op], EditMode::Direct);
+        assert_eq!(report.applied, 0);
+        assert!(report.skipped[0].contains("2 箇所"), "{:?}", report.skipped);
+    }
+    assert_eq!(md(&live), before);
+
+    // コードだけにあれば、1 か所として直す。
+    let live = self::live("段落 `\\- C` です。\n");
+    let report = edit(&live, vec![text("\\- C", "\\- D")], EditMode::Direct);
+    assert_eq!(report.applied, 1, "{:?}", report.skipped);
+    assert_eq!(md(&live), "段落 `\\- D` です。\n");
+}
