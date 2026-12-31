@@ -45,6 +45,17 @@ pub struct SessionRecord {
     /// 旧レコード互換のため `default`（None）。
     #[serde(default)]
     pub keycloak_sid: Option<String>,
+    /// Shiki Desktop の引換券で作ったセッションなら、その端末（要求のたびに台帳で確かめる・
+    /// [`crate::device::session`]）。旧レコードは `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceBinding>,
+}
+
+/// セッションが結び付いた端末。世代が変わったら（登録し直し・再ログイン待ち）使えない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceBinding {
+    pub id: uuid::Uuid,
+    pub generation: i64,
 }
 
 /// BFF セッションストア（チョークポイント。Redis 実装の裏に隠す）。
@@ -128,6 +139,7 @@ mod tests {
             access_expires_at: 1_700_000_000,
             csrf_token: "csrf".into(),
             keycloak_sid: Some("sso-1".into()),
+            device: None,
         }
     }
 

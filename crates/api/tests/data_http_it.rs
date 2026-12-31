@@ -193,6 +193,7 @@ fn config(db_url: &str) -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        device: Default::default(),
         map: api::config::MapConfig::default(),
     }
 }
@@ -291,6 +292,7 @@ async fn setup() -> Option<Env> {
                     access_expires_at: chrono::Utc::now().timestamp() + 3600,
                     csrf_token: format!("csrf-{u}"),
                     keycloak_sid: None,
+                    device: None,
                 },
                 Duration::from_secs(3600),
             )
@@ -430,6 +432,7 @@ fn build_app(
         rag_admin: Arc::new(rag::RagAdmin::new(pool.clone(), None, None)),
         office: None,
         egress_proxy: None,
+        devices: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",

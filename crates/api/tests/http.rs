@@ -394,6 +394,7 @@ fn base_config() -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        device: Default::default(),
         map: api::config::MapConfig::default(),
     }
 }
@@ -543,6 +544,7 @@ fn state_with(sessions: Arc<dyn SessionStore>, internal_base_url: Option<String>
         rag_admin,
         office: None,
         egress_proxy: None,
+        devices: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
@@ -575,6 +577,7 @@ fn session_record(
         access_expires_at,
         csrf_token: csrf.into(),
         keycloak_sid: None,
+        device: None,
     }
 }
 
@@ -2056,5 +2059,8 @@ async fn provider_status_reports_rates_and_users_see_only_the_state() {
 }
 #[path = "http/directory.rs"]
 mod directory;
+
+#[path = "http/device.rs"]
+mod device_http;
 #[path = "http/map.rs"]
 mod map;

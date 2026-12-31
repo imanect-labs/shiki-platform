@@ -7,6 +7,7 @@
 pub mod action;
 pub mod backchannel_logout;
 pub mod callback;
+pub mod device;
 // テストだけのファイルは *_tests.rs にする（単一チョークポイントとテナント条件の字句ゲートが本番のコードと分けて見る）。
 #[cfg(test)]
 #[path = "gateway_fixture_tests.rs"]
@@ -35,7 +36,8 @@ use serde::{Deserialize, Serialize};
 pub use action::start_account_action;
 pub use backchannel_logout::backchannel_logout;
 pub use callback::callback;
-pub(crate) use callback::sync_memberships;
+pub(crate) use callback::{refuse_retired_tenant, session_cookies, sync_memberships};
+pub(crate) use device::webview_cookie;
 pub use login::login;
 pub use logout::logout;
 pub use session::session;
@@ -58,6 +60,9 @@ struct FlowState {
     /// 設定画面から始めたアカウント操作（パスキー登録等）。callback が戻り先を決めるのに使う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     action: Option<action::AccountAction>,
+    /// Shiki Desktop が始めたログイン（[`device`]）。callback は Web のセッションを作らず、登録の確認に進む。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<::device::Login>,
 }
 
 /// セッション/CSRF Cookie をセットする際の共通属性で Cookie を組み立てる。

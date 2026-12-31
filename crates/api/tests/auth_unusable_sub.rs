@@ -442,6 +442,7 @@ fn config_with(idp_base: &str, cors: Vec<String>) -> AppConfig {
         map: api::config::MapConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        device: Default::default(),
     }
 }
 
@@ -584,6 +585,7 @@ fn state_with(
         rag_admin,
         office: None,
         egress_proxy: None,
+        devices: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
@@ -782,6 +784,7 @@ async fn refresh_with_an_unusable_sub_drops_the_session() {
         access_expires_at: now() - 10,
         csrf_token: "csrf".into(),
         keycloak_sid: None,
+        device: None,
     };
     store
         .put("default", "sid-old", &record, Duration::from_secs(3600))

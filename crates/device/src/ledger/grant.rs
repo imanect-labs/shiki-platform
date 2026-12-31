@@ -19,7 +19,7 @@ use crate::{handle::Handle, proof::KeyThumbprint};
 /// 本人の確認を待つ長さ（秒）。
 const PENDING_TTL_SECS: i32 = 600;
 /// 登録のコードと引換券の有効な長さ（秒）。
-pub(super) const GRANT_TTL_SECS: i32 = 60;
+pub const GRANT_TTL_SECS: i32 = 60;
 
 /// アプリがログインの始めに渡したもの。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,6 +327,7 @@ impl DeviceLedger {
         };
         let sealed = sealed::seal(&*self.keys, place, &upstream).await?;
         let refresh = Handle::generate(tenant);
+        // querylint: allow(scope) 組織を移った人が同じ鍵で登録し直したら、本人の行の組織も移す（id は本人の行か新しい乱数）
         let inserted = sqlx::query(
             "INSERT INTO desktop_device AS d (tenant_id, org, device_id, user_id, name, platform, \
                  os_version, app_version, thumbprint, principal, refresh_hash, upstream_sealed, \
@@ -336,7 +337,7 @@ impl DeviceLedger {
                  org = excluded.org, name = excluded.name, platform = excluded.platform, \
                  os_version = excluded.os_version, app_version = excluded.app_version, \
                  principal = excluded.principal, refresh_hash = excluded.refresh_hash, \
-                 webview_hash = NULL, upstream_sealed = excluded.upstream_sealed, \
+                 upstream_sealed = excluded.upstream_sealed, \
                  upstream_nonce = excluded.upstream_nonce, encrypted_dek = excluded.encrypted_dek, \
                  dek_nonce = excluded.dek_nonce, key_provider = excluded.key_provider, \
                  enc_version = excluded.enc_version, generation = d.generation + 1, \

@@ -368,6 +368,7 @@ fn config_with(idp_base: &str, cors: Vec<String>) -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        device: Default::default(),
         map: api::config::MapConfig::default(),
     }
 }
@@ -511,6 +512,7 @@ fn state_with_store(config: AppConfig, store: Arc<dyn api::session::SessionStore
         rag_admin,
         office: None,
         egress_proxy: None,
+        devices: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
@@ -1693,6 +1695,7 @@ fn bcl_record(sub: &str, sid: Option<&str>) -> SessionRecord {
         access_expires_at: now() + 3600,
         csrf_token: "csrf".into(),
         keycloak_sid: sid.map(str::to_string),
+        device: None,
     }
 }
 

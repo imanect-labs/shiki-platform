@@ -62,6 +62,12 @@ pub async fn require_session(
         verify_csrf(&jar, &req, &record.csrf_token)?;
     }
 
+    // PC に結び付いたセッションは、その PC が今も使えるかを台帳で確かめる（失効は次の要求から効く）。
+    if let Some(binding) = record.device.clone() {
+        record =
+            crate::device::session::check(&state, &tenant, &session_id, record, binding).await?;
+    }
+
     // access token が leeway 内なら refresh でローテーション更新する。
     let now = chrono::Utc::now().timestamp();
     if record.access_expires_at - now <= session_cfg.refresh_leeway_secs {

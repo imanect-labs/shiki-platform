@@ -3,7 +3,9 @@
 //! Keycloak の設定によっては refresh token が 1 回限りなので、同じ端末の確かめを 1 本に並べる。通信の間に行の
 //! ロックや DB の接続を持ち続けないよう、時刻つきの札（`renewing_until`）を使う。失効は札に関係なく書ける。
 
-use authz::Principal;
+use authz::{Principal, TenantId};
+use chrono::{DateTime, Utc};
+use secrets::CryptoError;
 use storage::db_tenant::begin_tenant_tx;
 use zeroize::Zeroizing;
 
@@ -15,11 +17,13 @@ use super::{
 
 /// 札の長さ（秒）。Keycloak への通信の時間切れより長くする。
 const LEASE_SECS: i32 = 30;
+/// Keycloak に届かなかった後、次に聞くまで空ける長さ（秒）。
+const RETRY_AFTER_SECS: i32 = 2;
 
 /// 札を取れたか。
 pub enum Renewal {
     Leased(Lease),
-    /// 別の要求が確かめている。
+    /// 別の要求が確かめている（か、確かめ終えた）。
     Busy,
     /// 失効・再ログイン待ち・世代の変化で、もう確かめる相手ではない。
     Gone,
@@ -30,14 +34,19 @@ pub struct Lease {
 }
 
 impl DeviceLedger {
-    /// 確かめを始める。
-    pub async fn begin_renewal(&self, device: &Device) -> Result<Renewal, DeviceError> {
+    /// 確かめを始める。`fresh_after` より後に確かめ済みなら、札を渡さず [`Renewal::Busy`]（読み直せば足りる）。
+    pub async fn begin_renewal(
+        &self,
+        device: &Device,
+        fresh_after: Option<DateTime<Utc>>,
+    ) -> Result<Renewal, DeviceError> {
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
         let row: Option<Sealed> = sqlx::query_as(
             "UPDATE desktop_device SET renewing_until = now() + make_interval(secs => $5) \
              WHERE tenant_id = $1 AND org = $2 AND device_id = $3 AND generation = $4 \
                AND upstream_sealed IS NOT NULL \
                AND (renewing_until IS NULL OR renewing_until <= now()) \
+               AND ($6::timestamptz IS NULL OR verified_at <= $6) \
              RETURNING upstream_sealed, upstream_nonce, encrypted_dek, dek_nonce, key_provider, \
                  enc_version",
         )
@@ -46,6 +55,7 @@ impl DeviceLedger {
         .bind(device.id)
         .bind(device.generation)
         .bind(f64::from(LEASE_SECS))
+        .bind(fresh_after)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -56,8 +66,19 @@ impl DeviceLedger {
             });
             return Ok(if same { Renewal::Busy } else { Renewal::Gone });
         };
-        let upstream_token = sealed::open(&*self.keys, place(device), sealed).await?;
-        Ok(Renewal::Leased(Lease { upstream_token }))
+        match sealed::open(&*self.keys, place(device), sealed).await {
+            Ok(upstream_token) => Ok(Renewal::Leased(Lease { upstream_token })),
+            // マスターキーが替わった。待っても開けるようにはならないので、登録し直してもらう。
+            Err(CryptoError::Decrypt) => {
+                tracing::warn!(device_id = %device.id, "端末の封を開けられません（再ログインを求める）");
+                self.require_login(device).await?;
+                Ok(Renewal::Gone)
+            }
+            Err(e) => {
+                self.abandon_renewal(device).await?;
+                Err(e.into())
+            }
+        }
     }
 
     /// 有効だった。新しい本人の情報（と、変わっていれば新しいトークン）を書いて札を返す。
@@ -115,17 +136,18 @@ impl DeviceLedger {
         Ok(updated == 1)
     }
 
-    /// Keycloak に届かなかった。札だけを返す。
+    /// Keycloak に届かなかった。少しの間だけ次の確かめを待たせる（並んだ要求が続けて聞きに行かない）。
     pub async fn abandon_renewal(&self, device: &Device) -> Result<(), DeviceError> {
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
         sqlx::query(
-            "UPDATE desktop_device SET renewing_until = NULL \
+            "UPDATE desktop_device SET renewing_until = now() + make_interval(secs => $5) \
              WHERE tenant_id = $1 AND org = $2 AND device_id = $3 AND generation = $4",
         )
         .bind(device.tenant.as_str())
         .bind(&device.org)
         .bind(device.id)
         .bind(device.generation)
+        .bind(f64::from(RETRY_AFTER_SECS))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -138,7 +160,7 @@ impl DeviceLedger {
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
         sqlx::query(
             "UPDATE desktop_device SET generation = generation + 1, renewing_until = NULL, \
-                 refresh_hash = NULL, webview_hash = NULL, upstream_sealed = NULL, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
                  upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
                  key_provider = NULL, enc_version = NULL \
              WHERE tenant_id = $1 AND org = $2 AND device_id = $3 AND generation = $4 \
@@ -148,6 +170,29 @@ impl DeviceLedger {
         .bind(&device.org)
         .bind(device.id)
         .bind(device.generation)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 利用者の、使えるままの全端末を再ログイン待ちにする（登録は残る）。
+    pub async fn require_login_for_user(
+        &self,
+        tenant: &TenantId,
+        user_id: &str,
+    ) -> Result<(), DeviceError> {
+        let mut tx = begin_tenant_tx(&self.db, tenant).await?;
+        // org-sql: allow(利用者の全部のログインを切るので、どの組織で登録した端末も対象にする)
+        sqlx::query(
+            "UPDATE desktop_device SET generation = generation + 1, renewing_until = NULL, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
+                 upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
+                 key_provider = NULL, enc_version = NULL \
+             WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL",
+        )
+        .bind(tenant.as_str())
+        .bind(user_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

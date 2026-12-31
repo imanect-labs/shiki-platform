@@ -12,7 +12,7 @@ use rand::RngCore;
 
 pub use memory::MemorySessionStore;
 pub use redis_store::RedisSessionStore;
-pub use store::{SessionError, SessionRecord, SessionStore};
+pub use store::{DeviceBinding, SessionError, SessionRecord, SessionStore};
 
 /// セッション Cookie 名（不透明 session id を運ぶ・httpOnly）。
 ///

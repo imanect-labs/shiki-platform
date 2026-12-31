@@ -319,7 +319,10 @@ async fn revocation_reaches_only_the_right_devices() {
         l.redeem_web_ticket(&ticket, &key(1)).await,
         Err(DeviceError::InvalidGrant)
     ));
-    assert!(matches!(l.begin_renewal(&a).await.unwrap(), Renewal::Gone));
+    assert!(matches!(
+        l.begin_renewal(&a, None).await.unwrap(),
+        Renewal::Gone
+    ));
 
     let gone = l
         .revoke_user(&e.tenant, "u1", RevokeReason::UserDisabled)
@@ -423,12 +426,6 @@ async fn web_tickets_are_single_use_and_bound_to_the_key() {
         l.register(&cross, VERIFIER, &key(1), "", "").await,
         Err(DeviceError::InvalidGrant)
     ));
-
-    let old = l.issue_webview_token(&d).await.unwrap();
-    let new = l.issue_webview_token(&d).await.unwrap();
-    assert!(!l.webview_token_matches(&d, &old).await.unwrap());
-    assert!(l.webview_token_matches(&d, &new).await.unwrap());
-    assert!(!l.refresh_token_matches(&d, &new).await.unwrap());
 }
 
 #[tokio::test]
@@ -436,21 +433,31 @@ async fn renewal_is_exclusive_and_does_not_undo_a_revocation() {
     let Some(e) = env().await else { return };
     let l = &e.ledger;
     let (d, _) = e.register("o1", "u1", 1).await;
-    let Renewal::Leased(lease) = l.begin_renewal(&d).await.unwrap() else {
+    let Renewal::Leased(lease) = l.begin_renewal(&d, None).await.unwrap() else {
         panic!("札を取れない")
     };
     assert_eq!(lease.upstream_token.as_str(), UPSTREAM);
-    assert!(matches!(l.begin_renewal(&d).await.unwrap(), Renewal::Busy));
+    assert!(matches!(
+        l.begin_renewal(&d, None).await.unwrap(),
+        Renewal::Busy
+    ));
+    // 届かなかった後は少し待たせ、時刻が過ぎれば次の人が聞ける。
     l.abandon_renewal(&d).await.unwrap();
     assert!(matches!(
-        l.begin_renewal(&d).await.unwrap(),
+        l.begin_renewal(&d, None).await.unwrap(),
+        Renewal::Busy
+    ));
+    e.expire("desktop_device", "renewing_until", "1 second")
+        .await;
+    assert!(matches!(
+        l.begin_renewal(&d, None).await.unwrap(),
         Renewal::Leased(_)
     ));
     // 落ちた処理の札は、時刻で外れる。
     e.expire("desktop_device", "renewing_until", "1 second")
         .await;
     assert!(matches!(
-        l.begin_renewal(&d).await.unwrap(),
+        l.begin_renewal(&d, None).await.unwrap(),
         Renewal::Leased(_)
     ));
 
@@ -465,7 +472,7 @@ async fn renewal_is_exclusive_and_does_not_undo_a_revocation() {
         (now.principal.groups[0].as_str(), now.app_version.as_str()),
         ("/new", "2.0")
     );
-    let Renewal::Leased(lease) = l.begin_renewal(&d).await.unwrap() else {
+    let Renewal::Leased(lease) = l.begin_renewal(&d, None).await.unwrap() else {
         panic!("札を取れない")
     };
     assert_eq!(lease.upstream_token.as_str(), "rotated");
@@ -492,4 +499,19 @@ async fn an_unused_or_signed_out_device_needs_a_new_login() {
     assert!(!l.refresh_token_matches(&now, &refresh).await.unwrap());
     let (back, _) = e.register("o1", "u1", 1).await;
     assert_eq!((back.id, l.state_of(&back)), (d.id, DeviceState::Active));
+}
+
+/// マスターキーが替わった端末は、いつまでも待たせず、登録し直しを求める。
+#[tokio::test]
+async fn a_changed_master_key_asks_for_a_new_login() {
+    let Some(e) = env().await else { return };
+    let (d, _) = e.register("o1", "u1", 1).await;
+    let keys = Arc::new(LocalKeyFileProvider::from_bytes([8u8; 32]));
+    let changed = DeviceLedger::new(e.db.clone(), keys, 3, 90);
+    assert!(matches!(
+        changed.begin_renewal(&d, None).await.unwrap(),
+        Renewal::Gone
+    ));
+    let now = e.reload(&d).await;
+    assert_eq!(e.ledger.state_of(&now), DeviceState::LoginRequired);
 }

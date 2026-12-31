@@ -95,7 +95,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     label: "アクセス管理",
     icon: Users,
     href: "/admin/members",
-    prefix: "/admin/(members|roles|directory)",
+    prefix: "/admin/(members|roles|directory|devices)",
     access: "admin",
     menu: [
       {
@@ -106,6 +106,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
           { label: "AD連携", href: "/admin/directory", mock: false },
         ],
       },
+      { label: "PC", items: [{ label: "登録した PC", href: "/admin/devices" }] },
     ],
   },
   {

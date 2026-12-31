@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/use-toast";
+import { DesktopDevicesSection } from "./desktop-devices-section";
 import { IconTile, SettingsEmpty, SettingsItem, SettingsPage, SettingsSection, StatusDot } from "./settings-ui";
 
 /// 端末の見出し（「Chrome · macOS 14」）。Keycloak が判別できない値は落としてある。
@@ -210,6 +211,9 @@ export function SessionsView() {
           ) : null}
         </>
       )}
+
+      {/* Keycloak に届かないときも、なくした PC は外せるようにする（一覧とは別に読む）。 */}
+      <DesktopDevicesSection />
 
       <Dialog open={confirmAll} onOpenChange={(open) => busy === null && setConfirmAll(open)}>
         <DialogContent className="sm:max-w-md">

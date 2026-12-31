@@ -11,7 +11,9 @@ use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 use super::http_util::{cors_layer, make_request_span, record_response};
 use super::{route_table, AccessPolicy};
 use crate::{
-    middleware::{require_org_admin, require_org_auditor, require_session},
+    middleware::{
+        require_device, require_device_key, require_org_admin, require_org_auditor, require_session,
+    },
     routes,
     state::AppState,
     telemetry,
@@ -31,6 +33,8 @@ pub fn build_router(state: AppState) -> Router {
     let mut session_stream = Router::new();
     let mut org_admin = Router::new();
     let mut org_audit = Router::new();
+    let mut device_key = Router::new();
+    let mut device = Router::new();
     let mut admin = Router::new();
     // admin ルート（SAAS.2）: **config（provisioner 資格情報＋admin base）が揃っている時のみ
     // 組み込む**（未設定なら 404 = fail-closed）。
@@ -40,6 +44,12 @@ pub fn build_router(state: AppState) -> Router {
         // office ルート（Task 11.6）: `office.enabled=false` なら配線しない
         // （admin と同じ「未設定なら 404 = fail-closed」）。
         if decl.path.starts_with("/office/") && state.office.is_none() {
+            continue;
+        }
+        // 端末専用の入口: `device.enabled` でなければ配線しない（同じく 404）。
+        if matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device)
+            && state.devices.is_none()
+        {
             continue;
         }
         let method_router = (decl.handler)();
@@ -54,6 +64,8 @@ pub fn build_router(state: AppState) -> Router {
             }
             AccessPolicy::OrgAdmin => org_admin = org_admin.route(decl.path, method_router),
             AccessPolicy::OrgAuditor => org_audit = org_audit.route(decl.path, method_router),
+            AccessPolicy::DeviceKey => device_key = device_key.route(decl.path, method_router),
+            AccessPolicy::Device => device = device.route(decl.path, method_router),
             AccessPolicy::Provisioner => {
                 if admin_enabled {
                     admin = admin.route(decl.path, method_router);
@@ -87,6 +99,26 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .route_layer(session_layer.clone())
         .layer(standard_timeout());
+    // 端末専用の入口（Shiki Desktop）。セッションの middleware は通さない。閉じた環境ではルートが無い
+    // （空のルータに route_layer を足すと panic する）。
+    let (device_key, device) = if state.devices.is_some() {
+        (
+            device_key
+                .route_layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    require_device_key,
+                ))
+                .layer(standard_timeout()),
+            device
+                .route_layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    require_device,
+                ))
+                .layer(standard_timeout()),
+        )
+    } else {
+        (device_key, device)
+    };
     // SSE ストリーム: セッション必須だがタイムアウトレイヤは付けない（接続を長時間開く）。
     let session_stream = session_stream.route_layer(session_layer);
     let admin = if admin_enabled {
@@ -117,6 +149,8 @@ pub fn build_router(state: AppState) -> Router {
         .merge(session_stream)
         .merge(org_admin)
         .merge(org_audit)
+        .merge(device_key)
+        .merge(device)
         .merge(admin)
         .with_state(state)
         // 抽出器の拒否（英語の平文）・ルータの 404 / 405 を構造化本文へ（検証 N14・WOPI は対象外）。

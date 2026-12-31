@@ -199,6 +199,7 @@ shiki-collab = { path = "crates/collab" }
 shiki-tabular = { path = "crates/tabular" }
 shiki-tabular-protocol = { path = "crates/tabular/protocol" }
 shiki-data = { path = "crates/data" }
+shiki-device = { path = "crates/device" }
 shiki-app-platform = { path = "crates/app-platform" }
 shiki-store-catalog = { path = "crates/store-catalog" }
 shiki-app-gateway = { path = "crates/app-gateway" }

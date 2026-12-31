@@ -25,7 +25,6 @@ create table desktop_device (
     -- 最後に Keycloak で確かめた本人の情報（所属・ロール）。
     principal        jsonb       not null,
     refresh_hash     bytea       check (length(refresh_hash) = 32),
-    webview_hash     bytea       check (length(webview_hash) = 32),
     upstream_sealed  bytea,
     upstream_nonce   bytea,
     encrypted_dek    bytea,
@@ -49,8 +48,7 @@ create table desktop_device (
        and (upstream_sealed is null) = (enc_version is null)),
     check ((revoked_at is null) = (revoked_reason is null)),
     -- 失効した端末に、使える秘密を残さない。
-    check (revoked_at is null
-        or (refresh_hash is null and webview_hash is null and upstream_sealed is null))
+    check (revoked_at is null or (refresh_hash is null and upstream_sealed is null))
 );
 -- 1 つの鍵は 1 台だけ（失効した行も数える。失効した鍵の再登録を断る）。
 create unique index desktop_device_key_uniq on desktop_device (tenant_id, thumbprint);

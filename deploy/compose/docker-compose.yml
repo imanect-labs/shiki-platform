@@ -665,6 +665,9 @@ services:
       SHIKI__GATEWAY__HOOKS_PORT: ${SHIKI__GATEWAY__HOOKS_PORT:-}
       SHIKI__GATEWAY__HOOKS_BASE_URL: ${SHIKI__GATEWAY__HOOKS_BASE_URL:-}
       SHIKI__SECRETS__MASTER_KEY_FILE: ${SHIKI__SECRETS__MASTER_KEY_FILE:-}
+      # Shiki Desktop の PC の登録（既定は無効・docs/auth/desktop-device-protocol.md）。
+      SHIKI__DEVICE__ENABLED: ${SHIKI__DEVICE__ENABLED:-false}
+      SHIKI__DEVICE__PUBLIC_ORIGIN: ${SHIKI__DEVICE__PUBLIC_ORIGIN:-}
       # 監視は observability profile のオプトイン。空 = OTel エクスポート無効。
       SHIKI__TELEMETRY__OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
       SHIKI__TELEMETRY__SERVICE_NAME: shiki-server

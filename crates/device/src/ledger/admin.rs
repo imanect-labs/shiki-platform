@@ -135,7 +135,7 @@ impl DeviceLedger {
         // org-sql: allow(本人の端末は、組織を移る前のものも本人が外せる)
         let row = sqlx::query_as(
             "UPDATE desktop_device SET revoked_at = now(), revoked_by = $2, revoked_reason = 'user', \
-                 refresh_hash = NULL, webview_hash = NULL, upstream_sealed = NULL, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
                  upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
                  key_provider = NULL, enc_version = NULL \
              WHERE tenant_id = $1 AND user_id = $2 AND device_id = $3 AND revoked_at IS NULL \
@@ -161,7 +161,7 @@ impl DeviceLedger {
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
         let row = sqlx::query_as(
             "UPDATE desktop_device SET revoked_at = now(), revoked_by = $4, revoked_reason = 'admin', \
-                 refresh_hash = NULL, webview_hash = NULL, upstream_sealed = NULL, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
                  upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
                  key_provider = NULL, enc_version = NULL \
              WHERE tenant_id = $1 AND org = $2 AND device_id = $3 AND revoked_at IS NULL \
@@ -188,7 +188,7 @@ impl DeviceLedger {
         // org-sql: allow(利用者が無効なら、どの組織で登録した端末も止める)
         let rows = sqlx::query_as(
             "UPDATE desktop_device SET revoked_at = now(), revoked_reason = $3, \
-                 refresh_hash = NULL, webview_hash = NULL, upstream_sealed = NULL, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
                  upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
                  key_provider = NULL, enc_version = NULL \
              WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL \

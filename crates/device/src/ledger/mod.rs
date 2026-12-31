@@ -17,7 +17,7 @@ use storage::db_tenant::begin_tenant_tx;
 use uuid::Uuid;
 
 pub use admin::{DevicePage, ListState, RevokeReason, RevokedDevice};
-pub use grant::{Approved, Login, NewLogin, PendingLogin};
+pub use grant::{Approved, Login, NewLogin, PendingLogin, GRANT_TTL_SECS};
 pub use renewal::{Lease, Renewal};
 
 use crate::{handle::Handle, proof::KeyThumbprint};
@@ -197,74 +197,24 @@ impl DeviceLedger {
         device: &Device,
         token: &Handle,
     ) -> Result<bool, DeviceError> {
-        self.secret_matches(device, token, SecretKind::Refresh)
-            .await
-    }
-
-    /// WebView に入れた Cookie が、この端末の今のものか。
-    pub async fn webview_token_matches(
-        &self,
-        device: &Device,
-        token: &Handle,
-    ) -> Result<bool, DeviceError> {
-        self.secret_matches(device, token, SecretKind::Webview)
-            .await
-    }
-
-    async fn secret_matches(
-        &self,
-        device: &Device,
-        token: &Handle,
-        kind: SecretKind,
-    ) -> Result<bool, DeviceError> {
         if token.tenant != device.tenant {
             return Ok(false);
         }
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
         // org-sql: allow(読み終えた端末の行を id で引き直す)
         let matches: Option<bool> = sqlx::query_scalar(
-            "SELECT coalesce(CASE WHEN $4 THEN webview_hash ELSE refresh_hash END = $3, false) \
-             FROM desktop_device WHERE tenant_id = $1 AND device_id = $2 AND generation = $5",
+            "SELECT coalesce(refresh_hash = $3, false) FROM desktop_device \
+             WHERE tenant_id = $1 AND device_id = $2 AND generation = $4",
         )
         .bind(device.tenant.as_str())
         .bind(device.id)
         .bind(token.hash())
-        .bind(matches!(kind, SecretKind::Webview))
         .bind(device.generation)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(matches == Some(true))
     }
-
-    /// WebView が端末を示すための Cookie の値を作り直す（前の値は使えなくなる）。
-    pub async fn issue_webview_token(&self, device: &Device) -> Result<Handle, DeviceError> {
-        let token = Handle::generate(&device.tenant);
-        let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
-        // org-sql: allow(読み終えた端末の行を id で更新する)
-        let updated = sqlx::query(
-            "UPDATE desktop_device SET webview_hash = $4, last_used_at = now() \
-             WHERE tenant_id = $1 AND device_id = $2 AND generation = $3 AND revoked_at IS NULL",
-        )
-        .bind(device.tenant.as_str())
-        .bind(device.id)
-        .bind(device.generation)
-        .bind(token.hash())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        tx.commit().await?;
-        if updated == 0 {
-            return Err(DeviceError::InvalidGrant);
-        }
-        Ok(token)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum SecretKind {
-    Refresh,
-    Webview,
 }
 
 /// 台帳に書く自由な文字列を、長さで切り、制御文字を除く（表示とログのため）。

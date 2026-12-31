@@ -159,6 +159,13 @@ impl<'a> KeycloakAccount<'a> {
         self.send_delete(url).await
     }
 
+    /// 今使っているものも含めて、自分の SSO セッションを全てログアウトさせる。
+    pub async fn delete_all_sessions(&self) -> Result<(), KeycloakAccountError> {
+        let mut url = self.url("/sessions")?;
+        url.query_pairs_mut().append_pair("current", "true");
+        self.send_delete(url).await
+    }
+
     fn url(&self, path: &str) -> Result<reqwest::Url, KeycloakAccountError> {
         reqwest::Url::parse(&format!("{}{path}", self.base))
             .map_err(|e| KeycloakAccountError::Transport(format!("Account API の URL が不正: {e}")))

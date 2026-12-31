@@ -233,6 +233,11 @@ audit_actions! {
     DataTableUpdateSchema = "data.table.update_schema", "テーブルの列を変更", Data;
     DataTenantSettingsUpdate = "data.tenant_settings.update", "データの設定を変更", Admin;
     DataViewList = "data.view.list", "ビューの一覧", Data;
+    DevicePolicyUpdate = "device.policy.update", "PC の登録の可否を変更", Admin;
+    DeviceRegister = "device.register", "PC を登録", System;
+    DeviceRevoke = "device.revoke", "PC の登録を解除", System;
+    DeviceToken = "device.token", "PC の接続を更新", System;
+    DeviceWebSession = "device.web_session", "PC で本体画面にログイン", System;
     FileBlocksRead = "file.blocks.read", "ファイルの本文を読む", File;
     FileChunksRead = "file.chunks.read", "ファイルのチャンク分割を読む", File;
     FileContentUpdate = "file.content.update", "ファイルの内容を更新", File;

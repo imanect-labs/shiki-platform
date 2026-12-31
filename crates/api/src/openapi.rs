@@ -27,6 +27,17 @@ mod store;
         crate::routes::me_security::list_sessions,
         crate::routes::me_security::sign_out_other_sessions,
         crate::routes::me_security::sign_out_session,
+        crate::routes::desktop_devices::list_my_devices,
+        crate::routes::desktop_devices::revoke_my_device,
+        crate::routes::desktop_devices::list_org_devices,
+        crate::routes::desktop_devices::revoke_org_device,
+        crate::routes::desktop_devices::get_device_policy,
+        crate::routes::desktop_devices::update_device_policy,
+        crate::routes::device::register,
+        crate::routes::device::refresh_token,
+        crate::routes::device::get_device_me,
+        crate::routes::device::issue_web_ticket,
+        crate::routes::device::redeem_web_ticket,
         crate::routes::auth::action::start_account_action,
         crate::routes::files::begin_upload,
         crate::routes::files::finalize_upload,
@@ -935,6 +946,15 @@ impl Modify for SecurityAddon {
         components.add_security_scheme(
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("shiki_session"))),
+        );
+        // 端末専用の入口（/device/*・docs/auth/desktop-device-protocol.md）。ES256 の証明を要求ごとに付ける。
+        components.add_security_scheme(
+            "device_proof",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("DPoP"))),
+        );
+        components.add_security_scheme(
+            "device_token",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("Authorization"))),
         );
         // admin プレーン（/admin/*）: provisioner service account の Bearer JWT。
         components.add_security_scheme(

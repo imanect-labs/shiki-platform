@@ -35,6 +35,8 @@ pub mod data_records;
 pub mod data_stream;
 pub mod data_table_fsm;
 pub mod data_views;
+pub mod desktop_devices;
+pub mod device;
 pub mod directory;
 pub mod doc_blocks;
 pub mod doc_chunks;

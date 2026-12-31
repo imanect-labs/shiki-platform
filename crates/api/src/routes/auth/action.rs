@@ -128,6 +128,7 @@ pub async fn start_account_action(
             credential_id,
             subject: Some(ctx.principal().id.clone()),
         }),
+        None,
     )
 }
 

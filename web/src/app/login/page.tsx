@@ -28,6 +28,8 @@ function safeNext(value: string | null): string {
 ///   管理者への連絡を促し、同じアカウントでの再試行ボタンは出さない（送り直しても同じ理由で断られるため）。
 ///   代わりに「別のアカウントでログイン」を出す。callback が Keycloak の SSO セッションを終えているので、
 ///   Keycloak はログインの画面を出す（共有の端末でほかの人が入れる）。
+/// - `?error=device_unavailable`（Shiki Desktop の本体画面の中でのログインを断った。セッションは引換券でだけ作る）は、
+///   アプリからのやり直しだけを案内する。
 function LoginInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -35,6 +37,7 @@ function LoginInner() {
   const error = searchParams.get("error");
   const hasError = error !== null;
   const accountUnusable = error === "account_unusable";
+  const deviceUnavailable = error === "device_unavailable";
 
   const [status, setStatus] = React.useState<"checking" | "redirecting" | "failed">("checking");
 
@@ -84,14 +87,21 @@ function LoginInner() {
                   <span className="block">このアカウントは使えません。</span>
                   <span className="block">管理者に連絡してください。</span>
                 </>
+              ) : deviceUnavailable ? (
+                <>
+                  <span className="block">この画面からはログインできません。</span>
+                  <span className="block">Shiki Desktop からログインし直してください。</span>
+                </>
               ) : (
                 "ログインに失敗しました。もう一度お試しください。"
               )}
             </p>
-            <Button className="mt-6 w-full" onClick={retry}>
-              <LogIn className="size-4" aria-hidden />
-              {accountUnusable ? "別のアカウントでログイン" : "もう一度ログイン"}
-            </Button>
+            {deviceUnavailable ? null : (
+              <Button className="mt-6 w-full" onClick={retry}>
+                <LogIn className="size-4" aria-hidden />
+                {accountUnusable ? "別のアカウントでログイン" : "もう一度ログイン"}
+              </Button>
+            )}
           </div>
         ) : (
           <div

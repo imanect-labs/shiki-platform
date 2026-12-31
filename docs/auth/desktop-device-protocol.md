@@ -1,6 +1,7 @@
 # Shiki Desktop と端末の登録・接続の契約
 
-> 状態: 契約を先に決めた文書。**サーバーの API は未実装**（鍵の証明とトークンの部品だけが `crates/device` にある）。
+> 状態: サーバーの側は実装済み（`crates/device`・`crates/api/src/device`）。PC 側のアプリはまだ無い。
+> 既定では無効で、`device.enabled`・`device.public_origin`・`secrets.master_key_file` を設定した環境だけで動く（§9）。
 > 設計の根拠は [Shiki Desktop 設計 §3](../shiki-desktop.md#3-認証と端末)、共通の考え方は
 > [Connect / Ops 共通基盤 §3](../connect-ops-foundation.md#3-共通transportの契約)。
 
@@ -82,6 +83,9 @@ PC 側のアプリは、この文書だけを見て、登録・更新・本体�
 | `ath` | アクセストークンの SHA-256 を base64url（詰め文字なし）にしたもの |
 
 証明は 4096 バイトまで。
+
+端末の API（`/api/device/*`）は、Cookie か `Origin` の付いた要求をすべて断る（403 `forbidden`）。アプリ本体の HTTP から、
+Cookie を持たせずに呼ぶ。`/device/register`・`/device/token`・`/device/web-session` には `Authorization` も付けない。
 
 ### 2.3 時計のずれ
 
@@ -191,7 +195,6 @@ DPoP: <証明（ath あり）>
 アクセストークンの中身はアプリが読まない。形は予告なく変わる。
 
 端末のトークンで呼べるのは `GET /device/me` と `POST /device/web-ticket` だけである。ほかの API は断る。
-Cookie と一緒に送った要求も断る。
 
 ## 5. 本体画面へのログイン
 
@@ -210,11 +213,17 @@ Cookie と一緒に送った要求も断る。
 4. WebView で `https://<Shiki のホスト>/` を開く。
 
 - 引換券は 60 秒・1 回限りで、もらった端末の鍵でしか使えない。URL・ログ・画面に出さない。
-- 引き換えには鍵の証明のヘッダが要るので、ほかのサイトの画面からは呼べない。`Origin` か Cookie が付いた要求は断る。
+- 引き換えには鍵の証明のヘッダが要るので、ほかのサイトの画面からは呼べない。
 - 失敗したら、同じ券を使わず、新しい券をもらう。
 
-`Set-Cookie` には、セッションと一緒に端末を示す Cookie が入る。WebView の中で本人がログインし直したとき、サーバーはこれを見て、
-新しいセッションも同じ端末に結び付ける。別の人がログインしようとすると断る。アカウントを切り替えるときは、WebView のデータを消し、§3 からやり直す。
+**WebView の中ではログインさせない。** 本体画面のセッションは、引換券で作るものだけである。
+
+- `Set-Cookie` には、WebView の印の Cookie（`shiki_device`・秘密ではない）も入る。サーバーはこの印の付いたログインを、Keycloak へ
+  送る前に断り、`/login?error=device_unavailable` に移す。
+- 印がまだ無い WebView はサーバーには見分けられない。アプリは、WebView が `/login`・`/auth/` か Keycloak へ移ろうとしたら止め、
+  1 からやり直す（セッションが切れたときも同じ）。
+- パスキーの追加やパスワードの変更など、Keycloak の画面が要る操作は WebView の中ではできない。いつものブラウザで開いてもらう。
+- アカウントを切り替えるときは、WebView のデータを消し、§3 からやり直す。
 
 ## 6. 失効
 
@@ -223,7 +232,13 @@ Cookie と一緒に送った要求も断る。
 - 失効は次の要求から効く。トークンの期限は待たない。その端末の Web のセッションも、次の要求から使えない。
 - 利用者を Keycloak で無効にしたり消したりすると、その人の全端末が使えなくなる。遅くともアクセストークンの期限（5 分）で止まる。
   あとで有効に戻しても、端末は戻らない。登録し直す。
-- 90 日使わなかった端末は、もう一度ログインが要る。
+  サーバーが Keycloak に届かない間は確かめられないので、開いたままの Web のセッションは、手元のトークンの期限
+  （Keycloak の `accessTokenLifespan`）まで続くことがある。
+- なくした PC では、外すときに「全部のログインも切る」を選ぶ。Keycloak のログインとブラウザのセッションも終わり、
+  ほかの PC ももう一度ログインが要る（登録は残る）。
+  管理者が選ぶときは、サーバーに provisioner の設定が要る（無ければ Keycloak のログインは残る）。
+- 外した端末の offline のセッションは、使われないまま Keycloak に期限まで残る。トークンはサーバーが消していて、誰も使えない。
+- 管理者が Keycloak で利用者をログアウトさせた端末、90 日使わなかった端末、組織を移った人の端末は、もう一度ログインが要る（`login_required`）。鍵はそのまま使える。
 
 `device_revoked` を受けたら、アプリは更新用の情報・アクセストークン・端末の鍵・WebView のデータを消し、最初の画面に戻る。
 通信の失敗や 5xx では消さない。
@@ -246,19 +261,34 @@ Cookie と一緒に送った要求も断る。
 | 401 | `clock_skew` | 時計のずれ | §2.3 |
 | 401 | `invalid_token` | トークンが正しくない・古い世代 | §4.1 の更新を 1 回だけ |
 | 401 | `token_expired` | トークンの期限切れ | §4.1 の更新 |
-| 401 | `login_required` | 90 日使っていない、Keycloak のログインが切れた | §3 からログイン。同じ鍵を使ってよい |
+| 401 | `login_required` | 90 日使っていない、Keycloak のログインが切れた、組織を移った | §3 からログイン。同じ鍵を使ってよい |
 | 401 | `device_revoked` | 失効した。利用者が無効になった | §6 |
 | 403 | `registration_disabled` | 組織が登録を止めている | 管理者に聞くよう伝える |
 | 403 | `forbidden` | この入口では呼べない | やり直さない |
 | 409 | `device_limit` | 台数の上限 | 古い PC を外してもらう |
 | 409 | `device_key_in_use` | その鍵は使えない | 新しい鍵で §3 から |
-| 429 | `rate_limited` | 要求が多い | `Retry-After` の後 |
 | 503 | `temporarily_unavailable` | サーバーか Keycloak が一時的に使えない | 間隔を延ばし、ばらつかせて再試行。何も消さない |
 
 `device_revoked` は、正しい鍵で証明した端末にだけ返す。ほかの相手には `invalid_grant` か `invalid_token` を返し、端末があるかを教えない。
-端末の機能を使わない環境では、すべて 404 になる。
+端末の機能を使わない環境では、すべて 404 になる。手前の中継が返す 429 や 502 には、この本文が無いことがある。
 
 ## 8. 記録してはいけないもの
 
 アプリもサーバーも、コード・PKCE の元の値・引換券・アクセストークン・更新用の情報・証明・Cookie・秘密の鍵を、ログ・trace・監査・
 不具合の報告に残さない。調べるときは、端末の id と応答の要求 ID を使う。
+
+## 9. サーバーの設定
+
+| 設定 | 意味 |
+| --- | --- |
+| `device.enabled`（`SHIKI__DEVICE__ENABLED`） | 端末の機能を開ける。既定は無効 |
+| `device.public_origin`（`SHIKI__DEVICE__PUBLIC_ORIGIN`） | ブラウザとアプリから見た Shiki の origin（例 `https://shiki.example.com`）。`htu` と比べる |
+| `device.max_per_user` | 1 人が登録できる台数。既定 10 |
+| `device.idle_days` | 使わないと再ログインが要る日数。既定 90 |
+| `secrets.master_key_file` | トークンの署名の鍵を作り、Keycloak のトークンを封じる。必須 |
+
+鍵を作り直すと、発行済みのアクセストークンと登録済みの端末は使えなくなり、登録し直しが要る。Keycloak の側の設定は
+[`deploy/keycloak/README.md`](../../deploy/keycloak/README.md#pc-の登録shiki-desktop) にある。
+
+利用者がまだ有効かは、トークンの更新のたびと、端末の Web のセッションでは 5 分に 1 回、サーバーが Keycloak に確かめる
+（Keycloak は、利用者を無効にしても通知を送らない）。登録のときに受け取った offline のトークンを使い、PC には渡さない。
