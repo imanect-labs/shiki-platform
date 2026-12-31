@@ -548,7 +548,8 @@ def path_dep(root: Path, base: str, spec) -> str | None:
     """パス依存のディレクトリ（リポジトリの根から）。base は path の起点。パス依存でなければ None。"""
     if not isinstance(spec, dict) or "path" not in spec:
         return None
-    return Path(os.path.normpath(root / base / spec["path"])).relative_to(root).as_posix()
+    # relpath は両方を正規化するので、root の書き方（`.`・`crates/..`・絶対パス）で結果が変わらない。
+    return Path(os.path.relpath(root / base / spec["path"], root)).as_posix()
 
 
 def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list[str],

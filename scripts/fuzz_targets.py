@@ -153,7 +153,10 @@ def search(root: Path, targets: list[Target], seconds: int) -> list[str]:
         corpus = root / target.crate / "fuzz/corpus" / target.name
         corpus.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
-            unpack_seeds(seed_dir(root, target), Path(tmp))
+            for seed in unpack_seeds(seed_dir(root, target), Path(tmp)):
+                # libFuzzer は長さの上限を超える見本を途中で切って読む。別の入力になるので渡さない（元の長さでは smoke が流す）。
+                if seed.stat().st_size > target.max_len:
+                    seed.unlink()
             # libFuzzer は最初のディレクトリにだけ書き足す（見本の側は読むだけ）。
             if not cargo_fuzz(root, target.crate, "run", target.name, str(corpus), tmp, "--", *target.limits(),
                               f"-max_len={target.max_len}", f"-max_total_time={seconds}", "-print_final_stats=1"):

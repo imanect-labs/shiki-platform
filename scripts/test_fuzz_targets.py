@@ -4,6 +4,7 @@ import contextlib
 import gzip
 import importlib.util
 import io
+import os
 import re
 import shutil
 import sys
@@ -143,6 +144,17 @@ class RunTest(unittest.TestCase):
         for arg in ["-timeout=2", "-rss_limit_mb=100", "-max_len=10", "-max_total_time=5"]:
             self.assertIn(arg, self.calls[0])
 
+    def test_search_skips_seeds_longer_than_the_limit(self):
+        (ft.seed_dir(self.root, self.targets[0]) / "long").write_bytes(b"x" * 11)
+        given = []
+
+        def fake(root, crate, *args):
+            given.extend(p.read_bytes() for p in Path(args[3]).iterdir())
+            return True
+        with mock.patch.object(ft, "cargo_fuzz", fake):
+            ft.search(self.root, self.targets[:1], 5)
+        self.assertEqual(given, [b"seed"])
+
     def test_command_line(self):
         def call(*argv):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -179,6 +191,12 @@ class SelectionTest(unittest.TestCase):
                         *((f, [self.SCRIPT, self.JTD]) for f in ci.FUZZ_SHARED)]:
             with self.subTest(f=f):
                 self.assertEqual(self.pick(f), want)
+
+    def test_root_spelling_does_not_matter(self):
+        for root in [REPO, REPO / "crates/..", Path(os.path.relpath(REPO)), Path(os.path.relpath(REPO)) / "crates/.."]:
+            for f, want in [("vendor/openjtd/rjtd/Cargo.toml", [self.JTD]), ("crates/yui/src/lib.rs", [])]:
+                with self.subTest(root=root, f=f):
+                    self.assertEqual(ci.fuzz_crates(root, ci.workspace_packages(root), self.targets, [f]), want)
 
     def test_unrelated_changes(self):
         self.assertEqual(self.pick("crates/chat/src/lib.rs", "vendor/secure-exec/Cargo.toml", "web/package.json",

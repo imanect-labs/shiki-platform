@@ -8,7 +8,7 @@ on:
   pull_request:
   # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストを回して速くし（Coverage を shard に
   # 分けたときは workspace 全体のユニットテストも回す）、選択の取りこぼしはマージ前の全量で止める
-  # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
+  # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さず、fuzz だけの変更は fuzz ジョブと常に回る軽いジョブだけを回す。
   merge_group:
     types: [checks_requested]
   push:
