@@ -16,8 +16,14 @@ pub const TEMPLATE_ESCAPED_VAR: &str = "ir.template_escaped_var";
 /// 警告のコード: 閉じの無い `{` がある（差し込みにならず文字のまま出る・D-37）。
 pub const TEMPLATE_UNCLOSED_BRACE: &str = "ir.template_unclosed_brace";
 
-/// JSON Pointer の子の位置（`~` と `/` をエスケープする）。
+/// 位置の長さの上限（バイト）。
+const MAX_PATH_BYTES: usize = 1024;
+
+/// JSON Pointer の子の位置（`~` と `/` をエスケープする）。[`MAX_PATH_BYTES`] を超えるなら、親の位置で言う。
 pub(super) fn child(path: &str, key: &str) -> String {
+    if path.len() + key.len() > MAX_PATH_BYTES {
+        return path.to_string();
+    }
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
@@ -43,9 +49,10 @@ pub(super) fn template_var_ref(v: &Value) -> Option<(FromRef, bool)> {
 /// vars に無いプレースホルダの一覧（重複は 1 つにまとめる・空なら問題なし）。
 pub(super) fn missing_placeholders(t: &TemplateExpr) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for piece in template_pieces(&t.template) {
         if let TemplatePiece::Var(name) = piece {
-            if !t.vars.contains_key(name) && !out.contains(&name) {
+            if !t.vars.contains_key(name) && seen.insert(name) {
                 out.push(name);
             }
         }
@@ -211,6 +218,15 @@ mod tests {
             "$template": "{title} {v1} {title} {{literal}}", "vars": { "v1": "x" } }))
         .unwrap();
         assert_eq!(missing_placeholders(&t), vec!["title"]);
+    }
+
+    /// 位置は上限の長さまで下り、超えるなら親の位置で言う。
+    #[test]
+    fn positions_are_limited_in_length() {
+        let key = "k".repeat(MAX_PATH_BYTES - "/p".len());
+        assert_eq!(child("/p", &key), format!("/p/{key}"));
+        assert_eq!(child("/p", &format!("{key}k")), "/p");
+        assert_eq!(child("/p", "a/b~c"), "/p/a~1b~0c");
     }
 
     /// BUG-1 の AI 生成の形: `{{title}}` は差し込みではない。保存は止めず警告で知らせる。

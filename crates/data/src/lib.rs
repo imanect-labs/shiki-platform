@@ -113,8 +113,8 @@ pub const CONDITION_SEMANTICS_TABLE: &str = include_str!("query/semantics_table.
 
 pub use bulk::{
     BulkFailedRow, BulkImportOptions, BulkImportRow, BulkImportStatus, BulkImportStep,
-    BulkImportWorker, BulkIndexMode, BulkRowError, BulkUpsertRow, BULK_CHUNK, BULK_IMPORT_QUEUE,
-    LAZY_INDEX_MIN_ROWS, MAX_BULK_CSV_BYTES, MAX_BULK_ROWS, MAX_BULK_ROW_BYTES,
+    BulkImportWorker, BulkIndexMode, BulkJsonRows, BulkRowError, BulkUpsertRow, BULK_CHUNK,
+    BULK_IMPORT_QUEUE, LAZY_INDEX_MIN_ROWS, MAX_BULK_CSV_BYTES, MAX_BULK_ROWS, MAX_BULK_ROW_BYTES,
     MAX_BULK_ROW_KEY_BYTES, ROW_KEY_COLUMN,
 };
 pub use change_view::{ChangeEventKind, ChangeEventRef, ChangeEventView};

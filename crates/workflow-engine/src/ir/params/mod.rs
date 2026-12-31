@@ -28,7 +28,7 @@ mod transform;
 pub use ai::{AgentInvokeParams, LlmEffort, LlmInvokeParams, SkillInvokeParams};
 pub use control::{
     BranchParams, JoinMode, JoinParams, MapItemError, MapParams, SwitchCase, SwitchParams,
-    WaitKind, WaitParams, WaitTimeout, MAX_MAP_ITEMS,
+    WaitKind, WaitParams, WaitTimeout, MAX_MAP_ITEMS, MAX_SWITCH_CASES,
 };
 pub use data::{
     DataBulkRow, DataBulkUpsertParams, DataQueryParams, DataRecordCreateParams,
@@ -194,7 +194,11 @@ pub(crate) fn params_issues_with(
 ) -> Vec<ParamsIssue> {
     match nt {
         NodeType::ControlBranch => issues_of::<BranchParams>(raw),
-        NodeType::ControlSwitch => issues_of::<SwitchParams>(raw),
+        // 数を先に確かめる（超えていれば中を読まない）。
+        NodeType::ControlSwitch => match SwitchParams::check_count(raw) {
+            Ok(()) => issues_of::<SwitchParams>(raw),
+            Err(issue) => vec![issue],
+        },
         NodeType::ControlJoin => issues_of::<JoinParams>(raw),
         NodeType::ControlMap => issues_of::<MapParams>(raw),
         // kind と供給フィールドの整合（tag 付き enum は deny_unknown_fields 不可のため

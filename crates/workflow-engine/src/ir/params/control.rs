@@ -27,6 +27,11 @@ pub struct SwitchCase {
     pub equals: serde_json::Value,
 }
 
+/// `control.switch` の case の数の上限（`ai.decide` の選択肢の上限と同じ）。
+///
+/// 保存時の検証（[`SwitchParams::check_count`]）だけが確かめる。保存済みの定義を開くこと・実行することは妨げない。
+pub const MAX_SWITCH_CASES: usize = super::MAX_DECIDE_OPTIONS;
+
 /// `control.switch` — 値を case とリテラル照合し、一致 port（なければ `default`）へ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +42,25 @@ pub struct SwitchParams {
     /// case 一覧（上から順に照合）。
     #[serde(default)]
     pub cases: Vec<SwitchCase>,
+}
+
+impl SwitchParams {
+    /// case の数を、型を読む前の値で確かめる。
+    pub(super) fn check_count(raw: &serde_json::Value) -> Result<(), ParamsIssue> {
+        let n = raw
+            .get("cases")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        if n > MAX_SWITCH_CASES {
+            return Err(ParamsIssue {
+                path: "/params/cases".to_string(),
+                message: format!(
+                    "行き先は {MAX_SWITCH_CASES} 個までにしてください（いま {n} 個）。多いときは、振り分けを 2 段に分けてください。"
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `control.join` の待ち合わせモード（ir.md §5）。
@@ -251,8 +275,10 @@ impl WaitParams {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::unnecessary_wraps)]
 
-    use super::{WaitKind, WaitParams};
+    use super::{WaitKind, WaitParams, MAX_SWITCH_CASES};
     use crate::ir::expr::ValueExpr;
+    use crate::ir::params::check_params;
+    use crate::vocab::NodeType;
     use serde_json::json;
 
     /// 全フィールド None の素の WaitParams（各テストで必要分だけ埋める）。
@@ -271,6 +297,26 @@ mod tests {
 
     fn lit(v: serde_json::Value) -> Option<ValueExpr> {
         Some(ValueExpr::Literal(v))
+    }
+
+    /// 行き先は上限ちょうどまで保存でき、1 つ超えたら欄を指して直し方を言う。
+    #[test]
+    fn switch_cases_are_limited() {
+        let params = |n: usize| {
+            let cases: Vec<_> = (0..n)
+                .map(|i| json!({ "port": format!("p{i}"), "equals": i }))
+                .collect();
+            json!({ "value": 1, "cases": cases })
+        };
+        assert!(check_params(NodeType::ControlSwitch, &params(MAX_SWITCH_CASES)).is_ok());
+        let e = check_params(NodeType::ControlSwitch, &params(MAX_SWITCH_CASES + 1)).unwrap_err();
+        assert_eq!(e.path, "/params/cases");
+        assert!(
+            e.message
+                .contains(&format!("{MAX_SWITCH_CASES} 個までにしてください")),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

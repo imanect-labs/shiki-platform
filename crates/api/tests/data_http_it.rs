@@ -716,6 +716,72 @@ async fn bulk_import_routes_start_observe_and_authorize() {
     assert!(n >= 2, "CSV と JSON の開始が監査に残る: {n}");
 }
 
+/// 一括取込は、始めてよい人かを本文を読む前に確かめる（送り終わらない本文でも応答が返る）。
+#[tokio::test]
+async fn bulk_import_authorizes_before_reading_the_body() {
+    use futures::StreamExt;
+    let Some(env) = setup().await else { return };
+    let t = table(&env, "imports-authorize").await;
+    let base = format!("/data/tables/{}/imports", t.id);
+    for (path, ct) in [
+        (base.clone(), "application/json"),
+        (format!("{base}/csv"), "text/csv"),
+    ] {
+        for (who, want) in [
+            ("bob", StatusCode::FORBIDDEN),
+            ("carol", StatusCode::NOT_FOUND),
+        ] {
+            let first = futures::stream::iter([Ok::<_, std::io::Error>("{")]);
+            let body = Body::from_stream(first.chain(futures::stream::pending()));
+            let r = tokio::time::timeout(
+                Duration::from_secs(20),
+                send(&env, req("POST", who, &path, ct, body)),
+            );
+            let (s, _) = r.await.expect("本文を待たずに応答する");
+            assert_eq!(s, want, "{who} {path}");
+        }
+    }
+}
+
+/// JSON の取込の 1 行は上限の大きさちょうどまで受け、1 バイト超えたら構造化 400。
+#[tokio::test]
+async fn bulk_import_limits_the_size_of_a_json_row() {
+    let Some(env) = setup().await else { return };
+    let t = table(&env, "imports-row-limit").await;
+    let base = format!("/data/tables/{}/imports", t.id);
+    let empty = json!({ "title": "" }).to_string().len();
+    let body =
+        |bytes: usize| json!({ "rows": [{ "data": { "title": "x".repeat(bytes - empty) } }] });
+    let (s, b) = send(
+        &env,
+        post_json("alice", &base, &body(data::MAX_BULK_ROW_BYTES)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (s, b) = send(
+        &env,
+        post_json("alice", &base, &body(data::MAX_BULK_ROW_BYTES + 1)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["code"], "import_invalid");
+    let m = b["message"].as_str().unwrap();
+    assert!(m.starts_with("1 行目が大きすぎます"), "{m}");
+    // 書けない列の行と上限を超えた行が両方あるときは、上限を先に言う。
+    let mut both = body(data::MAX_BULK_ROW_BYTES + 1);
+    let unknown_row = json!({ "data": { "nope": 1 } });
+    both["rows"].as_array_mut().unwrap().insert(0, unknown_row);
+    let (s, b) = send(&env, post_json("alice", &base, &both)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let m = b["message"].as_str().unwrap();
+    assert!(m.starts_with("2 行目が大きすぎます"), "{m}");
+    // 知らない列を含む行は、ほかの行が正しくても全体を断る。
+    let unknown = json!({ "rows": [{ "data": { "title": "a" } }, { "data": { "nope": 1 } }] });
+    let (s, b) = send(&env, post_json("alice", &base, &unknown)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "field_unavailable");
+}
+
 /// Excel が保存する文字コードの CSV を取り込む（GAP-45）。Shift_JIS（日本語の Windows の既定）・BOM 付きの
 /// UTF-8・UTF-16LE（BOM 付き）の CSV が、文字化けせずに同じレコードになる。文字コードを決められない CSV は、
 /// 取込を始めずに直し方を言う構造化 400（`import_invalid`）。

@@ -246,6 +246,7 @@ IR のトップレベルは以下の形を取る。
 - **ポートの決まり方はノードカタログの `port_rule` が単一定義**（`static`＝静的なポートだけ・`switch_cases`＝`cases[].port` と `default`・`approval_choices`＝`approved` / `withdrawn` に指定した判断と時間切れ・`decide_route`＝`route` から）。どの規則でも `on_error: continue` なら `error`、wait(event) で `on_timeout: continue` なら `timeout` が加わる。実際の集合は Rust の 1 つの関数（`workflow_engine::node_ports`）が params から導き、保存時検証 V2（§8）と検証 API（`POST /workflows/validate`）の応答の `node_ports`（ノード id → 出口の名前・表示の順）が同じ関数を使う。エディタはこの応答でハンドルを描き、導出を TS に書き写さない。カタログの `dynamic_ports` は互換のための印（switch と ai.decide で true）で、どう決まるかは `port_rule` を見る。
 - params が契約に合わず出口を導けないノード（振り分けの質問が無い ai.decide など）は、V2 が出口を検査しない（V1 が報告する・同じ誤りを二重に出さない）。検証 API の `node_ports` にも載らない。
 - ai.decide の出口は、出口に関わる項目（`route` と、その質問の種類・選択肢のキー）だけから導く。ほかの質問の誤り（書きかけの問い）・モデルの未選択・しきい値の範囲では導けなくしない（エディタが古い出口を今の出口として描き、利用者が無い出口へつながないように）。導けないのは、`route` の質問が無い・同じキーの質問が複数ある・段階（score）の質問・選択肢のキーが出口の名前にできない（形・予約名・重なり・件数）ときだけ。
+- `control.switch` の `cases` は 100 個まで（`MAX_SWITCH_CASES`・`ai.decide` の選択肢の上限と同じ）。保存時の V1b が数を先に確かめ、超えたら `ir.schema_violation`（path は `/params/cases`）で断る。上限を足す前に保存した、これより多い版も、開くことと実行はできる（次に保存するときに断る）。
 - `control.switch` の case ポート名は params の `cases` で宣言する値と一致させる（保存時にポート存在検証・§8 V2）。
 - `control.switch` の `value` が解決できない（`default` の無い `$from` のパスが無いなど・§3.1）ときは、`default` ポートへ流さず `expr_resolve_error` で失敗する。どの case にも一致しないのと、値が無いのを区別する（黙ってその他へ流さない・D-36）。「値が無ければその他へ」としたいときは、`$from` に `default` を書く（例: `{ "$from": "input", "path": "/kind", "default": "" }`）。
 

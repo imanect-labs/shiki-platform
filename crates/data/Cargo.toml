@@ -22,7 +22,8 @@ shiki-jobq.workspace = true
 
 sqlx.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: JSON の一括取込の行を、広げずに位置だけ取り出す。
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 chrono.workspace = true
 async-trait.workspace = true

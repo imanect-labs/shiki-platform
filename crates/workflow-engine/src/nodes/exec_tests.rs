@@ -81,6 +81,23 @@ fn switch_matches_case_then_default() {
     assert_eq!(miss.taken_ports, vec!["default".to_string()]);
 }
 
+/// 保存時の上限より多い行き先を持つ保存済みの定義も、開けて実行できる（断るのは次の保存）。
+#[test]
+fn switch_over_the_save_limit_still_opens_and_runs() {
+    let n = crate::ir::params::MAX_SWITCH_CASES + 1;
+    let cases: Vec<_> = (0..n)
+        .map(|i| json!({ "port": format!("p{i}"), "equals": i }))
+        .collect();
+    let saved = json!({ "ir_version": 1, "name": "wf", "edges": [], "nodes": [
+        { "id": "s", "type": "control.switch", "params": { "value": n - 1, "cases": cases } }] });
+    let ir = crate::WorkflowIr::from_json(&saved).unwrap();
+    let hit = Exec::eval_switch(&ir.nodes[0].params, &ctx(json!({})));
+    assert_eq!(hit.taken_ports, vec![format!("p{}", n - 1)]);
+    let errs = crate::validate(&saved, &crate::Catalog::default()).unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].path.as_deref(), Some("/params/cases"));
+}
+
 #[test]
 fn switch_bad_params_fails() {
     let r = Exec::eval_switch(

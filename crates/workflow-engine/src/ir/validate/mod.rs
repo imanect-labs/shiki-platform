@@ -62,10 +62,21 @@ use std::collections::BTreeMap;
 use crate::ir::{Node, WorkflowIr};
 use crate::vocab::NodeType;
 
+/// 誤りの文言に入れる名前の長さの上限（文字数）。
+const MAX_SHOWN_CHARS: usize = 100;
+
+/// 誤りの文言に入れる名前を [`MAX_SHOWN_CHARS`] までに縮める。
+fn shorten(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(MAX_SHOWN_CHARS) {
+        Some((end, _)) => format!("{}…", &s[..end]).into(),
+        None => s.into(),
+    }
+}
+
 /// 誤りの文言でブロックを名指しする名前（付けた名前・無ければブロックの種類の名前・それも無ければ id）。
 pub(crate) fn block_name(node: &Node) -> String {
     match node.label.as_deref().map(str::trim) {
-        Some(label) if !label.is_empty() => label.to_string(),
+        Some(label) if !label.is_empty() => shorten(label).into_owned(),
         _ => NodeType::parse(&node.node_type).map_or_else(
             || node.id.clone(),
             |nt| crate::vocab::label_ja(nt).to_string(),
@@ -293,6 +304,21 @@ pub fn validate(
     if !limits.is_empty() {
         return Err(limits);
     }
+    // ノード id の長さの上限。
+    let long_ids: Vec<ValidationError> = ir
+        .nodes
+        .iter()
+        .filter(|n| n.id.len() > MAX_NODE_ID_BYTES)
+        .map(|n| {
+            ValidationError::new(
+                "ir.bad_node_id",
+                format!("ノード id が長すぎます（64 文字まで）: {}", shorten(&n.id)),
+            )
+        })
+        .collect();
+    if !long_ids.is_empty() {
+        return Err(long_ids);
+    }
 
     let mut errors = Vec::new();
     // ワークフロー名は安定参照名の契約 `^[a-z][a-z0-9-]{0,63}$`（workflow.start の名前解決に使う）。
@@ -374,6 +400,8 @@ pub fn validate(
 const MAX_NODES: usize = 200;
 /// 線の数の上限（V7）。
 const MAX_EDGES: usize = 500;
+/// ノード id の長さの上限（バイト・超えたらこの誤りだけを返す。形の決まりの 64 文字は V2 が確かめる）。
+const MAX_NODE_ID_BYTES: usize = 1024;
 /// IR の大きさの上限（V7・JSON のバイト数）。
 const MAX_IR_BYTES: usize = 1024 * 1024;
 
@@ -836,6 +864,30 @@ mod tests {
             .map(|e| e.node_id.as_deref())
             .collect();
         assert_eq!(at, [Some("broken"), Some("no_main")]);
+    }
+
+    /// ノード id は、形の決まりを超えたものも、長さの上限を超えたものも `ir.bad_node_id` で断る。
+    #[test]
+    fn node_ids_are_limited_in_length() {
+        let errs = |len: usize| {
+            let ir = json!({ "ir_version": 1, "name": "wf", "edges": [],
+                "nodes": [{ "id": "n".repeat(len), "type": "control.join", "params": {} }] });
+            validate(&ir, &catalog()).err().unwrap_or_default()
+        };
+        assert!(errs(64).is_empty());
+        for len in [65, MAX_NODE_ID_BYTES, MAX_NODE_ID_BYTES + 1] {
+            let e = errs(len);
+            assert_eq!(e.len(), 1, "{len}: {e:?}");
+            assert_eq!(e[0].code, "ir.bad_node_id");
+        }
+    }
+
+    /// 誤りの文に入れる名前は上限の長さまでで、超えた分は省く。
+    #[test]
+    fn shown_names_are_limited_in_length() {
+        let at = "名".repeat(MAX_SHOWN_CHARS);
+        assert_eq!(shorten(&at), at);
+        assert_eq!(shorten(&format!("{at}前")), format!("{at}…"));
     }
 
     #[test]

@@ -8,15 +8,29 @@
 //! （V1 が wait(event) に限る）が加わる（構造ポート）。実行時に発しないポート（switch の `out`・値で振り分ける
 //! ai.decide の `out`）は含めない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
+use super::shorten;
 use crate::ir::params::AiDecideParams;
 use crate::ir::{Node, OnError, WorkflowIr};
 use crate::vocab::{approval_ports, output_port_rule, NodeType, PortRule};
 
-fn push(ports: &mut Vec<String>, port: &str) {
-    if !ports.iter().any(|p| p == port) {
-        ports.push(port.to_string());
+/// 誤りの文に並べる出口の数の上限。
+const MAX_LISTED_PORTS: usize = 20;
+
+/// 重なりを除いて、足した順に並べた出口。
+#[derive(Default)]
+struct Ports {
+    list: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl Ports {
+    fn push(&mut self, port: &str) {
+        if !self.seen.contains(port) {
+            self.seen.insert(port.to_string());
+            self.list.push(port.to_string());
+        }
     }
 }
 
@@ -29,11 +43,11 @@ fn push(ports: &mut Vec<String>, port: &str) {
 pub fn output_ports(node: &Node) -> Option<Vec<String>> {
     let nt = NodeType::parse(&node.node_type)?;
     let (statics, rule) = output_port_rule(nt);
-    let mut ports = Vec::new();
+    let mut ports = Ports::default();
     match rule {
         PortRule::Static => {
             for p in statics {
-                push(&mut ports, p);
+                ports.push(p);
             }
         }
         PortRule::SwitchCases => {
@@ -43,15 +57,15 @@ pub fn output_ports(node: &Node) -> Option<Vec<String>> {
                 .and_then(serde_json::Value::as_array);
             for c in cases.into_iter().flatten() {
                 if let Some(p) = c.get("port").and_then(serde_json::Value::as_str) {
-                    push(&mut ports, p);
+                    ports.push(p);
                 }
             }
-            push(&mut ports, "default");
+            ports.push("default");
         }
         // 却下・差し戻し・時間切れは指定したときだけ（GAP-08）。
         PortRule::ApprovalChoices => {
             for p in approval_ports(&node.params) {
-                push(&mut ports, p);
+                ports.push(p);
             }
         }
         // 出口に関わる項目（振り分け・その質問の種類と選択肢のキー）だけで決める（ほかの質問の書きかけでは
@@ -59,7 +73,7 @@ pub fn output_ports(node: &Node) -> Option<Vec<String>> {
         PortRule::DecideRoute => {
             let params: AiDecideParams = serde_json::from_value(node.params.clone()).ok()?;
             for p in params.ports()? {
-                push(&mut ports, &p);
+                ports.push(&p);
             }
         }
     }
@@ -70,12 +84,12 @@ pub fn output_ports(node: &Node) -> Option<Vec<String>> {
             .and_then(serde_json::Value::as_str)
             == Some("continue")
     {
-        push(&mut ports, "timeout");
+        ports.push("timeout");
     }
     if node.on_error == OnError::Continue {
-        push(&mut ports, "error");
+        ports.push("error");
     }
-    Some(ports)
+    Some(ports.list)
 }
 
 /// IR の各ノードの出口（ノード id → 出口・導けないノードは載せない）。検証 API の `node_ports`。
@@ -89,7 +103,15 @@ pub fn node_ports(ir: &WorkflowIr) -> BTreeMap<String, Vec<String>> {
 
 /// 無い出口を指すエッジの文言（使える出口と、設定で出せる出口の手がかりを添える）。
 pub(super) fn unknown_port_message(node: &Node, port: &str, ports: &[String]) -> String {
-    let list = ports.join(", ");
+    let mut list = ports
+        .iter()
+        .take(MAX_LISTED_PORTS)
+        .map(|p| shorten(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(rest) = ports.len().checked_sub(MAX_LISTED_PORTS).filter(|n| *n > 0) {
+        list.push_str(&format!(" ほか {rest} 個"));
+    }
     let decide = node.node_type == NodeType::AiDecide.as_str();
     let hint = match port {
         "error" => "。error 出口は on_error を continue にしたときだけ使えます",

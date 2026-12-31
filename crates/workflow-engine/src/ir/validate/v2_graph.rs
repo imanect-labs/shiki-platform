@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::ports::{output_ports, unknown_port_message};
-use super::{block_name, ValidationError};
+use super::{block_name, shorten, ValidationError};
 use crate::ir::{Node, WorkflowIr};
 use crate::vocab::NodeType;
 
@@ -35,6 +35,19 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
         .filter(|n| !linked.contains(n.id.as_str()))
         .map(|n| ValidationError::new(UNCONNECTED_NODE, UNCONNECTED_NODE_MESSAGE).at_node(&n.id))
         .collect()
+}
+
+/// 1 つのノードの出口（文言に並べる順の一覧と、有無を引く集合）。
+struct NodePorts {
+    list: Vec<String>,
+    set: HashSet<String>,
+}
+
+impl NodePorts {
+    fn new(list: Vec<String>) -> Self {
+        let set = list.iter().cloned().collect();
+        NodePorts { list, set }
+    }
 }
 
 /// V2 検証を実行しエラーを収集する。
@@ -96,6 +109,12 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
         .map(|n| (n.id.as_str(), n.parent.as_deref()))
         .collect();
     let nodes_by_id: HashMap<&str, &Node> = ir.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    // ノードの出口（ノード id で引く）。
+    let ports_of: HashMap<&str, NodePorts> = ir
+        .nodes
+        .iter()
+        .filter_map(|n| Some((n.id.as_str(), NodePorts::new(output_ports(n)?))))
+        .collect();
     let mut in_edges: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, e) in ir.edges.iter().enumerate() {
         let edge_label = format!("{} -> {}", e.from, e.to);
@@ -113,12 +132,12 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
         }
         // ポート存在（ir.md §5.2）: 無い出口のエッジは実行時に dead になり、下流が黙って skip される。
         if let Some(from) = nodes_by_id.get(e.from.as_str()) {
-            if let Some(ports) = output_ports(from) {
-                if !ports.contains(&e.from_port) {
+            if let Some(ports) = ports_of.get(e.from.as_str()) {
+                if !ports.set.contains(&e.from_port) {
                     errors.push(
                         ValidationError::new(
                             "ir.unknown_port",
-                            unknown_port_message(from, &e.from_port, &ports),
+                            unknown_port_message(from, &e.from_port, &ports.list),
                         )
                         .at_node(&e.from)
                         .at_edge(&edge_label)
@@ -134,7 +153,7 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
             let name = |id: &str| {
                 nodes_by_id
                     .get(id)
-                    .map_or_else(|| id.to_string(), |n| block_name(n))
+                    .map_or_else(|| shorten(id).into_owned(), |n| block_name(n))
             };
             // 中と外をまたぐ繰り返し（線の元が中にあればその繰り返し・無ければ線の先の繰り返し）。
             let region = from_region.or(to_region).unwrap_or_default();
@@ -529,6 +548,27 @@ mod tests {
             "「ファイルを読む」から「ファイルを読む」への線が、「繰り返し」の中と外をまたいでいます。中のブロックは、中のブロックとだけつなげます。"
         );
         assert_eq!(leak.edge.as_deref(), Some("a -> dst"));
+    }
+
+    /// 線の誤りの文に入れる名前は、ブロックが見つからないときの id も上限の長さまで。
+    #[test]
+    fn region_errors_limit_the_length_of_names() {
+        let parent = "p".repeat(super::super::MAX_SHOWN_CHARS + 1);
+        let mut errs = Vec::new();
+        check(
+            &ir(json!({
+                "ir_version": 1, "name": "wf",
+                "nodes": [
+                    { "id": "a", "type": "control.join", "parent": parent, "params": {} },
+                    { "id": "b", "type": "control.join", "params": {} }
+                ],
+                "edges": [{ "from": "a", "to": "b" }]
+            })),
+            &mut errs,
+        );
+        let leak = errs.iter().find(|e| e.code == "ir.region_leak").unwrap();
+        assert!(!leak.message.contains(&parent), "{}", leak.message);
+        assert!(leak.message.contains('…'), "{}", leak.message);
     }
 
     #[test]

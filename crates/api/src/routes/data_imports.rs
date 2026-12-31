@@ -8,7 +8,7 @@
 //! - `GET /data/tables/{id}/imports/{import_id}/errors`: 不合格・拒否された行（行番号の昇順・keyset）。
 //!
 //! 取込はステージング → 正規検証 → チャンク適用の 3 段（`DataStore::start_bulk_upsert`）で、
-//! 開始は **202**（検証と適用はジョブが進める）。editor の検査・監査（`data.record.bulk_import`）・
+//! 開始は **202**（検証と適用はジョブが進める）。editor は本文を読む前に確かめる。editor の検査・監査（`data.record.bulk_import`）・
 //! 行数の上限（[`data::MAX_BULK_ROWS`]）は `DataStore`（単一チョークポイント）が担う。本文の大きさの上限は
 //! [`MAX_IMPORT_BODY_BYTES`]（超えたら構造化 413 `import_too_large`）。入力の形の誤り（未知の列・行数超過・
 //! JSON / CSV の構文）は構造化 400 `import_invalid`（文言は利用者の入力についてだけ・値や内部キーを含めない）。
@@ -20,7 +20,7 @@ use axum::{
     routing::{get, post},
     Json,
 };
-use data::{BulkImportOptions, BulkImportRow, BulkImportStatus, BulkIndexMode, BulkRowError};
+use data::{BulkImportOptions, BulkImportStatus, BulkIndexMode, BulkJsonRows, BulkRowError};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -77,7 +77,7 @@ pub struct ImportRowInput {
     pub data: serde_json::Value,
 }
 
-/// JSON の行で取込を始める。
+/// JSON の行で取込を始める（API の形の宣言。本文は [`BulkJsonRows::parse`] が 1 行ずつ読む）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct StartImportRequest {
     pub rows: Vec<ImportRowInput>,
@@ -222,6 +222,57 @@ where
     Ok(axum::body::Bytes::from(buf))
 }
 
+/// 始めてよいか（editor）を、本文を読む前に確かめる。
+///
+/// 断るときは応答を待たせず、残りの本文は溜めずに裏で読み捨てる（送信の途中で接続を閉じると、前段のプロキシや
+/// 呼び出し側に応答が届かないことがある・[`read_body`] と同じ理由）。
+async fn authorized_body(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    id: Uuid,
+    trace: Option<&str>,
+    body: Body,
+) -> Result<Body, ApiError> {
+    match state.data.authorize_bulk_import(ctx, id, trace).await {
+        Ok(()) => Ok(body),
+        Err(e) => {
+            tokio::spawn(discard(body.into_data_stream()));
+            Err(start_error(e))
+        }
+    }
+}
+
+/// 本文を溜めずに読み捨てる（量は [`MAX_IMPORT_BODY_BYTES`]・時間は [`DRAIN_TIMEOUT`] まで）。
+async fn discard<S, E>(stream: S)
+where
+    S: futures::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+{
+    discard_limited(stream, MAX_IMPORT_BODY_BYTES, DRAIN_TIMEOUT).await;
+}
+
+/// [`discard`] の本体（量と時間の上限を引数にとる・テストで小さくするため）。読んだ量を返す。
+async fn discard_limited<S, E>(
+    mut stream: S,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> usize
+where
+    S: futures::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+{
+    use futures::StreamExt;
+    let mut seen = 0usize;
+    let drain = async {
+        while seen <= max_bytes {
+            match stream.next().await {
+                Some(Ok(d)) => seen = seen.saturating_add(d.len()),
+                Some(Err(_)) | None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(timeout, drain).await;
+    seen
+}
+
 async fn started(
     state: &AppState,
     ctx: &authz::AuthContext,
@@ -258,8 +309,11 @@ pub async fn start_import(
     Path(id): Path<Uuid>,
     body: Body,
 ) -> Result<(StatusCode, Json<StartImportResponse>), ApiError> {
+    let body = authorized_body(&state, &ctx, id, trace.as_deref(), body).await?;
     let bytes = read_body(body).await?;
-    let req: StartImportRequest = serde_json::from_slice(&bytes)
+    let (rows, opts) = tokio::task::spawn_blocking(move || BulkJsonRows::parse(bytes.into()))
+        .await
+        .map_err(|e| ApiError::Internal(format!("取込の本文の読み取り: {e}")))?
         // serde の英語の文言・内部の型名を出さない（検証 N10）。
         .map_err(|e| {
             invalid(&format!(
@@ -267,21 +321,9 @@ pub async fn start_import(
                 crate::server::rejection::serde_message(&e.to_string())
             ))
         })?;
-    let rows = req
-        .rows
-        .into_iter()
-        .map(|r| BulkImportRow {
-            key: r.key,
-            data: r.data,
-        })
-        .collect();
-    let opts = BulkImportOptions {
-        index_mode: req.index_mode,
-        abort_on_invalid: req.abort_on_invalid,
-    };
     let import_id = state
         .data
-        .start_bulk_import(&ctx, id, rows, opts, trace.as_deref())
+        .start_bulk_import_json(&ctx, id, rows, opts, trace.as_deref())
         .await
         .map_err(start_error)?;
     started(&state, &ctx, id, import_id).await
@@ -311,6 +353,7 @@ pub async fn start_import_csv(
     Query(q): Query<CsvImportQuery>,
     body: Body,
 ) -> Result<(StatusCode, Json<StartImportResponse>), ApiError> {
+    let body = authorized_body(&state, &ctx, id, trace.as_deref(), body).await?;
     let bytes = read_body(body).await?;
     let opts = BulkImportOptions {
         index_mode: q.index_mode,
@@ -455,6 +498,45 @@ mod tests {
             .unwrap_err();
         assert!(is_413(&e));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// 断った後の読み捨ては、量と時間の上限で終わる。
+    #[tokio::test]
+    async fn discard_is_bounded() {
+        let long = Duration::from_secs(60);
+        let chunks = || slow(vec![b"abcd", b"efgh", b"ijkl"], Duration::ZERO);
+        assert_eq!(discard_limited(chunks(), 12, long).await, 12);
+        assert_eq!(discard_limited(chunks(), 7, long).await, 8);
+        let pending = futures::stream::pending::<Chunk>();
+        assert_eq!(
+            discard_limited(pending, 12, Duration::from_millis(10)).await,
+            0
+        );
+    }
+
+    /// API の宣言に載せた項目は、すべて本文の読み取りが読む（宣言だけの項目を作らない）。
+    #[test]
+    fn declared_fields_are_read() {
+        fn names<T: utoipa::PartialSchema>() -> Vec<String> {
+            let v = serde_json::to_value(T::schema()).unwrap();
+            v["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        }
+        let parse = |v: serde_json::Value| BulkJsonRows::parse(v.to_string().into_bytes());
+        let row = serde_json::json!({ "key": "k", "data": {} });
+        assert!(parse(serde_json::json!({ "rows": [row] })).is_ok());
+        for name in names::<StartImportRequest>() {
+            let mut body = serde_json::json!({ "rows": [] });
+            body[name.as_str()] = serde_json::json!({});
+            assert!(parse(body).is_err(), "{name}");
+        }
+        assert_eq!(names::<ImportRowInput>().len(), 2);
+        assert!(parse(serde_json::json!({ "rows": [{ "key": {}, "data": {} }] })).is_err());
+        assert!(parse(serde_json::json!({ "rows": [{ "key": "k" }] })).is_err());
     }
 
     /// 上限を超えた後の読み捨ては量の上限でも打ち切る。
