@@ -189,6 +189,7 @@ impl DeviceLedger {
     ) -> Result<Vec<RevokedDevice>, DeviceError> {
         let mut tx = begin_cross_tenant_tx(&self.db, "desktop_device_stop_user").await?;
         // 端末より先に消す。登録が書いている途中なら、ここで終わりを待ち、次の文がその端末も止める。
+        // tenant-sql: allow(利用者は全テナントで 1 人。止めるときは、どのテナントの途中の登録も消す)
         // querylint: allow(scope) 利用者はテナントを持たない。検証済みの sub だけで引く
         sqlx::query("DELETE FROM desktop_device_grant WHERE user_id = $1")
             .bind(sub)
