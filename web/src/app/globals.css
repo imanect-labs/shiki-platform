@@ -217,27 +217,6 @@
 
   --ease-standard: var(--ease-standard);
 
-  /* Radix Accordion の開閉アニメ（高さは Radix が CSS 変数で供給） */
-  --animate-accordion-down: accordion-down var(--duration-normal) var(--ease-standard);
-  --animate-accordion-up: accordion-up var(--duration-normal) var(--ease-standard);
-
-  @keyframes accordion-down {
-    from {
-      height: 0;
-    }
-    to {
-      height: var(--radix-accordion-content-height);
-    }
-  }
-  @keyframes accordion-up {
-    from {
-      height: var(--radix-accordion-content-height);
-    }
-    to {
-      height: 0;
-    }
-  }
-
   /* prompt-kit Loader 用キーフレーム（typing / dots / text-shimmer） */
   @keyframes typing {
     0%,

@@ -554,14 +554,6 @@ impl ViewSpec {
         out
     }
 
-    /// グループ化の列（並べ替えの先頭キーになる）。
-    pub fn group_fields(&self) -> Vec<&str> {
-        match self {
-            ViewSpec::Grid(g) => g.group_by.iter().map(|x| x.field.as_str()).collect(),
-            _ => Vec::new(),
-        }
-    }
-
     /// 列の並べ替えの代替列（`sort_by`）。
     pub fn sort_alternatives(&self) -> Vec<&str> {
         match self {

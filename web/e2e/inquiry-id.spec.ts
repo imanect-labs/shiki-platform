@@ -329,3 +329,18 @@ test.describe("ブラウザ計測（実スタック）", () => {
     expect(accepted.every((s) => s === 204)).toBe(true);
   });
 });
+
+/// 中継は、HEAD の答えの長さ（本文の代わりに知らせる大きさ）を落とさない。
+test("中継を通した HEAD は、本文なしで GET と同じ長さを返す", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const got = await page.evaluate(async () => {
+    const get = await fetch("/api/map/config");
+    const size = (await get.arrayBuffer()).byteLength;
+    const head = await fetch("/api/map/config", { method: "HEAD" });
+    return { size, status: head.status, length: head.headers.get("content-length"), body: (await head.arrayBuffer()).byteLength };
+  });
+  expect(got.status).toBe(200);
+  expect(got.size).toBeGreaterThan(0);
+  expect(got.length).toBe(String(got.size));
+  expect(got.body).toBe(0);
+});

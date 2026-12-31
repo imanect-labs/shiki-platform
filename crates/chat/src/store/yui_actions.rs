@@ -114,26 +114,6 @@ pub(super) async fn insert_bindings(
 }
 
 impl ChatStore {
-    /// 図のボタンを押せるか＝会話の**編集者**か（#604）。
-    ///
-    /// 閲覧者に共有した会話から、ワークフローの起動や検索を走らせない。
-    pub async fn require_ui_action_editor(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        trace_id: Option<&str>,
-    ) -> Result<(), ChatError> {
-        self.require_thread(
-            ctx,
-            thread_id,
-            Relation::Editor,
-            AuditAction::ThreadUiAction,
-            trace_id,
-        )
-        .await
-        .map(|_| ())
-    }
-
     /// 図のボタンを実行する（編集者・値の検証・回数・記録）。結果は dispatcher の結果
     /// （workflow: `run_id`、会話に送る: `result.run_id`／`result.message_id`）。
     pub async fn invoke_yui_action(

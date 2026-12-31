@@ -120,10 +120,29 @@ impl ChatStore {
                 trace_id,
             )
             .await?;
+        let result = self
+            .grant_share(ctx, thread_id, &obj, target, role, trace_id)
+            .await;
+        if matches!(role, ThreadRole::Editor) {
+            self.sync_workspace_shares(ctx, thread_id).await;
+        }
+        result
+    }
+
+    /// [`Self::share_thread`] の本体（権限の確認の後）。
+    async fn grant_share(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        obj: &authz::FgaObject,
+        target: &ShareTarget,
+        role: ThreadRole,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
         let subject = target.subject(&ctx.ns());
         let granted = self
             .authz
-            .write_tuple(&subject, role.relation(), &obj)
+            .write_tuple(&subject, role.relation(), obj)
             .await
             .map_err(|e| ChatError::Internal(e.to_string()))?;
         // editor だけが自律 run を起こせる（post は editor 必須）ため editor のみワークスペースへ伝播。
@@ -147,7 +166,7 @@ impl ChatStore {
             if granted {
                 let _ = self
                     .authz
-                    .delete_tuple(&subject, role.relation(), &obj)
+                    .delete_tuple(&subject, role.relation(), obj)
                     .await;
             }
             if ws_granted {
@@ -190,6 +209,31 @@ impl ChatStore {
         Ok(changed)
     }
 
+    /// 作業フォルダの共有の写し（ドライブの一覧の表示用）を、いまのタプルに合わせる（作業フォルダが無ければ何もしない）。
+    ///
+    /// 作業フォルダのタプルを変えた後に、変更が途中で失敗していても呼ぶ。写しは権限に使わないので、合わせられなくても
+    /// 元の操作は失敗にしない。次に合わせるときか、`shiki-admin resync-direct-shares` で直る。
+    pub(super) async fn sync_workspace_shares(&self, ctx: &AuthContext, thread_id: Uuid) {
+        let folder_id = match self.workspace_folder_id(thread_id, ctx.tenant_id()).await {
+            Ok(Some(folder_id)) => folder_id,
+            Ok(None) => return,
+            Err(_) => {
+                tracing::warn!(%thread_id, "作業フォルダを引けず、共有の写しを合わせられませんでした");
+                return;
+            }
+        };
+        if let Err(e) =
+            storage::sync_direct_shares(&self.db, self.authz.as_ref(), ctx, folder_id).await
+        {
+            tracing::warn!(
+                %thread_id,
+                %folder_id,
+                error.kind = e.kind(),
+                "作業フォルダの共有の写しを合わせられませんでした（表示だけがずれる）"
+            );
+        }
+    }
+
     /// 共有を解除する（owner 権限・冪等）。監査失敗時は剥奪を補償付与。
     pub async fn unshare_thread(
         &self,
@@ -208,10 +252,29 @@ impl ChatStore {
                 trace_id,
             )
             .await?;
+        let result = self
+            .revoke_share(ctx, thread_id, &obj, target, role, trace_id)
+            .await;
+        if matches!(role, ThreadRole::Editor) {
+            self.sync_workspace_shares(ctx, thread_id).await;
+        }
+        result
+    }
+
+    /// [`Self::unshare_thread`] の本体（権限の確認の後）。
+    async fn revoke_share(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        obj: &authz::FgaObject,
+        target: &ShareTarget,
+        role: ThreadRole,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
         let subject = target.subject(&ctx.ns());
         let revoked = self
             .authz
-            .delete_tuple(&subject, role.relation(), &obj)
+            .delete_tuple(&subject, role.relation(), obj)
             .await
             .map_err(|e| ChatError::Internal(e.to_string()))?;
         // editor 剥奪時は自律ワークスペースフォルダの editor も即時剥奪する（残留アクセス防止・(a)）。
@@ -233,10 +296,7 @@ impl ChatStore {
             .await
         {
             if revoked {
-                let _ = self
-                    .authz
-                    .write_tuple(&subject, role.relation(), &obj)
-                    .await;
+                let _ = self.authz.write_tuple(&subject, role.relation(), obj).await;
             }
             if ws_revoked {
                 let _ = self
@@ -262,6 +322,18 @@ impl ChatStore {
         let Some(folder_id) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
             return Ok(());
         };
+        let result = self.grant_folder(ctx, thread_id, folder_id).await;
+        self.sync_workspace_shares(ctx, thread_id).await;
+        result
+    }
+
+    /// [`Self::grant_workspace_to_members`] の本体。
+    async fn grant_folder(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        folder_id: Uuid,
+    ) -> Result<(), ChatError> {
         let folder = ctx.ns().folder(&folder_id.to_string());
         let thread_obj = ctx.ns().thread(&thread_id.to_string());
         let tuples = self
