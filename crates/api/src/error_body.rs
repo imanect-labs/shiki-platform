@@ -369,6 +369,39 @@ impl BugReportRefusedBody {
     }
 }
 
+/// 報告の欄が受け付けられないときに断る理由（400）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BugReportInvalidCode {
+    InvalidField,
+}
+
+/// どの欄をどう直せばよいか（構造化 400）。`message` は利用者に見せてよい日本語で、欄の名前は含めない
+/// （見出しは種別で変わるので、画面が付ける）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BugReportInvalidBody {
+    pub status: u16,
+    pub title: String,
+    pub code: BugReportInvalidCode,
+    pub field: shiki_bug_report::ReportField,
+    pub message: String,
+}
+
+impl BugReportInvalidBody {
+    pub fn new(
+        field: shiki_bug_report::ReportField,
+        problem: shiki_bug_report::ReportProblem,
+    ) -> Self {
+        BugReportInvalidBody {
+            status: 400,
+            title: "Bad Request".into(),
+            code: BugReportInvalidCode::InvalidField,
+            field,
+            message: problem.message(),
+        }
+    }
+}
+
 /// 型を JSON 本文へ（直列化に失敗しない型だけを渡す）。
 pub(crate) fn to_body<T: Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or_else(|_| serde_json::json!({}))

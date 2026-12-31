@@ -159,6 +159,8 @@ pub struct ToolOutcome {
     /// UI へ流す引用（doc_search のみ・他ツールは空）。
     pub citations: Vec<Citation>,
     pub bug_report_draft: Option<(String, i64)>,
+    /// 機能の要望の下書きの ID（feature_request_draft のみ）。
+    pub feature_request_draft: Option<Box<str>>,
     pub help_search_receipt: Option<HelpSearchReceipt>,
     pub help_citations: Vec<crate::help_cite::HelpCitation>,
     /// ツールが保存した成果物（code_interpreter のみ・他ツールは空）。
@@ -234,6 +236,7 @@ impl ToolOutcome {
             content: content.into(),
             citations: Vec::new(),
             bug_report_draft: None,
+            feature_request_draft: None,
             help_search_receipt: None,
             help_citations: Vec::new(),
             artifacts: Vec::new(),
@@ -259,6 +262,7 @@ impl ToolOutcome {
             content: content.into(),
             citations: Vec::new(),
             bug_report_draft: None,
+            feature_request_draft: None,
             help_search_receipt: None,
             help_citations: Vec::new(),
             artifacts: Vec::new(),

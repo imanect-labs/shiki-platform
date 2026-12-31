@@ -64,35 +64,27 @@ impl Category {
 }
 impl ReportContent {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.title.trim().is_empty() || self.title.chars().count() > 200 {
-            return Err(Error::Invalid);
-        }
-        for text in [
-            &self.title,
-            &self.symptom,
-            &self.steps_tried,
-            &self.expected_behavior,
-        ] {
-            if ["ghp_", "github_pat_", "-----BEGIN", "Bearer "]
-                .iter()
-                .any(|prefix| text.contains(prefix))
-                || contains_api_key(text)
-                || text.chars().count() > 2000
-                || text.contains(['<', '>'])
-                || text.contains("://")
-                || text.contains("www.")
-                || text.contains("![")
-                || text
-                    .chars()
-                    .any(|c| c.is_control() && c != '\n' && c != '\t')
-            {
-                return Err(Error::Invalid);
-            }
-        }
-        if serde_json::to_vec(self).map_err(|_| Error::Invalid)?.len() > 16 * 1024 {
+        if self.problem().is_some()
+            || serde_json::to_vec(self).map_err(|_| Error::Invalid)?.len() > 16 * 1024
+        {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+    /// 受け付けられない欄と理由（最初の 1 つ）。画面が欄の近くに出すために分ける。
+    pub fn problem(&self) -> Option<(ReportField, ReportProblem)> {
+        let fields = [
+            (ReportField::Title, &self.title, 200),
+            (ReportField::Symptom, &self.symptom, 2000),
+            (ReportField::StepsTried, &self.steps_tried, 2000),
+            (ReportField::ExpectedBehavior, &self.expected_behavior, 2000),
+        ];
+        if self.title.trim().is_empty() {
+            return Some((ReportField::Title, ReportProblem::Empty));
+        }
+        fields
+            .into_iter()
+            .find_map(|(field, text, limit)| text_problem(text, limit).map(|p| (field, p)))
     }
     pub(crate) fn metadata_only(&self) -> Self {
         Self {
@@ -201,6 +193,58 @@ pub struct ReporterPolicy {
     pub policy: BugReportPolicy,
     pub destination_available: bool,
     pub destination_version: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportField {
+    Title,
+    Symptom,
+    StepsTried,
+    ExpectedBehavior,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportProblem {
+    Empty,
+    TooLong { limit: usize },
+    Secret,
+    Link,
+    Markup,
+    Control,
+}
+impl ReportProblem {
+    /// 利用者に見せる理由（欄の名前は画面が前に付ける）。
+    pub fn message(self) -> String {
+        match self {
+            Self::Empty => "書いてください。".into(),
+            Self::TooLong { limit } => format!("{limit}文字までにしてください。"),
+            Self::Secret => "パスワードや API キーのような文字は書けません。".into(),
+            Self::Link => "URL は書けません。".into(),
+            Self::Markup => "「<」「>」と画像の記法は書けません。".into(),
+            Self::Control => "使えない文字が入っています。書き直してください。".into(),
+        }
+    }
+}
+fn text_problem(text: &str, limit: usize) -> Option<ReportProblem> {
+    if text.chars().count() > limit {
+        return Some(ReportProblem::TooLong { limit });
+    }
+    if ["ghp_", "github_pat_", "-----BEGIN", "Bearer "]
+        .iter()
+        .any(|prefix| text.contains(prefix))
+        || contains_api_key(text)
+    {
+        return Some(ReportProblem::Secret);
+    }
+    if text.contains("://") || text.contains("www.") {
+        return Some(ReportProblem::Link);
+    }
+    if text.contains(['<', '>']) || text.contains("![") {
+        return Some(ReportProblem::Markup);
+    }
+    text.chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+        .then_some(ReportProblem::Control)
 }
 
 // キーの開始境界と接尾部の長さを確認し、disk-full 等の通常語を除外する。

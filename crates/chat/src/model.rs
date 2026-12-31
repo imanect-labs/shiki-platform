@@ -205,6 +205,10 @@ pub enum ContentBlock {
         report_id: String,
         rev: i64,
     },
+    /// 会話の中に出す機能の要望のフォーム。本文は載せない（本人だけが ID で読む）。
+    FeatureRequestDraft {
+        report_id: String,
+    },
     /// 保存済みワークフローへの参照カード（emit_workflow・Task 10.13）。
     /// `workflow = {id, name, display_name, version}`（保存パイプライン通過済みのみ）。
     WorkflowRef {

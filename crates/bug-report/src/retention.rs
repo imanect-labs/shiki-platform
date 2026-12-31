@@ -58,6 +58,14 @@ impl Retention {
             .bind(tenant.as_str()).bind(org).bind(&ids).execute(&mut *tx).await?;
         count += sqlx::query("UPDATE bug_report_submission SET payload='{}',principal=NULL,rejection_reason=NULL,body_purged_at=now() WHERE tenant_id=$1 AND org=$2 AND body_purged_at IS NULL AND (report_id=ANY($3) OR (report_id,submission_rev) IN (SELECT report_id,submission_rev FROM bug_report_submission WHERE tenant_id=$1 AND org=$2 AND body_purged_at IS NULL AND consent_at<=now()-interval '90 days' LIMIT 100))")
             .bind(tenant.as_str()).bind(org).bind(&ids).execute(&mut *tx).await?.rows_affected();
+        sqlx::query(
+            "DELETE FROM feature_request_offer WHERE tenant_id=$1 AND org=$2 AND report_id=ANY($3)",
+        )
+        .bind(tenant.as_str())
+        .bind(org)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
         count += sqlx::query("DELETE FROM bug_report_command WHERE tenant_id=$1 AND org=$2 AND (report_id=ANY($3) OR (actor_id,operation,idempotency_key) IN (SELECT actor_id,operation,idempotency_key FROM bug_report_command WHERE tenant_id=$1 AND org=$2 AND created_at<=now()-interval '30 days' LIMIT 1000))")
             .bind(tenant.as_str()).bind(org).bind(&ids).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;

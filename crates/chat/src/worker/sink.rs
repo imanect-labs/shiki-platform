@@ -206,6 +206,15 @@ impl WorkerSink {
                     rev: *rev,
                 });
             }
+            StreamEventKind::FeatureRequestDraft { report_id } => {
+                let block = ContentBlock::FeatureRequestDraft {
+                    report_id: report_id.clone(),
+                };
+                // 1 回の回答に出すフォームは 1 つ（再開した run の呼び直しで同じ下書きが届く）。
+                if !self.content.contains(&block) {
+                    self.content.push(block);
+                }
+            }
             StreamEventKind::HelpCitation(c) => {
                 self.content.push(ContentBlock::HelpCitation(c.clone()));
             }
@@ -337,7 +346,8 @@ impl EventSink for WorkerSink {
         // 照合する・画面の再読込後も引ける・検証 C-P1-3）。
         let event = match event {
             AgentEvent::ToolCall { id, name, step, .. }
-                if name == agent_core::ToolName::BugReportDraft.as_str() =>
+                if name == agent_core::ToolName::BugReportDraft.as_str()
+                    || name == agent_core::ToolName::FeatureRequestDraft.as_str() =>
             {
                 AgentEvent::ToolCall {
                     id,

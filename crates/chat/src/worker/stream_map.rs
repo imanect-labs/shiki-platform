@@ -66,6 +66,9 @@ pub(super) fn to_stream_kind(event: &AgentEvent) -> StreamEventKind {
             report_id: report_id.clone(),
             rev: *rev,
         },
+        AgentEvent::FeatureRequestDraft { report_id } => StreamEventKind::FeatureRequestDraft {
+            report_id: report_id.clone(),
+        },
         // 証拠は本人 API へ保存する sink だけが消費し、SSE に公開しない。
         AgentEvent::HelpSearchReceipt { .. } => StreamEventKind::Status {
             status: crate::model::RunStatus::Running,

@@ -28,6 +28,7 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod feature_request_tool;
 mod retrieval_signal;
 pub use retrieval_signal::{record_answer_signal, SUSPECTED_MISS_METRIC};
 mod search_marks;

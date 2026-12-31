@@ -227,6 +227,7 @@ fn reads_material(name: &str) -> bool {
         | ToolName::DataQuery
         | ToolName::DriveFind => true,
         ToolName::BugReportDraft
+        | ToolName::FeatureRequestDraft
         | ToolName::Skill
         | ToolName::SkillSearch
         | ToolName::QuoteCheck

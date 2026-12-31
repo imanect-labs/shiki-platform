@@ -1,7 +1,7 @@
 use super::*;
 use shiki_bug_report::{HelpReceipt, HelpResolution, HelpRun};
 
-async fn run(
+pub(crate) async fn run(
     db: &PgPool,
     ctx: &AuthContext,
     thread: Uuid,
@@ -32,7 +32,7 @@ async fn run(
         answer,
     )
 }
-async fn finish(db: &PgPool, ctx: &AuthContext, run: &HelpRun, answer: Uuid) {
+pub(crate) async fn finish(db: &PgPool, ctx: &AuthContext, run: &HelpRun, answer: Uuid) {
     sqlx::query(
         "UPDATE generation_run SET status='done' WHERE tenant_id=$1 AND org=$2 AND run_id=$3",
     )

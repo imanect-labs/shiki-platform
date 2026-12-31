@@ -350,6 +350,8 @@ mod store;
         crate::error_body::ImportInvalidBody,
         crate::error_body::InvalidRunInputBody,
         crate::error_body::InputIssueBody,
+        crate::error_body::BugReportInvalidBody,
+        crate::error_body::BugReportInvalidCode,
         crate::error_body::BugReportRefusedBody,
         crate::error_body::BugReportRefusedCode,
         crate::error_body::ForbiddenBody,

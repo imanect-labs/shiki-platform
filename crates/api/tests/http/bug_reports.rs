@@ -243,6 +243,24 @@ async fn feature_request_http_follows_bug_flow_and_explains_refusals() {
     assert_eq!(body["code"], "consent_required");
     assert!(body["message"].as_str().unwrap().contains("同意"));
 
+    // 受け付けられない欄は、欄と理由を返す。
+    let mut bad = content.clone();
+    bad["symptom"] = json!("https://example.com");
+    for (method, uri, body) in [
+        ("POST", "/bug-reports", bad.clone()),
+        (
+            "PATCH",
+            path.as_str(),
+            json!({"expected_rev":report["rev"],"content":bad}),
+        ),
+    ] {
+        let (status, body) = call(&app, method, uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_field");
+        assert_eq!(body["field"], "symptom");
+        assert!(body["message"].as_str().unwrap().contains("URL"));
+    }
+
     // 提出 → 差し戻し → 下書きに戻す → 再提出 → 承認 → 取り下げが不具合と同じに動く。
     let mut rev = report["rev"].clone();
     for (operation, body, expected) in [

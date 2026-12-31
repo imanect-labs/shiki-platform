@@ -38,7 +38,7 @@ pub struct HelpCase {
     pub report_id: Option<Uuid>,
 }
 impl BugReportService {
-    async fn thread_viewer(&self, ctx: &AuthContext, thread: Uuid) -> Result<(), Error> {
+    pub(crate) async fn thread_viewer(&self, ctx: &AuthContext, thread: Uuid) -> Result<(), Error> {
         self.member(ctx).await?;
         if !self
             .authz
@@ -82,7 +82,7 @@ impl BugReportService {
         tx.commit().await?;
         Ok(id)
     }
-    async fn help_run(
+    pub(crate) async fn help_run(
         &self,
         conn: &mut PgConnection,
         ctx: &AuthContext,
