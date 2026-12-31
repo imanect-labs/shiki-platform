@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use storage::audit::{AuditAction, Decision};
+use utoipa::ToSchema;
 
 use super::{build_cookie, login::authorize_redirect};
 use crate::{
@@ -213,9 +214,9 @@ fn confirm_token(pending: &Handle) -> String {
     URL_SAFE_NO_PAD.encode(h.finalize())
 }
 
-/// 確認の画面に出すもの（`web/src/lib/device-login.ts` と対）。
-#[derive(Serialize)]
-pub struct PendingResponse {
+/// 確認の画面に出すもの。ログイン前の `/auth/*` なので操作は OpenAPI に載せないが、型だけは載せて TS を生成する。
+#[derive(Serialize, ToSchema)]
+pub struct PendingDeviceLogin {
     pub device_name: String,
     pub platform: Platform,
     /// ログインした人（メールアドレスが無ければ利用者の id）。
@@ -223,14 +224,16 @@ pub struct PendingResponse {
     pub confirm_token: String,
 }
 
-#[derive(Deserialize)]
-pub struct ConfirmRequest {
+/// 本人の返事。
+#[derive(Deserialize, ToSchema)]
+pub struct ConfirmDeviceLoginRequest {
     pub confirm_token: String,
     pub approve: bool,
 }
 
-#[derive(Serialize)]
-pub struct ConfirmResponse {
+/// 返事の後の行き先。
+#[derive(Serialize, ToSchema)]
+pub struct ConfirmDeviceLoginResponse {
     /// アプリの待ち受けの URL。画面がここへ移る。
     pub redirect_to: String,
 }
@@ -248,7 +251,7 @@ pub async fn pending(State(state): State<AppState>, jar: CookieJar) -> Result<Re
     let runtime = runtime(&state)?;
     let handle = pending_handle(&jar).ok_or_else(expired)?;
     let p = runtime.ledger.pending(&handle).await.map_err(refuse)?;
-    Ok(no_store(Json(PendingResponse {
+    Ok(no_store(Json(PendingDeviceLogin {
         device_name: p.login.device_name,
         platform: p.login.platform,
         user: p.principal.email.unwrap_or(p.principal.id),
@@ -261,7 +264,7 @@ pub async fn confirm(
     State(state): State<AppState>,
     jar: CookieJar,
     trace: TraceIdExt,
-    Json(req): Json<ConfirmRequest>,
+    Json(req): Json<ConfirmDeviceLoginRequest>,
 ) -> Result<Response, Response> {
     let runtime = runtime(&state)?;
     let handle = pending_handle(&jar).ok_or_else(expired)?;
@@ -292,7 +295,10 @@ pub async fn confirm(
         state.config.session.secure,
         0,
     ));
-    Ok(no_store((jar, Json(ConfirmResponse { redirect_to }))))
+    Ok(no_store((
+        jar,
+        Json(ConfirmDeviceLoginResponse { redirect_to }),
+    )))
 }
 
 #[allow(clippy::result_large_err)] // 端末の API の本文（DeviceApiError）と 404 を同じ型で返す。
