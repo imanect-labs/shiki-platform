@@ -107,6 +107,8 @@ export function ApprovalCard({
   /// 画面外にあるかの判定と「確認する」での移動先（承認待ちの帯・approval-notice.tsx）。
   cardRef?: React.Ref<HTMLDivElement>;
 }) {
+  // 中身を見せられないものは、却下だけできる（何ができるか分からないまま承認させない）。
+  const unreadable = request.name === "pptx.create" && pptxApproval(request.input) === null;
   return (
     <div
       ref={cardRef}
@@ -154,7 +156,7 @@ export function ApprovalCard({
       <div className="flex items-center gap-2 max-md:gap-3">
         <button
           type="button"
-          disabled={pending}
+          disabled={pending || unreadable}
           onClick={() => onDecision(true)}
           className="inline-flex h-8 items-center justify-center rounded-full bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50 max-md:h-11 max-md:flex-1 max-md:text-sm"
         >
