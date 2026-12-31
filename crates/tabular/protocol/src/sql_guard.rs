@@ -691,7 +691,7 @@ mod tests {
         assert!(validate_read_only(&cases(MAX_HEAVY_DEPTH)).is_ok());
         assert!(too_deep(&cases(MAX_HEAVY_DEPTH + 1)));
         // 並べるだけなら入れ子に数えない。
-        let flat = vec!["CASE WHEN a = 1 THEN 1 ELSE 0 END"; 100].join(" + ");
+        let flat = vec!["CASE WHEN a = 1 THEN 1 ELSE 0 END"; MAX_SQL_DEPTH * 2].join(" + ");
         let r = validate_read_only(&format!("SELECT {flat}, SUM({flat}) FROM data"));
         assert!(r.is_ok(), "{r:?}");
         for last in [
@@ -711,12 +711,15 @@ mod tests {
         ] {
             let case = format!("CASE WHEN a = 1 THEN 1 ELSE {last} END");
             for joint in [", ", " || ", " OR "] {
-                let sql = format!("SELECT {} FROM data d", vec![case.as_str(); 30].join(joint));
+                let sql = format!(
+                    "SELECT {} FROM data d",
+                    vec![case.as_str(); MAX_SQL_DEPTH * 2].join(joint)
+                );
                 let r = validate_read_only(&sql);
                 assert!(r.is_ok(), "{last} {joint}: {r:?}");
             }
         }
-        let columns = vec!["CAST(a AS int)"; 100].join(", ");
+        let columns = vec!["CAST(a AS int)"; MAX_SQL_DEPTH * 2].join(", ");
         assert!(validate_read_only(&format!("SELECT {columns} FROM data")).is_ok());
         let types = |n: usize| {
             format!(
@@ -726,12 +729,13 @@ mod tests {
             )
         };
         let compared =
-            vec!["d.array < 10 OR array < 10 OR (array < b) OR array > 1"; 50].join(" OR ");
+            vec!["d.array < 10 OR array < 10 OR (array < b) OR array > 1"; MAX_SQL_DEPTH * 2]
+                .join(" OR ");
         let r = validate_read_only(&format!("SELECT a FROM data d WHERE {compared}"));
         assert!(r.is_ok(), "{r:?}");
         let r = validate_read_only(&format!(
             "SELECT {} FROM data",
-            vec!["CAST(a AS STRUCT<x INT, y ARRAY<INT>>)"; 50].join(", ")
+            vec!["CAST(a AS STRUCT<x INT, y ARRAY<INT>>)"; MAX_SQL_DEPTH * 2].join(", ")
         ));
         assert!(r.is_ok(), "{r:?}");
         assert!(!too_deep(&types(MAX_TYPE_DEPTH)));
@@ -745,7 +749,7 @@ mod tests {
             ),
             format!(
                 "SELECT list_value({}) FROM data",
-                vec!["array < b"; 50].join(", ")
+                vec!["array < b"; MAX_SQL_DEPTH * 2].join(", ")
             ),
         ] {
             let r = validate_read_only(&sql);
@@ -755,7 +759,7 @@ mod tests {
 
     #[test]
     fn intervals_and_dotted_names_are_accepted() {
-        let days = vec!["a + INTERVAL '1' DAY"; 100].join(", ");
+        let days = vec!["a + INTERVAL '1' DAY"; MAX_SQL_DEPTH * 2].join(", ");
         for sql in [
             format!("SELECT {days} FROM data"),
             "SELECT INTERVAL (a) DAY, d.a, main.data.a FROM main.data d".into(),
@@ -763,7 +767,7 @@ mod tests {
             let r = validate_read_only(&sql);
             assert!(r.is_ok(), "{r:?}");
         }
-        let cols = vec!["d.interval, d.case, \"interval\", \"case\""; 20].join(", ");
+        let cols = vec!["d.interval, d.case, \"interval\", \"case\""; MAX_SQL_DEPTH * 2].join(", ");
         assert!(validate_read_only(&format!("SELECT {cols} FROM data d")).is_ok());
         for unit in ["INTERVAL ", "INTERVAL - ", "a.", "a[1]."] {
             let sql = format!("SELECT {}a FROM data", unit.repeat(MAX_HEAVY_DEPTH + 2));

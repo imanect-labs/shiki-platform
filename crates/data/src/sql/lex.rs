@@ -77,7 +77,7 @@ enum Open {
 }
 
 /// `Reserved` の入れ子の上限。
-const MAX_RESERVED_DEPTH: usize = 10;
+pub(crate) const MAX_RESERVED_DEPTH: usize = 10;
 
 /// 引用符の無い語が `words` のどれかか（大文字小文字は区別しない）。
 fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
@@ -119,7 +119,7 @@ fn expects_operand(t: Option<&Token>) -> bool {
 }
 
 /// `<` で書く型の入れ子の深さの上限。
-const MAX_TYPE_DEPTH: usize = 16;
+pub(crate) const MAX_TYPE_DEPTH: usize = 16;
 
 /// 型の入れ子（`ARRAY<…>` / `STRUCT<…>`）。`<` は比較にも使うので、型の続きになり得る所だけを数える。
 #[derive(Default)]

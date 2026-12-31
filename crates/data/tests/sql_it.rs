@@ -554,33 +554,50 @@ async fn each_resource_limit_is_422_on_sql_and_ir_paths() {
     );
 }
 
-/// 変換の途中のノード数の予算は、変換した後の IR の検査と同じ数え方をする（どの上限でも結果が一致する）。
+/// 変換の途中のノード数の予算は、変換を通らない IR 直投入の検査と一致する（厳しすぎも緩すぎもしない）。
 #[tokio::test]
 async fn node_budget_agrees_with_the_ir_check() {
     let Some(fx) = fixture(2).await else { return };
-    let ne = ["o.title <> 'x'"; 12].join(" AND ");
+    // `<>` は語数より IR のノード数が多いので、語数の上限より先に IR の上限に当たる。
+    const TERMS: usize = data::MAX_AST_DEPTH / 2;
+    let ne = ["title <> 'x'"; TERMS].join(" AND ");
+    let over = |e: &DataError| {
+        matches!(e, DataError::Rejected(x)
+            if x.limit.as_ref().is_some_and(|l| l.name == "max_ast_nodes"))
+    };
     for sql in [
         format!(
-            "SELECT o.title, c.city FROM orders o JOIN customers c ON o.customer = c._id \
-             WHERE {ne} AND c.city <> 'y' AND o.amount IN (1, 2, 3) ORDER BY o.title, o.amount"
+            "SELECT title, amount FROM orders WHERE {ne} AND amount IN (1, 2, 3) \
+             ORDER BY title, amount"
         ),
         format!(
-            "SELECT o.title, COUNT(*), SUM(o.amount) FROM orders o WHERE {ne} GROUP BY o.title \
-             HAVING COUNT(*) > 1 AND NOT (SUM(o.amount) < 3 OR COUNT(*) = 9) ORDER BY o.title, 2"
+            "SELECT title, COUNT(*), SUM(amount) FROM orders WHERE {ne} GROUP BY title \
+             HAVING COUNT(*) > 1 AND NOT (SUM(amount) < 3 OR COUNT(*) = 9) ORDER BY title, 2"
         ),
     ] {
-        let mut accepted = Vec::new();
-        for max_ast_nodes in 60..130 {
+        // 既定の上限で変換した IR を、変換を通さずに同じ上限で検査する。
+        let whole = fx.store.compile_sql(&fx.alice, &sql).await.unwrap();
+        let mut boundary = 0;
+        for max_ast_nodes in TERMS * 5..TERMS * 9 {
             let store = fx.store.clone().with_query_limits(QueryLimits {
                 max_ast_nodes,
                 ..QueryLimits::default()
             });
             let compiled = store.compile_sql(&fx.alice, &sql).await;
-            let run = store.run_sql(&fx.alice, &req(&sql), None).await;
-            assert_eq!(compiled.is_ok(), run.is_ok(), "{max_ast_nodes}: {run:?}");
-            accepted.push(run.is_ok());
+            let direct = store
+                .run_query(&fx.alice, whole.table_id, &whole.query, None)
+                .await;
+            match (&compiled, &direct) {
+                (Ok(_), Ok(_)) => {}
+                (Err(c), Err(d)) if over(c) && over(d) => {}
+                _ => panic!("{max_ast_nodes}: {:?} / {:?}", compiled.err(), direct.err()),
+            }
+            boundary += usize::from(compiled.is_err());
         }
-        assert!(!accepted[0] && accepted[accepted.len() - 1], "{sql}");
+        assert!(
+            boundary > 0 && boundary < TERMS * 4,
+            "境界が範囲に入っていない: {boundary}"
+        );
     }
 }
 

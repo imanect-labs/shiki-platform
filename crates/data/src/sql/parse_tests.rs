@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use super::super::lex::{MAX_RESERVED_DEPTH, MAX_TYPE_DEPTH};
 use super::*;
 use crate::query::reject::RejectCode;
 
@@ -343,11 +344,12 @@ fn type_and_name_nesting_is_limited_before_parsing() {
         format!(
             "SELECT title FROM orders WHERE title = CAST(1 AS {}int{})",
             "ARRAY<".repeat(n),
-            ">".repeat(n)
+            "> ".repeat(n)
         )
     };
     assert_eq!(code(&types(1)), RejectCode::Unsupported);
-    assert_eq!(limit(&types(l.max_ast_depth), &l), "max_ast_depth");
+    assert_eq!(code(&types(MAX_TYPE_DEPTH)), RejectCode::Unsupported);
+    assert_eq!(limit(&types(MAX_TYPE_DEPTH + 1), &l), "max_ast_depth");
     for unit in ["INTERVAL ", "INTERVAL - ", "a.", "a[1]."] {
         let sql = format!(
             "SELECT title FROM orders WHERE title = {}a",
@@ -356,7 +358,7 @@ fn type_and_name_nesting_is_limited_before_parsing() {
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{unit}");
     }
     // `array` という名前の列の比較と、予約語と同じ名前の列に続く括弧は、入れ子に数えない。
-    let compared = vec!["o.array < 10 OR array < 10"; 50].join(" OR ");
+    let compared = vec!["o.array < 10 OR array < 10"; l.max_ast_depth * 2].join(" OR ");
     let r = parse(&format!("SELECT title FROM orders o WHERE {compared}"), &l);
     assert!(r.is_ok(), "{:?}", r.err());
     let nested = format!(
@@ -368,26 +370,38 @@ fn type_and_name_nesting_is_limited_before_parsing() {
     for name in ["title", "o.rows", "o.end", "o.values"] {
         let sql = format!(
             "SELECT title FROM orders o WHERE {}amount = 1{}",
-            format!("1 = {name} AND (").repeat(20),
-            ")".repeat(20)
+            format!("1 = {name} AND (").repeat(MAX_RESERVED_DEPTH * 2),
+            ")".repeat(MAX_RESERVED_DEPTH * 2)
         );
         let r = parse(&sql, &l);
         assert!(r.is_ok(), "{name}: {:?}", r.err());
     }
+    // 予約語の後の括弧は、固定の上限ちょうどまで通る。
+    let nots = format!(
+        "SELECT title FROM orders WHERE {}amount = 1{}",
+        "NOT (".repeat(MAX_RESERVED_DEPTH),
+        ")".repeat(MAX_RESERVED_DEPTH)
+    );
+    assert!(parse(&nots, &l).is_ok());
     // 固定の上限で断ったときは、その値を返す。
     let e = parse(
         &format!(
             "SELECT title FROM orders WHERE {}amount = 1{}",
-            "NOT (".repeat(11),
-            ")".repeat(11)
+            "NOT (".repeat(MAX_RESERVED_DEPTH + 1),
+            ")".repeat(MAX_RESERVED_DEPTH + 1)
         ),
         &l,
     )
     .unwrap_err();
-    assert_eq!(e.limit.unwrap().max, 10);
-    assert!(e.message.contains("（10）"), "{}", e.message);
+    assert_eq!(e.limit.unwrap().max, MAX_RESERVED_DEPTH as u64);
+    assert!(
+        e.message.contains(&format!("（{MAX_RESERVED_DEPTH}）")),
+        "{}",
+        e.message
+    );
     // 列の名前としての `interval` と `case` は使える。
-    let cols = vec!["o.interval = 1 AND \"interval\" = 2 AND o.case = 3"; 20].join(" OR ");
+    let cols = vec!["o.interval = 1 AND \"interval\" = 2 AND o.case = 3"; MAX_RESERVED_DEPTH * 2]
+        .join(" OR ");
     let r = parse(&format!("SELECT o.interval FROM orders o WHERE {cols}"), &l);
     assert!(r.is_ok(), "{:?}", r.err());
 }
