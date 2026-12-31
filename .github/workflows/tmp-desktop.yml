@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest]
+        part: [1, 2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -30,7 +31,10 @@ jobs:
           toolchain: "1.96.0"
           components: clippy
       - run: cargo build --locked --workspace --all-features --tests
+      - if: matrix.part == 1
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1 --nocapture
       - name: 落ちるまで回す
+        if: always()
         run: |
           set +e
           for i in $(seq 1 25); do echo "== $i"; cargo test -q --locked --workspace --all-features --test residency -- --test-threads=1 --nocapture a_lost the_size opening > out.txt 2>&1; grep -E "プロセス|test result" out.txt; grep -q "wait_status(11)" out.txt && n=$((n+1)); [ "${n:-0}" -ge 2 ] && break; done

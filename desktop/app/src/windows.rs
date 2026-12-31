@@ -119,14 +119,10 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
         None => {
             let builder = guard(app, WEB)
                 .title("Shiki")
-                .inner_size(geometry::DEFAULT_SIZE.0, geometry::DEFAULT_SIZE.1)
-                .min_inner_size(geometry::MIN_SIZE.0, geometry::MIN_SIZE.1)
-                .center()
-                .visible(false);
-            let window = builder.build()?;
+                .min_inner_size(geometry::MIN_SIZE.0, geometry::MIN_SIZE.1);
+            let window = geometry::build(app, builder)?;
             finish(&window)?;
             app.state::<AppState>().lock().hiding = false;
-            geometry::show_restored(app, &window)?;
             window.set_focus()?;
             // 見張りをすべて付け終えてから読み込みを始める。
             window.navigate(target.unwrap_or(home))?;
@@ -190,7 +186,7 @@ fn child_windows(app: &AppHandle) -> Vec<WebviewWindow> {
     windows
 }
 
-type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
+pub type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
 
 /// Web を映すすべての窓に、同じ見張りを付ける。
 fn guard<'a>(app: &'a AppHandle, label: &str) -> Builder<'a> {
