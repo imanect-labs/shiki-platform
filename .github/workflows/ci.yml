@@ -406,7 +406,11 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: free disk space (不要プリインストール削除)
+      # 削除は 1〜2 分かかり、キャッシュが当たった回はジョブの所要の半分を超える。このジョブを needs で待つ E2E・smoke の
+      # 開始も遅らせるので、ツールチェーン・キャッシュの復元・ビルドと重ねる（終わりはアップロードの前で待つ）。
+      - name: free disk space (不要プリインストール削除・background)
+        id: free-disk
+        background: true
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
@@ -450,6 +454,8 @@ jobs:
         env:
           SHIKI_TABULAR_RUNNER: crates/tabular/runner/target/release/shiki-tabular-runner
         run: cargo test -p shiki-tabular --test runner_adversarial_it --test runner_xlsx_it
+      - name: wait for free disk space
+        wait: free-disk
       # E2E の runtime-only イメージへ焼くため、ビルド済みランナーを artifact 共有する。
       - name: upload runner binary (web-e2e 用)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -617,8 +623,11 @@ jobs:
           persist-credentials: false
           # 変更行カバレッジは PR のマージコミットと base（HEAD^1）の差分で取る。
           fetch-depth: 2
-      # llvm-cov target ＋ compose ボリュームでディスクが逼迫するため先に解放する。
-      - name: free disk space (不要プリインストール削除)
+      # llvm-cov target ＋ compose ボリュームでディスクが逼迫するため、不要プリインストールを消す。削除は 1〜3 分かかるので、
+      # ツールチェーン・キャッシュの復元・計装ビルドと重ねる（終わりはテストの前で待つ）。
+      - name: free disk space (不要プリインストール削除・background)
+        id: free-disk
+        background: true
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -691,6 +700,9 @@ jobs:
             exit 1
           fi
           grep -E 'Finished|^warning' cargo-build-only.log | tail -n 5
+      # 計装ビルドを飛ばす 1 shard の選択実行でも、ここで必ず待つ（ビルドとテストは下でまとめて行う）。
+      - name: wait for free disk space
+        wait: free-disk
       - name: tabular-runner の完了を待つ
         timeout-minutes: 30
         env:
