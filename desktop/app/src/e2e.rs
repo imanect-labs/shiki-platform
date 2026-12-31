@@ -1,8 +1,11 @@
-//! 結合テスト（tests/webview.rs）が実物のアプリを動かすための口。`e2e` フィーチャのときだけ入る。
+//! 結合テスト（tests/）が実物のアプリを動かすための口。`e2e` フィーチャのときだけ入る。
 //!
 //! 置き場所は環境変数 `SHIKI_DESKTOP_E2E_DIR`。
 //! - `command-N.json` を置くと実行し、結果を `result-N.json` に書く。
-//! - `events.log` に、ブラウザへ渡した URL（external）と断った移動（refused）を書く。
+//! - `events.log` に、ブラウザへ渡した URL（external）・断った移動（refused）・通知の行方（notification）を書く。
+
+#[cfg(windows)]
+mod notify;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -35,6 +38,12 @@ enum Command {
     /// まだ解放されていない Web の窓の数。
     #[cfg(target_os = "macos")]
     LiveWebviews,
+    /// OS の通知を出す。押すとアプリが前に出て、Shiki の `path` を開く。
+    #[cfg(windows)]
+    Notify {
+        text: String,
+        path: String,
+    },
     /// 開いている窓と URL。
     Windows,
     Exit,
@@ -145,6 +154,11 @@ fn run(app: &AppHandle, command: Command) -> Value {
                 _ => json!({ "error": "主スレッドが答えない" }),
             }
         }
+        #[cfg(windows)]
+        Command::Notify { text, path } => match notify::show(app, &text, path) {
+            Ok(listed) => json!({ "value": listed }),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
         Command::Windows => {
             let windows: serde_json::Map<_, _> = app
                 .webview_windows()

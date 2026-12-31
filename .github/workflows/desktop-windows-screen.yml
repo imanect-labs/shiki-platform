@@ -1,28 +1,52 @@
-name: Desktop Windows screen (try)
+name: Desktop Windows screen
+
 on:
   push:
     branches: [claude/pensive-dirac-nfxueq]
+
 permissions:
   contents: read
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  try:
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [dnd]
+  screen:
+    name: 起動・通知
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    env:
+      SHIKI_DESKTOP_SHOTS: ${{ github.workspace }}\shots
+      REPEAT: "5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - shell: pwsh
-        run: ./desktop/screen-try/${{ matrix.part }}.ps1 2>&1 | Tee-Object -FilePath log.txt
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+      - name: インストーラーを作る（テスト用の口なし）
+        run: npx --yes @tauri-apps/cli@2.13.1 build --ci -- --locked
+      - name: 入れる
+        run: |
+          $setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "インストーラーが $($p.ExitCode) で終わった" }
+          Get-ChildItem "$env:LOCALAPPDATA/Shiki Desktop Preview", "$env:APPDATA/Microsoft/Windows/Start Menu/Programs" | Format-Table FullName, Length
+      - run: cargo test --locked -p shiki-desktop --features e2e --test windows_screen --no-run
+      - run: ./app/tests/windows_screen/setup.ps1 -Notifications
+      - name: 動かす
+        run: ./app/tests/windows_screen/run.ps1 the_installed_app_opens_and_connects, a_notification_is_shown_and_opens_the_app
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: try-${{ matrix.part }}
-          path: |
-            out
-            log.txt
-          retention-days: 1
+          name: shiki-desktop-windows-screen-start-notification
+          path: shots
+          if-no-files-found: warn
+          retention-days: 3

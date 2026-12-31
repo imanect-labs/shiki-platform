@@ -1,0 +1,56 @@
+<!-- 偽の Shiki の最初の画面。中身はすべて作り物。入力欄は 2 つとも、起きたことを順に送る。 -->
+<style>
+  body { font: 18px "Yu Gothic UI", sans-serif; margin: 0; background: #f4f6fb; color: #1c2333 }
+  header { background: #2747a8; color: #fff; padding: 12px 24px; font-size: 22px }
+  main { padding: 20px 24px; display: grid; gap: 12px; max-width: 760px }
+  input, #chat { font: inherit; border: 2px solid #8a96b8; border-radius: 8px; background: #fff; padding: 10px }
+  #chat { min-height: 72px }
+  #sent { min-height: 24px; color: #2747a8 }
+</style>
+<header>テスト用の Shiki</header>
+<main>
+  <form><label>ふつうの入力欄<br /><input id="field" size="40" autocomplete="off" /></label></form>
+  <div>チャットと同じ形の入力欄<div id="chat" contenteditable="true"></div></div>
+  <div>送信された文: <span id="sent"></span></div>
+</main>
+<script>
+  const [field, chat, sent] = ["field", "chat", "sent"].map((id) => document.getElementById(id));
+  let seq = 0;
+  const text = (e) => (e === field ? e.value : e.innerText.replace(/\n$/, ""));
+  function tell(target, type, more) {
+    const event = { seq: seq++, target: target.id, type, text: text(target), ...more };
+    fetch("/event", { method: "POST", body: JSON.stringify(event) });
+  }
+  // 画面の点で、変換中の文字がある所を返す。
+  function place(target) {
+    const range = getSelection().rangeCount && target !== field ? getSelection().getRangeAt(0) : null;
+    const box = range?.getClientRects()[0] ?? target.getBoundingClientRect();
+    const ratio = devicePixelRatio;
+    const left = screenX + (outerWidth - innerWidth) / 2;
+    const top = screenY + (outerHeight - innerHeight) - (outerWidth - innerWidth) / 2;
+    return [box.left + left, box.top + top, box.right + left, box.bottom + top].map((v) => Math.round(v * ratio));
+  }
+  function send(target) {
+    tell(target, "send");
+    sent.textContent = text(target);
+    if (target === field) field.value = "";
+    else chat.textContent = "";
+  }
+  for (const target of [field, chat]) {
+    for (const type of ["compositionstart", "compositionupdate", "compositionend", "input", "focus"])
+      target.addEventListener(type, (e) => tell(target, type, { data: e.data ?? null, place: place(target) }));
+    target.addEventListener("keydown", (e) => {
+      tell(target, "keydown", { key: e.key, code: e.keyCode, composing: e.isComposing });
+      // web/src/components/prompt-kit/prompt-input-editor.tsx と同じ判定。
+      if (target !== chat || e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      send(chat);
+    });
+  }
+  // ふつうの入力欄は、ブラウザ自身のフォームの送信に任せる。
+  document.querySelector("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    send(field);
+  });
+  tell(field, "ready", { field: place(field), chat: place(chat) });
+</script>

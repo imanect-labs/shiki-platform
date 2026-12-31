@@ -1,0 +1,326 @@
+//! 本物の Windows の画面で、起動・日本語入力・通知を人と同じように操作し、写真を撮る試し。
+//!
+//! 必須の CI では動かさない（`#[ignore]`）。`.github/workflows/desktop-windows-screen.yml` が、使い捨ての
+//! ランナーで動かす。入っている試作アプリの設定を消し、ほかの窓を最小化するので、手元の PC では動かさない。
+//! 分かったことは docs/desktop/webview-poc.md。
+#![cfg(all(windows, feature = "e2e"))]
+#![allow(clippy::unwrap_used, unsafe_code)]
+
+mod screen;
+#[allow(dead_code, unused_imports)]
+#[path = "../support/mod.rs"]
+mod support;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::thread::sleep;
+use std::time::Duration;
+
+use screen::{Photo, Window};
+use serde_json::{json, Value};
+use support::{wait_for, App, World};
+
+const ENTER: u16 = 0x0D;
+const SPACE: u16 = 0x20;
+const IME_ON: u16 = 0x16;
+
+/// 1 色だけの写真を「撮れた」にしない。いちばん多い色のほかが、これだけ（千分率）はあること。
+const DETAIL: usize = 20;
+
+fn folder(variable: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(variable).unwrap())
+}
+
+/// インストーラーで入れた、配るビルドのアプリ。テスト用の口は無いので、画面とキー入力だけで動かす。
+struct Installed;
+
+impl Installed {
+    /// 初めての人（`None`）か、前にアドレスを入れた人として、スタートメニューの項目から開く。
+    fn open(address: Option<&str>) -> Self {
+        assert!(
+            std::env::var_os("SHIKI_DESKTOP_SHOTS").is_some(),
+            "使い捨ての環境だけで動かす（アプリの設定を消し、ほかの窓を最小化する）"
+        );
+        let app = Self;
+        app.close();
+        for place in ["APPDATA", "LOCALAPPDATA"] {
+            let dir = folder(place).join("app.imanect.shiki.desktop.preview");
+            if dir.exists() {
+                // 終わったばかりの WebView が、しばらくファイルを握っている。
+                wait_for("前の設定の片付け", || {
+                    std::fs::remove_dir_all(&dir).is_ok()
+                });
+            }
+        }
+        if let Some(address) = address {
+            let dir = folder("APPDATA").join("app.imanect.shiki.desktop.preview");
+            std::fs::create_dir_all(&dir).unwrap();
+            let settings = json!({ "address": address }).to_string();
+            std::fs::write(dir.join("settings.json"), settings).unwrap();
+        }
+        let shortcut = folder("APPDATA")
+            .join("Microsoft/Windows/Start Menu/Programs/Shiki Desktop Preview.lnk");
+        assert!(shortcut.exists(), "スタートメニューに無い: {shortcut:?}");
+        Command::new("cmd")
+            .args(["/c", "start", ""])
+            .arg(shortcut)
+            .status()
+            .unwrap();
+        app
+    }
+
+    fn close(&self) {
+        // 動いていなければ失敗してよい。
+        Command::new("taskkill")
+            .args(["/F", "/T", "/IM", "shiki-desktop.exe"])
+            .output()
+            .unwrap();
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn app_window(title: &str) -> Window {
+    let mut found = None;
+    wait_for(&format!("アプリの窓「{title}」"), || {
+        found = screen::windows()
+            .into_iter()
+            .find(|window| window.class == "Tauri Window" && window.title == title);
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+/// 画面全体と窓だけの写真を撮る。中身が描かれるまで待ち、描かれなければ落とす。
+fn photograph(window: &Window, name: &str) {
+    let inside = |photo: &Photo| {
+        let [left, top, right, bottom] = window.area;
+        // 枠と題の帯を除いた、アプリの中身。
+        photo.crop([left + 10, top + 60, right - 10, bottom - 10])
+    };
+    wait_for(&format!("{name} の中身が描かれる"), || {
+        inside(&Photo::screen()).detail() >= DETAIL
+    });
+    let whole = Photo::screen();
+    whole.save(&format!("{name}-screen"));
+    let alone = Photo::window(window);
+    alone.save(&format!("{name}-window"));
+    let [left, top, right, bottom] = window.area;
+    let body = alone.crop([10, 60, right - left - 10, bottom - top - 10]);
+    assert!(body.detail() >= DETAIL, "窓だけの写真に中身が無い: {name}");
+}
+
+fn prepare() -> World {
+    screen::use_real_pixels();
+    screen::clear_desktop();
+    let world = World::new();
+    world.shiki.set_home(include_str!("home.html"));
+    world
+}
+
+/// 終わるときに証拠を残す。落ちたときの画面にアプリが写るよう、アプリより後に作る（先に片付く）。
+struct Evidence<'a> {
+    world: &'a World,
+    name: &'static str,
+}
+
+impl Drop for Evidence<'_> {
+    /// 画面に届いた出来事を残す。途中で落ちたときは、そのときの画面も残す。
+    fn drop(&mut self) {
+        let events = self.world.shiki.page_events();
+        let lines: Vec<_> = events.iter().map(Value::to_string).collect();
+        let path = folder("SHIKI_DESKTOP_SHOTS").join(format!("{}-events.jsonl", self.name));
+        if let Err(error) = std::fs::write(path, lines.join("\n")) {
+            eprintln!("出来事を残せない: {error}");
+        }
+        if std::thread::panicking() {
+            Photo::screen().save(&format!("{}-failed", self.name));
+        }
+    }
+}
+
+#[test]
+#[ignore = "使い捨ての Windows だけで動かす"]
+fn the_installed_app_opens_and_connects() {
+    let world = &prepare();
+    let _app = Installed::open(None);
+    let _evidence = Evidence {
+        world,
+        name: "start",
+    };
+    let setup = app_window("Shiki");
+    wait_for("アプリが手前に出る", || {
+        screen::foreground().process == setup.process
+    });
+    photograph(&setup, "start-1-first");
+
+    // 入力欄には、開いたときから入力できる。
+    screen::type_text(&world.shiki.origin());
+    sleep(Duration::from_millis(500));
+    photograph(&setup, "start-2-address");
+    screen::press(ENTER);
+    let web = app_window("テスト");
+    world.shiki.wait_hit("/");
+    wait_for("画面が動き始める", || {
+        !world.shiki.page_events().is_empty()
+    });
+    photograph(&web, "start-3-connected");
+}
+
+/// 画面が送ってきた出来事を、`target` の入力欄の分だけ見る。
+struct Field<'a> {
+    world: &'a World,
+    target: &'a str,
+}
+
+impl Field<'_> {
+    fn events(&self, kind: &str) -> Vec<Value> {
+        let mut events = self.world.shiki.page_events();
+        events.retain(|event| event["target"] == self.target && event["type"] == kind);
+        events
+    }
+
+    fn wait(&self, what: &str, kind: &str, test: impl Fn(&Value) -> bool) -> Value {
+        let mut found = None;
+        wait_for(&format!("{}: {what}", self.target), || {
+            found = self.events(kind).into_iter().rfind(&test);
+            found.is_some()
+        });
+        found.unwrap()
+    }
+}
+
+fn type_japanese(world: &World, target: &str, web: &Window) {
+    let field = Field { world, target };
+    screen::press(IME_ON);
+    sleep(Duration::from_millis(500));
+
+    screen::type_keys("kyounotenki");
+    let typed = field.wait(
+        "ひらがなが変換中になる",
+        "compositionupdate",
+        |event| event["data"] == "きょうのてんき",
+    );
+    sleep(Duration::from_millis(500));
+    photograph(web, &format!("ime-{target}-1-composing"));
+
+    let before = screen::windows();
+    screen::press(SPACE);
+    field.wait("漢字に変わる", "compositionupdate", |event| {
+        event["data"] == "今日の天気"
+    });
+    // 2 回目で候補の一覧が開く。
+    screen::press(SPACE);
+    sleep(Duration::from_millis(1500));
+    photograph(web, &format!("ime-{target}-2-candidates"));
+    let opened: Vec<_> = screen::windows()
+        .into_iter()
+        .filter(|window| !before.contains(window))
+        .collect();
+    println!(
+        "{target}: 変換中の文字 {} 候補の窓 {opened:?}",
+        typed["place"]
+    );
+
+    screen::press(ENTER);
+    let settled = field.wait("変換が決まる", "compositionend", |_| true);
+    sleep(Duration::from_secs(1));
+    photograph(web, &format!("ime-{target}-3-settled"));
+    assert!(
+        field.events("send").is_empty(),
+        "変換中の Enter で送信された"
+    );
+    let text = settled["data"].as_str().unwrap().to_owned();
+    assert!(!text.is_empty());
+
+    // 続けてもう 1 文。前の文と合わせて、二重も欠けも無いこと。
+    screen::type_keys("desu");
+    screen::press(ENTER);
+    wait_for("2 つ目の文が決まる", || {
+        field.events("compositionend").len() == 2
+    });
+    sleep(Duration::from_millis(500));
+    assert!(
+        field.events("send").is_empty(),
+        "変換中の Enter で送信された"
+    );
+    screen::press(ENTER);
+    let sent = field.wait("送信される", "send", |_| true);
+    assert_eq!(sent["text"], format!("{text}です"));
+    sleep(Duration::from_millis(500));
+    photograph(web, &format!("ime-{target}-4-sent"));
+    assert_eq!(field.events("send").len(), 1);
+}
+
+#[test]
+#[ignore = "使い捨ての Windows だけで動かす"]
+fn japanese_is_typed_with_the_real_input_method() {
+    let world = &prepare();
+    let _app = Installed::open(Some(&world.shiki.origin()));
+    let _evidence = Evidence { world, name: "ime" };
+    let web = app_window("テスト");
+    let field = Field {
+        world,
+        target: "field",
+    };
+    field.wait("画面が動き始める", "ready", |_| true);
+    photograph(&web, "ime-0-ready");
+    for target in ["field", "chat"] {
+        let place = field.events("ready")[0][target].clone();
+        let at = |index: usize| place[index].as_i64().unwrap() as i32;
+        screen::click(((at(0) + at(2)) / 2, (at(1) + at(3)) / 2));
+        Field { world, target }.wait("入力欄が選ばれる", "focus", |_| true);
+        type_japanese(world, target, &web);
+    }
+}
+
+#[test]
+#[ignore = "使い捨ての Windows だけで動かす"]
+fn a_notification_is_shown_and_opens_the_app() {
+    const TEXT: &str = "承認待ちが 1 件あります";
+    let world = &prepare();
+    let app = App::start(Some(&world.shiki.origin()));
+    let _evidence = Evidence {
+        world,
+        name: "notification",
+    };
+    let web = app_window("テスト");
+    world.shiki.wait_hit("/");
+    web.minimize();
+    wait_for("アプリが後ろへ下がる", || {
+        screen::foreground().process != web.process
+    });
+
+    let listed = app.command(json!({ "notify": { "text": TEXT, "path": "/approvals" } }));
+    app.wait_event("notification submitted");
+    println!("通知の一覧に残った数: {listed}");
+    let mut toast = None;
+    wait_for("通知が画面に出る", || {
+        toast = screen::windows()
+            .into_iter()
+            .filter(|window| window.class == "Windows.UI.Core.CoreWindow")
+            .find(|window| screen::texts(window).iter().any(|text| text.contains(TEXT)));
+        toast.is_some()
+    });
+    // 右から滑り込んで止まるのを待つ。
+    sleep(Duration::from_millis(800));
+    let toast = toast.unwrap();
+    println!("通知の窓: {toast:?}");
+    let photo = Photo::screen();
+    photo.save("notification-1-shown");
+    assert!(photo.crop(toast.area).detail() >= DETAIL);
+
+    screen::click(toast.center());
+    app.wait_event("notification activated");
+    app.wait_url("web", &world.shiki.url("/approvals"));
+    wait_for("アプリが前に出る", || {
+        screen::foreground().process == web.process
+    });
+    world.shiki.wait_hit("/approvals");
+    sleep(Duration::from_secs(1));
+    Photo::screen().save("notification-2-opened");
+}

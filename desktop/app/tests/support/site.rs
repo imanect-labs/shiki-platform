@@ -49,6 +49,8 @@ struct Shared {
     requests: Mutex<Vec<String>>,
     reports: Mutex<HashMap<String, Value>>,
     commands: Mutex<Vec<String>>,
+    home: Mutex<Option<String>>,
+    page_events: Mutex<Vec<Value>>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
@@ -159,6 +161,20 @@ impl Site {
 
     pub fn set_commands(&self, commands: &[String]) {
         *self.shared.commands.lock().unwrap() = commands.to_vec();
+    }
+
+    /// 最初の画面（`/`）の中身を決める。
+    #[allow(dead_code)]
+    pub fn set_home(&self, html: &str) {
+        *self.shared.home.lock().unwrap() = Some(html.to_owned());
+    }
+
+    /// 画面が `/event` に送ってきた出来事を、画面で起きた順（`seq`）に返す。
+    #[allow(dead_code)]
+    pub fn page_events(&self) -> Vec<Value> {
+        let mut events = self.shared.page_events.lock().unwrap().clone();
+        events.sort_by_key(|event| event["seq"].as_u64());
+        events
     }
 
     /// 受けた要求のパス（クエリなし）。
@@ -280,6 +296,19 @@ fn respond(
             state.reports.lock().unwrap().insert(name, report);
             json("{}")
         }
+        (Kind::Shiki { .. }, "/event") => {
+            let event = serde_json::from_str(body).unwrap();
+            state.page_events.lock().unwrap().push(event);
+            json("{}")
+        }
+        (Kind::Shiki { .. }, "/") => page(
+            state
+                .home
+                .lock()
+                .unwrap()
+                .as_deref()
+                .unwrap_or("<h1>ok</h1>"),
+        ),
         (_, "/ipc" | "/realms/shiki/ipc") => page(&format!("<script>{IPC}</script>")),
         (Kind::Shiki { other, .. }, "/frames") => page(&format!(
             "<iframe src='/ipc?page=same-origin-frame&to={origin}'></iframe>\
