@@ -97,8 +97,10 @@ async def embed_image(req: EmbedImageRequest) -> EmbedImageResponse:
     # 待たせずに断る。待ち行列を作ると、呼び出し側が諦めた分の仕事まで積み上がる。
     if not _slots.try_acquire(_MAX_CONCURRENT_IMAGES):
         raise _unavailable("image_embedder_busy", "別の画像を処理中です。後で再試行してください")
+    work = asyncio.ensure_future(_embed_image(req, get_settings()))
     try:
-        return await _embed_image(req, get_settings())
+        # 要求が取り消されても、始まった推論は止められない。処理そのものは最後まで進める。
+        return await asyncio.shield(work)
     except ImageRejectedError as exc:
         logger.info("embed image tenant=%s を拒否: %s", req.tenant_id, exc.error)
         detail = {"error": exc.error, "detail": exc.detail}
@@ -106,7 +108,11 @@ async def embed_image(req: EmbedImageRequest) -> EmbedImageResponse:
     except ImageDecodeUnavailableError as exc:
         raise _unavailable(exc.error, exc.detail) from exc
     finally:
-        _slots.release()
+        # 枠は処理が本当に終わったときに返す（取り消しの時点で返すと、推論が重なる）。
+        if work.done():
+            _slots.release()
+        else:
+            work.add_done_callback(lambda _: _slots.release())
 
 
 async def _embed_image(req: EmbedImageRequest, settings: Settings) -> EmbedImageResponse:

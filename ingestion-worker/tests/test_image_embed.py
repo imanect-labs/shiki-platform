@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import TEST_ALLOWED_HOSTS, TEST_WORKER_TOKEN, FakeRegistry
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -23,6 +24,7 @@ from ingestion_worker import image_decode, image_embed, model_registry
 from ingestion_worker import parse as parse_mod
 from ingestion_worker.main import create_app
 from ingestion_worker.model_registry import ModelRegistry, unit_vector
+from ingestion_worker.schemas import EmbedImageRequest
 from ingestion_worker.settings import Settings, get_settings
 
 VERSION = "google/embeddinggemma-2@f9972ac2:768d:70t"
@@ -393,6 +395,39 @@ def test_second_image_is_refused_while_one_is_running(image_client, registry) ->
             release.set()
             first.join()
         assert _post(client, _PNG).status_code == 200
+
+
+def test_cancelled_request_keeps_the_slot_until_the_inference_ends(image_env, registry) -> None:
+    """要求が取り消されても推論は止められない。動いている間は、次の画像を受け付けない。"""
+    started, release = threading.Event(), threading.Event()
+
+    class Slow:
+        def encode_image(self, _image) -> list[float]:
+            started.set()
+            assert release.wait(20)
+            return [1.0]
+
+    registry._image_embedding = Slow()
+    req = EmbedImageRequest(tenant_id="a", content_base64=base64.b64encode(_PNG).decode())
+
+    async def scenario() -> None:
+        first = asyncio.create_task(image_embed.embed_image(req))
+        try:
+            assert await asyncio.to_thread(started.wait, 20)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            with pytest.raises(HTTPException) as busy:
+                await image_embed.embed_image(req)
+            assert busy.value.detail["error"] == "image_embedder_busy"
+        finally:
+            release.set()
+        async with asyncio.timeout(20):
+            while image_embed._slots.active:
+                await asyncio.sleep(0.01)
+        assert (await image_embed.embed_image(req)).vector == [1.0]
+
+    asyncio.run(scenario())
 
 
 # --- 問い ---
