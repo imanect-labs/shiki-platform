@@ -881,15 +881,55 @@ async fn presence_of_a_closed_connection_is_cleaned_up() {
     }
     assert_eq!((joined, removed), (clients, clients));
 
-    // 状態が残っていれば、初期の配信に awareness が入る。
+    // 後からつないだ接続に、在席として配られない。
     let mut late = connect_ws(&h, "sid-alice").await.unwrap();
-    await_server_ready(&mut late).await;
-    request_sync(&mut late, &Doc::new()).await;
-    let next = late.next().await.unwrap().unwrap().into_data();
-    assert!(
-        matches!(Message::decode_v1(&next), Ok(Message::Sync(_))),
-        "切れた接続の状態が残っていない"
-    );
+    let mut awareness = yrs::sync::Awareness::new(Doc::new());
+    receive_initial_awareness(&mut late, &mut awareness).await;
+    assert!(awareness.iter().all(|(_, s)| s.data.is_none()));
+}
+
+/// 接続直後の配信から awareness を受け取って反映する。
+async fn receive_initial_awareness(ws: &mut Ws, awareness: &mut yrs::sync::Awareness) {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        let bytes = msg.expect("awareness が届く").unwrap().unwrap().into_data();
+        if let Ok(yrs::sync::Message::Awareness(update)) = yrs::sync::Message::decode_v1(&bytes) {
+            return awareness.apply_update(update).unwrap();
+        }
+    }
+}
+
+/// 切れていた間の離席は、同じ `Awareness` のまま再接続したクライアントに初期の配信で届く。
+#[tokio::test]
+async fn departures_missed_while_disconnected_arrive_on_reconnect() {
+    let Some(h) = setup().await else { return };
+    h.authz.grant(&subject_of("alice"), Relation::Editor);
+    h.authz.grant(&subject_of("alice"), Relation::Viewer);
+    let present = |awareness: &yrs::sync::Awareness| {
+        let states = awareness.iter().filter(|(_, s)| s.data.is_some());
+        states.map(|(id, _)| id.get()).collect::<Vec<_>>()
+    };
+
+    let mut keeper = connect_ws(&h, "sid-alice").await.unwrap(); // 文書を開いたままにする
+    await_server_ready(&mut keeper).await;
+    let mut other = connect_ws(&h, "sid-alice").await.unwrap();
+    await_server_ready(&mut other).await;
+    send_msg(&mut other, awareness_of(1..=1)).await;
+    receive_initial_awareness(&mut keeper, &mut yrs::sync::Awareness::new(Doc::new())).await;
+
+    let mut awareness = yrs::sync::Awareness::new(Doc::new());
+    let mut ws = connect_ws(&h, "sid-alice").await.unwrap();
+    receive_initial_awareness(&mut ws, &mut awareness).await;
+    assert_eq!(present(&awareness), [1]);
+    drop(ws);
+
+    // 切れている間に退席する（文書を開いたままの接続に届くまで待つ）。
+    drop(other);
+    receive_initial_awareness(&mut keeper, &mut yrs::sync::Awareness::new(Doc::new())).await;
+
+    let mut ws = connect_ws(&h, "sid-alice").await.unwrap();
+    receive_initial_awareness(&mut ws, &mut awareness).await;
+    assert!(present(&awareness).is_empty(), "離席が反映される");
 }
 
 /// relation が無い主体は WS ハンドシェイク前に HTTP で拒否される。

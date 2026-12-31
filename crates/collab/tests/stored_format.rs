@@ -69,3 +69,33 @@ fn 以前の_bigint_の属性は_number_で届く() {
     assert!(!contains(&sent, &bigint));
     assert!(contains(&sent, &number));
 }
+
+/// 旧形式の値を含むノートを開いても、開く前にオフラインで行われた属性の編集が残る。
+#[test]
+fn 以前の値があっても_オフラインの編集は上書きされない() {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Any, Doc, ReadTxn, Transact, Update, Xml, XmlFragment, XmlOut};
+
+    let client = Doc::new();
+    let fragment = client.get_or_insert_xml_fragment("default");
+    for bytes in [NOTE_SNAPSHOT, NOTE_LEGACY_LEVEL] {
+        let update = Update::decode_v1(bytes).unwrap();
+        client.transact_mut().apply_update(update).unwrap();
+    }
+    let known = client.transact().state_vector();
+    {
+        let mut txn = client.transact_mut();
+        let list = fragment.children(&txn).find_map(|node| match node {
+            XmlOut::Element(el) if &**el.tag() == "orderedList" => Some(el),
+            _ => None,
+        });
+        let list = list.expect("番号付きリスト");
+        list.insert_attribute(&mut txn, "start", Any::from(7));
+    }
+    let edit = client.transact().encode_state_as_update_v1(&known);
+
+    let live = restore(DocKind::Note, NOTE_SNAPSHOT, &[NOTE_LEGACY_LEVEL]);
+    live.apply_update_bytes(&edit).unwrap();
+    let md = live.serialize_content().unwrap();
+    assert!(md.contains("\n7. 三\n8. 四\n"), "{md}");
+}

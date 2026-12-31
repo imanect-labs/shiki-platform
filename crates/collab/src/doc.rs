@@ -50,8 +50,6 @@ pub struct LiveDoc {
     /// 進んでも、その新 seq を snapshot 外で削除して失う事故を防ぐ（`compact_latest` の
     /// `next_seq - 1` 再計算が起こしていたデータロスの修正）。
     last_persisted_seq: AtomicI64,
-    /// 復元した永続状態に小さい整数の BigInt があったか（[`Self::repair_note_attrs`] の要否）。
-    has_bigint: bool,
     /// ファイル保存（Task 11P.2/11.1）用の未保存状態。kind 無しのドキュメントでは使われない。
     dirty: DirtyState,
 }
@@ -77,11 +75,10 @@ impl LiveDoc {
         persisted: &PersistedDoc,
     ) -> Result<Self, CollabError> {
         let doc = Doc::new();
-        let mut has_bigint = false;
         {
             let mut txn = doc.transact_mut();
             for bytes in persisted.snapshot.iter().chain(&persisted.updates) {
-                has_bigint |= apply_bytes(&mut txn, bytes)?;
+                apply_bytes(&mut txn, bytes)?;
             }
         }
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
@@ -95,7 +92,6 @@ impl LiveDoc {
             appended_since_compact: AtomicUsize::new(persisted.updates.len()),
             // ロード時点の最終 seq（next_seq は「次に発番する」ので -1 が最後の実在 seq）。
             last_persisted_seq: AtomicI64::new(persisted.next_seq - 1),
-            has_bigint,
             dirty: DirtyState::default(),
         })
     }
@@ -131,8 +127,7 @@ impl LiveDoc {
     pub fn apply_update_bytes(&self, payload: &[u8]) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
         let mut txn = awareness.doc().transact_mut();
-        apply_bytes(&mut txn, payload)?;
-        Ok(())
+        apply_bytes(&mut txn, payload)
     }
 
     /// サーバ側 state vector（sync step1 送信用）。
@@ -162,18 +157,28 @@ impl LiveDoc {
             .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))
     }
 
-    /// 有効な awareness の全状態（新規接続への初期配信用）。状態が空なら None。
+    /// 現在の全 awareness 状態（新規接続への初期配信用）。記録が空なら None。
+    ///
+    /// 切断した client の記録も含める。同じ `Awareness` のまま再接続したクライアントは、
+    /// 切れていた間の離席をここで知る（件数は [`Self::remove_awareness_clients`] が抑える）。
     pub fn awareness_full(&self) -> Result<Option<AwarenessUpdate>, CollabError> {
         let awareness = self.read_awareness()?;
-        let update = active_awareness(&awareness)?;
-        Ok((!update.clients.is_empty()).then_some(update))
+        let clients: Vec<_> = awareness.iter().map(|(id, _)| id).collect();
+        if clients.is_empty() {
+            return Ok(None);
+        }
+        awareness
+            .update_with_clients(clients)
+            .map(Some)
+            .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))
     }
 
     /// 切断した接続が名乗っていた client 群の awareness を削除し、削除通知を返す。
     ///
-    /// yrs は削除した client の記録（clock）を残す。遅れて届いた古い状態を退けるのに要るので
-    /// 普段は残し、[`MAX_AWARENESS_CLIENTS`](wire::MAX_AWARENESS_CLIENTS) を超えたら、有効な
-    /// 状態と今回の削除だけを移した新しい [`Awareness`] に差し替える（消す手段が yrs に無い）。
+    /// yrs は削除した client の記録（clock）を残す。遅れて届いた古い状態を退けるのと、
+    /// 再接続したクライアントに離席を伝えるのに要るので、普段は残す。
+    /// [`MAX_AWARENESS_CLIENTS`](wire::MAX_AWARENESS_CLIENTS) を超えたら、有効な状態と今回の
+    /// 削除だけを移した新しい [`Awareness`] に差し替える（消す手段が yrs に無い）。
     pub fn remove_awareness_clients(
         &self,
         client_ids: &[yrs::block::ClientID],
@@ -191,7 +196,10 @@ impl LiveDoc {
         let gone = awareness.iter().filter(|(_, s)| s.data.is_none()).count();
         if gone > wire::MAX_AWARENESS_CLIENTS {
             let mut fresh = Awareness::new(awareness.doc().clone());
-            for update in [active_awareness(&awareness)?, removed.clone()] {
+            let active = awareness
+                .update()
+                .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))?;
+            for update in [active, removed.clone()] {
                 fresh
                     .apply_update(update)
                     .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))?;
@@ -450,57 +458,6 @@ impl LiveDoc {
         Ok(())
     }
 
-    /// ノートに以前の書き込みが残した BigInt の数値属性を Number に直し、その update を
-    /// 記録する（#886・ロード時に 1 度）。md は変わらないので保存の契機にはしない。
-    /// 新しい update として書くので、古い値を持ったまま再接続したクライアントにも届く。
-    /// 続けて snapshot に圧縮し、log から BigInt を無くす（次のロードで書き直さない）。
-    ///
-    /// 追記に失敗したら全状態の snapshot へ圧縮して残す（[`Self::persist_ai_update`] と同じ）。
-    /// 記録されない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
-    pub async fn repair_note_attrs(&self, store: &DocStore) -> Result<usize, CollabError> {
-        if !self.has_bigint {
-            return Ok(0);
-        }
-        let (update, fixed) = {
-            let awareness = self.read_awareness()?;
-            let doc = awareness.doc();
-            let fragment = doc.get_or_insert_xml_fragment(crate::note::yjs_map::FRAGMENT_NAME);
-            let before = doc.transact().state_vector();
-            let fixed = {
-                let mut txn = doc.transact_mut();
-                crate::note::yjs_write::repair_number_attrs(&mut txn, &fragment)
-            };
-            if fixed == 0 {
-                return Ok(0);
-            }
-            let update = doc.transact().encode_state_as_update_v1(&before);
-            (update, fixed)
-        };
-        match store
-            .append_update(self.node_id, &self.tenant_id, &update, "system:repair")
-            .await
-        {
-            Ok(seq) => {
-                self.last_persisted_seq.store(seq, Ordering::SeqCst);
-                let snapshot = self.full_state()?;
-                store
-                    .compact(self.node_id, &self.tenant_id, &snapshot, seq)
-                    .await?;
-                self.appended_since_compact.store(0, Ordering::SeqCst);
-            }
-            Err(e) => {
-                let upto = self.last_persisted_seq.load(Ordering::SeqCst);
-                let snapshot = self.full_state()?;
-                store
-                    .compact(self.node_id, &self.tenant_id, &snapshot, upto)
-                    .await
-                    .map_err(|_| e)?;
-                self.appended_since_compact.store(0, Ordering::SeqCst);
-            }
-        }
-        Ok(fixed)
-    }
-
     /// md 全文を全置換で取り込む（外部書込のインポート・Task 11P.2 単方向規約）。
     pub fn import_markdown(&self, markdown: &str) -> Result<(), CollabError> {
         let awareness = self.read_awareness()?;
@@ -521,24 +478,15 @@ impl LiveDoc {
     }
 }
 
-/// 有効な（削除されていない）状態だけの awareness。
-fn active_awareness(awareness: &Awareness) -> Result<AwarenessUpdate, CollabError> {
-    awareness
-        .update()
-        .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))
-}
-
 /// yrs update v1 バイト列をトランザクションに適用する（不正入力は拒否・fail-closed）。
 ///
 /// update を読む入口はここだけにする（受信・保存済みの復元・AI 編集のどれも同じ検査を通る）。
-/// 返り値は小さい整数の BigInt を含んでいたか。
-fn apply_bytes(txn: &mut yrs::TransactionMut<'_>, payload: &[u8]) -> Result<bool, CollabError> {
-    let has_bigint = wire::check_update(payload)?;
+fn apply_bytes(txn: &mut yrs::TransactionMut<'_>, payload: &[u8]) -> Result<(), CollabError> {
+    wire::check_update(payload)?;
     let update =
         Update::decode_v1(payload).map_err(|e| CollabError::InvalidUpdate(e.to_string()))?;
     txn.apply_update(update)
-        .map_err(|e| CollabError::InvalidUpdate(e.to_string()))?;
-    Ok(has_bigint)
+        .map_err(|e| CollabError::InvalidUpdate(e.to_string()))
 }
 
 #[cfg(test)]
@@ -578,6 +526,13 @@ mod tests {
         assert_eq!(&*removed.clients[&ClientID::new(client)].json, "null");
     }
 
+    /// 在席している client。
+    fn present(live: &LiveDoc) -> Vec<u64> {
+        let awareness = live.read_awareness().expect("lock");
+        let active = awareness.iter().filter(|(_, s)| s.data.is_some());
+        active.map(|(id, _)| id.get()).collect()
+    }
+
     #[test]
     fn 切断した_client_の記録は上限までしか残らない() {
         let max = wire::MAX_AWARENESS_CLIENTS;
@@ -590,8 +545,10 @@ mod tests {
         assert_eq!(records(), 1 + max, "上限までは残す");
         come_and_go(&live, max as u64 + 2);
         assert_eq!(records(), 2, "超えたら在席と今回の削除だけにする");
-        let full = live.awareness_full().expect("full").expect("在席あり");
-        assert_eq!(full, state(1), "配るのは在席だけで、clock も変わらない");
+        assert_eq!(present(&live), [1], "在席は残る");
+        let full = live.awareness_full().expect("full").expect("記録あり");
+        let kept = &state(1).clients[&ClientID::new(1)];
+        assert_eq!(&full.clients[&ClientID::new(1)], kept, "clock も変わらない");
     }
 
     #[test]
@@ -599,13 +556,13 @@ mod tests {
         let live = live();
         come_and_go(&live, 2);
         live.apply_awareness(state(2)).expect("遅れて届いた状態");
-        assert!(live.awareness_full().expect("full").is_none());
+        assert!(present(&live).is_empty());
         // 記録を整理した直後でも、今回切断した分は戻らない。
         let last = wire::MAX_AWARENESS_CLIENTS as u64 + 2;
         for client in 3..=last {
             come_and_go(&live, client);
         }
         live.apply_awareness(state(last)).expect("遅れて届いた状態");
-        assert!(live.awareness_full().expect("full").is_none());
+        assert!(present(&live).is_empty());
     }
 }

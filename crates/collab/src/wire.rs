@@ -1,8 +1,8 @@
 //! 受信データの件数と深さの検査（yrs のデコードの前に通す）。
 //!
 //! yrs の v1 形式を先頭から順にたどり、書かれた件数が残りのバイト数に収まるか、値の入れ子が
-//! [`MAX_VALUE_DEPTH`] 以内かを確かめる。文字列の中身や値の妥当性は見ない
-//! （それは yrs のデコードが断る）。
+//! [`MAX_VALUE_DEPTH`] 以内かを確かめる。クライアント ID と clock が
+//! 表せる範囲にあるかも見る。値の妥当性は見ない（それは yrs のデコードが断る）。
 //!
 //! **読み進め方は yrs のデコードと揃える。** ずれると別の位置を件数や値として読むため、数値と
 //! 長さの読み取りは yrs の [`Cursor`] をそのまま使い、消費したバイト数が yrs と一致することを
@@ -38,6 +38,9 @@ pub const MAX_STATE_VECTOR_CLIENTS: usize = 1_000_000;
 /// クライアント ID の上限（JS の安全な整数。yrs の `ClientID` が表せる範囲）。
 const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
 
+/// clock の上限。yrs は u32 で持ち、適用や離席のたびに足すので、余裕を残した値にする。
+const MAX_CLOCK: u64 = i32::MAX as u64;
+
 type Check<T = ()> = Result<T, CollabError>;
 
 /// y-sync の 1 メッセージを確かめる。update の中身は見ない（適用の直前に [`check_update`]）。
@@ -58,9 +61,8 @@ pub(crate) fn check_message(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-/// update（v1）を確かめる。小さい整数の BigInt を含むなら `true`（yrs は読んだ後に Number と
-/// 区別せず、書き出すと Number になる。大きい値は BigInt のまま往復するので数えない）。
-pub(crate) fn check_update(bytes: &[u8]) -> Check<bool> {
+/// update（v1）を確かめる。
+pub(crate) fn check_update(bytes: &[u8]) -> Check {
     skip_update(&mut Cursor::new(bytes))
 }
 
@@ -87,33 +89,31 @@ fn check_awareness(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-/// 以下の `skip_*` のうち真偽値を返すものは、読み飛ばした値に小さい整数の BigInt が
-/// あったかを返す。
-fn skip_update(cur: &mut Cursor<'_>) -> Check<bool> {
-    let mut bigint = false;
+fn skip_update(cur: &mut Cursor<'_>) -> Check {
     for _ in 0..read_count(cur, 3)? {
         let blocks: u32 = cur.read_var().map_err(unreadable)?;
-        skip_id(cur)?; // client と開始 clock
+        skip_client(cur)?;
+        let mut clock = read_clock(cur)?;
         for _ in 0..fitting(cur, blocks as usize, 2)? {
-            bigint |= skip_block(cur)?;
+            clock = advance(clock, skip_block(cur)?)?;
         }
     }
     // 削除された範囲（client ごとの clock と長さの列）。
     for _ in 0..read_count(cur, 2)? {
         skip_client(cur)?;
         for _ in 0..read_count(cur, 2)? {
-            skip_var(cur)?;
-            skip_var(cur)?;
+            let clock = read_clock(cur)?;
+            advance(clock, read_clock(cur)?)?;
         }
     }
-    Ok(bigint)
+    Ok(())
 }
 
-fn skip_block(cur: &mut Cursor<'_>) -> Check<bool> {
+/// ブロックを 1 つ読み飛ばし、進む clock の量（中身の長さ）を返す。
+fn skip_block(cur: &mut Cursor<'_>) -> Check<u64> {
     let info = cur.read_u8().map_err(unreadable)?;
     if info == BLOCK_GC_REF_NUMBER || info == BLOCK_SKIP_REF_NUMBER {
-        skip_var(cur)?;
-        return Ok(false);
+        return read_clock(cur);
     }
     if info & HAS_ORIGIN != 0 {
         skip_id(cur)?;
@@ -136,20 +136,32 @@ fn skip_block(cur: &mut Cursor<'_>) -> Check<bool> {
     skip_content(cur, info & 0b1111)
 }
 
-fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check<bool> {
+/// ブロックの中身を読み飛ばし、その長さ（yrs の `ItemContent::len` と同じ数え方）を返す。
+fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check<u64> {
     match kind {
-        BLOCK_ITEM_DELETED_REF_NUMBER => skip_var(cur)?,
+        BLOCK_ITEM_DELETED_REF_NUMBER => return read_clock(cur),
         BLOCK_ITEM_JSON_REF_NUMBER => {
             // yrs は書かれた件数より 1 つ多く読む（旧形式。揃えないと読む位置がずれる）。
-            let strings = read_count(cur, 1)?;
-            for _ in 0..=strings {
+            let strings = read_count(cur, 1)? + 1;
+            for _ in 0..strings {
                 skip_buf(cur)?;
             }
+            return Ok(strings as u64);
+        }
+        // 文字列は UTF-16 で数える。
+        BLOCK_ITEM_STRING_REF_NUMBER => {
+            let text = cur.read_string().map_err(unreadable)?;
+            return Ok(text.encode_utf16().count() as u64);
+        }
+        BLOCK_ITEM_ANY_REF_NUMBER => {
+            let values = read_count(cur, 1)?;
+            for _ in 0..values {
+                skip_value(cur)?;
+            }
+            return Ok(values as u64);
         }
         // Embed は JSON の文字列で、入れ子は serde_json の上限が断る。
-        BLOCK_ITEM_BINARY_REF_NUMBER
-        | BLOCK_ITEM_STRING_REF_NUMBER
-        | BLOCK_ITEM_EMBED_REF_NUMBER => skip_buf(cur)?,
+        BLOCK_ITEM_BINARY_REF_NUMBER | BLOCK_ITEM_EMBED_REF_NUMBER => skip_buf(cur)?,
         BLOCK_ITEM_FORMAT_REF_NUMBER => {
             skip_buf(cur)?;
             skip_buf(cur)?;
@@ -166,20 +178,13 @@ fn skip_content(cur: &mut Cursor<'_>, kind: u8) -> Check<bool> {
             | TYPE_REFS_UNDEFINED => {}
             _ => return Err(rejected("未知の型")),
         },
-        BLOCK_ITEM_ANY_REF_NUMBER => {
-            let mut bigint = false;
-            for _ in 0..read_count(cur, 1)? {
-                bigint |= skip_value(cur)?;
-            }
-            return Ok(bigint);
-        }
         BLOCK_ITEM_DOC_REF_NUMBER => {
             skip_buf(cur)?;
-            return skip_value(cur);
+            skip_value(cur)?;
         }
         _ => return Err(rejected("未知のブロック")),
     }
-    Ok(false)
+    Ok(1)
 }
 
 /// 読みかけの配列・Map。
@@ -189,8 +194,7 @@ struct Open {
 }
 
 /// 値を 1 つ読み飛ばす。入れ子は積んだ [`Open`] で数え、上限を超えたら断る。
-fn skip_value(cur: &mut Cursor<'_>) -> Check<bool> {
-    let mut bigint = false;
+fn skip_value(cur: &mut Cursor<'_>) -> Check {
     let mut open: Vec<Open> = Vec::new();
     loop {
         // 種別の番号は lib0 の Any（yrs の `Any::decode` と同じ表）。
@@ -206,18 +210,12 @@ fn skip_value(cur: &mut Cursor<'_>) -> Check<bool> {
                 skip_buf(cur)?;
                 None
             }
-            // bigint
-            122 => {
-                let n = cur.read_i64().map_err(unreadable)?;
-                bigint |= i32::try_from(n).is_ok();
-                None
-            }
-            // float32 / float64
+            // float32 / float64 / bigint
             124 => {
                 cur.read_exact(4).map_err(unreadable)?;
                 None
             }
-            123 => {
+            122 | 123 => {
                 cur.read_exact(8).map_err(unreadable)?;
                 None
             }
@@ -240,7 +238,7 @@ fn skip_value(cur: &mut Cursor<'_>) -> Check<bool> {
             open.pop();
         }
         let Some(current) = open.last_mut() else {
-            return Ok(bigint);
+            return Ok(());
         };
         current.remaining -= 1;
         if current.is_map {
@@ -268,9 +266,18 @@ fn at_most(value: usize, max: usize) -> Check {
     Ok(())
 }
 
-fn skip_var(cur: &mut Cursor<'_>) -> Check {
-    let _: u64 = cur.read_var().map_err(unreadable)?;
-    Ok(())
+/// clock（か長さ）を 1 つ読む。
+fn read_clock(cur: &mut Cursor<'_>) -> Check<u64> {
+    let clock: u64 = cur.read_var().map_err(unreadable)?;
+    advance(clock, 0)
+}
+
+/// clock を進める。[`MAX_CLOCK`] を超えるなら断る。
+fn advance(clock: u64, len: u64) -> Check<u64> {
+    match clock.checked_add(len) {
+        Some(end) if end <= MAX_CLOCK => Ok(end),
+        _ => Err(rejected("clock が範囲の外")),
+    }
 }
 
 /// クライアント ID を 1 つ読み飛ばす。
@@ -285,7 +292,8 @@ fn skip_client(cur: &mut Cursor<'_>) -> Check {
 /// ID（client と clock）を 1 つ読み飛ばす。
 fn skip_id(cur: &mut Cursor<'_>) -> Check {
     skip_client(cur)?;
-    skip_var(cur)
+    read_clock(cur)?;
+    Ok(())
 }
 
 fn skip_buf(cur: &mut Cursor<'_>) -> Check {

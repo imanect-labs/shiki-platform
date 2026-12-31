@@ -230,7 +230,7 @@ fn 件数は中身に合うものだけ通る() {
             if i < 2 {
                 check_message(&bytes)
             } else {
-                check_update(&[&bytes, tail].concat()).map(drop)
+                check_update(&[&bytes, tail].concat())
             }
         };
         assert!(check(build(list(2, 2, item))).is_ok(), "{i}: 件数どおり");
@@ -322,17 +322,16 @@ fn クライアント_id_は表せる範囲だけ通る() {
                 &[&[1], &id[..], &[0, 0]].concat(),
             )),
             // ブロックの持ち主
-            check_update(&[&[1, 1], &id[..], &[0, BLOCK_GC_REF_NUMBER, 1, 0]].concat()).map(drop),
+            check_update(&[&[1, 1], &id[..], &[0, BLOCK_GC_REF_NUMBER, 1, 0]].concat()),
             // 左右の参照先と、親の要素
-            check_update(&block(&[HAS_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER], &id)).map(drop),
+            check_update(&block(&[HAS_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER], &id)),
             check_update(&block(
                 &[HAS_RIGHT_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER],
                 &id,
-            ))
-            .map(drop),
-            check_update(&block(&[BLOCK_ITEM_DELETED_REF_NUMBER, 0], &id)).map(drop),
+            )),
+            check_update(&block(&[BLOCK_ITEM_DELETED_REF_NUMBER, 0], &id)),
             // 削除された範囲の持ち主
-            check_update(&[&[0, 1], &id[..], &[1, 0, 1]].concat()).map(drop),
+            check_update(&[&[0, 1], &id[..], &[1, 0, 1]].concat()),
         ]
     };
     for (i, result) in positions(MAX_CLIENT_ID).into_iter().enumerate() {
@@ -344,21 +343,66 @@ fn クライアント_id_は表せる範囲だけ通る() {
 }
 
 #[test]
-fn 小さい整数の_bigint_の有無が分かる() {
-    let bigint = |n: i64| [&[122][..], &n.to_be_bytes()].concat();
-    for (value, expected) in [
-        (bigint(2), true),
-        (bigint(-2), true),
-        (bigint(i64::from(i32::MAX) + 1), false),
-        (vec![125, 2], false),
-    ] {
-        let one = [&[1], &value[..]].concat();
-        let in_array = [&[1, 117, 2, 126], &value[..]].concat();
-        for content in [one, in_array] {
-            let update = single_block(&map_entry(BLOCK_ITEM_ANY_REF_NUMBER, &content));
-            assert_eq!(check_update(&update).unwrap(), expected, "{content:?}");
-        }
+fn clock_は範囲の中だけ通る() {
+    let positions = |clock: u64| {
+        let end = var(clock);
+        let before = var(clock - 2);
+        let block = |block: &[u8]| [&[1, 1, 1], &before[..], block, &[0]].concat();
+        let string = [
+            &[BLOCK_ITEM_STRING_REF_NUMBER, 1, 1, b'm', 4][..],
+            "🙂".as_bytes(),
+        ]
+        .concat();
+        [
+            check_message(&framed(
+                &[MSG_SYNC, MSG_SYNC_STEP_1],
+                &[&[1, 1], &end[..]].concat(),
+            )),
+            check_message(&framed(
+                &[MSG_AWARENESS],
+                &[&[1, 1], &end[..], &[0]].concat(),
+            )),
+            // 長さを足した終わりの位置
+            check_update(&block(&[BLOCK_GC_REF_NUMBER, 2])),
+            check_update(&block(&[BLOCK_ITEM_DELETED_REF_NUMBER, 1, 1, b'm', 2])),
+            check_update(&block(&[
+                BLOCK_ITEM_ANY_REF_NUMBER,
+                1,
+                1,
+                b'm',
+                2,
+                126,
+                126,
+            ])),
+            check_update(&block(&string)), // UTF-16 で 2 つ
+            check_update(&block(&[
+                BLOCK_ITEM_JSON_REF_NUMBER,
+                1,
+                1,
+                b'm',
+                1,
+                1,
+                b'a',
+                1,
+                b'a',
+            ])),
+            // 参照先
+            check_update(&single_block(
+                &[
+                    &[HAS_ORIGIN | BLOCK_ITEM_DELETED_REF_NUMBER, 1],
+                    &end[..],
+                    &[1],
+                ]
+                .concat(),
+            )),
+            // 削除された範囲の終わり
+            check_update(&[&[0, 1, 1, 1], &before[..], &[2]].concat()),
+        ]
+    };
+    for (i, result) in positions(MAX_CLOCK).into_iter().enumerate() {
+        assert!(result.is_ok(), "{i}: 上限ちょうど {result:?}");
     }
-    // yrs が BigInt のまま書き出す値は数えない（読み込みのたびに直そうとしない）。
-    assert!(!check_update(&update_with(Any::from(i64::MAX - 1))).unwrap());
+    for (i, result) in positions(MAX_CLOCK + 1).into_iter().enumerate() {
+        assert!(result.is_err(), "{i}: 上限を 1 つ超える");
+    }
 }
