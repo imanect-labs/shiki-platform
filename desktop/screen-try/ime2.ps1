@@ -12,7 +12,7 @@ public static class I {
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
 $edge="${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 function T($s){ foreach($c in $s.ToUpper().ToCharArray()){ [W]::Key([byte]$c) }; Start-Sleep -Milliseconds 800 }
-function Try($name, [scriptblock]$on) {
+function Attempt($name, [scriptblock]$on) {
   "=== $name"
   Start-Process $edge "--app=file:///$($PSScriptRoot -replace '\\','/')/page.html --user-data-dir=$PWD\prof-$name --no-first-run --window-size=900,650 --window-position=50,50"
   Start-Sleep 8
@@ -22,8 +22,8 @@ function Try($name, [scriptblock]$on) {
   [W]::Key(0x0D); Start-Sleep 1; Shot "$name-3enter"
   Get-Process msedge -ea 0 | ? { $_.MainWindowTitle -eq 't' } | % { $_.CloseMainWindow() | Out-Null }; Start-Sleep 2
 }
-Try sentence8 { [W]::Key(0x16); Start-Sleep 1; [I]::Set(4, 8) }
-Try hiragana { [W]::Key(0xF2) }
-Try kanji { [W]::Key(0x19) }
-Try imeon { [W]::Key(0x16) }
+Attempt sentence8 { [W]::Key(0x16); Start-Sleep 1; [I]::Set(4, 8) }
+Attempt hiragana { [W]::Key(0xF2) }
+Attempt kanji { [W]::Key(0x19) }
+Attempt imeon { [W]::Key(0x16) }
 Get-ItemProperty "HKCU:\Software\Microsoft\IME\15.0\IMEJP\MSIME" -ea 0 | fl
