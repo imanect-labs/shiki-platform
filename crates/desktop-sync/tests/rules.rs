@@ -822,6 +822,104 @@ fn nothing_goes_into_another_folder_of_the_same_name() {
 }
 
 #[test]
+fn nothing_goes_into_a_replaced_sync_folder() {
+    // 計画した後で、同期するフォルダそのものが、同じ名前の別のフォルダに差し替わる。
+    let mut world = synced();
+    world.pc_mkdir("d");
+    world.pc_write("d/b.txt");
+    world.pc_write("x.txt");
+    world.pc_write("gone.txt");
+    world.sync();
+    world.pc_write("new.txt");
+    world.pc_mkdir("new");
+    world.pc_move("d/b.txt", "b.txt");
+    world.drive_write("theirs.txt");
+    world.drive_mkdir("theirs");
+    world.drive_move("a.txt", "a2.txt");
+    world.pc_write("x.txt");
+    world.drive_write("x.txt");
+    world.pc_delete("gone.txt");
+    let steps = world.plan().steps;
+    let mut checked = BTreeSet::new();
+    for (number, step) in steps.iter().enumerate() {
+        let mut world = world.clone();
+        let mut returned = world.run(&steps[..number]);
+        match step.action {
+            Action::SendNew { .. }
+            | Action::CreateDriveFolder { .. }
+            | Action::MoveOnDrive { .. } => world.drive_root = "別のフォルダ".into(),
+            Action::PlaceOnPc { .. }
+            | Action::CreatePcFolder { .. }
+            | Action::MoveOnPc { .. }
+            | Action::CopyOnPc { .. }
+            | Action::TrashOnDrive { .. } => world.pc_root = "別のフォルダ".into(),
+            _ => continue,
+        }
+        let kind = format!("{:?}", step.action);
+        checked.insert(kind.split(' ').next().map(String::from));
+        let done = world.execute(step, number, &mut returned);
+        assert!(done.is_err_and(|why| why.contains("親が違う")), "{step:#?}");
+    }
+    // 置き先のある 7 種類と、Drive での削除。
+    assert_eq!(checked.len(), 8, "{checked:?}");
+}
+
+#[test]
+fn deletion_is_not_sent_once_the_folder_around_it_changed() {
+    type Change = fn(&mut World);
+    let changes: [(Change, &str); 3] = [
+        // PC でフォルダごと動かし、消したものを戻した。
+        (
+            |w| {
+                w.pc_move("d", "e");
+                w.pc_write("e/a.txt");
+                w.pc_write("e/s/b.txt");
+                if w.pc_free("e/k", None) {
+                    w.pc_mkdir("e/k");
+                }
+            },
+            "親が違う",
+        ),
+        // Drive で、入っているフォルダを改名して、元に戻した。
+        (
+            |w| {
+                w.drive_move("d", "e");
+                w.drive_move("e", "d");
+            },
+            "入っているフォルダが変わった",
+        ),
+        // 1 つ上のフォルダが、Drive で動いて戻った。
+        (
+            |w| {
+                w.drive_at("d").version += 2;
+            },
+            "入っているフォルダが変わった",
+        ),
+    ];
+    for (change, why) in changes {
+        for gone in ["d/a.txt", "d/k", "d/s/b.txt"] {
+            let mut world = World::new(Mode::TwoWay);
+            for folder in ["d", "d/k", "d/s"] {
+                world.pc_mkdir(folder);
+            }
+            world.pc_write("d/a.txt");
+            world.pc_write("d/s/b.txt");
+            world.sync();
+            world.pc_delete(gone);
+            let steps = world.plan().steps;
+            assert!(matches!(steps[0].action, Action::TrashOnDrive { .. }));
+            change(&mut world);
+            let done = world.execute(&steps[0], 0, &mut Returned::default());
+            assert!(done.is_err_and(|e| e.contains(why)), "{gone}: {steps:#?}");
+            // 一覧を取り直せば、Drive のものは消えない。
+            world.sync();
+            world.assert_same_on_both();
+            assert_eq!(world.drive.len(), 5);
+        }
+    }
+}
+
+#[test]
 fn new_folder_made_by_the_plan_is_named_as_the_parent() {
     let mut world = World::new(Mode::TwoWay);
     world.pc_mkdir("d");
@@ -842,7 +940,8 @@ fn new_folder_made_by_the_plan_is_named_as_the_parent() {
             other => unreachable!("{other:?}"),
         });
     }
-    assert!(parents.contains("Root"), "{parents:?}");
+    let roots = parents.iter().filter(|p| p.contains("root"));
+    assert_eq!(roots.count(), 2, "{parents:?}");
     let by_step = parents.iter().filter(|p| p.starts_with("CreatedByStep"));
     assert_eq!(by_step.count(), 2, "{parents:?}");
     world.sync();
@@ -889,6 +988,41 @@ fn a_third_content_after_an_interrupted_replacement_asks() {
         world.pc_put("a.txt", theirs.unwrap());
         assert_eq!(world.sync().held, []);
         world.assert_same_on_both();
+    }
+}
+
+#[test]
+fn a_third_content_after_an_interrupted_replacement_survives_losing_access() {
+    // 競合で置き換え始めたところで止まり、本人が前に一致した内容に戻し、その後で権限を失った。
+    for moved in [false, true] {
+        let mut world = synced();
+        let agreed = world.pc_digest("a.txt").unwrap();
+        world.pc_write("b.txt");
+        world.sync();
+        world.pc_write("a.txt");
+        world.drive_write("a.txt");
+        let steps = world.plan().steps;
+        let replace = steps
+            .iter()
+            .position(|s| matches!(s.action, Action::ReplaceOnPc { .. }));
+        let replace = replace.unwrap();
+        world.run(&steps[..replace]);
+        world.ledger.prepare(&steps[replace].action).unwrap();
+        world.backups.insert(world.drive_id("a.txt").unwrap());
+        world.pc_put("a.txt", agreed);
+        world.drive_lose_access("a.txt");
+        let mut want = ("a.txt", HoldReason::AccessLostWithUnsentEdit);
+        if moved {
+            // 台帳の別のファイルの場所へ動かされていれば、どちらなのかを聞く。
+            world.pc_delete("b.txt");
+            world.pc_move("a.txt", "b.txt");
+            want = ("b.txt", HoldReason::AnotherFileInItsPlace);
+        }
+        let plan = world.sync();
+        assert_eq!(count(&plan, |a| matches!(a, Action::PurgeFromPc { .. })), 0);
+        assert!(held(&plan).contains(&want));
+        assert_eq!(world.pc_digest(want.0), Some(agreed));
+        assert!(world.backups.is_empty());
     }
 }
 
@@ -1554,6 +1688,26 @@ fn one_way_still_purges_what_came_from_drive() {
     assert_eq!(world.pc_digest("d/renamed.txt"), None);
     assert_eq!(world.pc_digest("d/mine.txt"), Some(updated));
     assert!(held(&plan).contains(&("d/mine.txt", HoldReason::AccessLostInOneWay)));
+}
+
+#[test]
+fn folder_made_in_place_of_a_lost_one_is_kept_every_time() {
+    // 権限を失ったフォルダは、両側で別の名前に変わったフォルダの場所へ動き、元の場所には本人が同じ名前で作り直した。
+    let mut world = World::new(Mode::TwoWay);
+    world.pc_mkdir("mine");
+    world.drive_mkdir("other");
+    world.sync();
+    world.pc_delete("other");
+    world.pc_move("mine", "other");
+    world.pc_mkdir("mine");
+    world.drive_lose_access("mine");
+    world.pc_move("other", "moved");
+    world.drive_move("other", "moved");
+    let plan = world.sync();
+    assert_eq!(count(&plan, |a| matches!(a, Action::PurgeFromPc { .. })), 0);
+    // 元のフォルダのファイル ID が台帳から消えた後も、本人のフォルダを消さない。
+    assert_eq!(world.sync().held, plan.held);
+    assert!(world.pc.contains_key("mine"));
 }
 
 #[test]

@@ -78,8 +78,8 @@ impl PcTarget {
 /// 置き先のフォルダ。パスが同じでも、別のフォルダに差し替わっていたら置かないように、ID で指す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParentFolder<Id> {
-    /// 同期するフォルダそのもの。
-    Root,
+    /// もとからあるフォルダ。同期するフォルダそのものも、その ID（[`crate::PcListing::root_id`]・
+    /// [`crate::DriveListing::root_id`]）で指す。
     Existing(Id),
     /// この計画の、この番号（[`Plan::steps`] の添え字）の操作で作ったフォルダ。ID は、その操作の結果で分かる。
     CreatedByStep(usize),
@@ -102,15 +102,26 @@ impl PcVacant {
     }
 }
 
-/// 条件: PC のこのパスに、ちょうどこの名前のものが無いままである（大文字と小文字だけが違うものは、あってもよい）。
+/// 条件: PC のこのパスに、ちょうどこの名前のものが無いままで（大文字と小文字だけが違うものは、あってもよい）、上のフォルダの
+/// うち PC にあるいちばん近いものが、`folder_path` に `folder` のままである（フォルダごと動かして、中のものを戻したときに
+/// 気づくため）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcMissing {
     pub(crate) path: RelPath,
+    pub(crate) folder_path: Option<RelPath>,
+    pub(crate) folder: ParentFolder<FileId>,
 }
 
 impl PcMissing {
     pub fn path(&self) -> &RelPath {
         &self.path
+    }
+    /// `None` なら、同期するフォルダそのもの。
+    pub fn folder_path(&self) -> Option<&RelPath> {
+        self.folder_path.as_ref()
+    }
+    pub fn folder(&self) -> &ParentFolder<FileId> {
+        &self.folder
     }
 }
 
@@ -140,6 +151,22 @@ impl DriveTarget {
     }
     pub fn kind(&self) -> ItemKind {
         self.kind
+    }
+    pub fn version(&self) -> ExpectedVersion {
+        self.version
+    }
+}
+
+/// 条件: Drive のこのフォルダが、この版のままである（改名・移動・復元されていない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveFolderVersion {
+    pub(crate) id: DriveId,
+    pub(crate) version: ExpectedVersion,
+}
+
+impl DriveFolderVersion {
+    pub fn id(&self) -> &DriveId {
+        &self.id
     }
     pub fn version(&self) -> ExpectedVersion {
         self.version
@@ -228,7 +255,7 @@ pub struct Record {
 /// ```compile_fail,E0451
 /// // 条件の値は、外からは作れない。
 /// let path = desktop_sync::RelPath::parse("a").unwrap();
-/// let parent = desktop_sync::ParentFolder::Root;
+/// let parent = desktop_sync::ParentFolder::CreatedByStep(0);
 /// let vacant = desktop_sync::PcVacant { path, parent };
 /// ```
 ///
@@ -237,7 +264,7 @@ pub struct Record {
 /// // パスだけでは、移動を書けない。
 /// fn unconditional(item: DriveTarget) -> Action {
 ///     let to = RelPath::parse("a").unwrap();
-///     Action::TrashOnDrive { item: desktop_sync::Removal::EmptyFolder(item), missing_on_pc: to }
+///     Action::TrashOnDrive { item: desktop_sync::Removal::EmptyFolder(item), missing_on_pc: to, inside: Vec::new() }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,10 +285,12 @@ pub enum Action {
         to: DriveVacant,
         on_pc: PcTarget,
     },
-    /// Drive のごみ箱へ移す。
+    /// Drive のごみ箱へ移す。`inside` は、入っているフォルダの全部（近いものから。同期するフォルダそのものは含まない）。
+    /// どれかが Drive で変わっていれば、消さずに PC に戻すので、版が同じままであることも条件にする。
     TrashOnDrive {
         item: Removal<DriveIdleFile, DriveTarget>,
         missing_on_pc: PcMissing,
+        inside: Vec<DriveFolderVersion>,
     },
     /// Drive のファイルを PC に置く。
     PlaceOnPc { source: DriveFile, to: PcVacant },

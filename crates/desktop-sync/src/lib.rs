@@ -10,7 +10,8 @@
 //! 2. [`Plan::halt`] があれば、全体を止めて本人に知らせる。**そのときも、返された `steps` は 3 のとおり実行する**
 //!    （[`Halt::TooManyDeletions`] では、権限を失ったものを消す操作だけが残っている。やめると、見せてはいけない内容が残る）。
 //! 3. [`Plan::steps`] を上から順に実行する。**実行の直前に、操作が持つ条件を確かめる。** 外れていたら、そこでやめて
-//!    1 に戻る。1 つごとに、実行する前に [`Ledger::prepare`]、終わったら [`Ledger::commit`] で台帳に書いて保存する。
+//!    1 に戻る。パスは、一覧を取ったのと同じフォルダ（`root_id`）からたどる。フォルダそのものが差し替わっていないかも、
+//!    操作ごとに確かめる。1 つごとに、実行する前に [`Ledger::prepare`]、終わったら [`Ledger::commit`] で台帳に書いて保存する。
 //!    実行している間にモードを変えたときも、そこでやめて 1 に戻る（残りは、前のモードの規則で決めたもの）。
 //! 4. [`Plan::held`] を、理由に応じて画面に出す（[`HoldReason::attention`]）。
 //!
@@ -44,9 +45,9 @@ pub use ledger::{Arriving, CommitError, Ledger, LedgerEntry, Origin, Receipt};
 pub use names::{is_os_managed, is_temporary, name_problem, CopyNaming, Date, NameProblem};
 pub use path::{InvalidPath, RelPath};
 pub use plan::{
-    Action, Attention, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant,
-    ExpectedVersion, Halt, Held, HoldReason, OldDeletionChoice, ParentFolder, PcFile, PcFolder,
-    PcMissing, PcTarget, PcVacant, Plan, Record, Removal, Step, StepReason,
+    Action, Attention, DriveFile, DriveFolderVersion, DriveGone, DriveIdleFile, DriveTarget,
+    DriveVacant, ExpectedVersion, Halt, Held, HoldReason, OldDeletionChoice, ParentFolder, PcFile,
+    PcFolder, PcMissing, PcTarget, PcVacant, Plan, Record, Removal, Step, StepReason,
 };
 
 /// 何をするかを決める。同じ入力には、いつも同じ答えを返す。
@@ -58,6 +59,8 @@ pub fn decide(input: &Input<'_>) -> Plan {
             .map(|id| (id.clone(), Gone::AccessLost))
             .collect();
         let drive = DriveSnapshot::Listed(DriveListing {
+            // 中の全部の権限が無いので、ここへ置く操作は出ない。
+            root_id: DriveId("".into()),
             root_access: Access::ViewOnly,
             items: Vec::new(),
             gone,

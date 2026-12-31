@@ -210,6 +210,9 @@ impl World {
                         self.written_on_pc.remove(&d);
                     }
                 }
+                for node in [&x, &y] {
+                    self.placed.remove(&node.file_id);
+                }
                 self.pc.insert(a, y);
                 self.pc.insert(b, x);
             }
@@ -229,12 +232,10 @@ impl World {
                     return None;
                 }
                 let node = self.pc[&from].clone();
-                let content = node.content;
+                let file_id = node.file_id;
                 self.pc_free(&to, None).then(|| self.pc.insert(to, node))?;
                 // 本人が別の場所に写したものは、権限を失っても回収できない（§5.4）。
-                if let PcContent::File(digest) = content {
-                    self.written_on_drive.remove(&digest);
-                }
+                self.own_copies.insert(file_id);
             }
             Op::PcBusy(n) => {
                 let p = self.pc_file(n)?;
@@ -315,7 +316,8 @@ impl World {
                 let digest = self.pc_digest(&p)?;
                 (self.drive_free(&p) || self.drive_digest(&p).is_some())
                     .then(|| self.drive_put(&p, digest))?;
-                self.written_on_drive.remove(&digest);
+                // 同じ内容を、本人も Drive に置いた。
+                self.own_copies.insert(self.pc[&p].file_id);
             }
             Op::MoveOnBoth(n, at, name) => {
                 let from = pick(&self.pc_paths(|_| true), n)?;

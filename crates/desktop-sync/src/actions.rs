@@ -1,11 +1,13 @@
 //! 決めたことを操作にして積み、同じことを木にも当てる。条件は、**その操作の番が来たときの姿**で作る。
 
-use crate::input::{Access, Digest, DriveContent, ItemKind, PcContent};
+use crate::input::{Access, Digest, DriveContent, FileId, ItemKind, PcContent};
 use crate::ledger::Origin;
 use crate::names::{is_copy_of, CopyKind};
+use crate::path::RelPath;
 use crate::plan::{
-    Action, DriveFile, DriveGone, DriveIdleFile, DriveTarget, DriveVacant, ExpectedVersion,
-    ParentFolder, PcFile, PcFolder, PcMissing, PcTarget, PcVacant, Record, Removal, StepReason,
+    Action, DriveFile, DriveFolderVersion, DriveGone, DriveIdleFile, DriveTarget, DriveVacant,
+    ExpectedVersion, ParentFolder, PcFile, PcFolder, PcMissing, PcTarget, PcVacant, Record,
+    Removal, StepReason,
 };
 use crate::planner::{Planner, Side};
 use crate::settle::Place;
@@ -397,9 +399,11 @@ impl Planner<'_> {
                 }
             }
             (None, Some(target)) => {
-                let missing_on_pc = PcMissing {
-                    path: target.path.clone(),
+                let above = self.folders_above_on_drive(index);
+                let Some(missing_on_pc) = self.missing_on_pc(&target.path, &above) else {
+                    return;
                 };
+                let inside = self.folder_versions(&above);
                 let item = if is_file {
                     Removal::File(DriveIdleFile { target })
                 } else {
@@ -409,6 +413,7 @@ impl Planner<'_> {
                     Action::TrashOnDrive {
                         item,
                         missing_on_pc,
+                        inside,
                     },
                     StepReason::DeletedOnPc,
                 )
@@ -432,23 +437,68 @@ impl Planner<'_> {
         self.world.entities[index].state = State::Removed;
     }
 
+    /// Drive で入っているフォルダの全部。近いものから、同期するフォルダそのものまで。
+    fn folders_above_on_drive(&self, index: usize) -> Vec<usize> {
+        let mut above = Vec::new();
+        let mut at = index;
+        while at != ROOT {
+            at = self
+                .node(Side::Drive, at)
+                .map_or(ROOT, |node| self.place(Side::Drive, node).parent);
+            above.push(at);
+        }
+        above
+    }
+
+    /// 消すものは、もとから Drive にあるので、入っているフォルダも、この計画で作ったものではない（ID が必ずある）。
+    fn folder_versions(&self, above: &[usize]) -> Vec<DriveFolderVersion> {
+        let folders = above.iter().filter(|folder| **folder != ROOT);
+        let version = |at: &DriveAt| {
+            Some(DriveFolderVersion {
+                id: at.id.clone()?,
+                version: at.version,
+            })
+        };
+        folders
+            .filter_map(|folder| version(self.world.entities[*folder].drive_at()?))
+            .collect()
+    }
+
+    fn missing_on_pc(&self, path: &RelPath, above: &[usize]) -> Option<PcMissing> {
+        let nearest = above
+            .iter()
+            .copied()
+            .find(|folder| self.node(Side::Pc, *folder).is_some())?;
+        let folder_path = (nearest != ROOT)
+            .then(|| self.node(Side::Pc, nearest))
+            .flatten()
+            .map(|node| self.tree(Side::Pc).path(node));
+        Some(PcMissing {
+            path: path.clone(),
+            folder_path,
+            folder: self.pc_folder(nearest)?,
+        })
+    }
+
+    fn pc_folder(&self, folder: usize) -> Option<ParentFolder<FileId>> {
+        Some(match &self.world.entities[folder].pc.as_ref()?.file_id {
+            Some(id) => ParentFolder::Existing(id.clone()),
+            None => ParentFolder::CreatedByStep(*self.created.get(&(Side::Pc, folder))?),
+        })
+    }
+
     fn vacant_on_pc(&self, at: &Place) -> Option<PcVacant> {
         let folder = self.world.entities[at.parent].pc.as_ref()?;
-        let parent = match (&folder.file_id, at.parent) {
-            (_, ROOT) => ParentFolder::Root,
-            (Some(id), _) => ParentFolder::Existing(id.clone()),
-            (None, _) => ParentFolder::CreatedByStep(*self.created.get(&(Side::Pc, at.parent))?),
-        };
+        let parent = self.pc_folder(at.parent)?;
         let path = self.tree(Side::Pc).path_with(folder.node, &at.name);
         Some(PcVacant { path, parent })
     }
 
     fn vacant_on_drive(&self, at: &Place) -> Option<DriveVacant> {
         let folder = self.world.entities[at.parent].drive_at()?;
-        let parent = match (&folder.id, at.parent) {
-            (_, ROOT) => ParentFolder::Root,
-            (Some(id), _) => ParentFolder::Existing(id.clone()),
-            (None, _) => ParentFolder::CreatedByStep(*self.created.get(&(Side::Drive, at.parent))?),
+        let parent = match &folder.id {
+            Some(id) => ParentFolder::Existing(id.clone()),
+            None => ParentFolder::CreatedByStep(*self.created.get(&(Side::Drive, at.parent))?),
         };
         let path = self.tree(Side::Drive).path_with(folder.node, &at.name);
         Some(DriveVacant { path, parent })

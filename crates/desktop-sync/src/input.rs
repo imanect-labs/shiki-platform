@@ -116,6 +116,8 @@ pub enum DriveSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveListing {
+    /// 同期する Drive のフォルダそのものの ID。
+    pub root_id: DriveId,
     pub root_access: Access,
     /// 本人が見られる項目の全部。親のフォルダが見えない項目も入れてよい（触らずに返す）。
     pub items: Vec<DriveItem>,
@@ -199,7 +201,7 @@ pub(crate) fn listings_are_consistent(pc: &PcListing, drive: &DriveListing) -> b
         DriveContent::Folder => ItemKind::Folder,
         _ => ItemKind::File,
     };
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeSet::from([&drive.root_id]);
     is_tree(pc.items.iter().map(|i| (&i.path, pc_kind(i.content))))
         && has_no_file_above(drive.items.iter().map(|i| (&i.path, drive_kind(i.content))))
         && drive.items.iter().all(|i| ids.insert(&i.id))

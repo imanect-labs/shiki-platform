@@ -80,6 +80,7 @@ fn synced() -> Listings {
             complete: true,
         },
         drive: DriveListing {
+            root_id: DriveId("root".into()),
             root_access: Access::Edit,
             items: drive,
             gone: BTreeMap::new(),

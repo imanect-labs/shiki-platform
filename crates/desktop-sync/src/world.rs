@@ -148,7 +148,7 @@ impl World {
         });
 
         let world = World {
-            entities: vec![root_entity(drive.root_access, &pc.root_id)],
+            entities: vec![root_entity(drive, &pc.root_id)],
             pc: Tree::build(pc_items.iter().map(|i| &i.path)),
             drive: Tree::build(drive_items.iter().map(|i| &i.path)),
             ledger: Tree::build(entries.iter().map(|(_, e)| &e.path)),
@@ -441,6 +441,18 @@ impl<'a> Matcher<'a> {
             let Some(record) = entity.record.as_ref() else {
                 continue;
             };
+            // 台帳のファイル ID が別の項目のものになった後（[`Ledger`] の `put`）。ここにあるのは、本人が置き直したものかも
+            // しれない。
+            if record.file_id.is_none()
+                && !self.arriving.contains_key(&index)
+                && matches!(entity.drive, OnDrive::AccessLost)
+                && entity.pc.is_some()
+                && entity.state == State::Pending
+            {
+                self.world.entities[index].state =
+                    State::Held(HoldReason::AccessLostWithUnsentEdit);
+                continue;
+            }
             let original = record
                 .file_id
                 .as_ref()
@@ -469,8 +481,8 @@ impl<'a> Matcher<'a> {
             if entity.pc.is_none() && unchanged && from_file {
                 // 改名で、台帳の別のファイルの場所へ来ている。中身は送ったものと同じなので、聞かずに消せる。
                 self.world.entities[holder].pc = None;
-                self.take(index, node);
                 self.world.entities[index].state = State::Pending;
+                self.take(index, node);
                 self.release_from_place_of(index);
                 // もともとここにあったものは、改名で動いたか、PC で消えている。
                 self.world.entities[holder].state = State::Pending;
@@ -604,7 +616,13 @@ impl<'a> Matcher<'a> {
             }
         }
         if self.changed_while_replacing(owner, item.content) {
-            self.world.entities[owner].state = State::Held(HoldReason::ChangedWhileReplacing);
+            // 権限を失っていれば、送っていない編集として残す（前の版の退避は消す）。
+            let lost = matches!(self.world.entities[owner].drive, OnDrive::AccessLost);
+            self.world.entities[owner].state = State::Held(if lost {
+                HoldReason::AccessLostWithUnsentEdit
+            } else {
+                HoldReason::ChangedWhileReplacing
+            });
         }
         if self.is_hard_link(node) {
             self.hold_as_link(owner);
@@ -696,8 +714,8 @@ impl<'a> Matcher<'a> {
             OnDrive::At(at) => {
                 matches!(at.content, DriveContent::File { digest, .. } if !known && digest != here)
             }
-            // Drive で消えていても、PC のものをごみ箱へ移す前に聞く。
-            OnDrive::Deleted => !known,
+            // Drive で消えているか権限を失っていても、PC のものを消す前に聞く。
+            OnDrive::Deleted | OnDrive::AccessLost => !known,
             _ => false,
         }
     }
@@ -780,12 +798,12 @@ impl<'a> Matcher<'a> {
     }
 }
 
-fn root_entity(access: Access, file_id: &FileId) -> Entity {
+fn root_entity(listing: &DriveListing, file_id: &FileId) -> Entity {
     let drive = DriveAt {
         node: ROOT,
-        id: None,
+        id: Some(listing.root_id.clone()),
         version: ExpectedVersion::Exact(crate::input::Version(0)),
-        access,
+        access: listing.root_access,
         content: DriveContent::Folder,
     };
     let pc = OnPc {
