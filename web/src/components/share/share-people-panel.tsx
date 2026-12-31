@@ -409,9 +409,9 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
           title: "権限を変更できませんでした",
           description: e instanceof Error ? e.message : String(e),
         });
-        // 途中まで通った分を一覧に映す。
-        await refresh().catch(() => undefined);
         changedRef.current?.(forResource);
+        // 途中まで通った分を一覧に映す（知らせは、この読み直しを待たせない）。
+        await refresh().catch(() => undefined);
         return;
       }
       changedRef.current?.(forResource);

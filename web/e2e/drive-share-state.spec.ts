@@ -396,3 +396,72 @@ test("ドライブの一覧: 共有の応答だけが失われても、サーバ
   await closeShare(dialog);
   await expect(shareStateOf(page, file)).toHaveText("共有", { timeout: 10_000 });
 });
+
+test("ドライブの一覧: 権限の変更が途中で失敗したら、共有相手の読み直しを待たずに状態を取り直す", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { file } = await openWork(page);
+  await shareWithBob(page, file);
+  const dialog = await openShare(page, file);
+  const role = dialog.getByTestId("share-entry").getByRole("combobox");
+  await role.click();
+  await page.getByRole("option", { name: "編集", exact: true }).click();
+  await expect(role).toHaveText(/編集/, { timeout: 10_000 });
+  await expect(role).toBeEnabled();
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+
+  // 閲覧への引き下げは、編集の解除が通り、閲覧の付与が失敗する。その後の共有相手の読み直しは止めておく。
+  const people = gate();
+  cleanup.add(async () => people.open());
+  await page.route(/\/api\/nodes\/[^/]+\/shares$/, async (route) => {
+    const method = route.request().method();
+    if (method === "PUT") return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    if (method === "GET") await people.opened;
+    await route.fallback().catch(() => undefined);
+  });
+  await role.click();
+  await page.getByRole("option", { name: "閲覧", exact: true }).click();
+  await expect(page.getByText("権限を変更できませんでした", { exact: true }).first()).toBeVisible();
+  await closeShare(dialog);
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+});
+
+test("ドライブの一覧: ファイルの共有が終わっても、移った先の無関係なフォルダの一覧は読み直さない", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { folder, folderId, file } = await openWork(page);
+  const inner = uniqueName("中のフォルダ");
+  await createFolderApi(page, inner, folderId);
+
+  const share = gate();
+  const crumbs = gate();
+  cleanup.add(async () => {
+    share.open();
+    crumbs.open();
+  });
+  await page.route(/\/api\/nodes\/[^/]+\/shares$/, async (route) => {
+    if (route.request().method() === "PUT") await share.opened;
+    await route.continue();
+  });
+  // 移った先のパンくずは届かないままにする（中かどうかを、パンくずからは見分けられない）。
+  await page.route(/\/api\/nodes\/[^/]+\/breadcrumb$/, async (route) => {
+    await crumbs.opened;
+    await route.continue().catch(() => undefined);
+  });
+  const dialog = await openShare(page, file);
+  await dialog.getByPlaceholder("名前や部署で検索").fill("bob");
+  const asked = page.waitForRequest((r) => r.method() === "PUT" && r.url().endsWith("/shares"));
+  await dialog
+    .locator("li", { hasText: "bob@a-corp.example.com" })
+    .getByRole("button", { name: "共有", exact: true })
+    .click();
+  await asked;
+  await closeShare(dialog);
+  await nodeOf(page, folder).locator("[data-node-primary]").click();
+  await expect(shareStateOf(page, inner)).toHaveText("プライベート");
+
+  const lists = countListRequests(page);
+  share.open();
+  await expect(page.getByText(/と共有しました$/).first()).toBeVisible();
+  await page.waitForTimeout(1_000);
+  expect(lists.count(), "無関係な一覧を読み直さない").toBe(0);
+  await expect(nodeOf(page, inner)).toBeVisible();
+});
