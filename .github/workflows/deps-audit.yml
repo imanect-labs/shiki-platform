@@ -1,0 +1,100 @@
+name: 依存の脆弱性（npm・Python・Java・main・定期）
+
+# npm・Python・Java のロックファイル（ci/deps-audit.toml）を main で毎日調べ、high 以上が見つかれば 1 つの Issue にまとめる。
+# その Issue が開いている間は、新しい分が出た日だけコメントする（比べる相手は Issue の本文の見えない印に残す）。
+# Rust は deps-advisories.yml が見る。依存を変えた PR は ci.yml の deps-audit ジョブがゲートにする。
+# このワークフローは ci-ok に入らないので、ここが落ちても PR・マージキューは止まらない。
+on:
+  schedule:
+    # 毎日 1 回（09:41 JST）。Rust の検査（09:23）とずらす。
+    - cron: "41 0 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Issue を立てず、本文を Job Summary に出すだけにする"
+        type: boolean
+        default: false
+  # 検査のしくみを変えた PR では、Issue を立てずに（dry-run で）回して確かめる。
+  pull_request:
+    paths:
+      - ".github/workflows/deps-audit.yml"
+      - "scripts/deps-audit.py"
+      - "scripts/install-osv-scanner.sh"
+
+concurrency:
+  group: deps-audit-${{ github.ref }}
+  # Issue を書いている途中で止めない（PR の dry-run だけ、新しい push で古い run を止める）。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # 検査は読み取りの権限だけで回す。Issue を書く権限は下の report ジョブにだけ渡す。
+  audit:
+    name: OSV-Scanner（7 つのロックファイル）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      report: ${{ steps.audit.outputs.report }}
+    steps:
+      # 定期実行・手動実行は、起動したブランチに関係なく main を調べる。PR の dry-run は PR のマージ結果。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
+          persist-credentials: false
+      - name: OSV-Scanner を入れる
+        run: bash scripts/install-osv-scanner.sh "$RUNNER_TEMP/osv"
+      # 終了コード: 1 = 見つかった、2 = 検査が壊れている（どちらも Issue にする）、3 = 調べる先に届かない（Issue にしない）。
+      # PR の dry-run は、見つかった・届かないだけでは赤にしない（main の状態で、PR の差分の良し悪しを表さない）。
+      - name: 調べる
+        id: audit
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          code=0
+          python3 scripts/deps-audit.py daily --scanner "$RUNNER_TEMP/osv/osv-scanner" \
+            --body body.md --state state.json --run-url "$RUN_URL" --sha "$(git rev-parse HEAD)" || code=$?
+          # state.json は、見つからなかった日も書かれる（開いている Issue の印を空にする）。届かない日だけ無い。
+          if [ -f state.json ]; then echo "report=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$EVENT" = pull_request ] && [ "$code" != 2 ]; then
+            echo "::notice::dry-run なので Issue は立てない。本文は Job Summary を見る（exit ${code}）"
+            exit 0
+          fi
+          exit "$code"
+      - name: upload Issue の本文
+        if: ${{ !cancelled() && steps.audit.outputs.report == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deps-audit-issue
+          path: |
+            body.md
+            state.json
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    name: Issue に反映（無ければ起票・開いていれば新しい分だけコメント）
+    needs: [audit]
+    if: >-
+      always() && needs.audit.outputs.report == 'true' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deps-audit-issue
+          path: issue
+      - name: Issue を起票
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deps-audit.py issue --body issue/body.md --state issue/state.json --repo "$GITHUB_REPOSITORY"

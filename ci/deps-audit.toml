@@ -1,0 +1,52 @@
+# npm・Python・Java の依存の脆弱性の検査（scripts/deps-audit.py）の設定。Rust は deny.toml。
+# 毎日の検査は .github/workflows/deps-audit.yml、依存を変えた PR の検査は ci.yml の deps-audit ジョブ。
+
+# 調べるロックファイル。リポジトリに増やしたらここにも足す（足し忘れは scripts/test_deps_audit.py が落とす）。
+# requirements.txt（deploy/sandbox-assets・eval/version-storage）と vendor/ は、いまは対象に入れていない。
+# - kind: pnpm / uv / maven（直し方の手順と、開発用の依存の見分け方が変わる）
+# - usage: 開発・テスト用でない依存を、どこで使うか（Issue の表にそのまま出る）
+[[lock]]
+path = "web/pnpm-lock.yaml"
+kind = "pnpm"
+usage = "本番"
+
+[[lock]]
+path = "sdk/pnpm-lock.yaml"
+kind = "pnpm"
+usage = "ミニアプリの SDK・CLI"
+
+[[lock]]
+path = "ingestion-worker/uv.lock"
+kind = "uv"
+usage = "本番"
+
+[[lock]]
+path = "eval/rag/uv.lock"
+kind = "uv"
+usage = "評価の道具だけ"
+
+[[lock]]
+path = "eval/app-builder/uv.lock"
+kind = "uv"
+usage = "評価の道具だけ"
+
+[[lock]]
+path = "eval/tool-search/uv.lock"
+kind = "uv"
+usage = "評価の道具だけ"
+
+# pom.xml は書いてある依存だけを調べる（推移依存は解かない）。jar に依存を同梱せず、provided の先は Keycloak が持つため。
+[[lock]]
+path = "deploy/keycloak/guid-mapper/pom.xml"
+kind = "maven"
+usage = "本番"
+
+# すぐに直せない分の除外。1 件ずつ、次の 5 つを全部書く（欠けると検査が落ちる）。
+# 見直す日（review_by）を過ぎると除外は効かなくなり、毎日の検査が落ちて Issue に出る。
+#
+# [[ignore]]
+# id = "GHSA-xxxx-xxxx-xxxx"            # GHSA・CVE・PYSEC のどれか
+# package = "example"
+# locks = ["web/pnpm-lock.yaml"]
+# reason = "直せない理由と、何が起きたら外せるか"
+# review_by = 2027-03-31

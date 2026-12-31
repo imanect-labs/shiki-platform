@@ -78,6 +78,12 @@ GUEST_ADVISORIES_CONFIG = "crates/script-runtime/guest/deny-advisories.toml"
 DEPS_FILES = ("deny.toml", GUEST_ADVISORIES_CONFIG)
 DEPS_PREFIXES = (".cargo/",)
 
+# npm・Python・Java の依存の定義と、その検査の設定。これを変えた PR では deps-audit（scripts/deps-audit.py）を回す。
+# 回さないときの理由と、main を定期実行（.github/workflows/deps-audit.yml）が見るのは、上の advisories と同じ。
+# vendor/ は所有フォークで、検査の対象のロックファイル（ci/deps-audit.toml）に入れていない。
+DEPS_AUDIT_FILE_NAMES = ("pnpm-lock.yaml", "uv.lock", "pom.xml")
+DEPS_AUDIT_CONFIG = "ci/deps-audit.toml"
+
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
 # 例 crates/chat/src/worker/yui_guide.md）。
@@ -291,7 +297,7 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
             python = True
         elif f == ci_scenarios.TABLE:
             pass  # E2E の選び方だけが変わる（回すかどうかは他の変更で決まり、決まれば E2E を全部回す）
-        elif f in QUERYLINT_FILES:
+        elif f in QUERYLINT_FILES or f == DEPS_AUDIT_CONFIG:
             pass  # querylint の設定とベースライン。専用の querylint ジョブが毎回回す（#1418）
         elif is_desktop(f):
             pass  # 専用の desktop ジョブが回す（desktop_changed）
@@ -509,6 +515,12 @@ def deps_changed(files: list[str]) -> bool:
                for f in files if not is_desktop(f))
 
 
+def deps_audit_changed(files: list[str]) -> bool:
+    """npm・Python・Java の依存の定義か、その検査の設定を変えたか。deps-audit ジョブを回すかの判定。"""
+    return any(f == DEPS_AUDIT_CONFIG or f.rsplit("/", 1)[-1] in DEPS_AUDIT_FILE_NAMES
+               for f in files if not f.startswith("vendor/"))
+
+
 def desktop_changed(files: list[str]) -> bool:
     """Windows・macOS のランナーでアプリを検査・ビルドする desktop ジョブを回すか。時間がかかるので、全量のときも
     差分だけで決める。"""
@@ -533,6 +545,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定し、base を取れずに
     # 差分を見られないとき（--full --deps）は、依存を変えたかを判断できないので回す。
     deps = args.deps or deps_changed(files)
+    deps_audit = args.deps or deps_audit_changed(files)
     # deps と同じく、main の push では回さず（マージキューで済んでいる）、差分を見られないときは回す。
     desktop = args.deps or desktop_changed(files)
     if args.full_if_changed and not args.full:
@@ -548,13 +561,14 @@ def cmd_select(args: argparse.Namespace) -> int:
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
+    sel["deps_audit"] = deps_audit
     sel["desktop"] = desktop
     sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "desktop", "nextest_filter", "cargo_packages",
+        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "deps_audit", "desktop", "nextest_filter", "cargo_packages",
                              "always_run_tests", "e2e_args")},
     )
     # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
@@ -571,7 +585,7 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose", "deps", "desktop"):
+            for key in ("rust", "web", "python", "compose", "deps", "deps_audit", "desktop"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
@@ -884,7 +898,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
-    "cargo-deny-advisories": "deps", "desktop": "desktop",
+    "cargo-deny-advisories": "deps", "deps-audit": "deps_audit", "desktop": "desktop",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",
@@ -1074,7 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--head", default="HEAD")
     p.add_argument("--full", action="store_true", help="変更に関係なく全量（main への push）")
     p.add_argument("--deps", action="store_true",
-                   help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
+                   help="差分に関係なく cargo-deny の advisories と deps-audit も回す（差分を取れないマージキューの全量）")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
     p.add_argument("--root", default=".")
