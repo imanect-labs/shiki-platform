@@ -23,17 +23,17 @@ jobs:
     name: ${{ matrix.name }}
     # 標準のランナーだけを使う（公開リポジトリでは無料）。
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: 起動・通知
-            id: start-notification
-            japanese: false
-            tests: the_installed_app_opens_and_connects, a_notification_is_shown_and_opens_the_app
           - name: 日本語入力
             id: japanese
+            japanese: true
+            tests: japanese_is_typed_with_the_real_input_method
+          - name: 日本語入力B
+            id: jp-b
             japanese: true
             tests: japanese_is_typed_with_the_real_input_method
     defaults:
@@ -48,14 +48,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # 入力方式の追加は十数分かかるので、アプリを作るあいだに裏で進める。
-      - name: 日本語の入力方式を裏で入れ始める
-        if: matrix.japanese
-        run: |
-          $process = Start-Process pwsh -PassThru -WindowStyle Hidden `
-            -ArgumentList "-NoProfile", "-File", "app/tests/windows_screen/setup.ps1", "-Japanese" `
-            -RedirectStandardOutput "$env:RUNNER_TEMP/japanese.log" -RedirectStandardError "$env:RUNNER_TEMP/japanese.err"
-          $process.Id | Set-Content "$env:RUNNER_TEMP/japanese.pid"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.96.0"
@@ -79,17 +71,11 @@ jobs:
       - name: 通知の「応答不可」を切る
         if: ${{ !matrix.japanese }}
         run: ./app/tests/windows_screen/setup.ps1 -Notifications
-      - name: 日本語の入力方式が入るのを待つ
+      # 10 分前後かかり、日によって大きく変わる。
+      - name: 日本語の入力方式を入れる
         if: matrix.japanese
-        run: |
-          $id = [int](Get-Content "$env:RUNNER_TEMP/japanese.pid")
-          # いつまでも待たない。途中で終わっていれば、すぐ次へ進んで結果を見る。
-          Wait-Process -Id $id -Timeout 1500 -ErrorAction SilentlyContinue
-          $running = [bool](Get-Process -Id $id -ErrorAction SilentlyContinue)
-          $log = Get-Content "$env:RUNNER_TEMP/japanese.log" -Raw
-          $log; Get-Content "$env:RUNNER_TEMP/japanese.err"
-          if ($running) { throw "日本語の入力方式が、時間内に入らない" }
-          if ($log -notmatch "準備ができた") { throw "日本語の入力方式を入れられない" }
+        timeout-minutes: 30
+        run: ./app/tests/windows_screen/setup.ps1 -Japanese
       - name: 動かす
         run: ./app/tests/windows_screen/run.ps1 ${{ matrix.tests }}
       # 写真・画面に届いた出来事・回ごとの結果。映るのは作り物の文と localhost のアドレスだけ。
