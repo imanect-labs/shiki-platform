@@ -27,6 +27,8 @@ const BACKSPACE: u16 = 0x08;
 
 /// 1 色だけの写真を「撮れた」にしない。いちばん多い色のほかが、これだけ（千分率）はあること。
 const DETAIL: usize = 20;
+/// 画面に出ている絵と窓の絵が、これだけ（千分率）は同じこと。変換の候補の一覧が重なる分は違ってよい。
+const LIKENESS: usize = 800;
 
 fn folder(variable: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(variable).unwrap())
@@ -97,22 +99,37 @@ fn app_window(title: &str) -> Window {
 }
 
 /// 画面全体と窓だけの写真を撮る。中身が描かれるまで待ち、描かれなければ落とす。
+///
+/// 画面の側だけを見ると、窓が描かれる前に透けて見える壁紙を、中身と取り違える。両方に中身があり、同じ絵であることを見る。
 fn photograph(window: &Window, name: &str) {
-    let inside = |photo: &Photo| {
-        let [left, top, right, bottom] = window.area;
-        // 枠と題の帯を除いた、アプリの中身。
-        photo.crop([left + 10, top + 60, right - 10, bottom - 10])
-    };
-    wait_for(&format!("{name} の中身が描かれる"), || {
-        inside(&Photo::screen()).detail() >= DETAIL
-    });
-    let whole = Photo::screen();
-    whole.save(&format!("{name}-screen"));
-    let alone = Photo::window(window);
-    alone.save(&format!("{name}-window"));
     let [left, top, right, bottom] = window.area;
-    let body = alone.crop([10, 60, right - left - 10, bottom - top - 10]);
-    assert!(body.detail() >= DETAIL, "窓だけの写真に中身が無い: {name}");
+    // 枠と題の帯を除いた、アプリの中身のうち、画面に入っている所。
+    let (width, height) = screen::size();
+    let inside = [
+        (left + 10).max(0),
+        (top + 60).max(0),
+        (right - 10).min(width),
+        (bottom - 10).min(height),
+    ];
+    let inside_alone = [
+        inside[0] - left,
+        inside[1] - top,
+        inside[2] - left,
+        inside[3] - top,
+    ];
+    let mut photos = None;
+    wait_for(&format!("{name} の中身が描かれる"), || {
+        let (whole, alone) = (Photo::screen(), Photo::window(window));
+        let (shown, body) = (whole.crop(inside), alone.crop(inside_alone));
+        let drawn = shown.detail() >= DETAIL
+            && body.detail() >= DETAIL
+            && shown.likeness(&body) >= LIKENESS;
+        photos = Some((whole, alone));
+        drawn
+    });
+    let (whole, alone) = photos.unwrap();
+    whole.save(&format!("{name}-screen"));
+    alone.save(&format!("{name}-window"));
 }
 
 fn prepare() -> World {

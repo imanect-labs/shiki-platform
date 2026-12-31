@@ -107,6 +107,12 @@ pub fn windows() -> Vec<Window> {
     list
 }
 
+/// 画面の幅と高さ。
+pub fn size() -> (i32, i32) {
+    // SAFETY: 引数は決まった値だけ。
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 pub fn foreground() -> Window {
     // SAFETY: 引数は無い。
     Window::read(unsafe { GetForegroundWindow() })
@@ -142,9 +148,7 @@ pub struct Photo {
 
 impl Photo {
     pub fn screen() -> Self {
-        // SAFETY: 引数は決まった値だけ。
-        let (width, height) =
-            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let (width, height) = size();
         Self::take(width, height, None)
     }
 
@@ -233,6 +237,19 @@ impl Photo {
         let most = counts.values().max().copied().unwrap_or_default();
         let all = self.pixels.len() / 3;
         (all - most) * 1000 / all.max(1)
+    }
+
+    /// 同じ大きさの写真と、同じ色の点の割合（千分率）。大きさが違えば 0。
+    pub fn likeness(&self, other: &Self) -> usize {
+        if (self.width, self.height) != (other.width, other.height) {
+            return 0;
+        }
+        let pairs = self
+            .pixels
+            .chunks_exact(3)
+            .zip(other.pixels.chunks_exact(3));
+        let same = pairs.filter(|(a, b)| a == b).count();
+        same * 1000 / (self.width * self.height).max(1)
     }
 
     pub fn save(&self, name: &str) {
