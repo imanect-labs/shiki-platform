@@ -1,7 +1,7 @@
 //! 架空の業務文書で、索引を作る時間・メモリ・大きさ・検索の時間を測る（docs/desktop/local-index.md）。CI では回さない。
 //!
 //! ```bash
-//! cargo run --release -p shiki-desktop-index --example measure -- [ファイル数=10000] [メモリの上限 MB=20] [まとめる件数=200]
+//! cargo run --release -p shiki-desktop-index --example measure -- [ファイル数=10000] [メモリの上限 MB=20] [まとめる件数=200] [フォルダの数=1]
 //! ```
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::cast_precision_loss)]
 
@@ -14,7 +14,10 @@ use desktop_index::{
 };
 use uuid::Uuid;
 
-const FOLDER: FolderId = FolderId(Uuid::from_u128(1));
+/// ファイルを、番号の順に `count` 個のフォルダへ均等に分ける。
+fn folder(i: usize, files: usize, count: usize) -> FolderId {
+    FolderId(Uuid::from_u128((i * count / files) as u128 + 1))
+}
 const PASSAGE_CHARS: usize = 600;
 
 /// 決まった種から始まる乱数（xorshift）。毎回同じ文書になる。
@@ -185,7 +188,13 @@ fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     out
 }
 
-fn search_times(index: &DesktopIndex, label: &str, target: SearchTarget, queries: &[&str]) {
+fn search_times(
+    index: &DesktopIndex,
+    folders: &[FolderId],
+    label: &str,
+    target: SearchTarget,
+    queries: &[&str],
+) {
     let mut times = Vec::new();
     let mut hits = 0;
     for _ in 0..50 {
@@ -194,7 +203,7 @@ fn search_times(index: &DesktopIndex, label: &str, target: SearchTarget, queries
             let out = index
                 .search(
                     &SearchRequest {
-                        folders: &[FOLDER],
+                        folders,
                         query,
                         target,
                         limit: 20,
@@ -224,7 +233,10 @@ fn main() {
             .nth(n)
             .map_or(default, |a| a.parse::<usize>().unwrap())
     };
-    let (files, memory, batch) = (arg(1, 10_000), arg(2, 20), arg(3, 200));
+    let (files, memory, batch, count) = (arg(1, 10_000), arg(2, 20), arg(3, 200), arg(4, 1));
+    let folders: Vec<_> = (0..count)
+        .map(|f| folder(f * files / count, files, count))
+        .collect();
     let config = Config {
         writer_memory_bytes: memory * 1_000_000,
         batch_files: batch,
@@ -238,7 +250,7 @@ fn main() {
         })
     });
     println!(
-        "{files} 件・{passages} まとまり・{:.1} 百万字（1 件平均 {} 字）・メモリの上限 {memory} MB・{batch} 件ずつ",
+        "{files} 件・{passages} まとまり・{:.1} 百万字（1 件平均 {} 字）・メモリの上限 {memory} MB・{batch} 件ずつ・{count} フォルダ",
         chars as f64 / 1e6,
         chars / files
     );
@@ -248,7 +260,7 @@ fn main() {
         "索引を作る（文書を作る時間を含む）",
         || {
             for i in 0..files {
-                index.put(FOLDER, &document(i)).unwrap();
+                index.put(folder(i, files, count), &document(i)).unwrap();
             }
             index.commit().unwrap();
         },
@@ -262,12 +274,19 @@ fn main() {
         "管理番号",
     ];
     let name = ["見積", "福岡", "売上 報告書", "00123"];
-    search_times(&index, "本文の検索", SearchTarget::Text, &text);
-    search_times(&index, "ファイル名の検索", SearchTarget::FileName, &name);
+    search_times(&index, &folders, "本文の検索", SearchTarget::Text, &text);
+    search_times(
+        &index,
+        &folders,
+        "ファイル名の検索",
+        SearchTarget::FileName,
+        &name,
+    );
 
     timed("100 件を入れ替えて書く", || {
         for i in 0..100 {
-            index.put(FOLDER, &document(i * files / 100)).unwrap();
+            let i = i * files / 100;
+            index.put(folder(i, files, count), &document(i)).unwrap();
         }
         index.commit().unwrap();
     });
@@ -276,14 +295,24 @@ fn main() {
     });
     println!("索引の大きさ: {:.1} MB", dir_mb(dir.path()));
     timed("壊れていないかの検査", || {
-        index.verify(FOLDER).unwrap();
+        for f in &folders {
+            index.verify(*f).unwrap();
+        }
     });
     drop(index);
     let index = DesktopIndex::open(dir.path(), config).unwrap();
     timed("開き直して、最初の検索を含む 50 回", || {
-        search_times(&index, "  1 回ごと", SearchTarget::Text, &text[..1]);
+        search_times(
+            &index,
+            &folders,
+            "  1 回ごと",
+            SearchTarget::Text,
+            &text[..1],
+        );
     });
     timed("フォルダを消す", || {
-        index.remove_folder(FOLDER).unwrap();
+        for f in &folders {
+            index.remove_folder(*f).unwrap();
+        }
     });
 }

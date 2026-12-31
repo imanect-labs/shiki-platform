@@ -1,5 +1,6 @@
 //! 検索。候補を取る → ロックを放して呼ぶ側に確かめる → 通ったものだけ結果にする。
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLockReadGuard};
 
@@ -36,6 +37,19 @@ pub(crate) fn run(
     check: &dyn SourceCheck,
     mut outcome: SearchOutcome,
 ) -> Result<SearchOutcome> {
+    collect(folders, request, check, &mut outcome)?;
+    // 当たりが無い・語が無いときも、開けなかったフォルダのエラーは返すので、必ず通す。
+    drop_revoked(folders, check, &mut outcome);
+    Ok(outcome)
+}
+
+/// 当たりを集める。返す直前の digest の確かめまで済ませる。
+fn collect(
+    folders: &[Arc<Folder>],
+    request: &SearchRequest<'_>,
+    check: &dyn SourceCheck,
+    outcome: &mut SearchOutcome,
+) -> Result<()> {
     if request.query.chars().count() > MAX_QUERY_CHARS {
         return Err(IndexError::TooLarge {
             what: "検索語",
@@ -45,7 +59,7 @@ pub(crate) fn run(
     let words = schema::query_words(request.target, request.query)?;
     let query = schema::schema().1.query(request.target, &words);
     let (Some(query), 1..) = (query, request.limit) else {
-        return Ok(outcome);
+        return Ok(());
     };
     let limit = request.limit.min(MAX_HITS);
     let page = limit.max(MIN_PAGE);
@@ -55,7 +69,7 @@ pub(crate) fn run(
 
     outcome.truncated = true;
     'pages: for n in 0..MAX_PAGES {
-        let (ranked, last) = candidates(folders, query.as_ref(), n * page, page, &mut outcome);
+        let (ranked, last) = candidates(folders, query.as_ref(), n * page, page, outcome);
         for r in ranked {
             let key = (r.folder, r.candidate.path.clone());
             let current = *verdicts
@@ -100,17 +114,29 @@ pub(crate) fn run(
             .or_insert_with(|| check.current_digest(h.folder, &h.path))
             == Some(h.digest)
     });
-    // digest を確かめている間に許可が外れた・索引が消えたフォルダの分は返さない。
-    let revoked: HashSet<FolderId> = folders
-        .iter()
-        .filter(|f| f.is_removed() || !check.folder_allowed(f.id))
-        .map(|f| f.id)
-        .collect();
-    outcome.hits.retain(|h| !revoked.contains(&h.folder));
     // 外した分の代わりは探し直さない。呼ぶ側がもう一度検索できるように知らせる。
     outcome.truncated |= outcome.hits.len() < before;
-    outcome.unavailable.retain(|(f, _)| !revoked.contains(f));
-    Ok(outcome)
+    Ok(())
+}
+
+/// 探している間に許可が外れた・索引が消えたフォルダの分を、結果とエラーの両方から除く。
+fn drop_revoked(folders: &[Arc<Folder>], check: &dyn SourceCheck, outcome: &mut SearchOutcome) {
+    let ids: HashSet<FolderId> = outcome
+        .hits
+        .iter()
+        .map(|h| h.folder)
+        .chain(outcome.unavailable.iter().map(|(f, _)| *f))
+        .collect();
+    let mut gone: HashSet<FolderId> = ids
+        .into_iter()
+        .filter(|f| !check.folder_allowed(*f))
+        .collect();
+    // 許可を聞いている間に消されることもあるので、呼ぶ側に聞き終えてから見る。
+    gone.extend(folders.iter().filter(|f| f.is_removed()).map(|f| f.id));
+    let before = outcome.hits.len();
+    outcome.hits.retain(|h| !gone.contains(&h.folder));
+    outcome.truncated |= outcome.hits.len() < before;
+    outcome.unavailable.retain(|(f, _)| !gone.contains(f));
 }
 
 /// 全フォルダを通した点数の順で、`offset` 番目から `count` 件と、これで最後か。この関数を出たら、索引のロックもファイルも放している。
@@ -130,7 +156,7 @@ fn candidates(
         .filter_map(|g| g.as_ref())
         .map(|i| (i, i.reader.searcher()))
         .collect();
-    let statistics = Combined(open.iter().map(|(_, s)| s).collect());
+    let statistics = Combined::new(open.iter().map(|(_, s)| s).collect());
 
     // 1 件多く取り、まだ続きがあるかを見る。
     let mut top = Vec::new();
@@ -183,21 +209,103 @@ fn unavailable(outcome: &mut SearchOutcome, folder: FolderId, error: IndexError)
 
 /// 点数の計算に使う統計を、探すフォルダ全体で合わせる。フォルダごとに計算すると、語の珍しさの基準が
 /// 揃わず、点数を比べられない。
-struct Combined<'a>(Vec<&'a Searcher>);
+///
+/// Tantivy はフォルダごとに全体の統計を聞くので、一度集計した値を覚えておく（覚えないと、フォルダの数の 2 乗で増える）。
+/// 索引が変わらない間（1 回の候補取り）だけ使う。
+struct Combined<'a, S> {
+    parts: Vec<&'a S>,
+    tokens: RefCell<HashMap<Field, u64>>,
+    docs: Cell<Option<u64>>,
+    frequencies: RefCell<HashMap<Term, u64>>,
+}
 
-impl Bm25StatisticsProvider for Combined<'_> {
+impl<'a, S: Bm25StatisticsProvider> Combined<'a, S> {
+    fn new(parts: Vec<&'a S>) -> Self {
+        Self {
+            parts,
+            tokens: RefCell::default(),
+            docs: Cell::default(),
+            frequencies: RefCell::default(),
+        }
+    }
+
+    fn sum(&self, f: impl Fn(&S) -> tantivy::Result<u64>) -> tantivy::Result<u64> {
+        self.parts.iter().map(|s| f(s)).sum()
+    }
+}
+
+impl<S: Bm25StatisticsProvider> Bm25StatisticsProvider for Combined<'_, S> {
     fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
-        self.0.iter().map(|s| s.total_num_tokens(field)).sum()
+        if let Some(n) = self.tokens.borrow().get(&field) {
+            return Ok(*n);
+        }
+        let n = self.sum(|s| s.total_num_tokens(field))?;
+        self.tokens.borrow_mut().insert(field, n);
+        Ok(n)
     }
 
     fn total_num_docs(&self) -> tantivy::Result<u64> {
-        self.0.iter().map(|s| s.total_num_docs()).sum()
+        if let Some(n) = self.docs.get() {
+            return Ok(n);
+        }
+        let n = self.sum(S::total_num_docs)?;
+        self.docs.set(Some(n));
+        Ok(n)
     }
 
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
-        self.0
-            .iter()
-            .map(|s| Bm25StatisticsProvider::doc_freq(*s, term))
-            .sum()
+        if let Some(n) = self.frequencies.borrow().get(term) {
+            return Ok(*n);
+        }
+        let n = self.sum(|s| s.doc_freq(term))?;
+        self.frequencies.borrow_mut().insert(term.clone(), n);
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// 聞かれた回数を数える。
+    #[derive(Default)]
+    struct Counting(Cell<u64>);
+
+    impl Counting {
+        fn answer(&self) -> u64 {
+            self.0.set(self.0.get() + 1);
+            2
+        }
+    }
+
+    impl Bm25StatisticsProvider for Counting {
+        fn total_num_tokens(&self, _: Field) -> tantivy::Result<u64> {
+            Ok(self.answer())
+        }
+        fn total_num_docs(&self) -> tantivy::Result<u64> {
+            Ok(self.answer())
+        }
+        fn doc_freq(&self, _: &Term) -> tantivy::Result<u64> {
+            Ok(self.answer())
+        }
+    }
+
+    #[test]
+    fn each_folder_is_asked_once_per_statistic() {
+        let parts: Vec<_> = (0..30).map(|_| Counting::default()).collect();
+        let combined = Combined::new(parts.iter().collect());
+        let field = Field::from_field_id(0);
+        let terms = ["売上", "在庫"].map(|t| Term::from_field_text(field, t));
+        // Tantivy は、フォルダの数だけ同じことを聞く。
+        for _ in 0..30 {
+            assert_eq!(combined.total_num_docs().unwrap(), 60);
+            assert_eq!(combined.total_num_tokens(field).unwrap(), 60);
+            for term in &terms {
+                assert_eq!(combined.doc_freq(term).unwrap(), 60);
+            }
+        }
+        // 文書の数・語の数・2 つの語の頻度で、4 回ずつ。
+        assert!(parts.iter().all(|p| p.0.get() == 4));
     }
 }

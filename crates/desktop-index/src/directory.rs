@@ -17,6 +17,9 @@ use tantivy::directory::{
 
 use crate::lock::FileLock;
 
+/// 今の索引がどの区分からなるかを書いたファイル（Tantivy の決まり）。
+pub(crate) const META_FILE: &str = "meta.json";
+
 #[derive(Clone)]
 pub(crate) struct PrivateDirectory(MmapDirectory, PathBuf);
 
@@ -83,7 +86,13 @@ impl Directory for PrivateDirectory {
     }
 
     fn atomic_write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        self.0.atomic_write(path, data).map_err(|e| kind_only(&e))
+        self.0.atomic_write(path, data).map_err(|e| kind_only(&e))?;
+        // Tantivy は、置き換えた後のディレクトリを同期しないまま、確定の成功を返し、古いファイルを消し始める。直後に
+        // 電源が落ちると、確定したはずの内容が前の版に戻る。索引の版を決めるファイルだけは、ここで同期する。
+        if path == Path::new(META_FILE) {
+            self.sync_directory()?;
+        }
+        Ok(())
     }
 
     fn sync_directory(&self) -> io::Result<()> {

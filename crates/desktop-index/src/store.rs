@@ -17,7 +17,7 @@ use tantivy::indexer::IndexWriterOptions;
 use tantivy::{Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy};
 use uuid::Uuid;
 
-use crate::directory::PrivateDirectory;
+use crate::directory::{PrivateDirectory, META_FILE};
 use crate::error::{IndexError, Result};
 use crate::lock::FileLock;
 use crate::schema::{self, Fields};
@@ -36,7 +36,16 @@ pub(crate) struct Store {
 
 impl Store {
     pub(crate) fn open(root: &Path) -> Result<Self> {
+        let missing: Vec<_> = root.ancestors().take_while(|d| !d.exists()).collect();
         create_private_dir(root)?;
+        // 作った置き場所そのものが、電源断で消えないようにする。
+        for parent in missing.iter().filter_map(|d| d.parent()) {
+            sync_dir(if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            })?;
+        }
         let lock = FileLock::try_acquire(&root.join(LOCK_FILE))
             .map_err(IndexError::io("ロックの取得"))?
             .ok_or(IndexError::InUse)?;
@@ -78,10 +87,16 @@ impl Store {
     /// 前に落ちたときの作りかけ・消しかけを片付ける。
     pub(crate) fn sweep(&self) -> Result<()> {
         let mut result = Ok(());
+        let mut found = false;
         for name in self.names()? {
             if name.starts_with(NEW_PREFIX) || name.starts_with(OLD_PREFIX) {
+                found = true;
                 result = result.and(erase_dir(&self.root.join(name)));
             }
+        }
+        if found {
+            // 消したことを確定してから返す。直後に電源が落ちても、消した本文が戻らない。
+            result = result.and(sync_dir(&self.root));
         }
         result
     }
@@ -231,7 +246,7 @@ impl OpenIndex {
             let name = PathBuf::from(entry.map_err(IndexError::io(op))?.file_name());
             let known = [
                 FORMAT_FILE,
-                "meta.json",
+                META_FILE,
                 ".managed.json",
                 ".tantivy-writer.lock",
                 ".tantivy-meta.lock",

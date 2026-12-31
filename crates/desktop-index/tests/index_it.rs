@@ -116,6 +116,76 @@ fn folder_revoked_while_checking_digests_is_dropped() {
     assert!(out.truncated, "外した分があることを知らせる");
 }
 
+/// 許可を聞かれた `at` 回目に、`act` をする。
+struct OnPermission<F> {
+    sources: Sources,
+    asked: std::sync::atomic::AtomicUsize,
+    at: usize,
+    act: F,
+}
+
+impl<F: Fn(&Sources)> SourceCheck for OnPermission<F> {
+    fn folder_allowed(&self, folder: FolderId) -> bool {
+        let n = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let answer = self.sources.folder_allowed(folder);
+        if n == self.at {
+            (self.act)(&self.sources);
+        }
+        answer
+    }
+    fn current_digest(&self, folder: FolderId, path: &RelPath) -> Option<Digest> {
+        self.sources.current_digest(folder, path)
+    }
+}
+
+#[test]
+fn folder_removed_during_the_last_permission_check_is_dropped() {
+    let (_dir, index, sources) = setup();
+    put(&index, &sources, A, &file("a.txt", 1, &["売上の話。"]));
+    index.commit().unwrap();
+    // 1 回目は探す前、2 回目が返す直前。
+    let check = OnPermission {
+        sources,
+        asked: 0.into(),
+        at: 2,
+        act: |_: &Sources| index.remove_folder(A).unwrap(),
+    };
+    let request = SearchRequest {
+        folders: &[A],
+        query: "売上",
+        target: TEXT,
+        limit: 10,
+    };
+    let out = index.search(&request, &check).unwrap();
+    assert!(out.hits.is_empty() && out.truncated);
+}
+
+#[test]
+fn errors_of_folders_revoked_during_the_search_are_dropped() {
+    // B には索引が無いので、許可があれば「無い」と返る。
+    for (query, limit) in [("売上", 10), ("", 10), ("売上", 0)] {
+        let (_dir, index, sources) = setup();
+        let request = SearchRequest {
+            folders: &[B],
+            query,
+            target: TEXT,
+            limit,
+        };
+        let out = index.search(&request, &sources).unwrap();
+        assert_eq!(out.unavailable, [(B, IndexError::NotIndexed(B))]);
+        let check = OnPermission {
+            sources,
+            asked: 0.into(),
+            at: 1,
+            act: |s: &Sources| {
+                s.allowed.lock().unwrap().remove(&B);
+            },
+        };
+        let out = index.search(&request, &check).unwrap();
+        assert!(out.unavailable.is_empty(), "{query:?} {limit}");
+    }
+}
+
 /// 1 件目を確かめた後、ほかを確かめている間に 1 件目の原本が変わったら、古い本文を返さない。
 #[test]
 fn file_changed_while_checking_others_is_dropped() {
