@@ -29,6 +29,10 @@ jobs:
           components: clippy
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1 --nocapture
+      - name: 何度も起動する
+        if: always()
+        run: |
+          for i in $(seq 1 25); do echo "== $i"; cargo test -q --locked --workspace --all-features --test webview -- --test-threads=1 --nocapture a_failed_login 2>&1 | grep -E "panicked|待ち|最後|test result|external|refused" ; done
   web:
     if: contains(github.event.head_commit.message, 'soak') || contains(github.event.head_commit.message, 'shots')
     runs-on: ubuntu-latest

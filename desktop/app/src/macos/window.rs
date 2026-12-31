@@ -112,8 +112,21 @@ extern "C-unwind" fn will_open_menu(this: &WKWebView, _: Sel, menu: &NSMenu, eve
     #[cfg(feature = "e2e")]
     {
         crate::e2e::log("context-menu", &names(menu));
-        // 出したままだと、閉じるまで主スレッドが止まり、テストを進められない。
-        menu.removeAllItems();
+        // 出したままだと、閉じるまで主スレッドが止まり、テストを進められない。開いた後に閉じる。
+        // SAFETY: 引数の無い `cancelTracking` を、同じ主スレッドで後から呼ぶ。
+        unsafe {
+            let modes = objc2_foundation::NSArray::from_slice(&[
+                objc2_foundation::NSRunLoopCommonModes,
+                objc2_app_kit::NSEventTrackingRunLoopMode,
+            ]);
+            let _: () = msg_send![
+                menu,
+                performSelector: sel!(cancelTracking),
+                withObject: None::<&objc2::runtime::AnyObject>,
+                afterDelay: 0.3_f64,
+                inModes: &*modes,
+            ];
+        }
     }
 }
 
@@ -143,18 +156,22 @@ pub fn right_click(webview: &PlatformWebview, x: f64, y: f64) {
     let height = webview.bounds().size.height;
     // WKWebView は上下が逆の座標を使う。
     let inside = NSPoint::new(x, if webview.isFlipped() { y } else { height - y });
-    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-        NSEventType::RightMouseDown,
-        webview.convertPoint_toView(inside, None),
-        NSEventModifierFlags::empty(),
-        0.0,
-        window.windowNumber(),
-        None,
-        0,
-        1,
-        1.0,
-    );
-    if let Some(event) = event {
-        webview.rightMouseDown(&event);
+    for kind in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            webview.convertPoint_toView(inside, None),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        match event {
+            Some(event) if kind == NSEventType::RightMouseDown => webview.rightMouseDown(&event),
+            Some(event) => webview.rightMouseUp(&event),
+            None => {}
+        }
     }
 }

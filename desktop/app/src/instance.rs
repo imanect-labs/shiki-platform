@@ -72,7 +72,8 @@ fn listen(app: &AppHandle, socket: &Path) -> io::Result<()> {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let asked = stream.and_then(|mut stream| {
-                stream.set_read_timeout(Some(READING))?;
+                // macOS は、相手がもう閉じていると断る。そのときは届いた分を読むだけなので、待たされない。
+                stream.set_read_timeout(Some(READING)).ok();
                 let mut asked = [NOTHING];
                 stream.read_exact(&mut asked)?;
                 Ok(asked[0])

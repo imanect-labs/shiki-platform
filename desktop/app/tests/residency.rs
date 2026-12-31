@@ -450,7 +450,8 @@ fn the_right_click_menu_has_no_browser_items() {
         of_kind.map(str::to_owned).collect()
     };
     let mut before = String::new();
-    for (number, y) in [75, 225, 450].into_iter().enumerate() {
+    // 何も残らず、メニューが出なかった後も、次の右クリックが効くことまで見る。
+    for (number, y) in [450, 75, 225, 450].into_iter().enumerate() {
         app.command(json!({ "right_click": { "window": "web", "x": 20, "y": y } }));
         wait_for("右クリックのメニュー", || {
             logged("context-menu ").len() > number
@@ -488,7 +489,7 @@ fn the_right_click_menu_has_no_browser_items() {
         app.eval("web", "window.own") == json!(true)
     });
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(logged("context-menu ").len(), 3);
+    assert_eq!(logged("context-menu ").len(), 4);
 }
 
 #[cfg(target_os = "macos")]

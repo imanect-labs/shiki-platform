@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -224,6 +225,13 @@ fn launch(dir: &Path, arguments: &[&str]) -> Child {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // 落ちた理由を CI の記録から追えるよう、最後の様子を残す。
+            let answer = self.send(&json!("windows"));
+            std::thread::sleep(Duration::from_secs(2));
+            let windows = fs::read_to_string(answer).unwrap_or("答えない".to_owned());
+            eprintln!("最後の様子: {windows}\n{}", self.events().join("\n"));
+        }
         // すでに終わっていれば失敗してよい。
         self.process.kill().ok();
         self.process.wait().ok();
