@@ -406,7 +406,7 @@ impl ApprovalStore {
         }
         // 受付でない短い更新が行を持っていれば、終わるのを待つ。上限は文全体に掛ける（`lock_timeout` は待ちごとに
         // 数え直すので、突合の印と取消のように更新が続けて重なると、合計が上限を超える）。
-        // querylint: allow(scope/missing-predicate) 担当か（org を含む）は呼び出し側が get_assigned で確かめた後。主キーの 1 行
+        // org-sql: allow(担当か（org を含む）は呼び出し側が get_assigned で確かめた後。主キーの 1 行)
         let locked = sqlx::query_scalar::<_, Uuid>(
             "SELECT approval_id FROM workflow_approval \
              WHERE tenant_id = $1 AND approval_id = $2 FOR UPDATE",
