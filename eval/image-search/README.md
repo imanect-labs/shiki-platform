@@ -4,21 +4,32 @@
 問い 97 問（答えあり 82・答えなし 15）。問いと正解の表はモデルに通す前に固定した（`data/queries.json`）。
 正解は 1 人（AI）が画像の一覧を目で見て付けた。
 
-写真は PD12M（CC0 / Public Domain）、イラストは Openclipart（CC0）、図は `diagrams.py` の自作。画像そのものは
+写真は PD12M（CC0 / Public Domain。2 枚だけ Openclipart）、イラストは Openclipart（CC0）、図は `diagrams.py` の自作。画像そのものは
 リポジトリに置かず、`fetch.py` が `data/manifest.json` のとおりに取り寄せて中身のハッシュを確かめる。
 
 ## 流し方
 
+Python 3.12。図を描くのに日本語フォントの WenQuanYi Zen Hei が要る（Debian / Ubuntu なら `apt install fonts-wqy-zenhei`）。
+ほかのフォントや、`requirements.txt` と違う版では、画像のハッシュが合わなくなることがある。
+
 ```bash
-uv venv && uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-uv pip install "transformers>=5.18" "sentence-transformers>=6.1" pillow requests numpy matplotlib
-python fetch.py            # 画像をそろえる（日本語フォントが要る）
-python embed.py eg2 70     # 140・280 も同じ。結果は set/emb_*.npz
-python embed.py clip 0     # transformers 4.48 の別の環境で流す（配布元のコードが 5 系で動かない）
-python score.py            # 表を出す
-python threshold.py eg2_70 # 「近いものが無い」の線
-IT=2 DT=4 PRE="nice -n 19" python contention.py  # 画像の取り込み中の、文書の検索の遅れ
+cd eval/image-search
+uv venv --python 3.12
+uv pip install torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+uv pip install -r requirements.txt
+source .venv/bin/activate
+
+python fetch.py                   # 366 枚をそろえ、全部のハッシュを確かめる
+python embed.py eg2 --tokens 70   # 140・280 も同じ。4 コアの CPU で約 4 分・9 分・18 分
+python score.py                   # 下の表と、その内訳を出す
+python threshold.py eg2_70        # 「近いものが無い」の線
+python contention.py --image-threads 2 --image-prefix "nice -n 19"   # 画像の取り込み中の、文書の検索の遅れ
 ```
+
+- モデルを流さずに表だけを出し直すなら `python score.py --from-results`（`results/` に入っている採点と速さを使う）
+- clip-japanese-base は、配布元のコードが transformers 5 系で動かない。別の環境に `requirements-clip.txt` を入れて
+  `python embed.py clip` を流す。このモデルは配布元のコードを手元で実行するので、版を固定してある
+- 画像と埋め込みは `set/` に置く（リポジトリには入れない）。`score.py` の速さの列は、流した機器の速さになる
 
 ## 結果（2026-12-31・CPU 4 コア・float32・GPU は未確認）
 
@@ -55,4 +66,69 @@ clip-japanese-base が約 1.3 GB（プロセス全体の最大）。
 | 別プロセス・使うコアを分ける（2 と 2） | 5 / 6 ms | 1.05 |
 
 `transformers` 5.8.1 → 5.27.1（`sentence-transformers` 5.6.0 → 6.3.0・torch 2.12.1 → 2.16.0）で、Ruri と reranker の
-出力の差は 2e-7 以下だった（`ruri_versions.py`）。Docling の解析結果が変わらないかは未確認。
+出力の差は 2e-7 以下だった（`ruri_versions.py` を両方の環境で流して比べた）。Docling の解析結果が変わらないかは未確認。
+
+## GPU での測り方（結果は未確認）
+
+GPU ではまだ測っていない。次の手順で、CUDA の使える NVIDIA の GPU が 1 枚あれば測れる。
+
+計算の型は bfloat16 に固定してある。float16 は、値があふれて NaN になりうるので選べない。
+bfloat16 を計算できない GPU では、理由を出して止まる。
+
+### 1. 環境
+
+新しい環境を作る。CPU 版の torch が入った環境に重ねて入れても、CUDA 版には替わらない。
+Linux では、入れ元を指定しなければ CUDA 版の torch が入る。画像は「流し方」と同じく `fetch.py` でそろえる。
+
+```bash
+uv venv --python 3.12 .venv-gpu && source .venv-gpu/bin/activate
+uv pip install torch==2.16.0 torchvision==0.29.2
+uv pip install -r requirements.txt
+python -c "import torch; print(torch.cuda.get_device_name(), torch.cuda.is_bf16_supported(including_emulation=False))"
+```
+
+ほかのプロセスが GPU を使っていないことを、`nvidia-smi` で先に確かめる。
+
+### 2. GPU メモリ、1 枚と 1 問の時間
+
+```bash
+python embed.py eg2 --tokens 70 --device cuda   # 140・280 も同じ
+python score.py --device cuda                   # CPU の表と比べ、bfloat16 で精度が落ちていないかを見る
+```
+
+`embed.py` が最後に出す JSON を読む（`set/speed.jsonl` にも残る）。
+
+| 見るもの | 項目 |
+|---|---|
+| 画像 1 枚の時間（中央値 / p95、秒） | `img_med_s` / `img_p95_s` |
+| 問い 1 件の時間（中央値 / p95、ミリ秒） | `q_med_ms` / `q_p95_ms` |
+| GPU メモリの最大（計算に使った分 / torch が確保した分、GB） | `gpu_allocated_gb` / `gpu_reserved_gb` |
+| 値が壊れていないか | `nan` が `false` |
+
+- 時間は、結果が CPU に戻るまでを 1 件ずつ測ったもの。画像の縮小などの前処理（CPU）は入り、ファイルを開く時間は入らない。
+  最初の数件は捨ててある
+- 上の GPU メモリには、CUDA 自体が使う分が入らない。GPU に載るかを決めるときは、流している間に別の端末で
+  `nvidia-smi --query-compute-apps=pid,used_memory --format=csv -l 1` を動かし、最大の値を使う
+
+### 3. ほかのモデルと同時に動かしたときの遅れ
+
+文書の検索の Ruri と画像の埋め込みを、別々に動かしたときと同時に動かしたときで比べる（「問いだけ」「画像だけ」「両方」を 30 秒ずつ）。
+
+```bash
+python contention.py --image-device cuda --text-device cuda   # 同じ GPU を分け合う
+python contention.py --image-device cuda --text-device cpu    # 画像だけ GPU（今の ingestion-worker は Ruri を CPU で動かす）
+```
+
+- 「問いだけ」と「両方」の問い 1 件の差が、文書の検索の遅れ。「画像だけ」と「両方」の枚/秒の差が、画像の側の遅れ
+- ここの枚/秒には画像のファイルを開く時間が入るので、2. の `img_per_s` とは比べない
+- `nice` は CPU の順番だけを変え、GPU の順番は変えない。`--image-prefix "nice -n 19"` は、前処理の分にだけ効く
+- 2 つのモデルを合わせた GPU メモリは、2. と同じ `nvidia-smi` で見る
+- GPU に LLM など別のモデルも載せる予定なら、それに問い合わせを流しながら 2. をもう一度測る
+
+### 4. 結果の書き方
+
+GPU の名前と、次の表をここに足す。
+
+| 設定（GPU・bfloat16） | 上位 5 件に正解 | 画像 1 枚 | 問い 1 件 | GPU メモリ（nvidia-smi） | 文書の問いの遅れ（問いだけ → 両方） |
+|---|---|---|---|---|---|
+| 70 トークン・768 次元 | 未確認 | 未確認 | 未確認 | 未確認 | 未確認 |

@@ -1,96 +1,156 @@
-"""usage: emb.py eg2 <tokens> | clip   （CPU・float32）"""
+"""画像と問いを埋め込みにして set/emb_*.npz に置き、かかった時間とメモリを JSON の 1 行で出す（set/speed.jsonl にも足す）。
 
-import sys, json, time, resource, numpy as np, torch
-from PIL import Image, ImageOps
+使い方:
+    python embed.py eg2 --tokens 70                 # EmbeddingGemma 2（CPU・float32）
+    python embed.py eg2 --tokens 70 --device cuda   # 同（GPU・bfloat16）
+    python embed.py clip                            # clip-japanese-base（requirements-clip.txt の環境で流す）
 
-torch.set_num_threads(4)
-S = "set/"
-man = json.load(open("data/manifest.json"))
-qs = json.load(open("data/queries.json"))
-n = int(sys.argv[3]) if len(sys.argv) > 3 else len(man)
+画像も問いも 1 件ずつ通す。GPU の結果は emb_*_cuda.npz に分けて置く。
+"""
+
+import argparse
+import json
+import resource
+import time
+
+import numpy as np
+import torch
+
+from common import (
+    SPEED_LOG,
+    dtype_for,
+    embedding_path,
+    load_gemma,
+    load_manifest,
+    load_queries,
+    open_image,
+)
+
+CLIP = "line-corporation/clip-japanese-base"
+CLIP_REVISION = "77a62f8af977acd73ec2f927fb73fdaeb13af7d1"
+WARMUP = 3
 
 
-def op(m):
-    im = ImageOps.exif_transpose(Image.open(S + "images/" + m["file"])).convert("RGBA")
-    b = Image.new("RGBA", im.size, "white")
-    b.alpha_composite(im)
-    return b.convert("RGB")
+def gemma_encoders(device: str, tokens: int):
+    model = load_gemma(device, tokens)
+
+    def encode_image(image):
+        return model.encode([image], normalize_embeddings=True, show_progress_bar=False)[0]
+
+    def encode_query(query):
+        return model.encode(
+            [query], prompt_name="SearchQuery", normalize_embeddings=True, show_progress_bar=False
+        )[0]
+
+    return model, encode_image, encode_query
 
 
-t0 = time.time()
-if sys.argv[1] == "eg2":
-    from sentence_transformers import SentenceTransformer
-
-    m = SentenceTransformer(
-        "google/embeddinggemma-2",
-        device="cpu",
-        model_kwargs={"dtype": torch.float32},
-        config_kwargs={"audio_config": None},
-    )
-    k = int(sys.argv[2])
-    ip = (
-        m.tokenizer.image_processor
-        if hasattr(m.tokenizer, "image_processor")
-        else m[0].processor.image_processor
-    )
-    print("before", ip.max_soft_tokens if hasattr(ip, "max_soft_tokens") else ip)
-    ip.max_soft_tokens = k
-    fi = lambda im: m.encode([im], normalize_embeddings=True, show_progress_bar=False)[
-        0
-    ]
-    ft = lambda q: m.encode(
-        [q],
-        prompt_name="SearchQuery",
-        normalize_embeddings=True,
-        show_progress_bar=False,
-    )[0]
-    tag = f"eg2_{k}"
-else:
+def clip_encoders(device: str):
     from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
 
-    H = "line-corporation/clip-japanese-base"
-    tk = AutoTokenizer.from_pretrained(H, trust_remote_code=True)
-    pr = AutoImageProcessor.from_pretrained(H, trust_remote_code=True)
-    m = AutoModel.from_pretrained(H, trust_remote_code=True)
-    nz = lambda v: (v / v.norm(dim=-1, keepdim=True))[0].numpy()
+    source = {"revision": CLIP_REVISION, "trust_remote_code": True}
+    dtype = dtype_for(device)
+    tokenizer = AutoTokenizer.from_pretrained(CLIP, **source)
+    processor = AutoImageProcessor.from_pretrained(CLIP, **source)
+    model = AutoModel.from_pretrained(CLIP, torch_dtype=dtype, **source).to(device).eval()
+
+    def to_numpy(vector):
+        return (vector / vector.norm(dim=-1, keepdim=True))[0].float().cpu().numpy()
 
     @torch.no_grad()
-    def fi(im):
-        return nz(m.get_image_features(**pr(im, return_tensors="pt")))
+    def encode_image(image):
+        pixels = processor(image, return_tensors="pt")["pixel_values"].to(device, dtype)
+        return to_numpy(model.get_image_features(pixel_values=pixels))
 
     @torch.no_grad()
-    def ft(q):
-        return nz(m.get_text_features(**tk([q])))
+    def encode_query(query):
+        inputs = {key: value.to(device) for key, value in tokenizer([query]).items()}
+        return to_numpy(model.get_text_features(**inputs))
 
-    tag = "clip"
-load = time.time() - t0
-ti = []
-I = []
-for j, x in enumerate(man[:n]):
-    im = op(x)
-    a = time.time()
-    I.append(fi(im))
-    ti.append(time.time() - a)
-tq = []
-T = []
-for q in qs:
-    a = time.time()
-    T.append(ft(q["query"]))
-    tq.append(time.time() - a)
-if n == len(man):
-    np.savez(f"set/emb_{tag}.npz", I=np.stack(I), T=np.stack(T))
-print(
-    json.dumps(
-        dict(
-            tag=tag,
-            dim=len(I[0]),
-            params=sum(p.numel() for p in m.parameters()),
-            load_s=round(load, 1),
-            img_med_s=round(float(np.median(ti)), 3),
-            img_per_s=round(len(ti) / sum(ti), 2),
-            q_med_ms=round(1000 * float(np.median(tq)), 1),
-            rss_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 2),
-            nan=bool(np.isnan(np.stack(I)).any()),
-        )
+    return model, encode_image, encode_query
+
+
+def measure(encode, items: list, load=lambda item: item):
+    """1 件ずつ通して、埋め込みとかかった秒数を返す。
+
+    最初の数件は GPU の準備が混ざるので、先に捨てて通す。encode は CPU の numpy を返すので、
+    GPU の計算が終わるまでの時間が入る。画像を開く時間は入れない。
+    """
+    for item in items[:WARMUP]:
+        encode(load(item))
+    vectors, seconds = [], []
+    for item in items:
+        value = load(item)
+        start = time.perf_counter()
+        vectors.append(encode(value))
+        seconds.append(time.perf_counter() - start)
+    return np.stack(vectors), np.array(seconds)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-)
+    parser.add_argument("model", choices=["eg2", "clip"])
+    parser.add_argument(
+        "--tokens",
+        type=int,
+        default=70,
+        choices=[70, 140, 280],
+        help="画像 1 枚のトークン数（eg2 だけ）",
+    )
+    parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
+    parser.add_argument("--threads", type=int, default=4, help="CPU のスレッド数")
+    parser.add_argument(
+        "--limit", type=int, help="先頭の何枚かだけで速さを見る（埋め込みは保存しない）"
+    )
+    args = parser.parse_args()
+    torch.set_num_threads(args.threads)
+
+    start = time.perf_counter()
+    if args.model == "eg2":
+        tag = f"eg2_{args.tokens}"
+        model, encode_image, encode_query = gemma_encoders(args.device, args.tokens)
+    else:
+        tag = "clip"
+        model, encode_image, encode_query = clip_encoders(args.device)
+    if args.device == "cuda":
+        tag += "_cuda"
+    load_seconds = time.perf_counter() - start
+
+    files = [entry["file"] for entry in load_manifest()][: args.limit]
+    images, image_seconds = measure(encode_image, files, open_image)
+    queries, query_seconds = measure(encode_query, [query["query"] for query in load_queries()])
+    if args.limit is None:
+        np.savez(embedding_path(tag), I=images, T=queries)
+
+    report = {
+        "tag": tag,
+        "dim": images.shape[1],
+        "params": sum(parameter.numel() for parameter in model.parameters()),
+        "load_s": round(load_seconds, 1),
+        "img_med_s": round(float(np.median(image_seconds)), 4),
+        "img_per_s": round(len(image_seconds) / image_seconds.sum(), 2),
+        "q_med_ms": round(1000 * float(np.median(query_seconds)), 1),
+        "rss_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 2),
+        "nan": bool(np.isnan(images).any() or np.isnan(queries).any()),
+        "device": args.device,
+        "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),
+    }
+    if args.device == "cuda":
+        report |= {
+            "gpu": torch.cuda.get_device_name(),
+            "img_p95_s": round(float(np.quantile(image_seconds, 0.95)), 4),
+            "q_p95_ms": round(1000 * float(np.quantile(query_seconds, 0.95)), 1),
+            "gpu_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),
+            "gpu_reserved_gb": round(torch.cuda.max_memory_reserved() / 1e9, 2),
+        }
+    line = json.dumps(report)
+    print(line)
+    if args.limit is None:
+        with SPEED_LOG.open("a") as log:
+            log.write(line + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,68 +1,127 @@
-"""文書の検索の問い（Ruri 1 件）の遅れを、画像の取り込みの有無とスレッド数で測る（別プロセス）。"""
+"""画像の埋め込みを別のプロセスで流しながら、文書の検索の問い（Ruri）がどれだけ遅れるかを測る。
 
-import subprocess, sys, time, json, numpy as np, torch
-from sentence_transformers import SentenceTransformer
+使い方:
+    python contention.py --image-threads 2 --image-prefix "nice -n 19"     # CPU どうし
+    python contention.py --image-device cuda --text-device cuda            # 同じ GPU を分け合う
+    python contention.py --image-device cuda --text-device cpu             # 画像だけ GPU
 
-if len(sys.argv) > 2:
-    k = int(sys.argv[2])
-    torch.set_num_threads(k)
-    from PIL import Image
+「問いだけ」「画像だけ」「両方」を --seconds 秒ずつ測る。問いは 1 件ずつ、少し間を空けて送る。
+"""
 
-    m = SentenceTransformer(
-        "google/embeddinggemma-2",
-        device="cpu",
-        model_kwargs={"dtype": torch.float32},
-        config_kwargs={"audio_config": None},
+import argparse
+import itertools
+import shlex
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+import torch
+
+from common import RURI, dtype_for, load_gemma, load_manifest, open_image
+
+READY = "ready"
+QUERY_INTERVAL = 0.05
+
+
+def run_images(device: str, threads: int, tokens: int) -> None:
+    """画像を 1 枚ずつ、止められるまで埋め込みにする。1 枚終わるごとに時刻を出す。"""
+    torch.set_num_threads(threads)
+    model = load_gemma(device, tokens)
+    files = [entry["file"] for entry in load_manifest()]
+    model.encode([open_image(files[0])], show_progress_bar=False)
+    print(READY, flush=True)
+    for file in itertools.cycle(files):
+        model.encode([open_image(file)], show_progress_bar=False)
+        print(time.time(), flush=True)
+
+
+class ImageProcess:
+    """画像を流す別プロセス。終わった時刻を読み続け、区間ごとの枚/秒を出す。"""
+
+    def __init__(self, args):
+        command = [
+            *shlex.split(args.image_prefix),
+            *(sys.executable, __file__, "--worker"),
+            *("--image-device", args.image_device),
+            *("--image-threads", str(args.image_threads)),
+            *("--tokens", str(args.tokens)),
+        ]
+        self.finished: list[float] = []
+        self.process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        for line in self.process.stdout:
+            if line.strip() == READY:
+                break
+        else:
+            sys.exit(f"画像のプロセスが始まらなかった（終了コード {self.process.wait()}）")
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in self.process.stdout:
+            self.finished.append(float(line))
+
+    def rate(self, start: float, end: float) -> str:
+        if self.process.poll() is not None:
+            sys.exit(
+                f"測っている間に画像のプロセスが止まった（終了コード {self.process.returncode}）"
+            )
+        count = sum(start <= moment <= end for moment in self.finished)
+        return f"画像 {count / (end - start):.2f} 枚/秒（{count} 枚）"
+
+
+def measure_queries(model, seconds: float) -> str:
+    model.encode(["検索クエリ: 段ボール"])
+    taken = []
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        start = time.perf_counter()
+        model.encode(["検索クエリ: 倉庫の写真"])
+        taken.append(1000 * (time.perf_counter() - start))
+        time.sleep(QUERY_INTERVAL)
+    median, p95 = np.quantile(taken, [0.5, 0.95])
+    return f"問い 1 件 中央値 {median:.1f} ms / p95 {p95:.1f} ms（{len(taken)} 件）"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    m[0].processor.image_processor.max_soft_tokens = 70
-    fs = [x["file"] for x in json.load(open("data/manifest.json"))]
-    print("ready", flush=True)
-    n = 0
-    t = time.time()
-    for f in fs * 9:
-        m.encode(
-            [Image.open("set/images/" + f).convert("RGB")], show_progress_bar=False
-        )
-        n += 1
-        print(n / (time.time() - t), flush=True)
-import os
-
-torch.set_num_threads(int(os.environ["DT"]))
-m = SentenceTransformer("cl-nagoya/ruri-v3-30m", device="cpu")
-w = ["検索文書: " + "商品の在庫と配送の手順を説明する文書です。" * 20] * 8
-
-
-def lat(n=40):
-    m.encode(["検索クエリ: 段ボール"])
-    a = []
-    for _ in range(n):
-        t = time.time()
-        m.encode(["検索クエリ: 倉庫の写真"])
-        a.append(time.time() - t)
-    t = time.time()
-    [m.encode(w) for _ in range(3)]
-    d = (time.time() - t) / 3
-    return f"問い1件 中央値 {1000 * np.median(a):.0f}ms / p95 {1000 * np.quantile(a, 0.95):.0f}ms、文書8件 {d:.2f}s"
-
-
-print("画像なし:", lat())
-for k in (int(os.environ["IT"]),):
-    p = subprocess.Popen(
-        os.environ["PRE"].split() + [sys.executable, sys.argv[0], "bg", str(k)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
+    parser.add_argument("--image-device", default="cpu", choices=["cpu", "cuda"])
+    parser.add_argument("--text-device", default="cpu", choices=["cpu", "cuda"])
+    parser.add_argument("--image-threads", type=int, default=2, help="画像の側の CPU のスレッド数")
+    parser.add_argument("--text-threads", type=int, default=4, help="文書の側の CPU のスレッド数")
+    parser.add_argument(
+        "--image-prefix",
+        default="",
+        help='画像の側の前に付けるコマンド（"nice -n 19"・"taskset -c 0,1" など）',
     )
-    while p.stdout.readline().strip() != "ready":
-        pass
-    time.sleep(3)
-    r = lat()
-    p.terminate()
-    L = [x for x in p.stdout.read().split() if x]
-    print(
-        f"画像あり（{k}スレッド）:",
-        r,
-        "画像",
-        round(float(L[-1]), 2) if L else None,
-        "枚/秒",
+    parser.add_argument("--tokens", type=int, default=70, choices=[70, 140, 280])
+    parser.add_argument("--seconds", type=float, default=30, help="1 つの場面を測る秒数")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.worker:
+        run_images(args.image_device, args.image_threads, args.tokens)
+        return
+
+    from sentence_transformers import SentenceTransformer
+
+    torch.set_num_threads(args.text_threads)
+    model = SentenceTransformer(
+        RURI, device=args.text_device, model_kwargs={"dtype": dtype_for(args.text_device)}
     )
+    print("問いだけ:", measure_queries(model, args.seconds), flush=True)
+    images = ImageProcess(args)
+    try:
+        start = time.time()
+        time.sleep(args.seconds)
+        print("画像だけ:", images.rate(start, time.time()), flush=True)
+        start = time.time()
+        queries = measure_queries(model, args.seconds)
+        print("両方:", f"{queries}、{images.rate(start, time.time())}", flush=True)
+    finally:
+        images.process.terminate()
+
+
+if __name__ == "__main__":
+    main()
