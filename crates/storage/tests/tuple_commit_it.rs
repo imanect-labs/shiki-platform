@@ -19,7 +19,7 @@
     clippy::cognitive_complexity
 )]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -79,6 +79,10 @@ struct Gated {
     check_gate: Mutex<Option<CheckGate>>,
     /// 書き込みをすべて、本物へ渡さずに `Err` で返す（認可のサーバが落ちている形）。
     fail_writes: AtomicBool,
+    /// 立てている間、書き込みと外しを本物へ渡す前で待たせる（認可のサーバが遅い形）。
+    stall_writes: AtomicBool,
+    /// いま待たせている書き込みの数。
+    stalled: AtomicUsize,
     /// この relation の書き込みは、適用した後に `Err` を返す（応答だけ失われた形）。
     fail_after_apply: Mutex<Option<Relation>>,
 }
@@ -142,6 +146,13 @@ impl Gated {
     {
         if op == Op::Write && self.fail_writes.load(Ordering::SeqCst) {
             return Err(fake_err());
+        }
+        if self.stall_writes.load(Ordering::SeqCst) {
+            self.stalled.fetch_add(1, Ordering::SeqCst);
+            while self.stall_writes.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.stalled.fetch_sub(1, Ordering::SeqCst);
         }
         let gate = self.take_gate(op, relation);
         let (before, after) = match gate {
@@ -283,6 +294,8 @@ async fn setup() -> Option<Ctx> {
         gate: Mutex::new(None),
         check_gate: Mutex::new(None),
         fail_writes: AtomicBool::new(false),
+        stall_writes: AtomicBool::new(false),
+        stalled: AtomicUsize::new(0),
         fail_after_apply: Mutex::new(None),
     });
 
@@ -1691,7 +1704,7 @@ async fn stale_base_version_reports_version_read_after_authorization() {
         .unwrap()
         .id;
     c.service
-        .rename_folder(&ctx, dir, "版2", None)
+        .update_folder(&ctx, dir, Some("版2"), None, None)
         .await
         .unwrap();
     for case in ["delete", "rename"] {
@@ -1722,7 +1735,7 @@ async fn stale_base_version_reports_version_read_after_authorization() {
             reached.await.unwrap();
             let node = c
                 .service
-                .rename_folder(&ctx, dir, &format!("版-{case}"), None)
+                .update_folder(&ctx, dir, Some(&format!("版-{case}")), None, None)
                 .await
                 .unwrap();
             let _ = release.send(Release::Go);
@@ -1734,4 +1747,346 @@ async fn stale_base_version_reports_version_read_after_authorization() {
             "{case}: {r:?} 今の版 {now}"
         );
     }
+}
+
+/// `obj` の parent のタプルの相手（並べ替え済み）。
+async fn parents_of(c: &Ctx, obj: &FgaObject) -> Vec<String> {
+    let mut parents: Vec<String> = tuples_of(&c.fga, obj)
+        .await
+        .into_iter()
+        .filter(|(_, r)| r == Relation::Parent.as_str())
+        .map(|(u, _)| u)
+        .collect();
+    parents.sort();
+    parents
+}
+
+/// 親のタプルを付けている途中で DB の接続（と行のロック）を失い、その間に次の移動が確定した後で、先の付与が成立しても、
+/// もう親でないフォルダのタプルを残さない（初回の付与・やり直し・コミット失敗時の付け直しのどれでも）。
+#[tokio::test]
+async fn lost_lock_during_grant_leaves_only_current_parent() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let mut dirs = Vec::new();
+    for name in ["元", "一", "二"] {
+        let d = c
+            .service
+            .create_folder(&ctx, None, name, None)
+            .await
+            .unwrap();
+        dirs.push(d.id);
+    }
+    for case in ["first", "retry", "compensate"] {
+        let file = c
+            .service
+            .write_file_internal(
+                &ctx,
+                Some(dirs[0]),
+                &format!("{case}.txt"),
+                b"m",
+                "text/plain",
+                None,
+            )
+            .await
+            .unwrap();
+        let obj = ctx.ns().file(&file.id.to_string());
+        // 先の移動（元 → 一）を、親のタプルを付ける直前（行を押さえている間）で止める。
+        let (mut reached, mut release) = if case == "compensate" {
+            c.gated.arm(Op::Delete, Relation::Parent, When::After)
+        } else {
+            c.gated.arm(Op::Write, Relation::Parent, When::Before)
+        };
+        let next = async {
+            reached.await.unwrap();
+            if case != "first" {
+                if case == "compensate" {
+                    // 旧親を外した後の接続を切って COMMIT を失敗させる。次に止まるのは旧親の付け直し。
+                    cut_row_holder(&c.pool, file.id).await;
+                }
+                let (r, rel) = c.gated.arm(Op::Write, Relation::Parent, When::Before);
+                let go = if case == "retry" {
+                    Release::Fail
+                } else {
+                    Release::Go
+                };
+                let _ = release.send(go);
+                (reached, release) = (r, rel);
+                reached.await.unwrap();
+            }
+            cut_row_holder(&c.pool, file.id).await;
+            // 次の移動は、外れたロックを待たずに確定する（親の付与は、先の付与が枠を返すまで待つ）。
+            let second = c.service.move_file(&ctx, file.id, Some(dirs[2]), None);
+            let late_grant = async {
+                eventually("次の移動が確定する", || async {
+                    file_in(&c.pool, dirs[2], &format!("{case}.txt"))
+                        .await
+                        .is_some()
+                })
+                .await;
+                let _ = release.send(Release::Go);
+            };
+            let (second, ()) = tokio::join!(second, late_grant);
+            second.expect("次の移動");
+        };
+        let (first, ()) = tokio::join!(
+            c.service.move_file(&ctx, file.id, Some(dirs[1]), None),
+            next
+        );
+        assert_eq!(first.is_ok(), case != "compensate", "{case}: {first:?}");
+        let want = Subject::object(&ctx.ns().folder(&dirs[2].to_string()));
+        assert_eq!(parents_of(&c, &obj).await, [want.as_str()], "{case}");
+    }
+}
+
+/// 認可のサーバが遅く、親のタプルの付け替えが溜まっても、DB の接続を持って待つのは枠の数だけで、ほかの処理の接続が
+/// 残る（commit の前の旧親の剥奪と、commit の後の付与のどちらで溜まっても）。
+#[tokio::test]
+async fn slow_grants_do_not_exhaust_db_connections() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let mut dirs = Vec::new();
+    for name in ["元", "先"] {
+        let d = c
+            .service
+            .create_folder(&ctx, None, name, None)
+            .await
+            .unwrap();
+        dirs.push(d.id);
+    }
+    for (from, what) in [(None, "付与"), (Some(dirs[0]), "剥奪")] {
+        let mut files = Vec::new();
+        for i in 0..8 {
+            let name = format!("{what}{i}.txt");
+            let f = c
+                .service
+                .write_file_internal(&ctx, from, &name, b"m", "text/plain", None)
+                .await
+                .unwrap();
+            files.push(f.id);
+        }
+        c.gated.stall_writes.store(true, Ordering::SeqCst);
+        let moves = futures::future::join_all(
+            files
+                .iter()
+                .map(|f| c.service.move_file(&ctx, *f, Some(dirs[1]), None)),
+        );
+        let other = async {
+            eventually("付け替えが溜まる", || async {
+                c.gated.stalled.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+            // 絞れていなければ、この間に残りも溜まって、上限 5 のプールを使い切る。
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let stalled = c.gated.stalled.load(Ordering::SeqCst);
+            let read = tokio::time::timeout(
+                Duration::from_secs(5),
+                c.service.get_metadata(&ctx, files[0], None),
+            )
+            .await;
+            c.gated.stall_writes.store(false, Ordering::SeqCst);
+            // 剥奪は移動先の行も押さえているので、枠を取った残りは行のロックで（接続を持って）待つ。
+            assert!(stalled <= 2, "{what}: プールの半分まで: {stalled}");
+            read.expect("ほかの処理が接続を取れる").expect("読み取り");
+        };
+        let (moved, ()) = tokio::join!(moves, other);
+        for (f, r) in files.iter().zip(moved) {
+            r.expect("移動");
+            let want = Subject::object(&ctx.ns().folder(&dirs[1].to_string()));
+            let parents = parents_of(&c, &ctx.ns().file(&f.to_string())).await;
+            assert_eq!(parents, [want.as_str()], "{what}");
+        }
+    }
+}
+
+/// 旧い親から継承した editor で認可した後、行を押さえるまでの間に、対象か祖先が動いて権限を失ったら、認可を取り直して
+/// Forbidden にする。版・空でないという答えも返さず、何も変えない（移動・改名・削除、ファイルとフォルダ）。
+#[tokio::test]
+async fn placement_change_after_authorization_is_reauthorized() {
+    let Some(c) = setup().await else { return };
+    let org = new_org();
+    let owner = new_member(&c, &org).await;
+    let editor = new_member(&c, &org).await;
+    let mk = |parent: Option<Uuid>, name: String| {
+        let (c, owner) = (&c, &owner);
+        async move {
+            c.service
+                .create_folder(owner, parent, &name, None)
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let away = mk(None, "外".into()).await;
+    let cases = [
+        "rename-file",
+        "move-file",
+        "delete-file",
+        "rename-folder",
+        "delete-folder",
+        "delete-empty",
+    ];
+    for (n, case) in cases.iter().enumerate() {
+        for ancestor_moves in [false, true] {
+            for base in [None, Some(1), Some(99)] {
+                let tag = format!("{n}-{ancestor_moves}-{base:?}");
+                // 共有（editor に編集を許す）/ 中 / 対象。動かすのは「中」か対象。
+                let shared = mk(None, format!("共有{tag}")).await;
+                c.fga
+                    .write_tuple(
+                        &editor.subject(),
+                        Relation::Editor,
+                        &owner.ns().folder(&shared.to_string()),
+                    )
+                    .await
+                    .unwrap();
+                let mid = mk(Some(shared), "中".into()).await;
+                let is_file = case.ends_with("file");
+                let (id, obj) = if is_file {
+                    let f = c
+                        .service
+                        .write_file_internal(
+                            &owner,
+                            Some(mid),
+                            &format!("{tag}.txt"),
+                            b"m",
+                            "text/plain",
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    (f.id, owner.ns().file(&f.id.to_string()))
+                } else {
+                    let d = mk(Some(mid), format!("対象{tag}")).await;
+                    // 中身があるので、認可が通っていれば「空でない」と答えてしまう。
+                    mk(Some(d), "子".into()).await;
+                    (d, owner.ns().folder(&d.to_string()))
+                };
+                let allowed = || async {
+                    c.fga
+                        .check(
+                            &editor.subject(),
+                            Relation::Editor,
+                            &obj,
+                            Consistency::HigherConsistency,
+                        )
+                        .await
+                        .unwrap()
+                };
+                eventually("継承した editor が見える", allowed).await;
+
+                let (reached, release) = c.gated.arm_check();
+                let act = async {
+                    let s = &c.service;
+                    match *case {
+                        "rename-file" => s
+                            .update_file_with_base(&editor, id, Some("x.txt"), None, base, None)
+                            .await
+                            .map(drop),
+                        "move-file" => s
+                            .update_file_with_base(
+                                &editor,
+                                id,
+                                None,
+                                Some(Some(shared)),
+                                base,
+                                None,
+                            )
+                            .await
+                            .map(drop),
+                        "delete-file" => {
+                            s.soft_delete_file_with_base(&editor, id, base, None).await
+                        }
+                        "rename-folder" => s
+                            .update_folder_with_base(&editor, id, Some("x"), None, base, None)
+                            .await
+                            .map(drop),
+                        _ => {
+                            let condition = storage::service::FolderDeleteCondition {
+                                base_version: base,
+                                only_if_empty: *case == "delete-empty",
+                            };
+                            s.soft_delete_folder_if(&editor, id, condition, None).await
+                        }
+                    }
+                };
+                let relocate = async {
+                    // 対象の認可は、まだ継承している時に通った。その後に動かす。
+                    reached.await.unwrap();
+                    let name = format!("動いた{tag}.txt");
+                    if ancestor_moves {
+                        c.service
+                            .update_folder(&owner, mid, Some(&name), Some(Some(away)), None)
+                            .await
+                            .unwrap();
+                    } else if is_file {
+                        c.service
+                            .update_file(&owner, id, Some(&name), Some(Some(away)), None)
+                            .await
+                            .unwrap();
+                    } else {
+                        c.service
+                            .update_folder(&owner, id, Some(&name), Some(Some(away)), None)
+                            .await
+                            .unwrap();
+                    }
+                    let _ = release.send(Release::Go);
+                };
+                let row = || async {
+                    sqlx::query_as::<_, (String, Option<Uuid>, i64, bool)>(
+                        "SELECT name, parent_id, version, deleted_at IS NOT NULL FROM node \
+                         WHERE id = $1 AND tenant_id = $2",
+                    )
+                    .bind(id)
+                    .bind(TENANT)
+                    .fetch_one(&c.pool)
+                    .await
+                    .unwrap()
+                };
+                let (r, ()) = tokio::join!(act, relocate);
+                assert!(
+                    matches!(r, Err(StorageError::Forbidden)),
+                    "{case} {tag}: {r:?}"
+                );
+                let now = row().await;
+                assert_eq!(now.2, if ancestor_moves { 1 } else { 2 }, "{case} {tag}");
+                assert!(!now.3, "{case} {tag}: 消えていない");
+            }
+        }
+    }
+}
+
+/// 認可した後に対象が動いても、動いた先でも編集できる人の操作は、認可を取り直して通る（断らない）。
+#[tokio::test]
+async fn placement_change_keeps_authorized_callers() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let to = c
+        .service
+        .create_folder(&ctx, None, "先", None)
+        .await
+        .unwrap()
+        .id;
+    let file = c
+        .service
+        .write_file_internal(&ctx, None, "a.txt", b"m", "text/plain", None)
+        .await
+        .unwrap();
+    let (reached, release) = c.gated.arm_check();
+    let relocate = async {
+        reached.await.unwrap();
+        c.service
+            .move_file(&ctx, file.id, Some(to), None)
+            .await
+            .unwrap();
+        let _ = release.send(Release::Go);
+    };
+    let (renamed, ()) = tokio::join!(
+        c.service.rename_file(&ctx, file.id, "b.txt", None),
+        relocate
+    );
+    let renamed = renamed.expect("取り直した認可で通る");
+    assert_eq!(
+        (renamed.name.as_str(), renamed.parent_id, renamed.version),
+        ("b.txt", Some(to), 3)
+    );
 }

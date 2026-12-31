@@ -117,7 +117,7 @@ pub struct UpdateFileRequest {
     ///
     /// 移動が 5xx で終わっても、移動は確定していることがある。取得し直して `parent_id` が移動先なら確定している（元のまま
     /// なら確定していない）。どちらでも、いまの親フォルダから継承する権限が抜けていることがある（サーバのやり直しでも
-    /// 付けられなかったとき）。付け直すには、今の版と、いまの `parent_id` だけを付けて送る（`name` を付けると、間に入った
+    /// 付けられなかったとき）。手で付け直すには、今の版と、いまの `parent_id` だけを付けて送る（`name` を付けると、間に入った
     /// 改名を上書きする）。送れるのは、対象と、いまの親フォルダの両方を編集できる人だけ。対象の編集権限を継承だけで
     /// 持っていた人は 403 になる。作成者など対象を直接編集できる人でも、親フォルダを編集できなければ 403 になる。
     #[serde(default)]
@@ -324,7 +324,7 @@ pub async fn update_file(
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "ファイルが無い"),
-        (status = 409, description = "版の衝突（`version_conflict`・`current_version` 付き）", body = crate::error_body::DriveConflictBody),
+        (status = 409, description = "版の衝突（`version_conflict`・`current_version` 付き）・並行の移動や改名が続いて確定できなかった（`code` なし）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]

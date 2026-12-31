@@ -15,7 +15,7 @@ use authz::{
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -64,6 +64,10 @@ pub struct StorageService {
     /// redeem の総当たり/Argon2 CPU DoS を抑える固定窓レート制限（#342 レビュー B-3・プロセス内）。
     /// principal / token を prefix 付き鍵で同じ器に載せる。
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
+    /// 親のタプルを付け替える処理（移動の全体と、改名の後の付け直し）の並行数（プロセス内）。DB の接続と行のロックを
+    /// 持ったまま OpenFGA を待つので、OpenFGA が遅いときに接続プールを使い切らないよう、プールの半分に絞る。
+    /// 枠は DB の接続を取る前に取り、行を押さえたまま枠を待たない（枠を持つ側がその行を待つと、進まなくなる）。
+    parent_swaps: Arc<Semaphore>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -138,6 +142,7 @@ impl StorageService {
         max_upload_size: i64,
     ) -> Self {
         let audit = AuditRecorder::new(db.clone());
+        let swaps = (db.options().get_max_connections() / 2).max(1);
         StorageService {
             content: crate::blob_storage::BlobStorage::new(db.clone(), store.clone()),
             db,
@@ -149,6 +154,7 @@ impl StorageService {
             max_upload_size,
             expiry_notify: Arc::new(Notify::new()),
             redeem_limiter: share_link_ratelimit::RedeemRateLimiter::default(),
+            parent_swaps: Arc::new(Semaphore::new(swaps as usize)),
         }
     }
 
@@ -193,6 +199,7 @@ mod move_rename;
 mod node_scan;
 mod org_snapshot;
 mod org_template;
+mod placement;
 mod post_filter;
 mod proposal;
 mod purge;

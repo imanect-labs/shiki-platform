@@ -50,73 +50,95 @@ impl StorageService {
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(
-            async {
-                let node = self.load_node(ctx, folder_id, false).await?;
-                if node.kind != NodeKind::Folder {
-                    return Err(StorageError::NotFound);
-                }
-                self.require(
-                    ctx,
-                    Relation::Editor,
-                    &ctx.ns().folder(&folder_id.to_string()),
-                    AuditAction::FolderDelete,
-                    "folder",
-                    &folder_id.to_string(),
-                    trace_id,
-                )
-                .await?;
-
-                let mut tx = self.db.begin().await?;
-                let affected = if condition.only_if_empty {
-                    delete_empty_folder_row(&mut tx, ctx, folder_id, condition.base_version).await?
-                } else {
-                    delete_subtree_rows(&mut tx, ctx, folder_id, condition.base_version).await?
-                };
-                if affected.is_empty() {
-                    return Err(StorageError::NotFound);
-                }
-                // 進めた後のフォルダ自身の version（イベントに載せる）。
-                let folder_version = affected
-                    .iter()
-                    .find(|(id, _)| *id == folder_id)
-                    .map(|(_, v)| *v)
-                    .ok_or(StorageError::NotFound)?;
-                audit::record_on(
-                    &mut tx,
-                    ctx,
-                    AuditEntry {
-                        action: AuditAction::FolderDelete,
-                        object_type: "folder",
-                        object_id: &folder_id.to_string(),
-                        decision: Decision::Allow,
-                        trace_id,
-                        metadata: json!({ "subtree_count": affected.len() }),
-                    },
-                    Chain::Yes,
-                )
-                .await?;
-                // 書込イベント（Task 1.8）。サブツリーは 1 操作 1 イベントに留め、購読側が node_closure
-                // （soft-delete でも残る）で配下ファイルを展開して索引を除去する。
-                event::emit_on(
-                    &mut tx,
-                    ctx,
-                    WriteEvent {
-                        node_id: folder_id,
-                        version: folder_version,
-                        op: WriteOp::Delete,
-                        payload: json!({
-                            "kind": "folder",
-                            "subtree_count": affected.len(),
-                        }),
-                    },
-                    trace_id,
-                )
-                .await?;
-                tx.commit().await?;
-                Ok(())
-            }
+            placement::until_settled(|consistency| {
+                self.try_soft_delete_folder(ctx, folder_id, condition, consistency, trace_id)
+            })
             .await,
         )
+    }
+
+    /// [`soft_delete_folder_if`](Self::soft_delete_folder_if) の 1 回分。
+    /// 認可した後に対象の配置が変わっていれば、何も変えずに `None` を返す（呼ぶ側が認可からやり直す）。
+    async fn try_soft_delete_folder(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        condition: FolderDeleteCondition,
+        consistency: Consistency,
+        trace_id: Option<&str>,
+    ) -> Result<Option<()>, StorageError> {
+        let node = self.load_node(ctx, folder_id, false).await?;
+        if node.kind != NodeKind::Folder {
+            return Err(StorageError::NotFound);
+        }
+        // 認可の前に配置を読む（行を押さえた後に突き合わせる）。
+        let placement =
+            placement::Placement::read(&mut *self.db.acquire().await?, ctx, vec![folder_id])
+                .await?;
+        self.require_with(
+            ctx,
+            Relation::Editor,
+            &ctx.ns().folder(&folder_id.to_string()),
+            AuditAction::FolderDelete,
+            "folder",
+            &folder_id.to_string(),
+            consistency,
+            trace_id,
+        )
+        .await?;
+
+        let mut tx = self.db.begin().await?;
+        let affected = if condition.only_if_empty {
+            delete_empty_folder_row(&mut tx, ctx, folder_id, condition.base_version, &placement)
+                .await?
+        } else {
+            delete_subtree_rows(&mut tx, ctx, folder_id, condition.base_version, &placement).await?
+        };
+        let Some(affected) = affected else {
+            return Ok(None);
+        };
+        if affected.is_empty() {
+            return Err(StorageError::NotFound);
+        }
+        // 進めた後のフォルダ自身の version（イベントに載せる）。
+        let folder_version = affected
+            .iter()
+            .find(|(id, _)| *id == folder_id)
+            .map(|(_, v)| *v)
+            .ok_or(StorageError::NotFound)?;
+        audit::record_on(
+            &mut tx,
+            ctx,
+            AuditEntry {
+                action: AuditAction::FolderDelete,
+                object_type: "folder",
+                object_id: &folder_id.to_string(),
+                decision: Decision::Allow,
+                trace_id,
+                metadata: json!({ "subtree_count": affected.len() }),
+            },
+            Chain::Yes,
+        )
+        .await?;
+        // 書込イベント（Task 1.8）。サブツリーは 1 操作 1 イベントに留め、購読側が node_closure
+        // （soft-delete でも残る）で配下ファイルを展開して索引を除去する。
+        event::emit_on(
+            &mut tx,
+            ctx,
+            WriteEvent {
+                node_id: folder_id,
+                version: folder_version,
+                op: WriteOp::Delete,
+                payload: json!({
+                    "kind": "folder",
+                    "subtree_count": affected.len(),
+                }),
+            },
+            trace_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(()))
     }
 
     /// ファイルの論理削除（条件なしの [`soft_delete_file_with_base`](Self::soft_delete_file_with_base)）。
@@ -147,29 +169,55 @@ impl StorageService {
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(
-            async {
-                let node = self.load_node(ctx, file_id, false).await?;
-                if node.kind != NodeKind::File {
-                    return Err(StorageError::NotFound);
-                }
-                self.require(
-                    ctx,
-                    Relation::Editor,
-                    &ctx.ns().file(&file_id.to_string()),
-                    AuditAction::FileDelete,
-                    "file",
-                    &file_id.to_string(),
-                    trace_id,
-                )
-                .await?;
+            placement::until_settled(|consistency| {
+                self.try_soft_delete_file(ctx, file_id, base_version, consistency, trace_id)
+            })
+            .await,
+        )
+    }
 
-                let mut tx = self.db.begin().await?;
-                // 条件付きなら、内容の更新と同じ行ロックで直列にしてから版を比べる。
-                if base_version.is_some() {
-                    upload::lock_file_for_content(&mut tx, ctx, file_id, base_version).await?;
-                }
-                // version も進めて書込イベントの冪等キー (node_id, version) を一意に保つ。
-                let new_version: Option<i64> = sqlx::query_scalar(
+    /// [`soft_delete_file_with_base`](Self::soft_delete_file_with_base) の 1 回分。
+    /// 認可した後に対象の配置が変わっていれば、何も変えずに `None` を返す（呼ぶ側が認可からやり直す）。
+    async fn try_soft_delete_file(
+        &self,
+        ctx: &AuthContext,
+        file_id: Uuid,
+        base_version: Option<i64>,
+        consistency: Consistency,
+        trace_id: Option<&str>,
+    ) -> Result<Option<()>, StorageError> {
+        let node = self.load_node(ctx, file_id, false).await?;
+        if node.kind != NodeKind::File {
+            return Err(StorageError::NotFound);
+        }
+        // 認可の前に配置を読む（行を押さえた後に突き合わせる）。
+        let placement =
+            placement::Placement::read(&mut *self.db.acquire().await?, ctx, vec![file_id]).await?;
+        self.require_with(
+            ctx,
+            Relation::Editor,
+            &ctx.ns().file(&file_id.to_string()),
+            AuditAction::FileDelete,
+            "file",
+            &file_id.to_string(),
+            consistency,
+            trace_id,
+        )
+        .await?;
+
+        let mut tx = self.db.begin().await?;
+        // 条件付きなら、内容の更新と同じ行ロックで直列にしてから版を比べる。
+        let locked = if base_version.is_some() {
+            upload::lock_file_for_content(&mut tx, ctx, file_id, base_version).await
+        } else {
+            lock_live_row(&mut tx, ctx, file_id).await.map(drop)
+        };
+        // 認可してから押さえるまでの間に、対象か祖先が動いていれば、認可からやり直す。
+        if placement.settle(&mut tx, ctx, locked).await?.is_none() {
+            return Ok(None);
+        }
+        // version も進めて書込イベントの冪等キー (node_id, version) を一意に保つ。
+        let new_version: Option<i64> = sqlx::query_scalar(
             "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
              updated_by = $4 \
              WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
@@ -181,44 +229,41 @@ impl StorageService {
         .bind(&ctx.principal().id)
         .fetch_optional(&mut *tx)
         .await?;
-                let Some(new_version) = new_version else {
-                    return Err(StorageError::NotFound);
-                };
-                // 論理削除（ゴミ箱）では blob refcount を**減らさない**。復元可能な間は実体を参照し続ける
-                // ため、ここで減らすと将来の refcount GC が復元可能ファイルの本体を消し得る（LbvQZ）。
-                // 減算は完全削除（`purge::purge_locked`）でのみ行う。
-                audit::record_on(
-                    &mut tx,
-                    ctx,
-                    AuditEntry {
-                        action: AuditAction::FileDelete,
-                        object_type: "file",
-                        object_id: &file_id.to_string(),
-                        decision: Decision::Allow,
-                        trace_id,
-                        metadata: json!({}),
-                    },
-                    Chain::Yes,
-                )
-                .await?;
-                // 書込イベント（Task 1.8）。購読側はベクタ/全文/メタを除去する。
-                event::emit_on(
-                    &mut tx,
-                    ctx,
-                    WriteEvent {
-                        node_id: file_id,
-                        version: new_version,
-                        op: WriteOp::Delete,
-                        payload: json!({ "kind": "file" }),
-                    },
-                    trace_id,
-                )
-                .await?;
-                tx.commit().await?;
-                Ok(())
-            }
-            .await,
+        let Some(new_version) = new_version else {
+            return Err(StorageError::NotFound);
+        };
+        // 論理削除（ゴミ箱）では blob refcount を**減らさない**。復元可能な間は実体を参照し続ける
+        // ため、ここで減らすと将来の refcount GC が復元可能ファイルの本体を消し得る（LbvQZ）。
+        // 減算は完全削除（`purge::purge_locked`）でのみ行う。
+        audit::record_on(
+            &mut tx,
+            ctx,
+            AuditEntry {
+                action: AuditAction::FileDelete,
+                object_type: "file",
+                object_id: &file_id.to_string(),
+                decision: Decision::Allow,
+                trace_id,
+                metadata: json!({}),
+            },
+            Chain::Yes,
         )
+        .await?;
+        // 書込イベント（Task 1.8）。購読側はベクタ/全文/メタを除去する。
+        event::emit_on(
+            &mut tx,
+            ctx,
+            WriteEvent {
+                node_id: file_id,
+                version: new_version,
+                op: WriteOp::Delete,
+                payload: json!({ "kind": "file" }),
+            },
+            trace_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(()))
     }
 
     /// ゴミ箱一覧（削除の根ノードのみ）を新しい順に 1 ページ返す。
@@ -388,16 +433,23 @@ pub(super) async fn reject_stale_base_version(
     ensure_base_version(base_version, current.ok_or(StorageError::NotFound)?)
 }
 
-/// フォルダのサブツリー（自身を含む・生存分）をまとめて論理削除し、(id, 進めた版) を返す。
+/// フォルダのサブツリー（自身を含む・生存分）をまとめて論理削除し、(id, 進めた版) を返す。認可した配置から動いて
+/// いれば、何も変えずに `None`。
 async fn delete_subtree_rows(
     conn: &mut PgConnection,
     ctx: &AuthContext,
     folder_id: Uuid,
     base_version: Option<i64>,
-) -> Result<Vec<(Uuid, i64)>, StorageError> {
+    placement: &placement::Placement,
+) -> Result<Option<Vec<(Uuid, i64)>>, StorageError> {
     // もう違う版は、配下を押さえる前に断る（大きなフォルダで、通らない要求が配下を待たせない）。
     // 並行の変更に対する判定は、押さえた後の比較がする。
-    reject_stale_base_version(&mut *conn, ctx, folder_id, base_version).await?;
+    let early = reject_stale_base_version(&mut *conn, ctx, folder_id, base_version).await;
+    if early.is_err() {
+        return placement
+            .settle(conn, ctx, early.map(|()| Vec::new()))
+            .await;
+    }
     // 先に別の文で、配下（自身含む・生存分）を id の昇順に押さえる（PIT-16 の move と同じ順）。1 つの UPDATE の
     // 中で closure の配下を引くだけだと、その文の snapshot より後に commit した子（並行して作られたファイル・
     // 移されたノード）に印が付かず、削除したフォルダの下に生きたノードが残る。READ COMMITTED は文ごとに
@@ -423,7 +475,11 @@ async fn delete_subtree_rows(
         .find(|(id, _)| *id == folder_id)
         .map(|(_, v)| *v)
         .ok_or(StorageError::NotFound)?;
-    ensure_base_version(base_version, current)?;
+    // 認可してから押さえるまでの間に、フォルダか祖先が動いていれば、認可からやり直す。
+    let checked = ensure_base_version(base_version, current);
+    if placement.settle(&mut *conn, ctx, checked).await?.is_none() {
+        return Ok(None);
+    }
     // サブツリー（自身含む）の生存ノードをまとめて論理削除する。version も進めて、各書込
     // イベントの冪等キー (node_id, version) が move/delete/restore 間で衝突しないようにする。
     let rows = sqlx::query_as::<_, (Uuid, i64)>(
@@ -439,7 +495,7 @@ async fn delete_subtree_rows(
     .bind(&ctx.principal().id)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows)
+    Ok(Some(rows))
 }
 
 /// 中に生きたノードが無いフォルダ自身の 1 行だけを論理削除し、(id, 進めた版) を返す。
@@ -452,18 +508,37 @@ async fn delete_empty_folder_row(
     ctx: &AuthContext,
     folder_id: Uuid,
     base_version: Option<i64>,
-) -> Result<Vec<(Uuid, i64)>, StorageError> {
-    let current: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM node \
-         WHERE id = $1 AND org = $2 AND tenant_id = $3 AND kind = 'folder' AND deleted_at IS NULL \
-         FOR NO KEY UPDATE",
+    placement: &placement::Placement,
+) -> Result<Option<Vec<(Uuid, i64)>>, StorageError> {
+    let checked = check_empty_folder(&mut *conn, ctx, folder_id, base_version).await;
+    // 認可してから押さえるまでの間に、フォルダか祖先が動いていれば、認可からやり直す（版や中の有無も返さない）。
+    if placement.settle(&mut *conn, ctx, checked).await?.is_none() {
+        return Ok(None);
+    }
+    let rows = sqlx::query_as(
+        "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
+         updated_by = $4 \
+         WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
+         RETURNING id, version",
     )
     .bind(folder_id)
     .bind(ctx.org())
     .bind(ctx.tenant_id())
-    .fetch_optional(&mut *conn)
+    .bind(&ctx.principal().id)
+    .fetch_all(&mut *conn)
     .await?;
-    ensure_base_version(base_version, current.ok_or(StorageError::NotFound)?)?;
+    Ok(Some(rows))
+}
+
+/// フォルダ自身の行を押さえ、版と、中に生きたノードが無いことを確かめる。
+async fn check_empty_folder(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    folder_id: Uuid,
+    base_version: Option<i64>,
+) -> Result<(), StorageError> {
+    let current = lock_live_row(&mut *conn, ctx, folder_id).await?;
+    ensure_base_version(base_version, current)?;
     // 押さえた文とは別の文で見る（READ COMMITTED は文ごとに snapshot を取り直すので、ロックを待っている間に
     // commit した作成も見える）。削除したフォルダの下に生きたノードは無い（論理削除がサブツリーごと印を付ける）ので、
     // 直下だけを、生きた子の部分索引（node_parent_idx）で見れば足りる。
@@ -479,17 +554,24 @@ async fn delete_empty_folder_row(
     if has_live_child {
         return Err(StorageError::FolderNotEmpty);
     }
-    let rows = sqlx::query_as(
-        "UPDATE node SET deleted_at = now(), updated_at = now(), version = version + 1, \
-         updated_by = $4 \
+    Ok(())
+}
+
+/// 生きているノードの 1 行を、書き換えのために押さえ、今の版を返す（外部キーの `FOR KEY SHARE` とは衝突させない）。
+async fn lock_live_row(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    node_id: Uuid,
+) -> Result<i64, StorageError> {
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM node \
          WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
-         RETURNING id, version",
+         FOR NO KEY UPDATE",
     )
-    .bind(folder_id)
+    .bind(node_id)
     .bind(ctx.org())
     .bind(ctx.tenant_id())
-    .bind(&ctx.principal().id)
-    .fetch_all(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    Ok(rows)
+    current.ok_or(StorageError::NotFound)
 }

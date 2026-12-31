@@ -7,6 +7,7 @@ use super::lock_set::{lock_nodes, LockMode, LockSpec};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::tuple_commit::run_to_end;
+use tokio::sync::OwnedSemaphorePermit;
 
 impl StorageService {
     /// ノード（ファイル/フォルダ）のリネーム・移動を **1 トランザクションで原子的に**適用する。
@@ -21,14 +22,7 @@ impl StorageService {
     ///
     /// `base_version` があれば、押さえた後の版と比べ（改名と移動が一緒でも 1 回）、違えば何も変えずに
     /// [`StorageError::VersionConflict`]。対象と移動先の認可は先に済ませる（権限の無い人に版を返さない）。
-    // `new_parent` は「移動しない / ルートへ / 指定親へ」の三状態を表す意図的な
-    // Option<Option<_>>。単一 txn で closure 張り替え＋各種ゲートを行うため長くなるが、
-    // 分割すると txn 境界と循環検出の不変条件が読みづらくなるため一体に保つ。
-    #[allow(
-        clippy::too_many_lines,
-        clippy::option_option,
-        clippy::too_many_arguments
-    )]
+    #[allow(clippy::option_option, clippy::too_many_arguments)] // `try_update_node` と同じ引数。
     async fn update_node(
         &self,
         ctx: &AuthContext,
@@ -39,6 +33,42 @@ impl StorageService {
         base_version: Option<i64>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
+        placement::until_settled(|consistency| {
+            self.try_update_node(
+                ctx,
+                node_id,
+                expect,
+                new_name,
+                new_parent,
+                base_version,
+                consistency,
+                trace_id,
+            )
+        })
+        .await
+    }
+
+    /// [`update_node`](Self::update_node) の 1 回分。認可した後に対象か移動先の配置が変わっていれば、何も変えずに
+    /// `None` を返す（呼ぶ側が認可からやり直す）。
+    // `new_parent` は「移動しない / ルートへ / 指定親へ」の三状態を表す意図的な
+    // Option<Option<_>>。単一 txn で closure 張り替え＋各種ゲートを行うため長くなるが、
+    // 分割すると txn 境界と循環検出の不変条件が読みづらくなるため一体に保つ。
+    #[allow(
+        clippy::too_many_lines,
+        clippy::option_option,
+        clippy::too_many_arguments
+    )]
+    async fn try_update_node(
+        &self,
+        ctx: &AuthContext,
+        node_id: Uuid,
+        expect: NodeKind,
+        new_name: Option<&str>,
+        new_parent: Option<Option<Uuid>>,
+        base_version: Option<i64>,
+        consistency: Consistency,
+        trace_id: Option<&str>,
+    ) -> Result<Option<Node>, StorageError> {
         if new_name.is_none() && new_parent.is_none() {
             return Err(StorageError::Invalid("変更内容がありません".into()));
         }
@@ -53,14 +83,20 @@ impl StorageService {
         let self_obj = node_fga_object(&ctx.ns(), expect, node_id);
         let action = update_action(expect);
         let id_str = node_id.to_string();
+        // 認可の前に、対象と移動先の配置を読む（行を押さえた後に突き合わせる）。
+        let mut placed = vec![node_id];
+        placed.extend(new_parent.flatten());
+        let placement =
+            placement::Placement::read(&mut *self.db.acquire().await?, ctx, placed).await?;
         // 対象ノードの editor 権限。
-        self.require(
+        self.require_with(
             ctx,
             Relation::Editor,
             &self_obj,
             action,
             expect.as_str(),
             &id_str,
+            consistency,
             trace_id,
         )
         .await?;
@@ -71,26 +107,28 @@ impl StorageService {
                     if p == node_id {
                         return Err(StorageError::Invalid("自分自身へは移動できません".into()));
                     }
-                    self.require(
+                    self.require_with(
                         ctx,
                         Relation::Editor,
                         &ctx.ns().folder(&p.to_string()),
                         action,
                         "folder",
                         &p.to_string(),
+                        consistency,
                         trace_id,
                     )
                     .await?;
                     self.ensure_folder(ctx, p).await?;
                 }
                 None => {
-                    self.require(
+                    self.require_with(
                         ctx,
                         Relation::Member,
                         &ctx.ns().organization(ctx.org()),
                         action,
                         "organization",
                         ctx.org(),
+                        consistency,
                         trace_id,
                     )
                     .await?;
@@ -98,9 +136,21 @@ impl StorageService {
             }
         }
 
+        // 移動は commit の前に旧親のタプルを外す（DB の接続と行のロックを持って OpenFGA を待つ）ので、接続を取る前に
+        // 並行数の枠を取り、付与が終わるまで持つ。改名は commit の後の付け直しの前に取る。
+        let slot = match new_parent {
+            Some(_) => swap_slot(&self.parent_swaps).await,
+            None => None,
+        };
         let mut tx = self.db.begin().await?;
         // もう違う版は、部分木を押さえる前に断る（並行の変更に対する判定は、押さえた後の比較がする）。
-        trash::reject_stale_base_version(&mut tx, ctx, node_id, base_version).await?;
+        let early = trash::reject_stale_base_version(&mut tx, ctx, node_id, base_version).await;
+        if early.is_err() {
+            return placement
+                .settle(&mut tx, ctx, early.map(|()| None))
+                .await
+                .map(Option::flatten);
+        }
         // PIT-16: 移動時は「移動サブツリー ∪ 移動先の祖先列」を id 昇順ロック（祖先ロック下の単一 txn）。
         // rename だけなら対象 1 行で足りる。集合は押さえた後に読み直して確かめる（押さえる前に移動先の祖先が
         // 変わると、昇順を外れて新しい祖先を取りに行く・#1205）。
@@ -115,7 +165,11 @@ impl StorageService {
                 ..LockSpec::default()
             },
         };
-        lock_nodes(&mut tx, ctx, spec, LockMode::Update).await?;
+        let locked = lock_nodes(&mut tx, ctx, spec, LockMode::Update).await;
+        // 認可してから押さえるまでの間に、対象・移動先かその祖先が動いていれば、認可からやり直す。
+        if placement.settle(&mut tx, ctx, locked).await?.is_none() {
+            return Ok(None);
+        }
 
         // Lb76B: ロック取得後に**最新状態を再読込**する。並行 move とオーバーラップした際、
         // ロック前に読んだ stale な親/名前を使うと、FGA の parent タプルが DB とずれる
@@ -318,9 +372,11 @@ impl StorageService {
             node_id,
             ctx: ctx.clone(),
             pool: self.db.clone(),
+            slot,
+            slots: Arc::clone(&self.parent_swaps),
         };
         run_to_end(parents.commit(self.authz.clone(), tx)).await?;
-        row_to_node(row)
+        row_to_node(row).map(Some)
     }
 
     /// ファイルのリネーム・移動（条件なしの
@@ -466,6 +522,15 @@ struct ParentSwap {
     node_id: Uuid,
     ctx: AuthContext,
     pool: PgPool,
+    /// 移動が始めから持っている並行数の枠（1 回目の付与まで使う）。
+    slot: Option<OwnedSemaphorePermit>,
+    /// 並行数の枠（改名の後の付け直しと、付与のやり直しで、DB の接続を取る前に取る）。
+    slots: Arc<Semaphore>,
+}
+
+/// 並行数の枠を取る。枠は閉じないので待つだけ（閉じていたら `None` で、絞らずに進む）。
+async fn swap_slot(slots: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    Arc::clone(slots).acquire_owned().await.ok()
 }
 
 /// 今の親のタプルの付与を試す前の待ち（1 回目は待たない。使い切ったら失敗を返す）。
@@ -479,7 +544,7 @@ const ENSURE_WAITS: [Duration; 4] = [
 impl ParentSwap {
     /// 旧親を外す → commit → 今の親を付ける（順と補償の理由は `update_node` の説明）。
     async fn commit(
-        self,
+        mut self,
         authz: Arc<dyn AuthzClient>,
         tx: sqlx::Transaction<'static, sqlx::Postgres>,
     ) -> Result<(), StorageError> {
@@ -505,11 +570,17 @@ impl ParentSwap {
     }
 
     /// DB の今の親の parent タプルを付ける。失敗したら間を空けてやり直し、使い切ったら最後の失敗を返す。
-    async fn ensure_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
+    async fn ensure_current_parent(&mut self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
         let mut result = Ok(());
-        for wait in ENSURE_WAITS {
+        for (i, wait) in ENSURE_WAITS.into_iter().enumerate() {
             tokio::time::sleep(wait).await;
-            result = self.write_current_parent(authz).await;
+            // 1 回目は移動が始めから持っている枠を使う。待っている間は枠を持たない。
+            let slot = match self.slot.take() {
+                Some(held) => Some(held),
+                None => swap_slot(&self.slots).await,
+            };
+            result = self.write_current_parent(authz, i > 0).await;
+            drop(slot);
             if result.is_ok() {
                 return Ok(());
             }
@@ -518,7 +589,7 @@ impl ParentSwap {
             tracing::error!(
                 node_id = %self.node_id,
                 error.kind = crate::span_err::storage_kind(e),
-                "移動の後の親のタプルを付けられませんでした（継承した権限が足りないまま残る）"
+                "移動の後の親のタプルを DB の今の親に合わせられませんでした（自動では直らない）"
             );
         }
         result
@@ -529,7 +600,16 @@ impl ParentSwap {
     /// commit で行のロックが外れた後、付けるまでの間に、別の移動が確定することがある。自分の移動先を確かめずに
     /// 付けると、もう親でないフォルダのタプルが残り、そこから継承した余分な権限になる。移動は行を `FOR UPDATE` で
     /// 押さえてから旧親を外すので、押さえている間に読んだ親は、付け終わるまで変わらない。
-    async fn write_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
+    ///
+    /// `after_failure`（前の試行が失敗した後）なら、今の親でない親のタプルも外す。付けている途中で DB の接続が切れると
+    /// 行のロックも外れ、その間に別の移動が確定した後で、前の試行の付与が成立していることがあるため。
+    ///
+    /// DB の接続と行のロックを持ったまま OpenFGA を待つので、呼ぶ側が先に並行数の枠を取っておく。
+    async fn write_current_parent(
+        &self,
+        authz: &dyn AuthzClient,
+        after_failure: bool,
+    ) -> Result<(), StorageError> {
         let tenant = TenantId::parse(self.ctx.tenant_id())
             .map_err(|e| StorageError::Invalid(e.to_string()))?;
         let mut tx = crate::db_tenant::begin_tenant_tx(&self.pool, &tenant).await?;
@@ -542,10 +622,33 @@ impl ParentSwap {
         .fetch_optional(&mut *tx)
         .await?;
         // 行が無い（完全に削除された）・ルートの直下なら、付けるタプルは無い。
-        if let Some(parent) = parent.flatten() {
-            let folder = self.ctx.ns().folder(&parent.to_string());
+        let ns = self.ctx.ns();
+        let current = parent
+            .flatten()
+            .map(|p| Subject::object(&ns.folder(&p.to_string())));
+        if after_failure {
+            for t in authz
+                .read_tuples(&self.object, Some(Relation::Parent))
+                .await?
+            {
+                if current.as_ref().is_some_and(|c| c.as_str() == t.user) {
+                    continue;
+                }
+                let folder_id = t
+                    .user
+                    .strip_prefix("folder:")
+                    .and_then(|id| ns.strip_object_id(id));
+                if let Some(id) = folder_id {
+                    let stale = Subject::object(&ns.folder(id));
+                    authz
+                        .delete_tuple(&stale, Relation::Parent, &self.object)
+                        .await?;
+                }
+            }
+        }
+        if let Some(current) = &current {
             authz
-                .write_tuple(&Subject::object(&folder), Relation::Parent, &self.object)
+                .write_tuple(current, Relation::Parent, &self.object)
                 .await?;
         }
         tx.commit().await?;

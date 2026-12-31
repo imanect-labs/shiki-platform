@@ -325,7 +325,10 @@ async fn stale_base_version_changes_nothing() {
     // 見ていた版（1）の後に、ほかの操作で版が 2 に上がった。
     let s = &c.service;
     let file2 = s.rename_file(&ctx, file.id, "b.txt", None).await.unwrap();
-    let dir2 = s.rename_folder(&ctx, dir, "d2", None).await.unwrap();
+    let dir2 = s
+        .update_folder(&ctx, dir, Some("d2"), None, None)
+        .await
+        .unwrap();
     let (old_f, old_d) = (Some(file2.version - 1), Some(dir2.version - 1));
 
     let objects = [
@@ -515,7 +518,7 @@ async fn conditional_writes_compare_after_waiting_for_the_lock() {
                 if is_file {
                     svc.rename_file(&ctx, id, "g.txt", None).await
                 } else {
-                    svc.rename_folder(&ctx, id, &format!("{case}-2"), None)
+                    svc.update_folder(&ctx, id, Some(&format!("{case}-2")), None, None)
                         .await
                 }
             })
