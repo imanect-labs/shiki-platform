@@ -39,8 +39,10 @@ pub struct Geometry {
 pub struct Store {
     path: Option<PathBuf>,
     saved: Option<Geometry>,
-    /// 少し後に覚え直す予定があるか。
+    /// 落ち着くのを待って覚える予定があるか。
     pending: bool,
+    /// 待っているあいだに、また動いたか。
+    moved: bool,
 }
 
 impl Store {
@@ -51,6 +53,7 @@ impl Store {
             path,
             saved,
             pending: false,
+            moved: false,
         }
     }
 
@@ -186,13 +189,19 @@ fn areas(app: &AppHandle) -> tauri::Result<Vec<Area>> {
 
 /// 窓が動いたか、大きさが変わった。落ち着いたら覚える。
 pub fn changed(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    if std::mem::replace(&mut state.lock().geometry.pending, true) {
-        return;
+    {
+        let state = app.state::<AppState>();
+        let store = &mut state.lock().geometry;
+        store.moved = true;
+        if std::mem::replace(&mut store.pending, true) {
+            return;
+        }
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(SETTLE).await;
+        while std::mem::take(&mut app.state::<AppState>().lock().geometry.moved) {
+            tokio::time::sleep(SETTLE).await;
+        }
         app.state::<AppState>().lock().geometry.pending = false;
         remember(&app);
     });

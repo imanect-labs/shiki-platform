@@ -440,8 +440,8 @@ fn the_right_click_menu_has_no_browser_items() {
     app.eval(
         "web",
         "document.body.style.margin = 0; document.body.innerHTML = '\
-         <a href=\"/link\" style=\"display:block;height:60px\">リンク</a>\
-         <textarea style=\"display:block;height:60px;width:300px\">文字</textarea>\
+         <a href=\"/link\" style=\"display:block;height:150px\">リンク</a>\
+         <textarea style=\"display:block;height:150px;width:300px\">文字</textarea>\
          <div style=\"height:200px\"></div>'; 1",
     );
     let logged = |kind: &str| -> Vec<String> {
@@ -450,7 +450,7 @@ fn the_right_click_menu_has_no_browser_items() {
         of_kind.map(str::to_owned).collect()
     };
     let mut before = String::new();
-    for (number, y) in [30, 90, 200].into_iter().enumerate() {
+    for (number, y) in [75, 225, 450].into_iter().enumerate() {
         app.command(json!({ "right_click": { "window": "web", "x": 20, "y": y } }));
         wait_for("右クリックのメニュー", || {
             logged("context-menu ").len() > number
@@ -470,8 +470,8 @@ fn the_right_click_menu_has_no_browser_items() {
             assert!(!after.contains(name), "{name}: {after}");
         }
         match y {
-            30 => assert!(after.contains("copylink"), "{after}"),
-            90 => assert!(after.contains("paste"), "{after}"),
+            75 => assert!(after.contains("copylink"), "{after}"),
+            225 => assert!(after.contains("paste"), "{after}"),
             _ => assert_eq!(after, ""),
         }
     }
@@ -483,7 +483,7 @@ fn the_right_click_menu_has_no_browser_items() {
         "web",
         "addEventListener('contextmenu', (e) => { e.preventDefault(); window.own = true }); 1",
     );
-    app.command(json!({ "right_click": { "window": "web", "x": 20, "y": 200 } }));
+    app.command(json!({ "right_click": { "window": "web", "x": 20, "y": 450 } }));
     wait_for("画面のメニュー", || {
         app.eval("web", "window.own") == json!(true)
     });
