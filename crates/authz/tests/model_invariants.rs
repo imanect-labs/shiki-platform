@@ -75,6 +75,24 @@ fn referenced_relations(userset: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// 書き換え規則の中の `<relation> from <tupleset>` を集める。
+fn inherited(userset: &Value, out: &mut Vec<String>) {
+    match userset {
+        Value::Object(map) => {
+            if let Some(ttu) = map.get("tupleToUserset") {
+                let rel = ttu["computedUserset"]["relation"]
+                    .as_str()
+                    .expect("relation");
+                let from = ttu["tupleset"]["relation"].as_str().expect("tupleset");
+                out.push(format!("{rel} from {from}"));
+            }
+            map.values().for_each(|v| inherited(v, out));
+        }
+        Value::Array(items) => items.iter().for_each(|v| inherited(v, out)),
+        _ => {}
+    }
+}
+
 fn relation_def<'a>(model: &'a Value, ty: &str, rel: &str) -> &'a Value {
     model["type_definitions"]
         .as_array()
@@ -128,6 +146,58 @@ fn org_admin_and_auditor_never_reach_content() {
             );
         }
     }
+}
+
+#[test]
+fn organization_relations_are_independent_and_only_member_is_shareable() {
+    // #553・#634: 組織の relation は互いに含意しない。別の relation を挟んだ連鎖（`manager: admin` を
+    // 共有先にする等）も塞ぐため、共有先に使える組織の userset は member だけに限る。
+    let m = model();
+    let mut refs = Vec::new();
+    for def in m["type_definitions"].as_array().expect("type_definitions") {
+        if def["type"] == "organization" {
+            referenced_relations(&def["relations"], &mut refs);
+        }
+    }
+    assert!(
+        refs.is_empty(),
+        "organization の relation が他の relation を参照している: {refs:?}"
+    );
+    for (ty, rel, subject) in assignables(&m) {
+        assert!(
+            !subject.starts_with("organization") || subject == "organization#member",
+            "{ty}#{rel} が {subject} を受理している"
+        );
+    }
+}
+
+#[test]
+fn inheritance_exists_only_along_the_folder_tree() {
+    // 他のオブジェクトの権限を引き継ぐのは、親フォルダからの editor / viewer だけ。org メンバーの自動継承
+    // （厳格モデル）・ロールの下方向継承・テーブルから行への連動は、どれも `X from Y` の追加として現れる。
+    let m = model();
+    let mut found = Vec::new();
+    for def in m["type_definitions"].as_array().expect("type_definitions") {
+        let ty = def["type"].as_str().expect("type");
+        let Some(relations) = def["relations"].as_object() else {
+            continue;
+        };
+        for (rel, userset) in relations {
+            let mut from = Vec::new();
+            inherited(userset, &mut from);
+            found.extend(from.into_iter().map(|f| format!("{ty}#{rel}: {f}")));
+        }
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "file#editor: editor from parent",
+            "file#viewer: viewer from parent",
+            "folder#editor: editor from parent",
+            "folder#viewer: viewer from parent"
+        ]
+    );
 }
 
 #[test]

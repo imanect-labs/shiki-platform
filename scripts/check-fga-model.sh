@@ -21,7 +21,7 @@ if [ -z "$fga" ]; then
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
   tarball="fga_${FGA_VERSION}_linux_amd64.tar.gz"
-  curl -fsSL --retry 3 -o "$dir/$tarball" \
+  curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-all-errors -o "$dir/$tarball" \
     "https://github.com/openfga/cli/releases/download/v${FGA_VERSION}/${tarball}"
   echo "$FGA_SHA256  $dir/$tarball" | sha256sum -c --quiet -
   tar -xzf "$dir/$tarball" -C "$dir" fga

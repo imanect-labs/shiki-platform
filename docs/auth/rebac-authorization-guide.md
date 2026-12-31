@@ -1030,6 +1030,9 @@ flowchart LR
 5. 利用側で `ctx.ns().新型(id)` を作り `write_tuple` / `check`。
 6. `cargo test -p authz`。**drift テスト**（`model.rs:121` の `fga_and_json_declare_same_types`）が
    `.fga` と `.json` の type 名集合の一致を検証し、片方だけ足す漏れを検出する。
+7. `authorization-model.fga.yaml` に期待値（届く側と届かない側）を足し、`bash scripts/check-fga-model.sh` を流す。
+   付与できる型や継承の追加で `tests/model_invariants.rs` が落ちたら、期待値の変更はポリシ決定の変更なので
+   human のレビューを通す。
 
 > なぜ二重管理（.fga と .json）なのか: `.fga` は可読性のためのレビュー用、`.json` が実際に投入する形式。
 > DSL コンパイラを実行時依存にせず、人のレビューと機械投入を両立するための割り切り。drift は CI で担保する（`model.rs:1-8`）。

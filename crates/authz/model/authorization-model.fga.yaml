@@ -1,8 +1,9 @@
 # authorization model の振る舞いテスト（`fga model test`）。
 #
 # authorization-model.fga のコメントに書かれたポリシ決定を、check / list_objects の期待値として固定する。
-# モデルを変えて権限が意図せず広がる（admin が閲覧権に連鎖する・editor が user:* を受理する・
-# ロール継承の向きが逆になる等）と、ここが落ちる。
+# ここが落ちるのは、下のタプルで結果が変わる変更だけ（relation の含意の追加など）。付与できる subject 型の
+# 追加（editor が user:* を受理する等）や、新しい relation を辿る継承の追加は、該当するタプルがここに無いので
+# 落ちない。それらは crates/authz/tests/model_invariants.rs が見る。モデルを変えたら両方を回す。
 #
 # - 否定側（「〜では読めない」）を厚くする。権限の拡大は肯定側のテストでは見つからない。
 # - 識別子は本番と同じテナント名前空間化（`<type>:<tenant>|<id>`・crates/authz/src/object.rs）で書く。
@@ -37,6 +38,8 @@ tuples:
   - { user: "organization:t1|acme#member", relation: viewer, object: "folder:t1|company" }
   - { user: "user:t1|redeemer", relation: viewer_via_link, object: "file:t1|linked" }
   - { user: "user:t1|redeemer", relation: editor_via_link, object: "folder:t1|linked-edit" }
+  - { user: "user:t1|redeemer", relation: viewer_via_link, object: "folder:t1|linked-view" }
+  - { user: "user:t1|redeemer", relation: editor_via_link, object: "file:t1|linked-edit" }
   # 予約済みの user:*（現状の共有リンクは書かない）
   - { user: "user:*", relation: viewer, object: "folder:t1|public" }
   - { user: "workflow:t1|nightly", relation: owner, object: "folder:t1|wf-out" }
@@ -183,6 +186,12 @@ tests:
         assertions: { viewer: true, editor: false, viewer_via_link: true, editor_via_link: false }
       - user: "user:t1|redeemer"
         object: "folder:t1|linked-edit"
+        assertions: { editor: true, viewer: true, owner: false }
+      - user: "user:t1|redeemer"
+        object: "folder:t1|linked-view"
+        assertions: { viewer: true, editor: false, owner: false }
+      - user: "user:t1|redeemer"
+        object: "file:t1|linked-edit"
         assertions: { editor: true, viewer: true, owner: false }
 
   - name: user:* は viewer だけが受理する（editor へは昇格しない・#342 A-2）
