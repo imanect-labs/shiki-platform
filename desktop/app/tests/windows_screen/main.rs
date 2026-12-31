@@ -240,6 +240,45 @@ fn is_beside(
     level && list_left < right && list_right > left
 }
 
+/// いま変換中の文字が画面に入った後の `input`。まだ届いていなければ `None`。
+///
+/// 画面は出来事を 1 件ずつ送り、偽のサイトは並行して受けるので、届く順は起きた順と限らない。`converted`（漢字に
+/// 変わったのを確かめた出来事）以後で最後の変換と、同じ文字列の、それより後の `input` だけを使う。
+fn input_after_conversion(updates: &[Value], inputs: &[Value], converted: &Value) -> Option<Value> {
+    let number = |event: &Value| event["seq"].as_u64();
+    let latest = updates
+        .iter()
+        .filter(|update| number(update) >= number(converted))
+        .max_by_key(|update| number(update))?;
+    inputs
+        .iter()
+        .filter(|input| number(input) > number(latest) && input["data"] == latest["data"])
+        .max_by_key(|input| number(input))
+        .cloned()
+}
+
+#[test]
+fn the_text_before_conversion_is_not_used_for_its_place() {
+    let event = |seq: u64, data: &str| json!({ "seq": seq, "data": data });
+    let (typed, before) = (event(10, "きょうのてんき"), event(11, "きょうのてんき"));
+    let (converted, after) = (event(13, "今日の天気"), event(14, "今日の天気"));
+    let updates = [typed.clone(), converted.clone()];
+    // 変換後の `input` が届くまでは、変換前の位置で代用しない。
+    let early = input_after_conversion(&updates, std::slice::from_ref(&before), &converted);
+    assert_eq!(early, None);
+    let arrived = [before.clone(), after.clone()];
+    let found = input_after_conversion(&updates, &arrived, &converted);
+    assert_eq!(found, Some(after.clone()));
+
+    // 2 回目のスペースで別の候補に変わったら、その文字が入るのを待つ。
+    let (changed, last) = (event(16, "きょうの天気"), event(17, "きょうの天気"));
+    let updates = [typed, converted.clone(), changed];
+    assert_eq!(input_after_conversion(&updates, &arrived, &converted), None);
+    let arrived = [before, after, last.clone()];
+    let found = input_after_conversion(&updates, &arrived, &converted);
+    assert_eq!(found, Some(last));
+}
+
 #[test]
 fn a_candidate_list_away_from_the_text_is_noticed() {
     // 実際に撮れた位置（文字は幅 87 点、一覧は幅 132 点）。
@@ -314,7 +353,7 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
 
     // IME は前の回の選び方を覚えるので、どの漢字になるかは決めない（「今日の天気」「きょうの天気」など）。
     screen::press(SPACE);
-    field.wait("漢字に変わる", "compositionupdate", |event| {
+    let converted = field.wait("漢字に変わる", "compositionupdate", |event| {
         let text = event["data"].as_str().unwrap();
         event["seq"].as_u64() > typed["seq"].as_u64() && text.contains("天気")
     });
@@ -329,8 +368,14 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     });
     sleep(Duration::from_millis(500));
     photograph(web, &format!("ime-{target}-2-candidates"));
-    // 出来事の `input` は、文字が画面に入った後に届く。いま変換中の文字の位置と比べる。
-    let shown = field.wait("変換中の文字の位置", "input", |_| true);
+    // いま変換中の文字の位置と比べる。変換前のひらがなの位置を使わない。
+    let mut shown = None;
+    wait_for(&format!("{target}: 変換後の文字の位置"), || {
+        let updates = field.events("compositionupdate");
+        shown = input_after_conversion(&updates, &field.events("input"), &converted);
+        shown.is_some()
+    });
+    let shown = shown.unwrap();
     let text: [i32; 4] = serde_json::from_value(shown["place"].clone()).unwrap();
     let list = candidates.unwrap().area;
     println!(
