@@ -19,6 +19,7 @@ from opentelemetry.trace import TracerProvider
 
 from . import edit, embed, image_embed, parse, rerank
 from .model_registry import get_registry
+from .request_guard import RequestGuard
 from .security import log_security_posture, require_worker_token
 from .settings import get_settings
 from .telemetry import setup_tracing
@@ -40,6 +41,7 @@ def create_app(tracer_provider: TracerProvider | None = None) -> FastAPI:
     # 役割はプロセスごとに 1 つ（settings.py の worker_role）。使わない側の口は登録しない。
     if get_settings().worker_role == "image":
         routers = (image_embed.router,)
+        app.add_middleware(RequestGuard)
     else:
         routers = (parse.router, edit.router, embed.router, rerank.router)
     for router in routers:

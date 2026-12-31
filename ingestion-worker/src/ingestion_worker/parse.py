@@ -140,6 +140,20 @@ def _parse_error(error: str, detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"error": error, "detail": detail})
 
 
+class SourceUnavailableError(HTTPException):
+    """取得元の側の理由で取れなかった（後で取れることがある）。
+
+    /parse の応答は従来どおり 422 `source_fetch_failed`。再試行を分けたい呼び出し側が捕まえる。
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(422, detail={"error": "source_fetch_failed", "detail": detail})
+
+
+# 送り直しても取れない応答。ほかは取得元の障害か、期限切れの署名（403。新しい URL なら取れる）。
+_PERMANENT_STATUS = {400, 404, 410}
+
+
 async def _download(
     url: str, *, limit: int | None = None, transport: httpx.AsyncBaseTransport | None = None
 ) -> bytes:
@@ -170,6 +184,12 @@ async def _download(
                         )
                     chunks.append(chunk)
                 return b"".join(chunks)
+    except httpx.TransportError as exc:
+        raise SourceUnavailableError(str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in _PERMANENT_STATUS:
+            raise SourceUnavailableError(str(exc)) from exc
+        raise _parse_error("source_fetch_failed", str(exc)) from exc
     except httpx.HTTPError as exc:
         raise _parse_error("source_fetch_failed", str(exc)) from exc
 

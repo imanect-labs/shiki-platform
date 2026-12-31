@@ -65,7 +65,8 @@ docker compose --profile image-search run --rm --no-deps image-embedding-worker 
   （`IMAGE_EMBED_DTYPE`）は名前に入らないので、途中で変えない。
 - 問いは 1,000 字まで受け、先頭の 512 トークンを使う。
 - 画像は `source_url`（許可ホストの presigned URL）か `content_base64` で 1 枚ずつ渡す。形式は中身の先頭のバイトで決め、拡張子や
-  content type は見ない。PNG・JPEG・GIF・WebP に対応し、動く画像は最初の 1 枚を使う。EXIF の向きを直し、透明な所は白で埋める。
+  content type は見ない。PNG・JPEG・GIF・WebP に対応し、動く画像は最初の 1 枚を使う
+  （APNG に、動きに含まれない静止画が付いていても、動きの 1 枚目）。EXIF の向きを直し、透明な所は白で埋める。
 - 展開は 1 枚ごとに使い捨ての子プロセスで行う。壊れた画像で落ちても、worker と次の画像には響かない。
 
 | 状態 | `detail.error` | 意味 |
@@ -73,8 +74,10 @@ docker compose --profile image-search run --rm --no-deps image-embedding-worker 
 | 422 | `empty_image` / `unsupported_image_type` / `invalid_image` | 0 バイト / 対応しない形式 / 壊れている |
 | 422 | `source_too_large` / `image_too_large` | ファイルが 20 MB 超 / 1 辺 20,000・6,400 万画素超か、展開のメモリが多すぎる |
 | 422 | `image_decode_timeout` | 展開に CPU 時間で 10 秒を超えてかかる |
-| 422 | `source_url_not_allowed` ほか | 取得の失敗（`/parse` と同じ） |
+| 422 | `source_url_not_allowed` / `source_fetch_failed` ほか | 許可外の URL / 取得元に無い（400・404・410） |
+| 413 | `request_too_large` | 要求の本文が大きすぎる（読み込む前に断る） |
 | 503 | `image_embedder_busy` | 別の画像を処理中、または問いが混んでいる。後で送り直せる |
+| 503 | `source_fetch_failed` | 取得元の障害（接続できない・5xx など）か、期限切れの署名（403） |
 | 503 | `source_fetch_stalled` / `image_decode_stalled` / `image_decoder_failed` | 60 秒待っても終わらない / 展開の処理が環境の側の理由で落ちた |
 | 503 | `image_model_unavailable` | モデルを読み込めない（置いていない・取得できない） |
 

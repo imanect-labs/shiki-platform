@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -24,7 +25,7 @@ from .image_decode import (
     decode_image,
 )
 from .model_registry import ImageEmbeddingModel, get_registry
-from .parse import ParseSlots, load_source
+from .parse import ParseSlots, SourceUnavailableError, load_source
 from .schemas import EmbedImageQueryRequest, EmbedImageRequest, EmbedImageResponse
 from .settings import Settings, get_settings
 from .telemetry import inference_span
@@ -39,10 +40,53 @@ _QUERY_PREFIX = "task: search result | query: "
 _MAX_CONCURRENT_IMAGES = 1
 _slots = ParseSlots()
 # 問いの同時実行。1 件ごとにメモリを使うので、並べすぎるとコンテナの上限を超える。人が待っている
-# 要求なので、混んでいても少しは待ち、それでも空かなければ断る。
+# 要求なので、混んでいても少しは待ち、それでも空かなければ断る。待つ数にも上限を置く。
 _MAX_CONCURRENT_QUERIES = 2
+_MAX_WAITING_QUERIES = 16
 _QUERY_WAIT_SECONDS = 5.0
-_query_slots = threading.BoundedSemaphore(_MAX_CONCURRENT_QUERIES)
+
+
+class QueryGate:
+    """問いの枠。スレッドを使わずに待つ（スレッドで待つと、/healthz や認証の分まで塞ぐ）。"""
+
+    def __init__(self) -> None:
+        self._slots = asyncio.Semaphore(_MAX_CONCURRENT_QUERIES)
+        self._waiting = 0
+
+    async def acquire(self) -> None:
+        busy = _unavailable("image_embedder_busy", "問いが混み合っています。後で再試行してください")
+        if self._waiting >= _MAX_WAITING_QUERIES:
+            raise busy
+        self._waiting += 1
+        try:
+            async with asyncio.timeout(_QUERY_WAIT_SECONDS):
+                await self._slots.acquire()
+        except TimeoutError as exc:
+            raise busy from exc
+        finally:
+            self._waiting -= 1
+
+    def release(self) -> None:
+        self._slots.release()
+
+
+_query_gate = QueryGate()
+
+
+async def _hold_until_done[T](work: Coroutine[Any, Any, T], release: Callable[[], None]) -> T:
+    """`work` を最後まで進め、本当に終わったときに枠を返す。
+
+    要求が取り消されても、始まった推論のスレッドは止められない。取り消しの時点で枠を返すと、
+    動いている推論に次の推論が重なる。
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if task.done():
+            release()
+        else:
+            task.add_done_callback(lambda _: release())
 
 
 def _unavailable(error: str, detail: str) -> HTTPException:
@@ -74,20 +118,17 @@ def _response(vector: list[float], settings: Settings) -> EmbedImageResponse:
 
 
 @router.post("/embed/image-query")
-def embed_image_query(req: EmbedImageQueryRequest) -> EmbedImageResponse:
+async def embed_image_query(req: EmbedImageQueryRequest) -> EmbedImageResponse:
     logger.info("embed image-query tenant=%s", req.tenant_id)
-    settings = get_settings()
-    with inference_span(
-        "worker.image_embed.query", {"worker.model": settings.image_embed_version}
-    ) as span:
-        if not _query_slots.acquire(timeout=_QUERY_WAIT_SECONDS):
-            raise _unavailable(
-                "image_embedder_busy", "問いが混み合っています。後で再試行してください"
-            )
-        try:
-            vector = _model().encode_text(_query_text(req.query))
-        finally:
-            _query_slots.release()
+    gate = _query_gate
+    await gate.acquire()
+    return await _hold_until_done(_embed_query(req, get_settings()), gate.release)
+
+
+async def _embed_query(req: EmbedImageQueryRequest, settings: Settings) -> EmbedImageResponse:
+    attributes = {"worker.model": settings.image_embed_version}
+    with inference_span("worker.image_embed.query", attributes) as span:
+        vector = await asyncio.to_thread(lambda: _model().encode_text(_query_text(req.query)))
         span.set_attribute("worker.dimension", len(vector))
     return _response(vector, settings)
 
@@ -97,22 +138,16 @@ async def embed_image(req: EmbedImageRequest) -> EmbedImageResponse:
     # 待たせずに断る。待ち行列を作ると、呼び出し側が諦めた分の仕事まで積み上がる。
     if not _slots.try_acquire(_MAX_CONCURRENT_IMAGES):
         raise _unavailable("image_embedder_busy", "別の画像を処理中です。後で再試行してください")
-    work = asyncio.ensure_future(_embed_image(req, get_settings()))
     try:
-        # 要求が取り消されても、始まった推論は止められない。処理そのものは最後まで進める。
-        return await asyncio.shield(work)
+        return await _hold_until_done(_embed_image(req, get_settings()), _slots.release)
     except ImageRejectedError as exc:
         logger.info("embed image tenant=%s を拒否: %s", req.tenant_id, exc.error)
         detail = {"error": exc.error, "detail": exc.detail}
         raise HTTPException(status_code=422, detail=detail) from exc
     except ImageDecodeUnavailableError as exc:
         raise _unavailable(exc.error, exc.detail) from exc
-    finally:
-        # 枠は処理が本当に終わったときに返す（取り消しの時点で返すと、推論が重なる）。
-        if work.done():
-            _slots.release()
-        else:
-            work.add_done_callback(lambda _: _slots.release())
+    except SourceUnavailableError as exc:
+        raise _unavailable("source_fetch_failed", exc.detail["detail"]) from exc
 
 
 async def _embed_image(req: EmbedImageRequest, settings: Settings) -> EmbedImageResponse:

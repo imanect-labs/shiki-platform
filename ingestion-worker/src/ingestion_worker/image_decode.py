@@ -204,6 +204,9 @@ def _decode(data: bytes, image_format: str, max_side: int, max_pixels: int) -> I
     try:
         image = Image.open(BytesIO(data), formats=[image_format])
         _check_size(image.size, max_side, max_pixels)
+        if getattr(image, "default_image", False):
+            # APNG は、動きに含まれない静止画を先頭に持てる。その次が動きの 1 枚目。
+            image.seek(1)
         image.load()  # GIF・APNG・動く WebP は最初の 1 枚だけを読む。
         # GIF は、コマが宣言より大きいと読んだ後に広がる。
         _check_size(image.size, max_side, max_pixels)
