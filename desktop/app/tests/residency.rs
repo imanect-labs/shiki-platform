@@ -55,7 +55,8 @@ fn closing_the_window_keeps_the_page_and_the_draft() {
 
     hide(&app);
     assert!(app.is_running());
-    assert_eq!(notices(&app), 1);
+    // 窓が消えてから知らせるので、少し遅れて記録される。
+    wait_for("知らせ", || notices(&app) == 1);
 
     app.menu("open");
     app.wait_look("web", "visible", true);
@@ -91,7 +92,8 @@ fn closing_the_address_screen_leaves_the_app_running() {
     app.close("setup");
     wait_for("窓が無くなる", || app.windows().is_empty());
     assert!(app.is_running());
-    assert_eq!(notices(&app), 1);
+    // 窓が消えてから知らせるので、少し遅れて記録される。
+    wait_for("知らせ", || notices(&app) == 1);
     app.menu("open");
     app.wait_text("form", "接続先の Shiki");
 }
