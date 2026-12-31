@@ -48,3 +48,11 @@ vendor/openjtd/rjtd/target/
 
 /deploy/help-corpus/*
 !/deploy/help-corpus/.gitkeep
+
+# cargo-fuzz（crates/*/fuzz）。corpus・artifacts には、直す前の落ちる入力が入りうるので commit しない。
+# Cargo.lock は scripts/fuzz_targets.py がルートのものから作る。
+crates/**/fuzz/target/
+crates/**/fuzz/corpus/
+crates/**/fuzz/artifacts/
+crates/**/fuzz/coverage/
+crates/**/fuzz/Cargo.lock

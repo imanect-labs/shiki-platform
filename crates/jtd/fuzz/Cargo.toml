@@ -1,0 +1,28 @@
+# cargo-fuzz ターゲット（一太郎の読み取り）。**独立ワークスペース**。
+# 対象の一覧・動かし方・CI でどこまで確かめるかは ci/fuzz/README.md。
+[package]
+name = "shiki-jtd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "UNLICENSED"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+shiki-jtd = { path = ".." }
+
+[[bin]]
+name = "fuzz_open"
+path = "fuzz_targets/fuzz_open.rs"
+test = false
+doc = false
+bench = false
+
+[package.metadata.cargo-machete]
+# fuzz_targets の bin が参照する（machete が bin 参照を追えない）。
+ignored = ["libfuzzer-sys", "shiki-jtd"]
+
+[workspace]

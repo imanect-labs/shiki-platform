@@ -1,6 +1,6 @@
 # cargo-fuzz ターゲット（フレームデコーダ・コンパイル入力）。**独立ワークスペース**。
 # PIT-35: script-runtime は敵対的入力前提のため、フレーム検証とコンパイラを fuzzing する。
-# CI ではビルド＋短時間 smoke（-runs 制限）、常時 fuzz は nightly ジョブ（提案）。
+# 対象の一覧・動かし方・CI でどこまで確かめるかは ci/fuzz/README.md。
 [package]
 name = "shiki-script-runtime-fuzz"
 version = "0.0.0"
@@ -12,7 +12,7 @@ license = "UNLICENSED"
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4"
+libfuzzer-sys = "=0.4.13"
 shiki-script-runtime = { path = ".." }
 serde_json = "1"
 
