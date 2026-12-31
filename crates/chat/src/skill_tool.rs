@@ -42,6 +42,8 @@ struct Resolvable {
 pub(crate) struct SkillTool {
     artifacts: Arc<artifact::ArtifactStore>,
     db: PgPool,
+    /// 参考にする場所の名前を引く（社内文書の検索が無い構成では `None`＝案内しない）。
+    storage: Option<Arc<storage::StorageService>>,
     /// 監査 metadata 用の run 文脈。
     thread_id: Uuid,
     run_id: Uuid,
@@ -70,6 +72,7 @@ impl SkillTool {
     pub(crate) fn build(
         artifacts: Arc<artifact::ArtifactStore>,
         db: PgPool,
+        storage: Option<Arc<storage::StorageService>>,
         run: &ClaimedRun,
         entries: Vec<SkillCatalogEntry>,
     ) -> Option<SkillTool> {
@@ -81,6 +84,7 @@ impl SkillTool {
         Some(SkillTool {
             artifacts,
             db,
+            storage,
             thread_id: run.thread_id,
             run_id: run.run_id,
             mini_app_id: run.mini_app_id,
@@ -166,7 +170,7 @@ impl Tool for SkillTool {
         // 発話ユーザー権限で解決（ミニアプリ経由のピンはバンドル権限）。fail-closed:
         // 剥奪・削除は instructions を返さない（エラーを観測させて回復させる）。
         let via_bundle = self.mini_app_id.filter(|_| entry.pinned);
-        let skill = match AppliedSkill::resolve(
+        let mut skill = match AppliedSkill::resolve(
             ctx,
             &self.artifacts,
             entry.id,
@@ -187,6 +191,9 @@ impl Tool for SkillTool {
         };
 
         self.audit_invoke(ctx, &skill, trace_id).await;
+        // ピンと同じ案内を添える。名前は束ではなく発話した本人の権限で引く。
+        let loaded = std::slice::from_mut(&mut skill);
+        crate::skill_places::attach(self.storage.as_ref(), ctx, loaded, trace_id).await;
 
         let mut outcome = ToolOutcome::ok(skill.loaded_content());
         // 発動記録（run イベント→generation_event・「何をいつ適用したか」の完全な列）。

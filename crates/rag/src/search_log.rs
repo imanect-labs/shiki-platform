@@ -51,7 +51,7 @@ impl SearchCaller {
 /// 0 件だった検索の理由（段階ごとの件数から導く・[`zero_reason`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZeroReason {
-    /// 知識スコープとモデル・会話の絞り込みの交差が空（検索していない）。
+    /// 会話の検索フォルダとモデルの絞り込みの交差が空（検索していない）。
     NarrowEmpty,
     /// 可読集合が空（読める文書・フォルダが 1 つも無い）。
     NoReadable,

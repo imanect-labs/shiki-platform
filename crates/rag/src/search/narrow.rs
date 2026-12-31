@@ -1,20 +1,20 @@
-//! 呼び出し側（モデルのツール引数）が指定した絞り込みと、知識スコープの**交差**（#423）。
+//! 別々に課された絞り込み（会話の検索フォルダ・モデルのツール引数）の**交差**（#423・#965）。
 //!
 //! `SearchScope` は「フォルダ配下全体 ∪ 個別ファイル」の和集合なので、2 つのスコープの交差は
 //! 1 つの `SearchScope` で表せる。木の部分木どうしは「入れ子」か「交わらない」のどちらかで、
 //! 交差は各組の内側の方になるため:
 //!
-//! 交差 = { 絞り込み側の要素のうち、知識スコープの内側にあるもの }
-//!      ∪ { 知識スコープ側の要素のうち、絞り込みの内側にあるもの }
+//! 交差 = { 一方の要素のうち、もう一方の内側にあるもの }
+//!      ∪ { その逆 }
 //!
 //! 「内側にあるか」は**同じ種別の一致**か、フォルダからの真の子孫（`node_closure` の depth > 0・
-//! tenant 述語付き）で判定する。種別をまたいだ一致は認めない: skill がフォルダの ID を誤って
-//! `files` に保存していても（その場合 `file:` タグは何にも一致しない）、モデルが同じ ID を
+//! tenant 述語付き）で判定する。種別をまたいだ一致は認めない: 一方がフォルダの ID を誤って
+//! `files` に入れていても（その場合 `file:` タグは何にも一致しない）、モデルが同じ ID を
 //! `folder_ids` に渡して配下全体へ広げることはできない。
 //!
-//! **権限は一切広がらない**: 交差は知識スコープの部分集合で、検索時にはさらに可読集合
-//! （pre-filter）と OpenFGA の file check（post-filter）が掛かる。union にすると skill の知識
-//! スコープをモデルの指定で広げられてしまうため、必ず交差を取る。
+//! **権限は一切広がらない**: 交差はどちらの部分集合でもあり、検索時にはさらに可読集合
+//! （pre-filter）と OpenFGA の file check（post-filter）が掛かる。union にすると、会話の
+//! 検索フォルダの外へモデルの指定で出られてしまうため、必ず交差を取る。
 
 use std::collections::HashSet;
 
@@ -27,56 +27,34 @@ use crate::search_types::{SearchDebug, SearchMode, SearchScope};
 use crate::vector_store::ScoredChunk;
 
 impl SearchService {
-    /// 知識スコープ `base` をモデルの絞り込み `narrow` で絞って検索する（#423）。
+    /// 絞り込みを複数課して検索する（全部の内側だけを探す・#423 / #965）。
     ///
-    /// - `narrow` が空なら `base` のまま [`Self::search`] と同じ。
+    /// 会話の検索フォルダとモデルの絞り込みのように、別々に課された絞り込みを**交差前のまま**渡す。
+    /// 交差を先に 1 つへまとめて渡すと、その後にフォルダが移動されたとき、課した範囲の制約が失われる。
+    ///
+    /// - 空の絞り込みは捨てる。1 つも残らなければ、読める全体を [`Self::search`] と同じに探す。
     /// - 交差が空なら検索せずに 0 件を返す（空のスコープは「絞らない」になるため）。この場合も
     ///   `rag.search` の監査は残す（全検索操作の監査・NFR-6）。
-    /// - 交差で検索するときは、候補を `base` と `narrow` の両方で**検索時点の木に対して**
-    ///   再検証する。交差を取った後に絞り込み先のフォルダが `base` の外へ移動されても、
-    ///   ファイルが絞り込み先の外へ移動された直後（索引の再タグ付けは非同期）でも範囲を外れない。
-    #[allow(clippy::too_many_arguments)] // search の引数＋絞り込み（呼び出しは doc_search の 1 箇所）。
-    pub async fn search_narrowed(
-        &self,
-        ctx: &AuthContext,
-        query: &str,
-        top_k: Option<u32>,
-        mode: SearchMode,
-        base: Option<&SearchScope>,
-        narrow: &SearchScope,
-        trail: impl Into<crate::AuditTrail<'_>>,
-    ) -> Result<SearchOutput, RagError> {
-        self.search_narrowed_within(ctx, query, top_k, mode, base, &[narrow], trail)
-            .await
-    }
-
-    /// [`Self::search_narrowed`] の絞り込みを複数にしたもの（全部の内側だけを探す）。
-    ///
-    /// 会話の検索フォルダ（#965）とモデルの絞り込みのように、別々に課された絞り込みを**交差前の
-    /// まま**渡す。交差を先に 1 つへまとめて渡すと、その後に検索フォルダが知識スコープの外へ
-    /// 移動されたとき、知識スコープの制約が失われる。ここでは交差を順に取って検索し、候補を
-    /// 知識スコープと全部の絞り込みで検索時点の木に対して再検証する。空の絞り込みは捨てる。
-    #[allow(clippy::too_many_arguments)] // search の引数＋知識スコープ＋絞り込みの列。
+    /// - 検索するときは、候補を全部の絞り込みで**検索時点の木に対して**再検証する。フォルダやファイルが
+    ///   移動された直後（索引の再タグ付けは非同期）でも範囲を外れない。
     pub async fn search_narrowed_within(
         &self,
         ctx: &AuthContext,
         query: &str,
         top_k: Option<u32>,
         mode: SearchMode,
-        base: Option<&SearchScope>,
         narrows: &[&SearchScope],
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
         // 絞り込みの交差を取る前から検索の開始とする（並列の検索の回を開始順で数える）。
         let trail = trail.into().started_now();
-        let base = base.filter(|b| !b.is_empty());
         let narrows: Vec<&SearchScope> =
             narrows.iter().copied().filter(|n| !n.is_empty()).collect();
         if narrows.is_empty() {
-            return self.search(ctx, query, top_k, mode, base, trail).await;
+            return self.search(ctx, query, top_k, mode, None, trail).await;
         }
         // 交差を順に取る（木の部分木どうしは入れ子か交わらないので、交差は 1 つで表せる）。
-        let mut scope = base.cloned();
+        let mut scope: Option<SearchScope> = None;
         for narrow in &narrows {
             // 検索に入る前の失敗も検索 1 回の失敗として数える（検索本体の失敗は search_bounded が数える）。
             let count_error = |e: &RagError| crate::search_observe::count_error(trail.source, e);
@@ -113,24 +91,23 @@ impl SearchService {
             }
             scope = Some(next);
         }
-        // 知識スコープと全部の絞り込みを検索時点の木で再検証する（全部の内側 = 交差の内側）。
-        let bounds: Vec<&SearchScope> = base.into_iter().chain(narrows).collect();
+        // 全部の絞り込みを検索時点の木で再検証する（全部の内側 = 交差の内側）。
         self.search_bounded(
             ctx,
             query,
             top_k,
             mode,
             scope.as_ref(),
-            &bounds,
+            &narrows,
             trail,
             None,
         )
         .await
     }
 
-    /// ファイルが知識スコープの内側にあるか（検索時点の木で判定・`doc_read` の範囲限定・#425）。
+    /// ファイルが `scope` の内側にあるか（検索時点の木で判定・`doc_read` の範囲限定・#425）。
     ///
-    /// 知識スコープは「参照を許す範囲」なので、検索だけでなく本文の読み出しにも同じ範囲を課す。
+    /// 会話の検索フォルダは利用者が選んだ制限なので、検索だけでなく本文の読み出しにも同じ範囲を課す。
     pub async fn file_in_scope(
         &self,
         ctx: &AuthContext,
@@ -184,7 +161,7 @@ impl SearchService {
         Ok(inside)
     }
 
-    /// 知識スコープ `base`（None = 全可読範囲）を `narrow` で絞った実効スコープを返す。
+    /// これまでの範囲 `base`（None = 全可読範囲）を `narrow` で絞った実効スコープを返す。
     ///
     /// 返り値が空なら交差が空（＝検索しても何も返らない）。空の `SearchScope` は検索側で
     /// 「絞らない」と解釈されるので、呼び出し側は**空なら検索せずに 0 件を返す**こと（fail-closed）。
@@ -200,7 +177,7 @@ impl SearchService {
             return Ok(base.cloned().unwrap_or_default());
         }
         let Some(base) = base else {
-            // 知識スコープ無し: 絞り込みがそのまま実効スコープ（存在しない id は何にも一致しない）。
+            // 範囲がまだ無い: 絞り込みがそのまま実効スコープ（存在しない id は何にも一致しない）。
             return Ok(dedup(narrow.clone()));
         };
         let ids: Vec<Uuid> = base

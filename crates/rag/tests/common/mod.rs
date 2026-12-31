@@ -190,7 +190,7 @@ impl VectorStore for FakeVectorStore {
                 PreFilter::TenantOnly => true,
                 PreFilter::Tags(tags) => p.authz_tags.iter().any(|t| tags.contains(t)),
             })
-            // 知識スコープ（Task 6.8）: 本物と同じ「独立 AND 句」の意味論。
+            // 検索範囲の絞り込み: 本物と同じ「独立 AND 句」の意味論。
             .filter(|(_, p)| {
                 query.scope_tags.is_empty()
                     || p.authz_tags.iter().any(|t| query.scope_tags.contains(t))

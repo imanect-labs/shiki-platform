@@ -529,7 +529,7 @@ impl FulltextIndex for TantivyFulltext {
                 .collect();
             clauses.push((Occur::Must, Box::new(TermSetQuery::new(terms))));
         }
-        // 知識スコープ（Task 6.8）: 権限境界と独立の AND 句（TenantOnly 縮退時も維持）。
+        // 検索範囲の絞り込み: 権限境界と独立の AND 句（TenantOnly 縮退時も維持）。
         if !scope_tags.is_empty() {
             let terms: Vec<Term> = scope_tags
                 .iter()

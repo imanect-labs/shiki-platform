@@ -216,6 +216,7 @@ mod trash;
 mod upload;
 mod upload_gc;
 mod versions;
+mod visible_names;
 mod workspace_io;
 
 pub use direct_share_backfill::{

@@ -411,7 +411,8 @@ flowchart LR
   原本は再パースせず、索引にある**最新版**の `doc_block` を読む（#508 より前の索引でブロック列が
   無ければ `rag_chunk` の leaf / table を ordinal 順に連結する。parent はセクションの写しなので含めない）。
   認可は `StorageService::get_metadata`（viewer）を通った `Node` を受け取る形で、tenant / org でも絞る。
-  skill の知識スコープは検索と同じく課す（スコープ ∩ ReBAC）。権限なしと不存在は同じ文言。
+  会話の検索フォルダ（利用者が選ぶ制限）は検索と同じく課す（検索フォルダ ∩ ReBAC）。skill が参考にするフォルダは
+  手がかりなので課さない（§4.7 の skill）。権限なしと不存在は同じ文言。
   窓（既定 8000 字）で返し、続きは単位の ordinal ＋単位内の字数で指す（巨大な表も途中から読める）。
   読み出し（見出し一覧を返す場合も）は `action="rag.doc_read"` で版・範囲つきで監査に残す。
 
@@ -1038,12 +1039,14 @@ flowchart TB
   （`crates/gui/src/miniapp.rs`）。アンビエント権限なし。ReBACで共有。
   完全な定義・出典は [miniapp-platform.md §6](./miniapp-platform.md)。
 - **skill**（旧 prompt template を統合）= **SKILL.md 相当の指示文**（frontmatter: name/description ＋ 用途・
-  振る舞いを書く本文。Claude Code の skill と同型）＋知識スコープ（RAG範囲限定）＋許可ツール＋モデル既定＋few-shot
+  振る舞いを書く本文。Claude Code の skill と同型）＋知識スコープ（参考にするフォルダ・ファイル＝AI への手がかり）＋許可ツール＋モデル既定＋few-shot
   （旧 prompt template の構成要素）＋（任意）script＋宣言ツール/スコープ＋（任意）参照資料。
   **script は shiki script（`.shiki`。script-runtime で実行する ms 級グルーコード）と shell script（`.sh`。
   agent.invoke のサンドボックス内で実行する重量級の自動化。Claude Code の `scripts/` と同じ位置づけ）の
   どちらも、また両方を同時に含められる**。
-  知識スコープで絞っても最終可読性は個人ReBACで再チェック。呼び出し面は①チャット開始時の初期コンテキスト適用
+  **知識スコープは検索の範囲を制限しない**（2026-12 改訂）。本人が見られるものだけを ID と名前で AI に伝え、AI が
+  `doc_search` の `folder_ids` / `file_ids` に渡してまずそこから探し、足りないとき・頼まれたときは外して全体から探す。
+  見られる範囲は個人の ReBAC だけで決まる。範囲を制限したいときは会話の検索フォルダを使う。呼び出し面は①チャット開始時の初期コンテキスト適用
   ②エージェントへのツールマウント（agent.invoke）③ワークフローの skill ノード、の3つ。
 - すべて「共有可能アーティファクト＋ReBAC＋監査」の共通枠に収まる。
 - 図の種類（棒・折れ線・円・散布図・流れ図・構成図・地図など）の正本は Yui の仕様（`@imanect/yui`）。

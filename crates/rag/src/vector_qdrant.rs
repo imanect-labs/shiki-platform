@@ -130,7 +130,7 @@ impl QdrantVectorStore {
         if let PreFilter::Tags(tags) = prefilter {
             must.push(json!({"key": "authz_tags", "match": {"any": tags}}));
         }
-        // 知識スコープ（Task 6.8）: 権限境界と独立の AND 句（TenantOnly 縮退時も維持）。
+        // 検索範囲の絞り込み: 権限境界と独立の AND 句（TenantOnly 縮退時も維持）。
         if !scope_tags.is_empty() {
             must.push(json!({"key": "authz_tags", "match": {"any": scope_tags}}));
         }
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(f["must"][1]["match"]["any"][0], "file:a-corp|f1");
         assert!(f["must_not"][0]["has_id"].is_array());
 
-        // 知識スコープ（Task 6.8）は権限境界と独立の AND 句。TenantOnly 縮退でも維持される。
+        // 検索範囲の絞り込みは権限境界と独立の AND 句。TenantOnly 縮退でも維持される。
         let scope = vec!["folder:a-corp|d1".to_string()];
         let f = QdrantVectorStore::build_filter(&ctx, &PreFilter::TenantOnly, &scope, &[]);
         assert_eq!(f["must"][1]["key"], "authz_tags");

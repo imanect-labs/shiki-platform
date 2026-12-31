@@ -136,11 +136,12 @@ shiki は **LLMチャットとストレージを核とするエンタープラ�
 > 設計正本: [miniapp-platform.md](./miniapp-platform.md) §4。呼び出し面・スキルストアは FR-14 参照
 > （本FRは skill artifact の構成、FR-14 は配布・呼び出し面）。
 - 構成: **① SKILL.md 相当の指示文**（name/description のフロントマター＋用途・振る舞いを書く本文。
-  Claude Code の skill と同型）**② 知識スコープ**（参照を許すフォルダ/タグ＝RAG範囲限定）**③ 許可ツール**
+  Claude Code の skill と同型）**② 知識スコープ**（参考にするフォルダ/ファイル＝AI への手がかり）**③ 許可ツール**
   **④ モデル/パラメータ既定** ⑤（任意）few-shot ⑥（任意）script ⑦（任意）参照資料。
   **⑥の script は shiki script（`.shiki`・FR-13）と shell script（`.sh`）のどちらも、また両方を同時に
   含められる**（`.shiki`はscript-runtime実行、`.sh`はagent.invokeのサンドボックス内実行）。
-- 知識スコープで参照範囲を絞れるが、**最終可読性は常に個人のReBACで再チェック**。
+- 知識スコープは AI がまず探す場所の手がかりで、検索の範囲は制限しない。足りないとき・頼まれたときは全体から探す。
+  **見られる範囲は常に個人の ReBAC だけで決まる**。
 - ロール単位で共有（ReBAC）、バージョン管理。
 
 ### FR-8 資料作成・Office 統合・ドキュメント編集

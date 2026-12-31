@@ -387,13 +387,12 @@ async fn zero_result_reasons_are_derived_from_counts() {
         files: vec![Uuid::new_v4()],
     };
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             &env.ctx,
             QUERY,
             None,
             SearchMode::Hybrid,
-            Some(&base),
-            &narrow,
+            &[&base, &narrow],
             AuditTrail::from(Some(trace_id.as_str())).with_caller(SearchCaller::DocSearch),
         )
         .await

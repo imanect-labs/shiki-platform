@@ -31,12 +31,24 @@ pub struct DocSearchResult {
 /// 該当なしの観測テキスト（絞り込みの交差が空で検索しなかった場合も同じ文言にする）。
 const NO_RESULTS: &str = "検索結果はありませんでした（権限内に該当文書なし）。";
 
+/// `file_ids` / `folder_ids` を渡した検索が該当なしのときの観測テキスト。
+///
+/// 「読める文書の全体に無い」とは言えないので、外して探し直すよう促す（スキルが参考にする場所から
+/// 探し始めると、ここに当たる）。分けるのは**引数の有無だけ**: 0 件の理由（見られない文書だけが当たった・
+/// 検索フォルダと交わらない など）で文を変えると、見られない文書の存在を知らせてしまう。
+const NO_RESULTS_NARROWED: &str =
+    "指定した folder_ids / file_ids の中に、検索結果はありませんでした（権限内に該当文書なし）。\
+     ほかの場所にある可能性があるので、folder_ids / file_ids を省いて探し直す。";
+
 /// モデルが 1 回の検索で求められる件数の上限。設定の `max_top_k`（API 向け・既定 50）より
 /// 小さく抑える: 観測は丸ごとコンテキストに載るので、50 件だと 1 回で数万トークンになり得る。
 const MAX_TOOL_TOP_K: u32 = 20;
 
 /// モデルが一度に指定できる絞り込み対象の上限（フォルダ・ファイルそれぞれ）。
-const MAX_NARROW_IDS: usize = 20;
+///
+/// スキルが参考にするフォルダー・ファイルの上限（`gui::skill::skill_limits::MAX_SCOPE_REFS`）以上にする。
+/// 小さいと、案内した ID をそのまま渡しただけでエラーになる。
+pub const MAX_NARROW_IDS: usize = 100;
 
 /// 検索結果 → Citation（番号は未採番。ループの台帳が振る・#508）。
 fn to_citation(r: &SearchResult) -> Citation {
@@ -68,7 +80,6 @@ pub async fn run_doc_search(
     ctx: &AuthContext,
     query: &str,
     top_k: Option<u32>,
-    scope: Option<&SearchScope>,
     within: &[&SearchScope],
     trail: AuditTrail<'_>,
 ) -> Result<DocSearchResult, ToolError> {
@@ -81,7 +92,6 @@ pub async fn run_doc_search(
             query,
             top_k,
             mode: SearchMode::Hybrid,
-            base: scope,
             narrows: within,
             for_tool: false,
         },
@@ -109,9 +119,7 @@ struct SearchParams<'a> {
     query: &'a str,
     top_k: Option<u32>,
     mode: SearchMode,
-    /// 知識スコープ（skill）。None は全可読範囲。
-    base: Option<&'a SearchScope>,
-    /// 絞り込み（会話の検索フォルダ・モデルの指定。空なら絞らない）。`base` と全部の絞り込みの
+    /// 絞り込み（会話の検索フォルダ・モデルの指定。空なら絞らない）。全部の絞り込みの
     /// 交差で検索し、候補は全部で検索時点の木に対して再検証する。
     narrows: &'a [&'a SearchScope],
     /// ツール経路か（観測に各結果の `file_id`（と `folder_id`）を載せ、探し直し方を案内する）。
@@ -132,10 +140,10 @@ async fn search_docs(
     if query.is_empty() {
         return Err(ToolError::Invalid("query is empty".into()));
     }
-    // 絞り込みは知識スコープとの交差（union だと skill の範囲を広げられる）。交差が空なら
-    // 検索せずに 0 件・交差で検索するときは元の知識スコープで候補を再検証する（SearchService 側）。
+    // 絞り込みどうしは交差（union だと、モデルの指定で会話の検索フォルダの外へ出られる）。交差が空なら
+    // 検索せずに 0 件・検索するときは全部の絞り込みで候補を再検証する（SearchService 側）。
     let out = search
-        .search_narrowed_within(ctx, query, p.top_k, p.mode, p.base, p.narrows, trail)
+        .search_narrowed_within(ctx, query, p.top_k, p.mode, p.narrows, trail)
         .await
         .map_err(|e| ToolError::Unavailable(format!("doc_search failed: {e}")))?;
 
@@ -234,14 +242,13 @@ fn context_text(results: &[SearchResult], for_tool: bool) -> String {
 /// `doc_search` ツール（エージェントモード）。呼び出しユーザーの権限で検索する。
 ///
 /// モデルは `query` に加えて件数（`top_k`）・モード（`hybrid` / `keyword`）・絞り込み
-/// （`file_ids` / `folder_ids`）を指定できる（#423）。絞り込みは知識スコープとの**交差**で、
+/// （`file_ids` / `folder_ids`）を指定できる（#423）。絞り込みは会話の検索フォルダとの**交差**で、
 /// 読める範囲を広げる方向には一切働かない（最終可読性は SearchService の post-filter が再検証）。
 pub struct DocSearchTool {
     search: Arc<SearchService>,
-    /// 知識スコープ（skill・Task 6.8）。None は全可読範囲。
-    scope: Option<SearchScope>,
-    /// 常に課す絞り込み（会話の検索フォルダ・#965）。知識スコープとは交差前のまま持ち、
-    /// 検索のたびに検索時点の木で確かめる。
+    /// 常に課す絞り込み（会話の検索フォルダ・#965）。モデルの指定とは交差前のまま持ち、
+    /// 検索のたびに検索時点の木で確かめる。skill が参考にするフォルダは**ここへ入れない**
+    /// （範囲の制限ではなく、`folder_ids` / `file_ids` に渡す手がかりとしてモデルに伝える）。
     within: Vec<SearchScope>,
     /// ツール説明（同じ束に `doc_read` があれば本文の読み方の案内を足す・#425）。
     description: String,
@@ -255,15 +262,8 @@ pub struct DocSearchTool {
 
 impl DocSearchTool {
     pub fn new(search: Arc<SearchService>) -> Self {
-        Self::with_scope(search, None)
-    }
-
-    /// 知識スコープ付きで構成する（skill 適用時）。スコープは絞り込みのみで、
-    /// 最終可読性は SearchService の post-filter が常に再検証する。
-    pub fn with_scope(search: Arc<SearchService>, scope: Option<SearchScope>) -> Self {
         DocSearchTool {
             search,
-            scope: scope.filter(|s| !s.is_empty()),
             within: Vec::new(),
             description: DESCRIPTION.to_string(),
             answer: None,
@@ -279,7 +279,7 @@ impl DocSearchTool {
         self
     }
 
-    /// 絞り込みを常に課す（会話の検索フォルダ・#965）。知識スコープとは交差前のまま持ち、
+    /// 絞り込みを常に課す（会話の検索フォルダ・#965）。モデルの指定とは交差前のまま持ち、
     /// 検索のたびに両方の内側かを検索時点の木で確かめる。空なら何も課さない。
     #[must_use]
     pub fn within(mut self, bound: SearchScope) -> Self {
@@ -320,8 +320,9 @@ const DESCRIPTION: &str =
      文章の作成など、社内文書に依らず答えられる依頼には使わない。\n\
      - mode: 既定の hybrid は意味の近さと語の一致を合わせて探す。型番・エラーメッセージ・条文番号・\
      固有名詞など、表記どおりに一致する箇所が欲しいときは keyword にする。\n\
-     - file_ids / folder_ids: 結果に出た文書やフォルダの中だけで探し直すときに、結果の file_id / \
-     folder_id を渡す。絞り込み専用で、読める範囲は広がらない。\n\
+     - file_ids / folder_ids: 特定の文書やフォルダの中だけを探すときに渡す。渡すのは、結果に出た \
+     file_id / folder_id か、スキルが参考にする場所として示した ID。両方渡すと、どちらかに入るものを探す。\
+     省けば、読める文書の全体から探す。絞り込み専用で、読める範囲は広がらない。\n\
      - top_k: 返す件数（既定 8）。一覧を作る・網羅的に集めるときだけ増やす。\n\
      各結果には関連度（高 / 中 / 低）が付く。関連度が低い結果しか無いときは、言い換える → \
      keyword にする → 絞り込みを外す、の順で探し直す。低い結果だけを根拠に断定しない。";
@@ -444,7 +445,7 @@ impl Tool for DocSearchTool {
                 "type": "array",
                 "items": { "type": "string", "format": "uuid" },
                 "maxItems": MAX_NARROW_IDS,
-                "description": format!("この{what}の中だけを検索する（検索結果に出た ID を渡す）")
+                "description": format!("この{what}の中だけを検索する（検索結果に出た ID か、スキルが示した ID を渡す。省くと全体から探す）")
             })
         };
         serde_json::json!({
@@ -499,7 +500,6 @@ impl Tool for DocSearchTool {
                 query: &input.query,
                 top_k: Some(top_k),
                 mode: input.mode,
-                base: self.scope.as_ref(),
                 narrows: &self
                     .within
                     .iter()
@@ -516,7 +516,12 @@ impl Tool for DocSearchTool {
         )
         .await?;
         note(slot, &result);
-        let mut outcome = ToolOutcome::ok(result.context_text);
+        let text = if result.citations.is_empty() && !input.narrow.is_empty() {
+            NO_RESULTS_NARROWED.to_string()
+        } else {
+            result.context_text
+        };
+        let mut outcome = ToolOutcome::ok(text);
         outcome.citations = result.citations;
         Ok(outcome)
     }

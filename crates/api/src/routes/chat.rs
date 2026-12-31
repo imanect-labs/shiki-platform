@@ -77,7 +77,7 @@ pub async fn create_thread(
             .await
             .map_err(super::gui_errors::map_gui_err)?;
         // 束ねた skill が使えない（削除された・本文が壊れた）アプリでは、スレッドを作らない（作っても発話のたびに
-        // skill のピンの読込で失敗する・skill は絞る側なので外して動かさない・BUG-17）。理由は部品の位置つきで返す。
+        // skill のピンの読込で失敗する・指示文が抜けたまま動かさない・BUG-17）。理由は部品の位置つきで返す。
         if let Some(reason) = resolved.skill.unavailable() {
             return Err(super::gui_errors::map_gui_err(gui::GuiError::Validation(
                 vec![reason.clone()],

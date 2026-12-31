@@ -333,13 +333,16 @@ impl ChatWorker {
             user_urls,
         } = thread_history;
         // skill のピン解決（複数可・Task 6.9/#344・fail-closed: 読めないピンは run を失敗させる）。
-        let skills = crate::skill::AppliedSkill::load_pins(
+        let mut skills = crate::skill::AppliedSkill::load_pins(
             ctx,
             self.skill_artifacts.as_ref(),
             run,
             run.trace_id.as_deref(),
         )
         .await?;
+        // skill が参考にするフォルダ・ファイルの名前は、発話した本人の権限で引く（束の権限は使わない）。
+        let trace = run.trace_id.as_deref();
+        crate::skill_places::attach(self.places_storage(), ctx, &mut skills, trace).await;
 
         // 提示ツール一式（共通＋ワークフロー・skill・ドキュメント/Office/CSV・データ）は
         // worker/toolset.rs に集約する。自律専用のツールは下で足す。

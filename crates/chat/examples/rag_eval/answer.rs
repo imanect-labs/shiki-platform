@@ -128,7 +128,6 @@ impl Generator {
             &env.ctx,
             query,
             Some(settings.top_k),
-            None,
             &[],
             rag::AuditTrail::default(),
         )

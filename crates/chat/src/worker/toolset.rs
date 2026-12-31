@@ -46,8 +46,8 @@ impl ChatWorker {
     ///
     /// `attachments` は会話の添付で、`code_interpreter` が実行前に `/workspace` へ置く（#379）。
     ///
-    /// doc_search / doc_read には skill の知識スコープと会話の検索フォルダを交差前のまま課す
-    /// （[`Self::search_bounds`]・絞り込みのみ・#965）。
+    /// doc_search / doc_read には会話の検索フォルダだけを課す（[`Self::search_folder`]・#965）。
+    /// skill が参考にするフォルダは課さず、指示文と一緒にモデルへ伝える（[`crate::skill_places`]）。
     pub(super) async fn core_tools(
         &self,
         skills: &[crate::skill::AppliedSkill],
@@ -65,26 +65,21 @@ impl ChatWorker {
         }
 
         if let Some(search) = &self.search {
-            let bounds = self.search_bounds(run, skills).await?;
-            let folder = bounds.folder.clone().unwrap_or_default();
+            let folder = self.search_folder(run).await?;
             // この回答のための検索・読み出しとして監査に残す（1 回答の判定と引用を引ける・#829）。
-            let doc_search = DocSearchTool::with_scope(search.clone(), bounds.skill.clone())
+            let doc_search = DocSearchTool::new(search.clone())
                 .within(folder.clone())
                 .for_answer(run.thread_id, run.message_id)
                 // 回答単位の検索の要約（数と ID だけ）を記録器へ足す（取りこぼし信号・#40）。
                 .record_into(Arc::clone(retrieval));
             // 当たった文書を引用の外まで読む（#425）。認可は StorageService の viewer 判定で、
-            // 知識スコープは検索と同じものを課す（スコープ ∩ ReBAC）。
+            // 会話の検索フォルダは検索と同じものを課す（検索フォルダ ∩ ReBAC）。
             if let Some(storage) = &self.storage {
                 tools.push(Arc::new(doc_search.with_doc_read()));
                 tools.push(Arc::new(
-                    crate::doc_read_tool::DocReadTool::with_scope(
-                        search.clone(),
-                        storage.clone(),
-                        bounds.skill,
-                    )
-                    .within(folder)
-                    .for_answer(run.thread_id, run.message_id),
+                    crate::doc_read_tool::DocReadTool::new(search.clone(), storage.clone())
+                        .within(folder)
+                        .for_answer(run.thread_id, run.message_id),
                 ));
             } else {
                 tools.push(Arc::new(doc_search));
@@ -595,6 +590,7 @@ impl ChatWorker {
                 if let Some(tool) = crate::skill_tool::SkillTool::build(
                     artifacts.clone(),
                     self.db.clone(),
+                    self.places_storage().cloned(),
                     run,
                     entries,
                 ) {

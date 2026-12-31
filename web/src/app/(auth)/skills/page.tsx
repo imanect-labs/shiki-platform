@@ -94,7 +94,7 @@ export default function SkillsPage() {
   return (
     <PageContainer
       title="スキル"
-      description="指示文・知識スコープ・使うツールをまとめて、チャットに適用できます。"
+      description="指示文・参照するフォルダー・使うツールをまとめて、チャットに適用できます。"
       className="max-w-4xl"
       actions={
         <CreateMenu kind="skills" onBlank={() => router.push("/skills/new")}>
