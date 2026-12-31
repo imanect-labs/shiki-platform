@@ -32,7 +32,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | --- | --- | --- |
 | Rust (fmt/clippy/test) | `cargo fmt --all --check`<br>`cargo clippy --all-targets --all-features -- -D warnings`<br>`cargo nextest run --workspace --all-features`<br>`bash scripts/check-ts-bindings.sh`（ts-rs の書き出しが Rust の型と合っているか。import の拡張子の差は見ない） | `crates/` 差分 |
 | Build shiki-server | （ローカルでは不要。compose 系ジョブへ release バイナリを artifact 共有するための CI 専用ジョブ） | — |
-| Quality gates | `bash scripts/check-file-size.sh`<br>`bash scripts/check-migration-versions.sh`<br>`bash scripts/check-compose-ports.sh`<br>`python3 -m unittest discover -s scripts -p 'test_*.py'`<br>`python3 scripts/ci-select.py check`<br>`cargo machete crates` | 常に（`.rs` 追加・依存追加・migration 追加・E2E spec／ページ／クレート追加時は必須） |
+| Quality gates | `bash scripts/check-file-size.sh`<br>`bash scripts/check-migration-versions.sh`<br>`bash scripts/check-compose-ports.sh`<br>`python3 -m unittest discover -s scripts -p 'test_*.py'`<br>`python3 scripts/ci-select.py check`<br>`cargo machete crates`<br>（CI に無い: `python3 scripts/check-private-terms.py commits --worktree`） | 常に（`.rs` 追加・依存追加・migration 追加・E2E spec／ページ／クレート追加時は必須） |
 | cargo-deny | `cargo deny --all-features check` | `Cargo.toml` / `Cargo.lock` 差分 |
 | Coverage (gate 80%) | 下記「カバレッジ」節 | `crates/` 差分（CI は Rust の変更があれば回す。`.rs` の新規追加時は特に注意） |
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
@@ -52,6 +52,41 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - **`cargo build --all` は不要**。CI では廃止済み（`clippy --all-targets` が全ターゲットの型検査を兼ねる）。
 - **rust ジョブは compose 非依存** = env ゲートされた結合テストはスキップされ、実質ユニットのみ走る。結合テストは coverage ジョブと compose ジョブが担保する。ローカルで IT も回すなら下記「結合テスト」節の env を与える。
 - **doctest は nextest が実行しない**。coverage 側（`cargo llvm-cov --all`）で走るため、doctest を書いたら `cargo test --doc` を別途回す。
+
+## 顧客が分かる言葉の検査（`scripts/check-private-terms.py`）
+
+このリポジトリは公開なので、顧客名などを出す前に手元で止める。語の一覧（辞書）は公開の場所に置けないため、**CI では走らない**
+（CI で回るのは架空の辞書を使う単体テストだけ）。
+
+| いつ | 何を |
+| --- | --- |
+| `git push`・`git commit` の前（フック） | ブランチ名と、origin に無いコミットごとの文・追加した行・新しいパス。コミットの前は、これからコミットする変更も |
+| `gh` と GitHub の MCP の書き込みの前（フック） | 題・本文などの値と、ファイルで渡す本文の中身。`gh pr create` では、gh が push し得るコミットも |
+| `local-gates.sh` | `commits --worktree`（上の 1 行目と、まだコミットしていない変更） |
+
+- フックは `.claude/settings.json` → `.claude/hooks/private-terms.sh`。当たると呼び出しを止め、場所と辞書の行番号だけを返す。
+- 辞書は環境変数 `FACTORY_DENYLIST_B64` か、手元の `~/.config/shiki/private-terms.txt`。書き方はスクリプトの先頭。**コミットしない。**
+- 辞書が無ければ、止めずに「具体名は調べていない」と出す。
+- 辞書があるときは、**実際に送る内容を確定できる書き方だけを通し、できなければ止める**。止まったら、案内のとおりに分ける:
+  - コミット・ブランチの切り替え・`reset`・`pull` などと、`git push`・`gh pr create` は、別の呼び出しにする
+  - ファイルの書き換えと、それを取り込む `git add`・`git commit` は、別の呼び出しにする
+  - 題と本文は、全部を直に渡す（`--fill`・テンプレート・`--editor`・`--web`・`--generate-notes` は使わない）
+  - 題・本文・パスは直に書く。使えるのは、同じ呼び出しで直に代入した変数、`$(cat ファイル)`、引用したヒアドキュメント
+  - 本文のファイルをコマンドで生成するときは、投稿とは別の呼び出しで先に作る
+- ファイルの中身は UTF-8 のほか、日本語の表計算ソフトが出す CP932・UTF-16（と EUC-JP）でも読む。
+- 途中のコミットに入れた語は、後のコミットで消しても公開される。`git commit --amend` か
+  `git reset --soft "$(git merge-base origin/main HEAD)"` で作り直す（スタック PR なら親ブランチとの分岐点へ）。
+- 当たる語を許す印は作らない（どの語が当たるか分かるため）。誤って当たるときは、human に辞書を直してもらう。
+- うっかりを止めるもので、最後の守りではない。ふつうの書き方で起こる形だけを塞ぎ、**次のものは見ない**（足りないと気づいても、
+  ふつうの書き方で起こらないなら足さない）:
+  - `gh`・`git` を使わない送信、git の alias、画像・PDF・Office のファイルの中の文字
+  - 同じ指定を重ねて後の値を空にする形（`--head x --head ""`）、名前を空で渡す形（`gh issue develop --name ""`）
+  - git の設定で送り先の名前が手元と変わる push（`push.default=upstream` など）。refspec に書いた名前は見る
+  - 端末があるときだけ gh が対話で聞いてくる値（`gh gist edit --desc` だけ、タグの無い `gh release create` など）
+  - `gh pr merge --delete-branch` が切り替えた後のブランチを、同じ呼び出しで push する形
+  - Git がコミットの文を整える前後の差（行末の空白で、行全体に当てる正規表現から外れるもの）
+  - 同じ呼び出しの中で、整形のコマンドなどが書き換えてからコミットするファイル（次の push の前には調べる）
+- フックが読まれないセッション（ワーカーを含む）では、手で、push の前に `commits`、投稿の前に `text --title <題> <ファイル>` を回す（`pr` スキルの Phase 5）。
 
 ## querylint（SQL の構文木検査・#1418）
 
