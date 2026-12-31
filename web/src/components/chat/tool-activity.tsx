@@ -70,6 +70,8 @@ export type ToolActivityItem = {
   /// 承認を求めた操作を利用者が却下した（`approval_resolved` の approved=false・ライブ限定）。確定した会話では
   /// tool_result の本文から読む（[`wasRejected`]）。
   rejected?: boolean;
+  /// 承認の決定が済んだ（決定を呼び出し 1 件ずつに対応付けるための印・ライブ限定）。
+  decided?: boolean;
 };
 
 /// 利用者が承認を却下して実行しなかった操作か（3-A-8）。失敗ではないので赤い失敗として出さない。

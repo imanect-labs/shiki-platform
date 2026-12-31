@@ -265,3 +265,56 @@ test("承認要求が別の要求に替わったら、カードを作り直し�
   await approve.click();
   await expect.poll(() => sent.map((b) => b.approval_id)).toEqual([ids[1]]);
 });
+
+test("承認の対象を読めなかったら承認できず、確かめ直すと承認できる", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const folderName = uniqueName("読み直す保存先");
+  const folderId = await createFolder(page, folderName);
+  const reads = [
+    { name: "csv.write", input: { name: uniqueName("読み直す表"), csv: "k,v\na,1\n", parent_id: folderId } },
+    { name: "drive.move", input: { node_id: folderId, new_name: uniqueName("改名") } },
+  ];
+  for (const { name, input } of reads) {
+    await page.goto("/");
+    await page.route(`**/api/nodes/${folderId}/**`, (route) => route.fulfill({ status: 500, body: "boom" }));
+    await ask(page, `calltool:${name} ${JSON.stringify(input)}`);
+    const card = page.getByTestId("approval-card");
+    await expect(card.getByTestId("approval-target-unread")).toBeVisible({ timeout: 30_000 });
+    const approve = card.getByRole("button", { name: "承認して続行" });
+    await expect(approve).toBeDisabled();
+    await expect(card.getByRole("button", { name: "却下" })).toBeEnabled();
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await card.getByRole("button", { name: "もう一度確かめる" }).click();
+    await expect(card).toContainText(folderName);
+    await expect(card.getByTestId("approval-target-unread")).toHaveCount(0);
+    await expect(approve).toBeEnabled();
+    await card.getByRole("button", { name: "却下" }).click();
+    await expect(card).toHaveCount(0, { timeout: 30_000 });
+  }
+});
+
+test("同じステップの決定は、呼び出しの順に 1 件ずつ対応付ける", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  await page.goto("/");
+  const call = (name: string) => ({ type: "tool_call", id: "tc", name: "csv.write", input: { name, csv: "k\n1\n" }, step: 0 });
+  const decided = (approved: boolean) => ({ type: "approval_resolved", tool_call_id: "tc", approved });
+  const result = (ok: boolean, content: string) => ({ type: "tool_result", tool_call_id: "tc", ok, content });
+  const events = [call("一つ目"), call("二つ目"), decided(true), decided(false), result(true, "作成しました"), result(false, "未実行")];
+  let connects = 0;
+  await page.route("**/api/threads/*/stream*", async (route) => {
+    if (connects++ > 0) return; // つなぎ直しには答えない（生成中のままにする）。
+    await route.fulfill({
+      headers: { "content-type": "text/event-stream" },
+      body: events.map((e, i) => `id: ${i + 1}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
+    });
+  });
+  await ask(page, "long:1");
+  const activity = page.getByTestId("tool-activity");
+  await activity.getByRole("button").first().click({ timeout: 30_000 });
+  const rows = activity.getByTestId("tool-activity-expanded");
+  await expect(rows).toContainText("「二つ目」を CSV で作成する操作を却下しました");
+  await expect(rows).toContainText("「一つ目」を CSV で作成しました");
+});

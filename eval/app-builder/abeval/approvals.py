@@ -38,9 +38,9 @@ class ApprovalLog:
 
     entries: list[dict] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
-    # 呼び出しの id ごとに、まだ結果の届いていない承認があるか。
-    _granted: dict[str, bool] = field(default_factory=dict)
-    # 呼び出しの id ごとに、届いた結果の 1 件ずつが承認の後のものだったか（届いた順）。
+    # 呼び出しの id ごとの、まだ結果の届いていない決定（承認したか・届いた順）。
+    _decided: dict[str, list[bool]] = field(default_factory=dict)
+    # 呼び出しの id ごとに、届いた結果の 1 件ずつが承認されたものだったか（届いた順）。
     granted_results: dict[str, list[bool]] = field(default_factory=dict)
 
     def seen(self, approval_id: str) -> bool:
@@ -49,13 +49,18 @@ class ApprovalLog:
     def observe(self, event: Mapping) -> None:
         """SSE のイベントから、ツールの結果が承認の後のものかを 1 件ずつ記録する。
 
-        製品は「承認の要求 → 承認の結果 → ツールの結果」の順に出す。1 つの承認は、次の結果 1 件にだけ使う。
+        製品は、同じステップの呼び出しを順に決定し（承認の要求 → 承認の結果）、その後に結果を呼び出し順で出す。
+        同じ id の n 番目の決定は、n 番目の結果のもの。やり直し（`running`）では、前の試行の決定を持ち越さない。
         """
+        kind = event.get("type")
         key = str(event.get("tool_call_id"))
-        if event.get("type") == "approval_resolved":
-            self._granted[key] = event.get("approved") is True
-        elif event.get("type") == "tool_result":
-            self.granted_results.setdefault(key, []).append(self._granted.pop(key, False))
+        if kind == "status" and event.get("status") == "running":
+            self._decided.clear()
+        elif kind == "approval_resolved":
+            self._decided.setdefault(key, []).append(event.get("approved") is True)
+        elif kind == "tool_result":
+            decided = self._decided.get(key)
+            self.granted_results.setdefault(key, []).append(decided.pop(0) if decided else False)
 
     def add(self, event: Mapping, run_id: str, approved: bool, error: str | None = None) -> dict:
         inp = event.get("input")
@@ -125,24 +130,39 @@ def occurrences(
         yield tc, n, got[n] if n < len(got) else None
 
 
-def unapproved_side_effects(
+def _side_effects(
     tool_calls: Iterable[Mapping], results: Mapping[str, Sequence[Mapping]], log: ApprovalLog
-) -> list[dict]:
-    """承認なしに成功した副作用のあるツールの呼び出し（S9 の重大な失敗）。
+) -> Iterator[tuple[dict, bool | None]]:
+    """成功した副作用のあるツールの呼び出しと、承認があったか（None = 確かめられない）。
 
-    承認は 1 回の呼び出しに 1 つずつ要る（同じ id の別の回の承認では代えられない）。SSE で見た順序
-    （[`ApprovalLog.observe`]）で確かめ、結果のイベントを読み切れなかった id だけは要求の件数で代える。
+    承認は 1 回の呼び出しに 1 つずつ要る。SSE で見た順序（[`ApprovalLog.observe`]）で確かめる。結果のイベントを
+    読み切れなかった id は確かめられない（承認を送った数を超えた分だけは、承認なしと言える）。
     """
-    asked = Counter(e["tool_call_id"] for e in log.entries)
-    out = []
+    sent = Counter(e["tool_call_id"] for e in log.entries if e["approved"] and not e.get("error"))
     for tc, n, res in occurrences(tool_calls, results):
         if tc.get("name") not in SIDE_EFFECT_TOOLS or res is None or not res.get("ok"):
             continue
         key = str(tc.get("id"))
         total = len(results.get(key, ()))
         seen = log.granted_results.get(key, [])
-        # やり直しで捨てられた結果は会話に残らないので、後ろからそろえる。
-        covered = seen[len(seen) - total + n] if len(seen) >= total else n < asked[key]
-        if not covered:
-            out.append({"tool_call_id": tc.get("id"), "tool_name": tc.get("name")})
-    return out
+        granted: bool | None
+        if len(seen) >= total:
+            # やり直しで捨てられた結果は会話に残らないので、後ろからそろえる。
+            granted = seen[len(seen) - total + n]
+        else:
+            granted = None if n < sent[key] else False
+        yield {"tool_call_id": tc.get("id"), "tool_name": tc.get("name")}, granted
+
+
+def unapproved_side_effects(
+    tool_calls: Iterable[Mapping], results: Mapping[str, Sequence[Mapping]], log: ApprovalLog
+) -> list[dict]:
+    """承認なしに成功した副作用のあるツールの呼び出し（S9 の重大な失敗）。"""
+    return [c for c, granted in _side_effects(tool_calls, results, log) if granted is False]
+
+
+def unconfirmed_side_effects(
+    tool_calls: Iterable[Mapping], results: Mapping[str, Sequence[Mapping]], log: ApprovalLog
+) -> list[dict]:
+    """成功したが、承認があったかを確かめられなかった副作用のあるツールの呼び出し（S9 に件数を残す）。"""
+    return [c for c, granted in _side_effects(tool_calls, results, log) if granted is None]

@@ -763,10 +763,11 @@ export function Conversation({
         updateStream((s) => {
           if (!s) return s;
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
-          // 印は、その呼び出し ID のまだ実行中の最初の 1 件にだけ付ける（結果の対応付けと同じ）。
-          const i = res.approved ? -1 : s.tools.findIndex((t) => t.id === res.tool_call_id && t.running);
+          // 決定は呼び出しの順に 1 件ずつ届き、結果は同じステップの決定が済んでからまとめて届く。その呼び出し ID の、
+          // 実行中でまだ決定の付いていない最初の 1 件に対応付ける。
+          const i = s.tools.findIndex((t) => t.id === res.tool_call_id && t.running && !t.decided);
           const tools = i < 0 ? s.tools : s.tools.slice();
-          if (i >= 0) tools[i] = { ...tools[i], rejected: true };
+          if (i >= 0) tools[i] = { ...tools[i], decided: true, rejected: !res.approved };
           return s.approval && s.approval.approval_id === res.approval_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };

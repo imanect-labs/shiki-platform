@@ -468,6 +468,7 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
   await expect(summary).toHaveAttribute("data-state", "missing", { timeout: 30_000 });
   await expect(summary).toContainText("ワークフローの v99 を読めませんでした。");
   await expect(summary).toContainText("このワークフローか、その版が無いか、見る権限がありません。");
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeDisabled();
   await decline(page);
 
   // 道具が断る入力は、口を読まずに「実行されません」と言う（道具と同じ読み方）。
@@ -491,11 +492,13 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
   await askTry(page, s.workflowId, `【試運転】${uniqueName("読み込み")}`);
   await expect(summary).toHaveAttribute("data-state", "failed", { timeout: 30_000 });
   await expect(summary).toContainText("試運転の内容を読み込めませんでした。");
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeDisabled();
   if (SHOTS) await card.screenshot({ path: `${SHOTS}/try-approval-card-failed.png` });
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await summary.getByRole("button", { name: "もう一度読み込む" }).click();
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
   await expect(summary).toContainText(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`);
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeEnabled();
   await decline(page);
 
   expect(await runsOf(page, s.workflowId)).toHaveLength(0);

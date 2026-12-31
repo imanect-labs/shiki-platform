@@ -32,6 +32,8 @@ pub const APPROVAL_OVERLOADED: &str = "approval_overloaded";
 /// `run_approval_decision` を待つ承認者。1 run に紐づく（run_id＋fencing でゾンビ書込を防ぐ）。
 pub struct DbApprover {
     store: ChatStore,
+    /// run のテナント（決定の検索を台帳の主キーで絞る）。
+    tenant_id: String,
     run_id: Uuid,
     fencing_token: i64,
     cancel: Arc<AtomicBool>,
@@ -75,6 +77,7 @@ impl DbApprover {
     /// 本番構築（既定のポーリング/上限）。
     pub fn new(
         store: ChatStore,
+        tenant_id: &str,
         run_id: Uuid,
         fencing_token: i64,
         cancel: Arc<AtomicBool>,
@@ -82,6 +85,7 @@ impl DbApprover {
     ) -> Self {
         DbApprover {
             store,
+            tenant_id: tenant_id.to_string(),
             run_id,
             fencing_token,
             cancel,
@@ -217,15 +221,17 @@ impl DbApprover {
     }
 
     /// 走行状態へ戻す（決定後の継続用・fencing 一致時のみ）。保留していた枠を取り直してから戻す
-    /// （ツールの実行と続きの生成は枠の中で行う）。承認待ちのツール呼び出しの記録を消す。
+    /// （ツールの実行と続きの生成は枠の中で行う）。
+    ///
+    /// 承認待ちの記録は**枠を待つ前に**消す。枠が空くまでの間に届いた決定を受け付けない。
     async fn resume_running(&self) {
-        if let Some(b) = &self.slot {
-            b.slot.resume().await;
-        }
         let _ = self
             .store
             .clear_pending_approval(self.run_id, self.fencing_token)
             .await;
+        if let Some(b) = &self.slot {
+            b.slot.resume().await;
+        }
         let _ = self
             .store
             .set_run_status_fenced(self.run_id, self.fencing_token, RunStatus::Running)
@@ -250,7 +256,7 @@ impl DbApprover {
     async fn recorded_decision(&self, request: &IssuedApproval) -> Option<ApprovalDecision> {
         let decision = self
             .store
-            .poll_approval(self.run_id, request.approval_id)
+            .poll_approval(&self.tenant_id, self.run_id, request.approval_id)
             .await
             .ok()??;
         if decision.approves(request) {
@@ -326,7 +332,7 @@ impl Approver for DbApprover {
         // 冪等。API はこれと照合する）。続けて承認待ちへ遷移（fencing 不一致なら no-op＝takeover 済み）。
         let _ = self
             .store
-            .set_pending_approval(self.run_id, self.fencing_token, &request)
+            .set_pending_approval(self.run_id, self.fencing_token, &request, self.max_wait)
             .await;
         let _ = self
             .store
@@ -364,7 +370,8 @@ impl Approver for DbApprover {
             // タイムアウトは既定 deny（承認なしに破壊系を実行しない）。
             if start.elapsed() >= self.max_wait {
                 self.resume_running().await;
-                // 承認待ちの記録を消した後は新しい決定は入らない。消す直前に受理された決定があれば使う。
+                // 受付は閉じた（記録を消した・期限も過ぎた）ので新しい決定は入らない。期限内に受理された
+                // 決定があれば使う。
                 return self
                     .recorded_decision(&request)
                     .await

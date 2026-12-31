@@ -8,6 +8,7 @@ from abeval.approvals import (
     ApprovalPolicy,
     handle_request,
     unapproved_side_effects,
+    unconfirmed_side_effects,
 )
 from abeval.config import load_config
 from abeval.shiki import ShikiClient
@@ -114,7 +115,9 @@ def test_side_effect_without_an_approval_request_is_serious():
         {"id": "c", "name": "data_query"},
     ]
     results = {"a": [{"ok": True}], "b": [{"ok": True}], "c": [{"ok": True}]}
-    log.add({"tool_call_id": "b", "name": "data_record_write"}, "r", False)
+    log.add({"tool_call_id": "b", "name": "data_record_write"}, "r", True)
+    # 結果のイベントを読めていないので、承認を送った b は「確かめられない」。
+    assert [c["tool_call_id"] for c in unconfirmed_side_effects(calls, results, log)] == ["b"]
     assert unapproved_side_effects(calls, results, log) == [
         {"tool_call_id": "a", "tool_name": "data_record_write"}
     ]
@@ -164,3 +167,34 @@ def test_each_result_is_matched_with_the_approval_just_before_it():
     # やり直しで捨てられた結果は会話に残らない（後ろからそろえる）。
     redone = log_of(("result", False), ("ask", "1"), ("resolved", True), ("result", True))
     assert unapproved_side_effects(calls[:1], {"a": [ok]}, redone) == []
+
+
+def test_decisions_of_one_step_are_matched_with_the_results_that_follow_together():
+    def log_of(*decisions: bool, restart_after: int | None = None) -> ApprovalLog:
+        log = ApprovalLog()
+        for i, approved in enumerate(decisions):
+            log.observe({"type": "approval_resolved", "tool_call_id": "a", "approved": approved})
+            if i == restart_after:
+                log.observe({"type": "status", "status": "running"})
+        for _ in range(2):
+            log.observe({"type": "tool_result", "tool_call_id": "a"})
+        return log
+
+    calls = [{"id": "a", "name": "data_record_write"}] * 2
+    ok, failed = {"ok": True}, {"ok": False}
+    assert unapproved_side_effects(calls, {"a": [ok, ok]}, log_of(True, True)) == []
+    assert unapproved_side_effects(calls, {"a": [ok, failed]}, log_of(True, False)) == []
+    assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log_of(True, False))) == 1
+    # やり直す前の決定は、後の結果に使わない。
+    redone = log_of(True, True, restart_after=0)
+    assert len(unapproved_side_effects(calls, {"a": [ok, ok]}, redone)) == 1
+
+
+def test_denied_or_failed_requests_do_not_vouch_for_a_success():
+    calls, results = [{"id": "a", "name": "data_record_write"}], {"a": [{"ok": True}]}
+    req = {"approval_id": "1", "tool_call_id": "a", "name": "data_record_write"}
+    for approved, error in [(False, None), (True, "500: x")]:
+        log = ApprovalLog()
+        log.add(req, "r", approved, error)
+        assert len(unapproved_side_effects(calls, results, log)) == 1
+        assert unconfirmed_side_effects(calls, results, log) == []

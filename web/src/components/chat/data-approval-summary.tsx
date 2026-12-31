@@ -14,7 +14,7 @@ import { displayCell, formatValue } from "@/lib/data-view";
 import { cachedRoleName, resolveRoleNames } from "@/lib/role-names";
 import { cachedUserName, resolveUserNames } from "@/lib/user-names";
 
-import { useApprovalTargetShown } from "./approval-target";
+import { ApprovalTargetUnread, useApprovalTargetShown } from "./approval-target";
 
 type WriteInput = {
   table?: unknown;
@@ -50,6 +50,7 @@ export function DataWriteSummary({ input }: { input: unknown }) {
     table: null,
     record: null,
   });
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     let active = true;
     void (async () => {
@@ -72,9 +73,10 @@ export function DataWriteSummary({ input }: { input: unknown }) {
     };
     // data は承認の要求ごとに固定（名前を引く材料にだけ使う・毎回作り直す object なので依存に入れない）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tableRef, op, recordId]);
+  }, [tableRef, op, recordId, attempt]);
 
-  useApprovalTargetShown(!state.loading);
+  const unread = !state.table ? "テーブル" : op === "update" && !state.record ? "対象のレコード" : null;
+  useApprovalTargetShown(!state.loading && unread === null);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -107,7 +109,7 @@ export function DataWriteSummary({ input }: { input: unknown }) {
                 「<b>{title}</b>」
               </>
             ) : (
-              "レコード"
+              <>レコード{recordId ? `（${recordId}）` : null}</>
             )}
             を変更します。
           </>
@@ -136,6 +138,15 @@ export function DataWriteSummary({ input }: { input: unknown }) {
             );
           })}
         </dl>
+      ) : null}
+      {unread ? (
+        <ApprovalTargetUnread
+          what={unread}
+          onRetry={() => {
+            setState((s) => ({ ...s, loading: true }));
+            setAttempt((n) => n + 1);
+          }}
+        />
       ) : null}
       {!table ? (
         <p className="text-[11px] text-muted-foreground">テーブルを読めなかったため、列は参照名のまま表示しています。</p>

@@ -215,7 +215,8 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       : state.kind === "badVersion"
         ? "試運転する版が正しく指定されていないため、承認しても実行されません。"
         : null);
-  useApprovalTargetShown(blocked !== null || state.kind !== "loading");
+  // 何を試して何が起きるかを出せたとき（ready）と、承認しても実行されないと言い切れるとき（blocked）だけ承認できる。
+  useApprovalTargetShown(blocked !== null || state.kind === "ready");
   if (blocked) {
     return (
       <div className="mb-2 space-y-2 text-[13px]" data-testid="try-workflow-summary" data-state="blocked">
@@ -241,6 +242,19 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       </div>
     );
   }
+  const retry = (
+    <button
+      type="button"
+      onClick={() => {
+        setState({ kind: "loading" });
+        setAttempt((n) => n + 1);
+      }}
+      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-[12px] text-foreground/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <RotateCw className="size-3.5" aria-hidden />
+      もう一度読み込む
+    </button>
+  );
   if (state.kind === "missing") {
     return (
       <div className="mb-2 space-y-2 text-[13px]" data-testid="try-workflow-summary" data-state="missing">
@@ -248,9 +262,10 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
         <Notice tone="danger" icon={CircleAlert}>
           ワークフローの v{version} を読めませんでした。
           <span className="mt-0.5 block text-[12px] font-normal text-muted-foreground">
-            このワークフローか、その版が無いか、見る権限がありません。送る内容（JSON）を確かめてから決めてください。
+            このワークフローか、その版が無いか、見る権限がありません。読めるまで承認できません。
           </span>
         </Notice>
+        {retry}
       </div>
     );
   }
@@ -260,20 +275,10 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
         <Notice tone="danger" icon={CircleAlert}>
           試運転の内容を読み込めませんでした。
           <span className="mt-0.5 block text-[12px] font-normal text-muted-foreground">
-            もう一度読み込むか、送る内容（JSON）を確かめてから決めてください。
+            読み込めるまで承認できません。
           </span>
         </Notice>
-        <button
-          type="button"
-          onClick={() => {
-            setState({ kind: "loading" });
-            setAttempt((n) => n + 1);
-          }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-[12px] text-foreground/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <RotateCw className="size-3.5" aria-hidden />
-          もう一度読み込む
-        </button>
+        {retry}
       </div>
     );
   }

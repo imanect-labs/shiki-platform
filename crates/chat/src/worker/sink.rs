@@ -369,7 +369,12 @@ impl EventSink for WorkerSink {
             approval_id = Some(request.approval_id);
             match self
                 .store
-                .set_pending_approval(self.run_id, self.fencing_token, &request)
+                .set_pending_approval(
+                    self.run_id,
+                    self.fencing_token,
+                    &request,
+                    crate::approver::APPROVAL_MAX_WAIT,
+                )
                 .await
             {
                 Ok(true) => self.current_approval.set(request),

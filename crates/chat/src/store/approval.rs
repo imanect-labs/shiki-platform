@@ -46,6 +46,12 @@ impl LockedRun {
         {
             return None;
         }
+        // 期限の無い・読めない記録は受け付けない。
+        let expires_at: chrono::DateTime<chrono::Utc> =
+            pending.get("expires_at")?.as_str()?.parse().ok()?;
+        if chrono::Utc::now() >= expires_at {
+            return None;
+        }
         serde_json::from_value::<IssuedApproval>(pending.clone())
             .ok()
             .filter(|p| p.approval_id == approval_id)
@@ -187,15 +193,16 @@ impl ChatStore {
     /// （呼び出し側が [`RecordedDecision::approves`] で突き合わせる）。
     pub async fn poll_approval(
         &self,
+        tenant_id: &str,
         run_id: Uuid,
         approval_id: Uuid,
     ) -> Result<Option<RecordedDecision>, ChatError> {
         let d: Option<(String, String, String)> = sqlx::query_as(
-            // tenant-sql: allow(ワーカー内部の run_id で承認をポーリング)
-            // org-sql: allow(同上。run_id は claim 済みの run)
+            // org-sql: allow(claim 済みの run の決定を台帳の主キーで引く)
             "SELECT decision, tool_name, input_sha256 FROM run_approval_decision \
-             WHERE run_id = $1 AND approval_id = $2",
+             WHERE tenant_id = $1 AND run_id = $2 AND approval_id = $3",
         )
+        .bind(tenant_id)
         .bind(run_id)
         .bind(approval_id)
         .fetch_optional(&self.db)
@@ -211,12 +218,15 @@ impl ChatStore {
     }
 
     /// 発行した承認要求を run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
+    /// `max_wait` を過ぎた要求への決定は受け付けない。
     pub async fn set_pending_approval(
         &self,
         run_id: Uuid,
         fencing_token: i64,
         request: &IssuedApproval,
+        max_wait: std::time::Duration,
     ) -> Result<bool, ChatError> {
+        let now = chrono::Utc::now();
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run SET pending_approval = $3, updated_at = now() \
@@ -230,7 +240,8 @@ impl ChatStore {
             "tool_name": request.tool_name,
             "input_sha256": request.input_sha256,
             "fencing_token": fencing_token,
-            "requested_at": chrono::Utc::now(),
+            "requested_at": now,
+            "expires_at": now + max_wait,
         })))
         .execute(&self.db)
         .await

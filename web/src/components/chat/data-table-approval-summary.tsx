@@ -12,7 +12,7 @@ import * as React from "react";
 import type { DataTable } from "@/lib/data-api";
 import { tableApproval } from "@/lib/data-table-approval";
 
-import { useApprovalTargetShown } from "./approval-target";
+import { ApprovalTargetUnread, useApprovalTargetShown } from "./approval-target";
 import { resolveTable } from "./data-approval-summary";
 
 export function DataTableSummary({ name, input }: { name: "data_table_create" | "data_table_update"; input: unknown }) {
@@ -23,6 +23,7 @@ export function DataTableSummary({ name, input }: { name: "data_table_create" | 
     loading: tableRef !== null,
     table: null,
   });
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     if (!tableRef) return;
     let active = true;
@@ -32,9 +33,10 @@ export function DataTableSummary({ name, input }: { name: "data_table_create" | 
     return () => {
       active = false;
     };
-  }, [tableRef]);
+  }, [tableRef, attempt]);
 
-  useApprovalTargetShown(!state.loading);
+  const unread = !create && !state.table;
+  useApprovalTargetShown(!state.loading && !unread);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -59,6 +61,15 @@ export function DataTableSummary({ name, input }: { name: "data_table_create" | 
           </>
         )}
       </p>
+      {unread ? (
+        <ApprovalTargetUnread
+          what="テーブル"
+          onRetry={() => {
+            setState({ loading: tableRef !== null, table: null });
+            setAttempt((n) => n + 1);
+          }}
+        />
+      ) : null}
       {columns.length ? (
         <section aria-label={create ? "列" : "足す列"}>
           <p className="mb-1 text-[12px] font-medium text-muted-foreground">{create ? "列" : "足す列"}</p>

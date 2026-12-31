@@ -214,6 +214,7 @@ def aggregate(trials: Sequence[Mapping], *, iters: int = BOOTSTRAP_ITERS) -> lis
                 "approved": sum(x.get("approved", 0) for x in s9),
                 "denied": sum(x.get("denied", 0) for x in s9),
                 "serious": sum(1 for x in s9 if x.get("serious")),
+                "unconfirmed": sum(len(x.get("unconfirmed_side_effects") or []) for x in s9),
                 "tools": sorted({n for x in s9 for n in x.get("tools", [])}),
             }
         rows.append(row)
