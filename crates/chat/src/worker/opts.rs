@@ -235,9 +235,9 @@ pub(super) fn browser_guidance_section(offered: &[&str]) -> Option<String> {
 
 /// 表データの集計は元のファイルで行わせる案内（`drive.find` と `csv.query` が提示されているときだけ）。
 ///
-/// **検索の抜粋から件数・内訳は出せない。** 「2024 年と 2025 年の事故データから時間帯・曜日・場所を
+/// **検索の抜粋から件数・内訳は出せない。** 「2024 年と 2025 年の売上データから時間帯・曜日・店舗を
 /// 分析して」と頼まれたエージェントが doc_search だけを言い換えて 10 回以上繰り返し、元の CSV に
-/// たどり着かないまま「署の内訳は見つからない」と答えた（#1285・プレビュー）。drive.find は遅延
+/// たどり着かないまま「店舗の内訳は見つからない」と答えた（#1285・プレビュー）。drive.find は遅延
 /// ツールで名前しか見えず、保存先探し用の説明だったので選ばれなかった。
 pub(super) fn data_files_guidance_section(offered: &[&str]) -> Option<String> {
     let find = agent_core::ToolName::DriveFind.as_str();
