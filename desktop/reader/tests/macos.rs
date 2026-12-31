@@ -1,0 +1,131 @@
+//! 本物の AX で読む。許可の無い機械では、`Error::PermissionRequired` になることだけを確かめる。
+#![cfg(target_os = "macos")]
+#![allow(unsafe_code, clippy::unwrap_used, clippy::panic)]
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use objc2_application_services::AXIsProcessTrusted;
+use shiki_desktop_reader::{
+    Blocklist, Depth, Error, Kind, Limits, Options, Reader, Update, Window,
+};
+
+#[path = "support/macos.rs"]
+mod support;
+
+fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(Instant::now() < end, "待ちきれなかった: {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// 結果を書く場所と、することの段。これがあるときは、許可の無い読み手として動く。
+const REPORT: &str = "READER_TEST_REPORT";
+const STEP: &str = "READER_TEST_STEP";
+
+#[test]
+#[ignore = "次のテストが、別のプロセスとして呼ぶ"]
+fn act_without_permission() {
+    let Ok(report) = std::env::var(REPORT) else {
+        return;
+    };
+    let result = match std::env::var(STEP).unwrap().as_str() {
+        "ask" => format!("{}", unsafe { AXIsProcessTrusted() }),
+        _ => {
+            let mut reader = Reader::new(Blocklist::default());
+            let window = Window::from_window_id(1);
+            let read = reader.read(window, &Options::new(Depth::Names)).err();
+            format!("{read:?} {:?}", reader.watch(window).err())
+        }
+    };
+    std::fs::write(report, result).unwrap();
+}
+
+/// 許可を求める画面が出ているか。
+fn asking() -> bool {
+    let windows = support::windows_of("universalAccessAuthWarn");
+    !windows.unwrap().is_empty()
+}
+
+/// CI の機械は、端末から動かしたものに許可を与えている。launchd から直接動かすと、その許可は及ばない。
+fn without_permission(step: &str) -> String {
+    let label = format!("reader-test-{}-{step}", std::process::id());
+    let report = std::env::temp_dir().join(&label);
+    let mut submit = Command::new("launchctl");
+    submit.args(["submit", "-l", &label, "--", "/usr/bin/env"]);
+    submit.arg(format!("{REPORT}={}", report.display()));
+    submit.arg(format!("{STEP}={step}"));
+    submit.arg(std::env::current_exe().unwrap());
+    submit.args(["--exact", "act_without_permission", "--ignored"]);
+    assert!(submit.status().unwrap().success());
+    let got = wait("許可の無い読み手の結果", || {
+        std::fs::read_to_string(&report)
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
+    // 許可を求める画面は、OS の別のプロセスが出す。
+    std::thread::sleep(Duration::from_secs(3));
+    Command::new("launchctl")
+        .args(["remove", &label])
+        .status()
+        .ok();
+    got
+}
+
+#[test]
+fn without_permission_the_reason_is_clear_and_nothing_is_asked() {
+    // 許可を確かめる OS の関数だけでも、許可を求めるプロセスは裏で動き出す（macOS 26 で確認）。画面は出さない。
+    // それと同じであることを、プロセスの有無ではなく、窓が出ていないことで見る。
+    assert_eq!(without_permission("ask"), "false");
+    assert!(!asking(), "確かめるだけで画面が出た");
+    let read = without_permission("read");
+    assert_eq!(read, "Some(PermissionRequired) Some(PermissionRequired)");
+    assert!(!asking(), "読んだら画面が出た");
+}
+
+#[test]
+fn textedit_can_be_read_with_permission() {
+    if !unsafe { AXIsProcessTrusted() } {
+        println!("この機械には許可が無いので、読む確認はしない");
+        return;
+    }
+    let file = std::env::temp_dir().join("TITLE-MARK.txt");
+    std::fs::write(&file, "BODY-MARK").unwrap();
+    let mut open = Command::new("open");
+    open.args(["-a", "TextEdit"]).arg(&file);
+    assert!(open.status().unwrap().success());
+    let id = wait("TextEdit の窓", || support::window_of("TextEdit"));
+    let window = Window::from_window_id(id);
+    let options = |depth| Options {
+        limits: Limits {
+            time: Duration::from_secs(20),
+            ..Limits::default()
+        },
+        ..Options::new(depth)
+    };
+    let mut reader = Reader::new(Blocklist::default());
+    // 開く動きの間は、窓の位置が定まらない。
+    let names = wait("窓の用意", || {
+        reader.read(window, &options(Depth::Names)).ok()
+    });
+    assert!(!names.text().contains("MARK"), "{}", names.text());
+    assert!(names.elements.iter().any(|e| e.kind == Kind::Button));
+    let all = reader.read(window, &options(Depth::Contents)).unwrap();
+    assert!(all.text().contains("TITLE-MARK"));
+    assert!(all.text().contains("BODY-MARK"));
+    let close = names.elements.iter().find(|e| e.name.contains("close"));
+    assert!(close.is_some_and(|e| e.actions.press), "{}", names.text());
+
+    let since = reader.read(window, &options(Depth::Names)).unwrap();
+    let Update::Changes(changes) = reader.changes(since.generation).unwrap() else {
+        panic!("全部が返った");
+    };
+    assert!(changes.is_empty());
+    assert_eq!(reader.check(since.elements[0].id), Err(Error::Stale));
+    assert!(!reader.watch(window).unwrap().wait(Duration::ZERO));
+}

@@ -2,7 +2,7 @@
 # GUI の依存を既存の `cargo clippy --all-targets` などに持ち込まないため。検査は
 # .github/workflows/desktop.yml が行う。
 [workspace]
-members = ["app", "policy"]
+members = ["app", "policy", "reader"]
 resolver = "3"
 
 [workspace.package]
