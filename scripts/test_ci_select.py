@@ -486,6 +486,17 @@ class DesktopTest(unittest.TestCase):
             with self.subTest(files=files):
                 self.assertFalse(ci.desktop_changed(files))
 
+    def test_windows_screen_try_is_not_a_required_check(self):
+        """画面を撮る試しは、落ちてもマージを止めない。desktop/ と自分の定義の変更でだけ、ci.yml の外で動く。"""
+        path = ".github/workflows/desktop-windows-screen.yml"
+        self.assertFalse(ci.desktop_changed([path]))
+        sel = ci.select(ci.workspace_packages(REPO), [path])
+        self.assertFalse(sel["full"] or sel["rust"] or sel["web"] or sel["python"] or sel["compose"])
+        self.assertNotIn("desktop-windows-screen", (REPO / ".github/workflows/ci.yml").read_text())
+        on = re.search(r"^on:\n(.*?)^permissions:", (REPO / path).read_text(), re.S | re.M).group(1)
+        self.assertEqual(re.findall(r"^  (\w+):", on, re.M), ["pull_request", "workflow_dispatch"])
+        self.assertEqual(re.findall(r"- (\S+)", on), ["desktop/**", path])
+
     def test_desktop_job_is_a_required_check(self):
         ci_yml = (REPO / ".github/workflows/ci.yml").read_text()
         needs = re.search(r"^  ci-ok:\n.*?needs: \[(.*?)\]", ci_yml, re.S | re.M).group(1)
