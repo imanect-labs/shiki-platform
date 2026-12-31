@@ -135,30 +135,44 @@ fn fit(saved: Geometry, areas: &[Area]) -> Option<Geometry> {
     );
     let width = saved.width.min(most_width).max(MIN_SIZE.0);
     let height = saved.height.min(most_height).max(MIN_SIZE.1);
-    let (x, y) = if lost {
-        let outer = (height + FRAME_HEIGHT) * area.unit;
-        (
-            area.x + ((area.width - width * area.unit) / 2.0).max(0.0),
-            area.y + ((area.height - outer) / 2.0).max(0.0),
-        )
-    } else {
-        (saved.x, saved.y.max(area.y))
-    };
+    if lost {
+        return Some(Geometry {
+            maximized: saved.maximized,
+            ..centered(width, height, area)
+        });
+    }
     Some(Geometry {
-        x,
-        y,
+        y: saved.y.max(area.y),
         width,
         height,
-        maximized: saved.maximized,
+        ..saved
     })
+}
+
+/// 画面の真ん中に置く。大きさは、画面に収まるまで縮める。
+fn centered(width: f64, height: f64, area: &Area) -> Geometry {
+    let width = width.min(area.width / area.unit);
+    let height = height.min(area.height / area.unit - FRAME_HEIGHT);
+    let outer = (height + FRAME_HEIGHT) * area.unit;
+    Geometry {
+        x: area.x + ((area.width - width * area.unit) / 2.0).max(0.0),
+        y: area.y + ((area.height - outer) / 2.0).max(0.0),
+        width,
+        height,
+        maximized: false,
+    }
 }
 
 fn placement(app: &AppHandle) -> tauri::Result<Option<Geometry>> {
     let saved = app.state::<AppState>().lock().geometry.saved;
-    match saved {
-        Some(saved) => Ok(fit(saved, &areas(app)?)),
-        None => Ok(None),
-    }
+    let areas = areas(app)?;
+    Ok(match saved {
+        Some(saved) => fit(saved, &areas),
+        // 決まった大きさより小さい画面では、左の端（閉じるボタン）が外に出ないように縮める。
+        None => areas
+            .first()
+            .map(|area| centered(DEFAULT_SIZE.0, DEFAULT_SIZE.1, area)),
+    })
 }
 
 /// 覚えた所に窓を作り、見せる。覚えていなければ、決まった大きさで真ん中に出す。
@@ -337,6 +351,22 @@ mod tests {
         let back = fit(at(10.0, 10.0, -5.0, 0.0), &[LAPTOP]).unwrap();
         assert_eq!((back.width, back.height), MIN_SIZE);
         assert_eq!(fit(back, &[]), None);
+    }
+
+    #[test]
+    fn the_first_window_fits_a_small_screen() {
+        let small = Area {
+            x: 0.0,
+            y: 31.0,
+            width: 1024.0,
+            height: 677.0,
+            unit: 1.0,
+        };
+        let at = centered(DEFAULT_SIZE.0, DEFAULT_SIZE.1, &small);
+        assert_eq!((at.x, at.y), (0.0, 31.0));
+        assert_eq!((at.width, at.height), (1024.0, 613.0));
+        let at = centered(DEFAULT_SIZE.0, DEFAULT_SIZE.1, &LAPTOP);
+        assert_eq!((at.width, at.height), DEFAULT_SIZE);
     }
 
     #[test]

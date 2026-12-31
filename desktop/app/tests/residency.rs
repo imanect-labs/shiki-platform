@@ -465,16 +465,22 @@ fn the_right_click_menu_has_no_browser_items() {
         before = logged("context-menu-before ")[number].to_lowercase();
         let after = logged("context-menu ")[number].to_lowercase();
         println!("{y}: {before} → {after}");
-        for name in [
-            "back",
-            "forward",
-            "reload",
-            "inspect",
-            "print",
-            "newwindow",
-            "saveas,",
-        ] {
-            assert!(!after.contains(name), "{name}: {after}");
+        // Windows は項目の名前、macOS は識別子がそのまま並ぶ。
+        for item in after.split(',') {
+            let item = item.trim_start_matches("wkmenuitemidentifier");
+            let browser = [
+                "back",
+                "goback",
+                "forward",
+                "goforward",
+                "reload",
+                "inspectelement",
+                "print",
+                "saveas",
+                "openlinkinnewwindow",
+                "searchweb",
+            ];
+            assert!(!browser.contains(&item), "{item}: {after}");
         }
         match y {
             75 => assert!(after.contains("copylink"), "{after}"),
