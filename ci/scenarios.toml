@@ -47,6 +47,7 @@ crates = [
     "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",
+    "shiki-outpost-ledger",
     "shiki-sandbox-agent-proto",
     "shiki-sandbox-bench",
     "shiki-sandbox-guest-agent",
