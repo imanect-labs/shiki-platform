@@ -51,8 +51,6 @@ fn main() {
             let settings = settings::Settings::load(app.handle());
             let geometry = geometry::Store::load(app.handle());
             app.manage(state::AppState::new(settings, geometry));
-            #[cfg(feature = "e2e")]
-            e2e::start(app.handle().clone());
             if let Err(error) = tray::build(app.handle()) {
                 // アイコンが無くても、もう一度起動すれば窓を開ける。
                 eprintln!("トレイにアイコンを出せませんでした: {error}");
@@ -60,6 +58,8 @@ fn main() {
             if !residency::started_hidden() {
                 windows::show_setup(app.handle())?;
             }
+            #[cfg(feature = "e2e")]
+            e2e::start(app.handle().clone());
             Ok(())
         })
         .build(context);

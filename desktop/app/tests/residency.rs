@@ -151,7 +151,9 @@ fn a_start_at_login_shows_no_window() {
 }
 
 fn near(look: &Value, key: &str, expected: f64) -> bool {
-    (look[key].as_f64().unwrap() - expected).abs() <= 2.0
+    look[key]
+        .as_f64()
+        .is_some_and(|value| (value - expected).abs() <= 2.0)
 }
 
 fn saved(dir: &Path) -> Value {
@@ -320,7 +322,10 @@ fn assert_ends_cleanly(end: impl FnOnce(&App)) {
 
 #[test]
 fn quitting_leaves_no_process() {
-    assert_ends_cleanly(|app| app.menu("quit"));
+    // 終わるのが先で、答えは返らないことがある。
+    assert_ends_cleanly(|app| {
+        app.send(&json!({ "menu": { "id": "quit" } }));
+    });
 }
 
 /// ログアウトと PC の終了のとき、OS がアプリに送るもの。

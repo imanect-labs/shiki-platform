@@ -105,12 +105,17 @@ impl App {
         self.dir.clone()
     }
 
-    fn try_command(&self, command: &Value) -> Result<Value, String> {
+    /// 答えを待たずに頼み、答えの置き場所を返す。
+    pub fn send(&self, command: &Value) -> PathBuf {
         let number = self.next.replace(self.next.get() + 1);
         let partial = self.dir.join("command.partial");
         fs::write(&partial, command.to_string()).unwrap();
         fs::rename(&partial, self.dir.join(format!("command-{number}.json"))).unwrap();
-        let path = self.dir.join(format!("result-{number}.json"));
+        self.dir.join(format!("result-{number}.json"))
+    }
+
+    fn try_command(&self, command: &Value) -> Result<Value, String> {
+        let path = self.send(command);
         wait_for(&format!("{command} の結果"), || path.exists());
         let result: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         match result.get("error") {
