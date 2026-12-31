@@ -3,6 +3,7 @@
 //! どのセルを見出し・行にするかは `htmd` の表の規則と同じ。違うのは、列幅を空白でそろえないことと、
 //! 書き出す前に大きさを数え、上限を超える表は表の形にせずセルの中身を並べること。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,11 +46,12 @@ impl ElementHandler for TableHandler {
             let content = content.trim_matches('\n');
             return (!content.is_empty()).then(|| format!("\n\n{content}\n\n").into());
         }
-        let table = Table::convert(handlers, &cells);
+        let mut texts = Texts::new(handlers);
+        let table = Table::convert(&mut texts, &cells);
         let content = if self.take(table.bytes()) {
             table.markdown()
         } else {
-            table.plain()
+            plain(&mut texts, &cells)
         };
         Some(content.into())
     }
@@ -61,6 +63,8 @@ struct Cells {
     captions: Vec<Rc<Node>>,
     headers: Vec<Rc<Node>>,
     rows: Vec<Vec<Rc<Node>>>,
+    /// すべてのセル（出てくる順）。表の形では使わないもの（データの行の `th` など）も含む。
+    all: Vec<Rc<Node>>,
 }
 
 impl Cells {
@@ -69,6 +73,11 @@ impl Cells {
         let mut out = Self::default();
         let mut has_header = false;
         for part in table.children.borrow().iter() {
+            for row in children(part, "tr") {
+                let cells = row.children.borrow();
+                let cells = cells.iter().filter(|c| matches!(tag(c), Some("td" | "th")));
+                out.all.extend(cells.cloned());
+            }
             match tag(part) {
                 Some("caption") => out.captions.push(Rc::clone(part)),
                 Some("thead") => {
@@ -105,6 +114,44 @@ impl Cells {
     }
 }
 
+/// 変換したセルの控え。同じセルを 2 回変換しない（中に表があると、変換のたびに手間が重なる）。
+struct Texts<'a> {
+    handlers: &'a dyn Handlers,
+    done: HashMap<*const Node, String>,
+}
+
+impl<'a> Texts<'a> {
+    fn new(handlers: &'a dyn Handlers) -> Self {
+        Self {
+            handlers,
+            done: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, node: &Rc<Node>) -> &str {
+        self.done.entry(Rc::as_ptr(node)).or_insert_with(|| {
+            let content = self.handlers.handle(node).map(|r| r.content);
+            content
+                .unwrap_or_default()
+                .trim_matches(is_space)
+                .to_string()
+        })
+    }
+}
+
+/// 表の形にせず、題とすべてのセルを順に段落として並べる。セルの中の改行もそのまま残す。
+fn plain(texts: &mut Texts<'_>, cells: &Cells) -> String {
+    let mut out = String::from("\n\n");
+    for node in cells.captions.iter().chain(&cells.all) {
+        let text = texts.get(node);
+        if !text.is_empty() {
+            out.push_str(text);
+            out.push_str("\n\n");
+        }
+    }
+    out
+}
+
 /// 変換済みの表。セルは 1 行の文字列。
 struct Table {
     captions: Vec<String>,
@@ -115,28 +162,28 @@ struct Table {
 }
 
 impl Table {
-    fn convert(handlers: &dyn Handlers, cells: &Cells) -> Self {
-        let text = |node: &Rc<Node>| {
-            let content = handlers.handle(node).map(|r| r.content).unwrap_or_default();
-            content.trim_matches(is_space).to_string()
-        };
+    fn convert(texts: &mut Texts<'_>, cells: &Cells) -> Self {
+        let captions = cells.captions.iter();
+        let captions = captions.map(|c| texts.get(c).to_string()).collect();
         // 区切りの長さは、列の一番長いセルの文字数（3 文字まで）。
         let mut widths: Vec<usize> = Vec::new();
         let mut row = |nodes: &Vec<Rc<Node>>| -> Vec<String> {
-            let texts: Vec<String> = nodes.iter().map(text).collect();
-            for (i, text) in texts.iter().enumerate() {
+            let mut line = Vec::with_capacity(nodes.len());
+            for (i, node) in nodes.iter().enumerate() {
+                let text = texts.get(node);
                 let width = text.chars().take(3).count();
                 match widths.get_mut(i) {
                     Some(w) => *w = width.max(*w),
                     None => widths.push(width),
                 }
+                line.push(one_line(text));
             }
-            texts.iter().map(|t| one_line(t)).collect()
+            line
         };
         let headers = row(&cells.headers);
         let rows = cells.rows.iter().map(&mut row).collect();
         Self {
-            captions: cells.captions.iter().map(text).collect(),
+            captions,
             headers,
             rows,
             separators: widths.into_iter().map(|w| "-".repeat(w)).collect(),
@@ -187,17 +234,6 @@ impl Table {
             out.push('\n');
         }
         out.push('\n');
-        out
-    }
-
-    /// 表の形にせず、中身を順に段落として並べる。
-    fn plain(&self) -> String {
-        let cells = self.headers.iter().chain(self.rows.iter().flatten());
-        let mut out = String::from("\n\n");
-        for text in self.captions.iter().chain(cells).filter(|t| !t.is_empty()) {
-            out.push_str(text);
-            out.push_str("\n\n");
-        }
         out
     }
 }
@@ -328,6 +364,62 @@ mod tests {
         for text in ["題", "名前", "値", "一", "後の段落。"] {
             assert!(over.contains(text), "{text}: {over}");
         }
+    }
+
+    /// 並べるときは、表の形では使わないセル（データの行の `th`・見出しの行の `td` など）と、
+    /// セルの中の改行・コードも残す。
+    #[test]
+    fn plain_text_keeps_every_cell_and_its_lines() {
+        let html = "<table><thead><tr><th>見出し一</th><td>見出し二</td></tr><tr><th>見出し三</th></tr></thead>\
+             <tbody><tr><th>行見出し</th><td><pre><code>fn a() {\n    b|c\n}</code></pre></td></tr>\
+             <tr><td>一行目<br>二行目</td></tr></tbody><tfoot><tr><th>計</th><td>9</td></tr></tfoot></table>";
+        let out = convert(html, 0);
+        assert!(!out.contains("| "), "{out}");
+        assert!(out.contains("```\nfn a() {\n    b|c\n}\n```"), "{out}");
+        let mut rest = out.as_str();
+        for text in [
+            "見出し一",
+            "見出し二",
+            "見出し三",
+            "行見出し",
+            "fn a()",
+            "一行目",
+            "\n二行目",
+            "計",
+            "9",
+        ] {
+            let at = rest.find(text);
+            assert!(at.is_some(), "{text}: {out}");
+            rest = &rest[at.unwrap_or_default() + text.len()..];
+        }
+    }
+
+    /// 題の中に表が重なっていても、並べるときにセルを変換し直さない。
+    #[test]
+    fn plain_text_converts_each_cell_once() {
+        let nested = |n: usize| {
+            format!(
+                "{}中の題{}",
+                "<table><caption>".repeat(n),
+                "</caption><tr><th>名</th></tr></table>".repeat(n)
+            )
+        };
+        let count = |n: usize| {
+            let seen = std::sync::Arc::new(AtomicUsize::new(0));
+            let counter = std::sync::Arc::clone(&seen);
+            htmd::HtmlToMarkdown::builder()
+                .add_handler(vec!["table"], TableHandler::new(0))
+                .add_handler(vec!["th"], move |h: &dyn Handlers, e: Element<'_>| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    h.fallback(e)
+                })
+                .build()
+                .convert(&nested(n))
+                .unwrap();
+            seen.load(Ordering::Relaxed)
+        };
+        assert_eq!(count(1), 1);
+        assert_eq!(count(12), 12);
     }
 
     /// 上限はページの表の合計に掛かる。
