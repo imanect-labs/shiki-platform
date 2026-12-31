@@ -21,6 +21,12 @@ rng = np.random.default_rng(7)
 out_dir = pathlib.Path("set/images")
 
 
+def fix_style():
+    """描き方の設定を固定する。機械ごとの matplotlibrc が混ざると、同じ版でもハッシュが合わなくなる。"""
+    matplotlib.rcdefaults()
+    plt.rcParams["text.hinting"] = "no_hinting"
+
+
 def use_japanese_font():
     # ほかの日本語フォントでも描けるが、文字の形が変わって manifest のハッシュと合わなくなる。
     for font in font_manager.fontManager.ttflist:
@@ -661,6 +667,7 @@ def draw_parts():
 
 
 def main():
+    fix_style()
     use_japanese_font()
     out_dir.mkdir(parents=True, exist_ok=True)
     bar("bar1", "月別の売上（万円）", [f"{i}月" for i in range(1, 13)], rng.integers(80, 200, 12))

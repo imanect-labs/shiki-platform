@@ -4,8 +4,7 @@ import sys
 
 import numpy as np
 
-from common import embedding_path, load_manifest, load_queries
-from score import normalize
+from common import load_embeddings, load_manifest, load_queries, normalize
 
 THRESHOLDS = (0.66, 0.67, 0.68, 0.69, 0.70)
 TRIALS = 500
@@ -28,8 +27,8 @@ def cross_validate(answered: np.ndarray, unanswered: np.ndarray, rng) -> tuple[f
 
 
 def report(tag: str, rng) -> None:
-    saved = np.load(embedding_path(tag))
-    similarity = normalize(saved["T"]) @ normalize(saved["I"]).T
+    images, texts = load_embeddings(tag)
+    similarity = normalize(texts) @ normalize(images).T
     index = {entry["file"]: i for i, entry in enumerate(load_manifest())}
     queries = load_queries()
     has_answer = np.array([bool(query["relevant"]) for query in queries])

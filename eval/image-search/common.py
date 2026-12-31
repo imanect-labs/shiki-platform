@@ -3,6 +3,8 @@
 import json
 import pathlib
 
+import numpy as np
+
 ROOT = pathlib.Path(__file__).resolve().parent
 IMAGES = ROOT / "set" / "images"
 RESULTS = ROOT / "results"
@@ -11,6 +13,7 @@ SPEED_LOG = ROOT / "set" / "speed.jsonl"
 GEMMA = "google/embeddinggemma-2"
 GEMMA_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
 RURI = "cl-nagoya/ruri-v3-30m"
+RURI_REVISION = "24899e5de370b56d179604a007c0d727bf144504"
 
 
 def load_manifest() -> list[dict]:
@@ -23,6 +26,31 @@ def load_queries() -> list[dict]:
 
 def embedding_path(tag: str) -> pathlib.Path:
     return ROOT / "set" / f"emb_{tag}.npz"
+
+
+def check_vectors(vectors: np.ndarray, names: list[str], kind: str) -> None:
+    """NaN・無限大・長さ 0 の埋め込みがあれば、どれかを示して止める。"""
+    lengths = np.linalg.norm(vectors, axis=1)
+    if len(vectors) != len(names):
+        raise SystemExit(f"{kind}の埋め込みが {len(vectors)} 件で、{len(names)} 件と合わない")
+    broken = [name for name, n in zip(names, lengths, strict=True) if not np.isfinite(n) or n == 0]
+    if broken:
+        raise SystemExit(
+            f"{kind}の埋め込みが壊れている（{len(broken)} 件）: {', '.join(broken[:10])}"
+        )
+
+
+def load_embeddings(tag: str) -> tuple[np.ndarray, np.ndarray]:
+    """保存した埋め込みを（画像, 問い）で返す。壊れていれば止める。"""
+    with np.load(embedding_path(tag)) as saved:
+        images, queries = saved["I"], saved["T"]
+    check_vectors(images, [entry["file"] for entry in load_manifest()], f"{tag} の画像")
+    check_vectors(queries, [query["id"] for query in load_queries()], f"{tag} の問い")
+    return images, queries
+
+
+def normalize(vectors: np.ndarray) -> np.ndarray:
+    return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
 
 
 def open_image(name: str):

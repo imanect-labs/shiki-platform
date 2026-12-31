@@ -18,6 +18,7 @@ import torch
 
 from common import (
     SPEED_LOG,
+    check_vectors,
     dtype_for,
     embedding_path,
     load_gemma,
@@ -28,6 +29,11 @@ from common import (
 
 CLIP = "line-corporation/clip-japanese-base"
 CLIP_REVISION = "77a62f8af977acd73ec2f927fb73fdaeb13af7d1"
+# clip-japanese-base の配布元のコードが、版を指定せずに読みに行く先。
+CLIP_DEPENDENCIES = {
+    "rinna/japanese-clip-vit-b-16": "ce22bc39e6f5dcb449e082954211acfb00c2227b",
+    "rinna/japanese-roberta-base": "f93982a6f5a8bb9fd483b9deedae693091114b33",
+}
 WARMUP = 3
 
 
@@ -45,8 +51,24 @@ def gemma_encoders(device: str, tokens: int):
     return model, encode_image, encode_query
 
 
+def pin_clip_dependencies() -> None:
+    """配布元のコードは版を渡せないので、取り寄せる関数の側で CLIP_DEPENDENCIES の版に決める。"""
+    from transformers.utils import hub
+
+    download = hub.hf_hub_download
+
+    def pinned(repo_id, *args, **kwargs):
+        if repo_id in CLIP_DEPENDENCIES:
+            kwargs["revision"] = CLIP_DEPENDENCIES[repo_id]
+        return download(repo_id, *args, **kwargs)
+
+    hub.hf_hub_download = pinned
+
+
 def clip_encoders(device: str):
     from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
+
+    pin_clip_dependencies()
 
     source = {"revision": CLIP_REVISION, "trust_remote_code": True}
     dtype = dtype_for(device)
@@ -120,7 +142,10 @@ def main() -> None:
 
     files = [entry["file"] for entry in load_manifest()][: args.limit]
     images, image_seconds = measure(encode_image, files, open_image)
-    queries, query_seconds = measure(encode_query, [query["query"] for query in load_queries()])
+    questions = load_queries()
+    queries, query_seconds = measure(encode_query, [query["query"] for query in questions])
+    check_vectors(images, files, "画像")
+    check_vectors(queries, [query["id"] for query in questions], "問い")
     if args.limit is None:
         np.savez(embedding_path(tag), I=images, T=queries)
 
@@ -133,7 +158,6 @@ def main() -> None:
         "img_per_s": round(len(image_seconds) / image_seconds.sum(), 2),
         "q_med_ms": round(1000 * float(np.median(query_seconds)), 1),
         "rss_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 2),
-        "nan": bool(np.isnan(images).any() or np.isnan(queries).any()),
         "device": args.device,
         "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),
     }

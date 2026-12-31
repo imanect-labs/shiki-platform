@@ -11,7 +11,16 @@ import json
 
 import numpy as np
 
-from common import RESULTS, ROOT, SPEED_LOG, embedding_path, load_manifest, load_queries
+from common import (
+    RESULTS,
+    ROOT,
+    SPEED_LOG,
+    embedding_path,
+    load_embeddings,
+    load_manifest,
+    load_queries,
+    normalize,
+)
 
 # （埋め込みの名前, 次元, 表での呼び名）
 SETTINGS = [
@@ -27,17 +36,13 @@ TARGETS = {"photo": "写真", "illustration": "イラスト", "diagram": "図・
 CATEGORIES = ("物", "場面", "雰囲気", "用途")
 
 
-def normalize(vectors: np.ndarray) -> np.ndarray:
-    return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
-
-
 def score(tag: str, dim: int) -> list[dict]:
     """問いごとに、正解がいちばん上に出た順位と、点の様子を返す。"""
     files = [entry["file"] for entry in load_manifest()]
     index = {file: i for i, file in enumerate(files)}
-    saved = np.load(embedding_path(tag))
+    images, queries = load_embeddings(tag)
     # 768 次元の先頭だけを使うときも、長さをそろえ直す。
-    similarity = normalize(saved["T"][:, :dim]) @ normalize(saved["I"][:, :dim]).T
+    similarity = normalize(queries[:, :dim]) @ normalize(images[:, :dim]).T
     rows = []
     for query, scores in zip(load_queries(), similarity, strict=True):
         order = np.argsort(-scores)
