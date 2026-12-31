@@ -726,7 +726,7 @@ export function Conversation({
         const doc = parseDocumentRef(raw);
         // 遷移するのは**新規作成**のときだけ（編集で遷移すると会話中のユーザーを勝手に
         // 画面外へ連れて行くことになる）。作成は承認済み＝ユーザーが意図した操作。
-        if (!doc || !doc.created) return;
+        if (!doc || !doc.created || !doc.autoOpen) return;
         const href = documentRefHref(doc);
         if (!href) return; // 専用エディタが無い種別（カードのみ）。
         // 最後に作られたものを開く（複数作った場合の直観に合わせる）。

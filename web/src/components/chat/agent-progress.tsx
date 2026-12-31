@@ -17,8 +17,10 @@ import type { ToolName } from "@/generated/gui-spec";
 import { DataWriteSummary } from "./data-approval-summary";
 import { DataTableSummary } from "./data-table-approval-summary";
 import { DriveMoveSummary } from "./drive-move-approval-summary";
+import { PptxCreateSummary } from "./pptx-approval-summary";
 import { ToolApprovalSummary } from "./tool-approval-summary";
 import type { ApprovalRequest } from "@/lib/chat-api";
+import { pptxApproval } from "@/lib/pptx-approval";
 
 /// 試運転のカードの中身は、承認を待つときにだけ読み込む（ブロックの名前を引くワークフローのカタログを、会話の画面の
 /// 最初の読み込みに載せない）。読み込むまでは中身と同じ骨組みを出す。
@@ -42,6 +44,7 @@ const SUMMARIZED_TOOLS = [
   "data_table_create",
   "data_table_update",
   "drive.move",
+  "pptx.create",
   "try_workflow",
 ] as const satisfies readonly ToolName[];
 type SummarizedTool = (typeof SUMMARIZED_TOOLS)[number];
@@ -51,7 +54,7 @@ function isSummarized(name: string): name is SummarizedTool {
 }
 
 /// 承認カードの読める形の中身（業務データの書込はテーブル名・対象・変える列を、ファイルの移動は何をどこへ移すかを、
-/// 試運転はどのワークフローのどの版を誰が作ったか・入力・起きることを）。
+/// PowerPoint の作成は見本・保存先・枠ごとの中身を、試運転はどのワークフローのどの版を誰が作ったか・入力・起きることを）。
 function ApprovalSummary({ name, input }: { name: SummarizedTool; input: unknown }) {
   switch (name) {
     case "data_record_write":
@@ -61,9 +64,22 @@ function ApprovalSummary({ name, input }: { name: SummarizedTool; input: unknown
       return <DataTableSummary name={name} input={input} />;
     case "drive.move":
       return <DriveMoveSummary input={input} />;
+    case "pptx.create": {
+      const content = pptxApproval(input);
+      return content ? <PptxCreateSummary content={content} /> : <PptxUnreadable />;
+    }
     case "try_workflow":
       return <TryWorkflowSummary input={input} />;
   }
+}
+
+/// 承認する中身を読めないとき（画面とサーバの版が違うなど）。中身を見ずに承認させない。
+function PptxUnreadable() {
+  return (
+    <p role="alert" className="mb-2 text-[13px] text-amber-700 dark:text-amber-300">
+      作る中身を表示できません。画面を再読み込みしても直らなければ、却下してください。
+    </p>
+  );
 }
 
 /** 予算警告バナー（上限接近）。 */
