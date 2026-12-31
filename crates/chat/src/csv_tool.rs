@@ -35,7 +35,7 @@ fn denied(err: &tabular::TabularError) -> ToolOutcome {
     // モデルが原因を掴めず同じ誤りを繰り返す（プレビュー検証 T3 で 4 回）。
     if let TE::SqlRejected(reason) = err {
         let hint = if reason.starts_with("解析に失敗") {
-            "空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲んでください。"
+            "空白（全角空白を含む）・括弧・記号を含む列名は \"売上日　　年\" のように二重引用符で囲んでください。"
         } else {
             "読み取り専用の SELECT を 1 文だけ実行できます。"
         };
@@ -90,15 +90,27 @@ fn format_table(resp: &tabular::RunnerResponse, max_preview: usize) -> String {
     }
     let _ = writeln!(out, "列: {}", resp.columns.join(", "));
     if let Some(total) = resp.total_rows {
-        let _ = writeln!(out, "総行数: {total}");
+        // LIMIT・WHERE の後の行の数。「総行数」と書くと、モデルが CSV 全体の件数と読み違える。
+        let _ = writeln!(
+            out,
+            "この SQL の結果: {total} 行（CSV 全体の件数は count(*) で数える）"
+        );
     }
-    for row in resp.rows.iter().take(max_preview) {
+    let shown = resp.rows.len().min(max_preview);
+    for row in resp.rows.iter().take(shown) {
         let cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
         out.push_str(&cells.join(", "));
         out.push('\n');
     }
-    if resp.rows.len() > max_preview || resp.truncated {
-        out.push_str("…（結果は一部のみ表示）\n");
+    if resp.rows.len() > shown || resp.truncated {
+        // 何行のうち何行を見せたかを書く。書かないと、モデルが見えた行を全部と思って答える。
+        let returned = resp.rows.len();
+        let or_more = if resp.truncated { "以上" } else { "" };
+        let _ = writeln!(
+            out,
+            "…（結果は一部のみ表示: {returned} 行{or_more}のうち先頭 {shown} 行。残りは見えていない。\
+             件数は count(*) で数え、見たい行は WHERE・GROUP BY で {max_preview} 行以内に絞る）"
+        );
     }
     out
 }
@@ -112,10 +124,24 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          Excel（.xlsx）も読める。表示している左端のシートが `data` で、ほかのシートは FROM \"集計\" のように\
          シートの名前で読める（結果にシートの一覧が出る）。表の上の表題の行は飛ばし、値の多い最初の行が列の名前。\
          tables（JOIN）は CSV どうしだけで、Excel には使えない。\
-         空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲む。\
+         空白（全角空白を含む）・括弧・記号を含む列名は \"売上日　　年\" のように二重引用符で囲む。\
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
-         合計・平均で型エラーなら CAST(\"死者数\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
-         CAST(\"昼夜\" AS VARCHAR) のように変換する。";
+         合計・平均で型エラーなら CAST(\"数量\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
+         CAST(\"区分\" AS VARCHAR) のように変換する。\
+         一度に見える行は 50 行まで（超えた分は見えない）。\
+         地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
+         経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず除く。\
+         読める値も書き方（+35.6 など）で地図に出ないことがあるので、件数も地図に書く値も、同じ TRY_CAST(CAST(… AS VARCHAR) AS DOUBLE) の結果を使う（文字にしてから数にする。直に数にすると true が 1 度になる）。\
+         全部の件数と出せる件数は、行を目で数えず SQL で数えてから回答に書く（出せない件数は 2 つの差）: \
+         SELECT count(*) AS 全件, count(*) FILTER (WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0) AS 出せる件数 \
+         FROM (SELECT TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data)。\
+         地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。\
+         同じ場所の行をまとめて数える（「多い場所の上位」など）ときは、場所の番号か名前の列だけで GROUP BY し、緯度・経度は AVG で出す: \
+         SELECT \"場所名\", ROUND(AVG(lat), 6) AS lat, ROUND(AVG(lng), 6) AS lng, count(*) AS 件数 \
+         FROM (SELECT \"場所名\", TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data) \
+         WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0 GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20。\
+         緯度・経度を GROUP BY に入れない（わずかな違いで 1 件ずつに割れる）。MAX・MIN で出さない（点がずれる）。\
+         番号の列があれば名前より番号でまとめる（同じ名前の別の場所が混ざらない）。地点数は count(DISTINCT \"場所名\") で、件数（行の数）とは別に数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -516,6 +542,28 @@ mod tests {
     }
 
     /// スキーマの上限・名前規則は tabular の単一定義と一致し、説明も tables に触れている。
+    /// 説明に載せた SQL の例は、そのまま流せる形にしておく（読み取り専用の検査を通る）。
+    #[test]
+    fn coordinate_example_in_the_description_is_a_valid_read_only_query() {
+        let start = QUERY_DESCRIPTION
+            .find("SELECT count(*) AS 全件")
+            .expect("例がある");
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(example.ends_with("FROM data)"), "{example}");
+        tabular::validate_read_only(example).expect("検査を通る");
+
+        // 場所ごとにまとめる例は、場所の列だけで GROUP BY する。
+        let start = QUERY_DESCRIPTION
+            .find("SELECT \"場所名\", ROUND(")
+            .expect("まとめ方の例がある");
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(
+            example.ends_with("GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20"),
+            "{example}"
+        );
+        tabular::validate_read_only(example).expect("検査を通る");
+    }
+
     #[test]
     fn query_schema_uses_tabular_limits() {
         let schema = query_input_schema();
@@ -616,7 +664,7 @@ mod tests {
         let r = resp(vec![vec![Some("1".into()), None]], Some(42), false);
         let out = format_table(&r, 50);
         assert!(out.contains("列: a, b"));
-        assert!(out.contains("総行数: 42"));
+        assert!(out.contains("この SQL の結果: 42 行"));
         assert!(out.contains("1, "), "NULL セルは空文字へ: {out}");
         assert!(!out.contains("一部のみ表示"));
     }
@@ -633,10 +681,18 @@ mod tests {
             out.contains("一部のみ表示"),
             "max_preview 超過で注記: {out}"
         );
-        assert!(!out.contains("総行数"), "total_rows None なら行数表示なし");
+        assert!(out.contains("5 行のうち先頭 2 行"), "見せた行の数: {out}");
+        assert!(
+            !out.contains("この SQL の結果"),
+            "total_rows None なら行数表示なし"
+        );
 
         let trunc = resp(vec![vec![Some("x".into()), Some("y".into())]], None, true);
-        assert!(format_table(&trunc, 50).contains("一部のみ表示"));
+        let out = format_table(&trunc, 50);
+        assert!(
+            out.contains("一部のみ表示") && out.contains("1 行以上のうち先頭 1 行"),
+            "打ち切りは「以上」と書く: {out}"
+        );
     }
 
     /// Excel の表の上の表題の行を飛ばしたときは、見出しにした行を添える（GAP-83）。

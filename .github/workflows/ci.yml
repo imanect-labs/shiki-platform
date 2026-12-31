@@ -72,6 +72,8 @@ jobs:
       compose: ${{ steps.select.outputs.compose }}
       # 依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny-advisories を回すか。
       deps: ${{ steps.select.outputs.deps }}
+      # desktop/ かそのワークフローを変えたか。desktop（Windows・macOS のランナー）を回すか。
+      desktop: ${{ steps.select.outputs.desktop }}
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
       cargo_packages: ${{ steps.select.outputs.cargo_packages }}
       always_run_tests: ${{ steps.select.outputs.always_run_tests }}
@@ -458,6 +460,14 @@ jobs:
           path: crates/tabular/runner/target/release/shiki-tabular-runner
           if-no-files-found: error
           retention-days: 1
+
+  # Shiki Desktop（desktop/・ルートの workspace の外）の検査と、Windows・macOS のビルド。中身は desktop.yml に置く
+  # （「ジョブの定義が変わったとき」を、ほかのジョブの変更と分けて判定するため）。
+  desktop:
+    name: Desktop
+    needs: [changes]
+    if: needs.changes.outputs.desktop == 'true'
+    uses: ./.github/workflows/desktop.yml
 
   # SQL を PostgreSQL の構文木で検査する querylint（#1418・OSS: imanect-labs/querylint）。tenant・org の条件
   # （字句の tenant-sql gate が通す `tenant_id = $1 OR …`・サブクエリだけにある条件・org の書き忘れ）に加え、
@@ -1543,8 +1553,11 @@ jobs:
           path: web/src/generated
       # `pnpm build` は prebuild で gen:api（cargo）を回してしまうため、next build を直接呼ぶ
       # （このジョブには Rust ツールチェーンもキャッシュも無い。生成物は上で受け取り済み）。
+      # 配布するイメージ（images.yml）と同じく、コミットを埋めてビルドする（client-error.spec.ts が版の照合を確かめる）。
       - name: build (web)
         working-directory: web
+        env:
+          SHIKI_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm exec next build
       - name: install Playwright browser
         working-directory: web
@@ -1607,7 +1620,7 @@ jobs:
   # 非ブロッキングの sandbox-gvisor と、main 専用の selection-gap は含めない。
   ci-ok:
     name: ci-ok
-    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, querylint, python,
+    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, desktop, querylint, python,
             coverage, data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
     if: always()
     runs-on: ubuntu-latest

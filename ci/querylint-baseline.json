@@ -3743,36 +3743,8 @@
       "path": "crates/storage/src/event/delivery.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "2c0b164547651c44"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "5029cae2df451b08"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "storage_event_outbox",
-      "fingerprint": "2c0b164547651c44"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "storage_event_outbox",
       "fingerprint": "4ac8ab759c9e08f0"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "storage_event_outbox",
-      "fingerprint": "5029cae2df451b08"
     },
     {
       "path": "crates/storage/src/event/delivery.rs",
@@ -3785,50 +3757,8 @@
       "path": "crates/storage/src/event/delivery.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "2c0b164547651c44"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "5029cae2df451b08"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "outbox_delivery",
-      "fingerprint": "2c0b164547651c44"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "outbox_delivery",
-      "fingerprint": "5029cae2df451b08"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "storage_event_outbox",
-      "fingerprint": "2c0b164547651c44"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
       "table": "storage_event_outbox",
       "fingerprint": "4ac8ab759c9e08f0"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "storage_event_outbox",
-      "fingerprint": "5029cae2df451b08"
     },
     {
       "path": "crates/storage/src/event/delivery.rs",
@@ -4553,20 +4483,6 @@
     },
     {
       "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
       "table": "node",
@@ -4578,20 +4494,6 @@
       "rule": "scope/missing-predicate",
       "table": "node",
       "fingerprint": "782d908102887dc1"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
     },
     {
       "path": "crates/storage/src/service/upload_gc.rs",

@@ -183,6 +183,7 @@ impl StorageService {
 
 mod admin;
 mod content_update;
+mod direct_share_backfill;
 mod finalize;
 mod folder;
 mod internal_io;
@@ -209,6 +210,7 @@ mod share_link_ratelimit;
 mod share_link_reconcile;
 mod share_link_redeem;
 mod share_link_util;
+mod share_state;
 mod shared_list;
 mod sharing;
 mod sharing_channel;
@@ -218,6 +220,10 @@ mod upload_gc;
 mod versions;
 mod workspace_io;
 
+pub use direct_share_backfill::{
+    backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
+    sync_direct_shares, DirectShareBackfill,
+};
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
 pub use org_template::{

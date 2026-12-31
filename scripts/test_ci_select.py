@@ -467,6 +467,35 @@ class SelectionGapTest(unittest.TestCase):
         self.assertEqual(ci.selection_gap(sel, {("x", "y")}, {"z.spec.ts"})["missed"], [])
 
 
+class DesktopTest(unittest.TestCase):
+    """desktop ジョブ（Windows・macOS のランナー）は、desktop/ かそのワークフローを変えたときだけ回す。"""
+
+    def test_desktop_changes_run_only_the_desktop_job(self):
+        members = ci.workspace_packages(REPO)
+        for f in ["desktop/app/src/main.rs", "desktop/Cargo.lock", "desktop/app/Cargo.toml", "desktop/deny.toml",
+                  ".github/workflows/desktop.yml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.desktop_changed([f]))
+                self.assertFalse(ci.deps_changed([f]))
+                sel = ci.select(members, [f])
+                self.assertFalse(sel["full"] or sel["rust"] or sel["web"] or sel["python"] or sel["compose"])
+
+    def test_other_changes_do_not_run_it(self):
+        for files in [[], ["crates/yui/src/lib.rs", "Cargo.lock"], [".github/workflows/ci.yml", "scripts/ci-select.py"],
+                      ["web/src/desktop/x.ts"], ["docs/desktop/webview-poc.md", "desktop/README.md"]]:
+            with self.subTest(files=files):
+                self.assertFalse(ci.desktop_changed(files))
+
+    def test_desktop_job_is_a_required_check(self):
+        ci_yml = (REPO / ".github/workflows/ci.yml").read_text()
+        needs = re.search(r"^  ci-ok:\n.*?needs: \[(.*?)\]", ci_yml, re.S | re.M).group(1)
+        self.assertIn("desktop", re.split(r"[,\s]+", needs))
+
+    def test_gui_dependencies_stay_out_of_the_root_lock(self):
+        names = {p["name"] for p in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]}
+        self.assertFalse(names & {"tauri", "wry", "tao", "shiki-desktop"})
+
+
 class DepsTest(unittest.TestCase):
     """cargo-deny の advisories を回すか（依存の定義を変えた PR だけ）。外の情報で落ちる検査を関係ない PR に出さない。"""
 
@@ -546,6 +575,7 @@ class DepsTest(unittest.TestCase):
             ("Cargo.toml", "deny.toml"),
             ("crates/script-runtime/guest/Cargo.toml", ci.GUEST_ADVISORIES_CONFIG),
             ("crates/tabular/runner/Cargo.toml", "deny.toml"),
+            ("desktop/Cargo.toml", "desktop/deny.toml"),
         ]
         self.assertEqual(calls, [
             ["deny", "--manifest-path", manifest, "--config", config,
