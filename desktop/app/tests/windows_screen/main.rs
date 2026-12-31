@@ -194,6 +194,18 @@ impl Field<'_> {
     }
 }
 
+/// 候補の一覧が、変換中の文字（の行）のすぐ下かすぐ上にあること。
+fn assert_beside(candidates: &Window, [left, top, right, bottom]: [i32; 4]) {
+    const NEAR: i32 = 40;
+    let [list_left, list_top, list_right, list_bottom] = candidates.area;
+    println!("変換中の文字 {left},{top},{right},{bottom} 候補の一覧 {candidates:?}");
+    let level = (list_top - bottom).abs() <= NEAR || (list_bottom - top).abs() <= NEAR;
+    assert!(
+        level && list_left <= right + NEAR && list_right >= left - NEAR,
+        "候補の一覧が文字から離れている"
+    );
+}
+
 fn type_japanese(world: &World, target: &str, web: &Window) {
     let field = Field { world, target };
     screen::press(IME_ON);
@@ -208,23 +220,25 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     sleep(Duration::from_millis(500));
     photograph(web, &format!("ime-{target}-1-composing"));
 
-    let before = screen::windows();
+    // IME は前の回の選び方を覚えるので、どの漢字になるかは決めない（「今日の天気」「きょうの天気」など）。
     screen::press(SPACE);
     field.wait("漢字に変わる", "compositionupdate", |event| {
-        event["data"] == "今日の天気"
+        let text = event["data"].as_str().unwrap();
+        event["seq"].as_u64() > typed["seq"].as_u64() && text.contains("天気")
     });
     // 2 回目で候補の一覧が開く。
     screen::press(SPACE);
-    sleep(Duration::from_millis(1500));
+    let mut candidates = None;
+    wait_for(&format!("{target}: 候補の一覧"), || {
+        candidates = screen::windows()
+            .into_iter()
+            .find(|window| window.class == "mscandui40.candidate");
+        candidates.is_some()
+    });
+    sleep(Duration::from_millis(500));
     photograph(web, &format!("ime-{target}-2-candidates"));
-    let opened: Vec<_> = screen::windows()
-        .into_iter()
-        .filter(|window| !before.contains(window))
-        .collect();
-    println!(
-        "{target}: 変換中の文字 {} 候補の窓 {opened:?}",
-        typed["place"]
-    );
+    let place: [i32; 4] = serde_json::from_value(typed["place"].clone()).unwrap();
+    assert_beside(&candidates.unwrap(), place);
 
     screen::press(ENTER);
     let settled = field.wait("変換が決まる", "compositionend", |_| true);

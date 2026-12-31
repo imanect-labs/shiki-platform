@@ -4,6 +4,7 @@
 # 保護の機能（Defender・SmartScreen・証明書の検査）には触らない。
 param([switch] $Notifications, [switch] $Japanese)
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
 
 if ($Notifications) {
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -36,4 +37,5 @@ if ($Japanese) {
   "入力の方式: $($list.InputMethodTips)"
   if ("$($list.InputMethodTips)" -notmatch "03B5835F-F03C-411B-9CE2-AA23E1171E36") { throw "Microsoft IME が選ばれていない" }
   if (-not (Get-Process ctfmon -ErrorAction SilentlyContinue)) { Start-Process ctfmon.exe }
+  "日本語入力の準備ができた"
 }
