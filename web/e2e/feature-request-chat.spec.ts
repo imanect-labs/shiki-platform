@@ -206,7 +206,7 @@ test("要望フォーム: 画面を離れている間の保存を黙って上書
   const title = page.getByLabel("欲しい機能をひとことで");
   await title.fill("書きかけの題");
   // 画面の中で移動して（読み込み直さずに）戻る。
-  await page.getByRole("link", { name: "ドライブ" }).first().click();
+  await page.getByRole("button", { name: "新しいチャット", exact: true }).last().click();
   await expect(title).toHaveCount(0);
   fake.report = { ...fake.report, rev: 3, content: { ...draftContent, title: "別の画面の題" } };
   await page.goBack();
