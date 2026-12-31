@@ -35,7 +35,7 @@ jobs:
   # 検査のジョブは読み取りの権限だけで回す（PR の起動もここだけ）。Issue を書く権限は下の report ジョブにだけ渡し、
   # そのジョブは定期実行と（dry_run でない）手動実行でしか動かさない。
   advisories:
-    name: cargo deny check advisories（3 つの Cargo.lock）
+    name: cargo deny check advisories（4 つの Cargo.lock）
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -59,7 +59,7 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-deny
-      # ci.yml の cargo-deny-advisories と同じ 3 つの Cargo.lock。1 つが落ちても残りも回し、全部の結果で Issue を作る。
+      # ci.yml の cargo-deny-advisories と同じ 3 つと、desktop.yml が見る desktop の Cargo.lock。1 つが落ちても残りも回し、全部の結果で Issue を作る。
       # 診断は JSON（1 行 1 件・stderr）で残し、次の段で advisory の ID・crate・版を取り出す。
       # PR の dry-run は、落ちても check を赤にしない（main の状態で落ちるので、PR の差分の良し悪しを表さない。
       # 結果は本文の段が Job Summary に出す）。定期実行と手動実行は落ちたら run を赤にする。
@@ -70,7 +70,7 @@ jobs:
           mkdir -p deny-out
           status=0
           for target in workspace:Cargo.toml guest:crates/script-runtime/guest/Cargo.toml \
-                        tabular-runner:crates/tabular/runner/Cargo.toml; do
+                        tabular-runner:crates/tabular/runner/Cargo.toml desktop:desktop/Cargo.toml; do
             name=${target%%:*}
             manifest=${target#*:}
             echo "::group::${name}（${manifest}）"
@@ -78,6 +78,8 @@ jobs:
             # ゲストだけは専用の設定（wasm の中で動くことを前提にした除外を、ほかの lock に効かせない）。ci.yml と揃える。
             config=deny.toml
             if [ "$name" = guest ]; then config=crates/script-runtime/guest/deny-advisories.toml; fi
+            # desktop は配る OS（Windows・macOS）の依存だけを見る。desktop.yml と揃える。
+            if [ "$name" = desktop ]; then config=desktop/deny.toml; fi
             cargo deny --manifest-path "$manifest" --config "$config" --format json --all-features check advisories \
               2> "deny-out/${name}.jsonl" || code=$?
             echo "$manifest" > "deny-out/${name}.manifest"
