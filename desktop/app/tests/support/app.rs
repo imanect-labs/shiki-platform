@@ -98,7 +98,8 @@ impl App {
 
     /// 終わるのを待ち、同じ設定で起動し直せるようにフォルダを返す。
     pub fn stop(mut self) -> PathBuf {
-        self.command(json!("exit"));
+        // 終わるのが先で、答えは返らないことがある。
+        self.send(&json!("exit"));
         wait_for("アプリの終了", || {
             self.process.try_wait().unwrap().is_some()
         });
