@@ -118,7 +118,7 @@ flowchart LR
 | `Sandbox` | wasm（agentos）/ Firecracker（KVM有）/ gVisor | wasm（agentos）/ gVisor / Firecracker（§4.6 3ティア） |
 | `DocumentParser` | Docling（ローカル） | Docling / 商用OCR |
 | `EmbeddingProvider` | Ruri / BGE-m3 | 同左 / 外部 |
-| `ImageEmbeddingProvider`（決定・未実装。文書用の `EmbeddingProvider` とは別・§4.3「画像の検索」） | EmbeddingGemma 2（画像専用に起動した `ingestion-worker`） | 同左 |
+| `ImageEmbeddingProvider`（決定・未実装。画像は文書と別のモデル・置き場所・検索 API で扱い、結果を混ぜない・§4.3「画像の検索」） | EmbeddingGemma 2（画像専用に起動した `ingestion-worker`） | 同左 |
 | `KeyProvider` | ローカルキーファイル（将来HSM） | Cloud KMS |
 | `SearchProvider` | SearXNG 自己ホスト（エアギャップは機能無効） | Brave Search API / TinyFish Search API |
 | `OfficeSuite` | Collabora Online（同梱） | Collabora Online（OnlyOffice へ差し替え可能な退路） |
