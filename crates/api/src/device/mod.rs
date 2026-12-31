@@ -3,11 +3,13 @@
 //! - [`DeviceRuntime`] — 台帳とトークンの鍵。`device.enabled` が無ければ `AppState::devices` は `None` で、
 //!   端末のルートは配線されない。
 //! - [`renew`] — 利用者がまだ有効かを Keycloak で確かめる。
+//! - [`watch`] — 端末からの要求が無くても、利用者が無効になったことに気づくための見回り。
 //! - [`session`] — 端末に結び付いた Web のセッションの確かめ。
 
 pub mod error;
 pub mod renew;
 pub mod session;
+pub mod watch;
 
 use std::sync::Arc;
 
@@ -121,5 +123,30 @@ pub(crate) async fn audit_revoked(
             json!({ "owner": d.user_id, "reason": reason.as_str() }),
         )
         .await;
+    }
+}
+
+/// 利用者を止めたことによる失効を監査に残す。主体は端末の持ち主（自動の失効で、止めた人はいない）。
+pub(crate) async fn audit_owner_revoked(
+    state: &AppState,
+    revoked: &[RevokedDevice],
+    reason: device::RevokeReason,
+    trace_id: Option<&str>,
+) {
+    for d in revoked {
+        let Ok(tenant) = authz::TenantId::parse(d.tenant_id.as_str()) else {
+            continue;
+        };
+        // Keycloak の答えは利用者の id しか持たないので、id だけで組む。
+        let owner = authz::Principal {
+            kind: authz::PrincipalKind::User,
+            id: d.user_id.clone(),
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: Some(d.tenant_id.clone()),
+        };
+        let ctx = AuthContext::new(owner, d.org.clone(), tenant);
+        audit_revoked(state, &ctx, std::slice::from_ref(d), reason, trace_id).await;
     }
 }

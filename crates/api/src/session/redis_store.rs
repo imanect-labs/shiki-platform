@@ -134,7 +134,7 @@ impl SessionStore for RedisSessionStore {
         record: &SessionRecord,
         ttl: Duration,
     ) -> Result<(), SessionError> {
-        let json = serde_json::to_string(record).map_err(|e| SessionError::Serde(e.to_string()))?;
+        let json = record.to_stored()?;
         let mut conn = self.conn.clone();
         let _: () = conn
             .set_ex(Self::key(tenant_id, session_id), json, ttl.as_secs())
@@ -152,7 +152,7 @@ impl SessionStore for RedisSessionStore {
         record: &SessionRecord,
         ttl: Duration,
     ) -> Result<bool, SessionError> {
-        let json = serde_json::to_string(record).map_err(|e| SessionError::Serde(e.to_string()))?;
+        let json = record.to_stored()?;
         let mut conn = self.conn.clone();
         // SET key val EX <ttl> XX: キーが既に存在する時のみ書き込む（無ければ nil を返す）。
         let result: Option<String> = redis::cmd("SET")
@@ -184,8 +184,7 @@ impl SessionStore for RedisSessionStore {
             .map_err(|e| SessionError::Backend(e.to_string()))?;
         match value {
             Some(json) => {
-                let record =
-                    serde_json::from_str(&json).map_err(|e| SessionError::Serde(e.to_string()))?;
+                let record = SessionRecord::from_stored(&json)?;
                 Ok(Some(record))
             }
             None => Ok(None),

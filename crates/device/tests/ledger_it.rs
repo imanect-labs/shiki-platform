@@ -66,6 +66,19 @@ fn key(n: u8) -> KeyThumbprint {
     KeyThumbprint::parse(&URL_SAFE_NO_PAD.encode([n; 32])).unwrap()
 }
 
+/// コードを使って登録する（API の手順から、Keycloak の確かめを除いたもの）。
+async fn use_code(
+    ledger: &DeviceLedger,
+    code: &Handle,
+    verifier: &str,
+    thumbprint: &KeyThumbprint,
+) -> Result<(Device, Handle), DeviceError> {
+    let c = ledger.consume_code(code, verifier, thumbprint).await?;
+    ledger
+        .register(&c, &c.principal, &c.upstream_token, "11", "1.0")
+        .await
+}
+
 impl Env {
     async fn pending(&self, org: &str, user: &str, k: u8) -> Handle {
         self.ledger
@@ -99,9 +112,7 @@ impl Env {
         k: u8,
     ) -> Result<(Device, Handle), DeviceError> {
         let code = self.code(org, user, k).await;
-        self.ledger
-            .register(&code, VERIFIER, &key(k), "11", "1.0")
-            .await
+        use_code(&self.ledger, &code, VERIFIER, &key(k)).await
     }
 
     async fn register(&self, org: &str, user: &str, k: u8) -> (Device, Handle) {
@@ -142,7 +153,7 @@ async fn registers_once_per_code_and_keeps_no_plain_secret() {
 
     // 同じコードを同時に使っても、通るのは 1 回だけ。
     let k = key(1);
-    let tries = (0..4).map(|_| e.ledger.register(&code, VERIFIER, &k, "11", "1.0"));
+    let tries = (0..4).map(|_| use_code(&e.ledger, &code, VERIFIER, &k));
     let results = join_all(tries).await;
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
     let (device, refresh) = results.into_iter().find_map(Result::ok).unwrap();
@@ -183,9 +194,9 @@ async fn a_code_needs_the_same_key_and_verifier_and_is_spent_on_failure() {
     let Some(e) = env().await else { return };
     for (verifier, k) in [("wrong", 1), (VERIFIER, 2)] {
         let code = e.code("o1", "u1", 1).await;
-        let bad = e.ledger.register(&code, verifier, &key(k), "", "").await;
+        let bad = use_code(&e.ledger, &code, verifier, &key(k)).await;
         assert!(matches!(bad, Err(DeviceError::InvalidGrant)));
-        let again = e.ledger.register(&code, VERIFIER, &key(1), "", "").await;
+        let again = use_code(&e.ledger, &code, VERIFIER, &key(1)).await;
         assert!(
             matches!(again, Err(DeviceError::InvalidGrant)),
             "断ったコードも使い切る"
@@ -194,7 +205,7 @@ async fn a_code_needs_the_same_key_and_verifier_and_is_spent_on_failure() {
     let code = e.code("o1", "u1", 1).await;
     e.expire("desktop_device_grant", "expires_at", "1 second")
         .await;
-    let late = e.ledger.register(&code, VERIFIER, &key(1), "", "").await;
+    let late = use_code(&e.ledger, &code, VERIFIER, &key(1)).await;
     assert!(matches!(late, Err(DeviceError::InvalidGrant)));
 
     let pending = e.pending("o1", "u1", 1).await;
@@ -214,7 +225,7 @@ async fn concurrent_registrations_do_not_pass_the_limit() {
     }
     let tries = codes
         .iter()
-        .map(|(c, k)| e.ledger.register(c, VERIFIER, k, "", ""));
+        .map(|(c, k)| use_code(&e.ledger, c, VERIFIER, k));
     let results = join_all(tries).await;
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3);
     assert!(results
@@ -278,7 +289,7 @@ async fn the_organization_can_stop_registration() {
         .await
         .unwrap());
     // 止める前に出したコードも通らない。
-    let got = l.register(&code, VERIFIER, &key(1), "", "").await;
+    let got = use_code(l, &code, VERIFIER, &key(1)).await;
     assert!(matches!(got, Err(DeviceError::RegistrationDisabled)));
     e.register("o2", "u1", 2).await;
 }
@@ -352,7 +363,14 @@ async fn a_subject_is_revoked_in_every_tenant() {
     let (in_a, _) = a.register("o1", &sub, 1).await;
     let (in_b, _) = b.register("o1", &sub, 1).await;
     let (other, _) = a.register("o1", "someone", 2).await;
-    assert_eq!(a.ledger.revoke_subject(&sub).await.unwrap().len(), 2);
+    assert_eq!(
+        a.ledger
+            .revoke_subject(&sub, RevokeReason::Logout)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(
         a.ledger.state_of(&a.reload(&in_a).await),
         DeviceState::Revoked
@@ -423,7 +441,7 @@ async fn web_tickets_are_single_use_and_bound_to_the_key() {
     // 引換券は登録のコードとしては使えない。
     let cross = l.issue_web_ticket(&d).await.unwrap();
     assert!(matches!(
-        l.register(&cross, VERIFIER, &key(1), "", "").await,
+        use_code(l, &cross, VERIFIER, &key(1)).await,
         Err(DeviceError::InvalidGrant)
     ));
 }
@@ -464,7 +482,7 @@ async fn renewal_is_exclusive_and_does_not_undo_a_revocation() {
     let mut p = person("u1");
     p.groups = vec!["/new".into()];
     assert!(l
-        .finish_renewal(&d, &p, Some("rotated"), Some(("12", "2.0")))
+        .finish_renewal(&d, &p, Some("rotated"), Some(("12", "2.0")), true)
         .await
         .unwrap());
     let now = e.reload(&d).await;
@@ -478,7 +496,10 @@ async fn renewal_is_exclusive_and_does_not_undo_a_revocation() {
     assert_eq!(lease.upstream_token.as_str(), "rotated");
 
     l.revoke_own(&e.tenant, "u1", d.id).await.unwrap().unwrap();
-    assert!(!l.finish_renewal(&d, &p, Some("late"), None).await.unwrap());
+    assert!(!l
+        .finish_renewal(&d, &p, Some("late"), None, true)
+        .await
+        .unwrap());
     assert_eq!(l.state_of(&e.reload(&d).await), DeviceState::Revoked);
 }
 
@@ -514,4 +535,35 @@ async fn a_changed_master_key_asks_for_a_new_login() {
     ));
     let now = e.reload(&d).await;
     assert_eq!(e.ledger.state_of(&now), DeviceState::LoginRequired);
+}
+
+/// 見回りは、しばらく確かめていない利用者だけを 1 人 1 台で選び、使っていない日数を延ばさない。
+#[tokio::test]
+async fn the_watch_picks_one_device_per_unverified_owner() {
+    let Some(e) = env().await else { return };
+    let l = &e.ledger;
+    let (a, _) = e.register("o1", "u1", 1).await;
+    e.register("o1", "u1", 2).await;
+    let (gone, _) = e.register("o1", "u2", 3).await;
+    l.revoke_own(&e.tenant, "u2", gone.id).await.unwrap();
+    let mine = async |older_than| {
+        let all = l.unverified_owners(older_than, 10_000).await.unwrap();
+        all.into_iter().filter(|(t, _)| *t == e.tenant).count()
+    };
+    let now = chrono::Utc::now();
+    assert_eq!(mine(now - chrono::TimeDelta::minutes(5)).await, 0);
+    e.expire("desktop_device", "verified_at", "10 minutes")
+        .await;
+    assert_eq!(mine(now - chrono::TimeDelta::minutes(5)).await, 1);
+
+    e.expire("desktop_device", "last_used_at", "80 days").await;
+    assert!(l
+        .finish_renewal(&a, &person("u1"), None, None, false)
+        .await
+        .unwrap());
+    assert!(e.reload(&a).await.last_used_at < now - chrono::TimeDelta::days(79));
+    e.expire("desktop_device", "verified_at", "10 minutes")
+        .await;
+    e.expire("desktop_device", "last_used_at", "91 days").await;
+    assert_eq!(mine(now).await, 0, "90 日使っていない端末は見回らない");
 }

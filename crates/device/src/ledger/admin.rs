@@ -205,8 +205,12 @@ impl DeviceLedger {
 
     /// 利用者（Keycloak の `sub`・realm の中で一意）の全端末を、テナントを指定せずに失効させる。
     ///
-    /// Keycloak の通知はテナントを持たないので、端末を持つテナントを横断で調べ、失効はテナントごとに行う。
-    pub async fn revoke_subject(&self, sub: &str) -> Result<Vec<RevokedDevice>, DeviceError> {
+    /// Keycloak の利用者はテナントをまたいで 1 人で、通知もテナントを持たないので、端末を持つテナントを横断で調べ、失効はテナントごとに行う。
+    pub async fn revoke_subject(
+        &self,
+        sub: &str,
+        reason: RevokeReason,
+    ) -> Result<Vec<RevokedDevice>, DeviceError> {
         let mut cross = begin_cross_tenant_tx(&self.db, "desktop_device_logout").await?;
         // querylint: allow(scope) Keycloak の通知はテナントを持たない。sub の検証済みの値だけで引く
         let tenants: Vec<String> = sqlx::query_scalar(
@@ -219,7 +223,7 @@ impl DeviceLedger {
         let mut revoked = Vec::new();
         for tenant in tenants {
             let tenant = TenantId::parse(tenant).map_err(|_| DeviceError::Corrupt)?;
-            revoked.extend(self.revoke_user(&tenant, sub, RevokeReason::Logout).await?);
+            revoked.extend(self.revoke_user(&tenant, sub, reason).await?);
         }
         Ok(revoked)
     }

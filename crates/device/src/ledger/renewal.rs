@@ -6,7 +6,8 @@
 use authz::{Principal, TenantId};
 use chrono::{DateTime, Utc};
 use secrets::CryptoError;
-use storage::db_tenant::begin_tenant_tx;
+use storage::db_tenant::{begin_cross_tenant_tx, begin_tenant_tx};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
@@ -83,13 +84,15 @@ impl DeviceLedger {
 
     /// 有効だった。新しい本人の情報（と、変わっていれば新しいトークン）を書いて札を返す。
     ///
-    /// 確かめている間に失効・登録し直しがあれば何も書かず `false`。
+    /// 確かめている間に失効・登録し直しがあれば何も書かず `false`。`used` は端末が使われたための確かめか（サーバーが
+    /// 自分で行う確かめでは `false`。使っていない端末の 90 日の数えを延ばさない）。
     pub async fn finish_renewal(
         &self,
         device: &Device,
         principal: &Principal,
         new_token: Option<&str>,
         versions: Option<(&str, &str)>,
+        used: bool,
     ) -> Result<bool, DeviceError> {
         let sealed = match new_token {
             Some(token) => Some(sealed::seal(&*self.keys, place(device), token).await?),
@@ -97,7 +100,8 @@ impl DeviceLedger {
         };
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;
         let updated = sqlx::query(
-            "UPDATE desktop_device SET principal = $5, verified_at = now(), last_used_at = now(), \
+            "UPDATE desktop_device SET principal = $5, verified_at = now(), \
+                 last_used_at = CASE WHEN $8 THEN now() ELSE last_used_at END, \
                  renewing_until = NULL, os_version = coalesce($6, os_version), \
                  app_version = coalesce($7, app_version) \
              WHERE tenant_id = $1 AND org = $2 AND device_id = $3 AND generation = $4 \
@@ -110,6 +114,7 @@ impl DeviceLedger {
         .bind(serde_json::to_value(principal).map_err(|_| DeviceError::Corrupt)?)
         .bind(versions.map(|(os, _)| clean_text(os, 80)))
         .bind(versions.map(|(_, app)| clean_text(app, 40)))
+        .bind(used)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -134,6 +139,39 @@ impl DeviceLedger {
         }
         tx.commit().await?;
         Ok(updated == 1)
+    }
+
+    /// しばらく確かめていない利用者を `limit` 人まで選び、1 人につき端末を 1 台返す（全テナント）。
+    ///
+    /// 順は毎回変える。古い順にすると、確かめに失敗し続ける人が前に残り、後ろの人まで回らない。
+    ///
+    /// 端末からの要求が無い間に利用者が無効になっても気づくための、サーバーの定期の確かめに使う。
+    pub async fn unverified_owners(
+        &self,
+        older_than: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<(TenantId, Uuid)>, DeviceError> {
+        let mut tx = begin_cross_tenant_tx(&self.db, "desktop_device_watch").await?;
+        // querylint: allow(scope) 全テナントを見回る保守処理。読むのは端末の id だけで、確かめはテナントごとに行う
+        let rows: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT tenant_id, (array_agg(device_id ORDER BY verified_at DESC))[1] \
+             FROM desktop_device \
+             WHERE revoked_at IS NULL AND upstream_sealed IS NOT NULL AND last_used_at > $2 \
+             GROUP BY tenant_id, user_id HAVING max(verified_at) < $1 \
+             ORDER BY random() LIMIT $3",
+        )
+        .bind(older_than)
+        .bind(Utc::now() - self.idle)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows.into_iter()
+            .map(|(tenant, id)| {
+                let tenant = TenantId::parse(tenant).map_err(|_| DeviceError::Corrupt)?;
+                Ok((tenant, id))
+            })
+            .collect()
     }
 
     /// Keycloak に届かなかった。少しの間だけ次の確かめを待たせる（並んだ要求が続けて聞きに行かない）。

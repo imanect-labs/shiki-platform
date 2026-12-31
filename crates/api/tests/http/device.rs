@@ -86,6 +86,10 @@ impl Idp {
                 "/admin/realms/shiki/users/{id}/logout",
                 post(idp_admin_logout),
             )
+            .route(
+                "/admin/realms/shiki/users/{id}/groups",
+                get(idp_admin_groups),
+            )
             .with_state(self.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -104,6 +108,18 @@ async fn idp_admin_logout(
     }
     s.logged_out.push(id);
     StatusCode::NO_CONTENT
+}
+
+async fn idp_admin_groups(
+    State(idp): State<Idp>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    match idp.lock().groups.get(&id) {
+        Some(org) => {
+            Json(json!([{"id": org, "name": org, "path": format!("/{org}")}])).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// `code` は `<利用者>~<offline か web か>`、refresh token の本体は利用者を持つ。
@@ -175,8 +191,76 @@ fn jwt_claims(token: &str) -> Value {
 
 // --- サーバー --------------------------------------------------------------------------------
 
+/// 誰でも通す認可。ただし、ここに入れた利用者は組織の member でない。
+#[derive(Clone, Default)]
+struct Left(Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl AuthzClient for Left {
+    async fn check(
+        &self,
+        subject: &Subject,
+        relation: Relation,
+        _object: &FgaObject,
+        _consistency: Consistency,
+    ) -> Result<bool, AuthzError> {
+        let subject = subject.to_string();
+        let left = self.0.lock().unwrap();
+        Ok(relation != Relation::Member || !left.iter().any(|u| subject.ends_with(u)))
+    }
+
+    async fn write_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        AllowAll.write_tuple(s, r, o).await
+    }
+
+    async fn delete_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        AllowAll.delete_tuple(s, r, o).await
+    }
+
+    async fn read_tuples(
+        &self,
+        o: &FgaObject,
+        r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        AllowAll.read_tuples(o, r).await
+    }
+
+    async fn list_objects(
+        &self,
+        s: &Subject,
+        r: Relation,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        AllowAll.list_objects(s, r, t).await
+    }
+
+    async fn delete_object_tuples(&self, o: &FgaObject) -> Result<u32, AuthzError> {
+        AllowAll.delete_object_tuples(o).await
+    }
+
+    async fn read_subject_objects(
+        &self,
+        s: &Subject,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        AllowAll.read_subject_objects(s, t).await
+    }
+}
+
 struct Server {
     app: axum::Router,
+    state: AppState,
+    left: Left,
     db: sqlx::PgPool,
     idp: Idp,
     sessions: Arc<dyn SessionStore>,
@@ -184,6 +268,11 @@ struct Server {
 }
 
 async fn server() -> Option<Server> {
+    server_in("default", Idp::default()).await
+}
+
+/// テナント `tenant` のサーバー。
+async fn server_in(tenant: &str, idp: Idp) -> Option<Server> {
     let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -194,15 +283,17 @@ async fn server() -> Option<Server> {
         .await
         .unwrap();
     sqlx::migrate!("../../migrations").run(&db).await.unwrap();
-    let idp = Idp::default();
     let sessions: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
     let mut state = state_with(sessions.clone(), Some(idp.spawn().await));
     let mut config = (*state.config).clone();
+    config.auth.tenant_id = Some(tenant.into());
     config.device.public_origin = Some(ORIGIN.into());
     // `/admin/*` も配線して、端末のトークンで通らないことを見る。
     config.auth.provisioner_client_id = Some("provisioner".into());
     config.auth.provisioner_client_secret = Some("secret".into());
     state.config = Arc::new(config);
+    let left = Left::default();
+    state.authz = Arc::new(left.clone());
     state.audit = Arc::new(storage::audit::AuditRecorder::new(db.clone()));
     state.tenants = Arc::new(storage::TenantStore::new(db.clone()));
     state.devices = Some(Arc::new(DeviceRuntime {
@@ -216,7 +307,9 @@ async fn server() -> Option<Server> {
         origin: ORIGIN.into(),
     }));
     Some(Server {
-        app: build_router(state),
+        app: build_router(state.clone()),
+        state,
+        left,
         db,
         idp,
         sessions,
@@ -1031,6 +1124,99 @@ async fn disabling_the_user_stops_every_device_for_good() {
     assert_eq!(b.refresh(&s).await.code(), (401, "device_revoked"));
 }
 
+/// 利用者は Keycloak に 1 人なので、無効になれば、ほかのテナントで登録した PC も止める。
+#[tokio::test]
+async fn disabling_the_user_reaches_every_tenant() {
+    let Some(here) = server().await else { return };
+    let other = format!("t-{}", Uuid::new_v4().simple());
+    let there = server_in(&other, here.idp.clone()).await.unwrap();
+    let user = here.user();
+    let mut a = Pc::register(&here, &user).await;
+    let b = Pc::register(&there, &user).await;
+    assert_eq!(b.me(&there).await.status, StatusCode::OK);
+    here.idp.set(&user, Account::Disabled);
+    assert_eq!(a.refresh(&here).await.code(), (401, "device_revoked"));
+    assert_eq!(b.me(&there).await.code(), (401, "device_revoked"));
+    let reasons: Vec<String> = sqlx::query_scalar(
+        "SELECT metadata->>'reason' FROM audit_log WHERE tenant_id = $1 AND object_id = $2 \
+         AND action = 'device.revoke'",
+    )
+    .bind(&other)
+    .bind(&b.device_id)
+    .fetch_all(&here.db)
+    .await
+    .unwrap();
+    assert_eq!(reasons, ["user_disabled"]);
+}
+
+/// PC から何も来ない間に無効にされ、また有効に戻されても、サーバーの見回りが気づいて止めている。
+#[tokio::test]
+async fn the_watch_notices_a_disabled_user_without_any_request() {
+    let Some(s) = server().await else { return };
+    let (off, on) = (s.user(), s.user());
+    let pc = Pc::register(&s, &off).await;
+    let mut fine = Pc::register(&s, &on).await;
+    let watch = async |pc: &Pc| {
+        s.sql(
+            "UPDATE desktop_device SET verified_at = now() - interval '6 minutes', \
+             renewing_until = NULL WHERE device_id = $1",
+            &pc.device_id,
+        )
+        .await;
+        let tenant = authz::TenantId::parse("default").unwrap();
+        let owners = vec![(tenant, pc.device_id.parse().unwrap())];
+        api::device::watch::check_owners(&s.state, owners).await;
+    };
+    // Keycloak に届かない回は、何も変えない。
+    s.idp.set(&off, Account::Unreachable);
+    watch(&pc).await;
+    assert_eq!(pc.me(&s).await.status, StatusCode::OK);
+    s.idp.set(&off, Account::Disabled);
+    watch(&pc).await;
+    s.idp.set(&off, Account::Ok);
+    assert_eq!(pc.me(&s).await.code(), (401, "device_revoked"));
+    watch(&fine).await;
+    assert_eq!(fine.refresh(&s).await.status, StatusCode::OK);
+}
+
+/// 確認の画面と登録の間に、無効になった・消えた・組織を移った人には、端末もトークンも渡さない。
+#[tokio::test]
+async fn registration_rechecks_the_user_before_issuing_anything() {
+    let Some(s) = server().await else { return };
+    for change in ["disabled", "deleted", "moved", "unreachable"] {
+        let user = s.user();
+        let earlier = Pc::register(&s, &user).await;
+        let pc = Pc::new();
+        let code = pc.code(&s, &user).await;
+        match change {
+            "disabled" => s.idp.set(&user, Account::Disabled),
+            "deleted" => s.idp.set(&user, Account::Deleted),
+            "unreachable" => s.idp.set(&user, Account::Unreachable),
+            _ => drop(s.idp.lock().groups.insert(user.clone(), "elsewhere".into())),
+        }
+        let expected = match change {
+            "unreachable" => (503, "temporarily_unavailable"),
+            _ => (400, "invalid_grant"),
+        };
+        assert_eq!(pc.send_code(&s, &code).await.code(), expected, "{change}");
+        // 元に戻っても、同じコードは使えない。
+        s.idp.set(&user, Account::Ok);
+        s.idp.lock().groups.insert(user.clone(), s.org.clone());
+        let again = pc.send_code(&s, &code).await;
+        assert_eq!(again.code(), (400, "invalid_grant"), "{change}");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM desktop_device WHERE user_id = $1")
+                .bind(&user)
+                .fetch_one(&s.db)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "{change}");
+        // 無効だと分かったら、前からの PC もその場で止める。
+        let before = earlier.me(&s).await.status.as_u16();
+        assert_eq!(before, if change == "disabled" { 401 } else { 200 });
+    }
+}
+
 /// アプリが動いていなくても、開いたままの本体画面が 5 分を超えて使えることはない。
 #[tokio::test]
 async fn a_device_session_rechecks_the_user_every_five_minutes() {
@@ -1358,6 +1544,46 @@ async fn an_admin_manages_only_their_own_organization() {
     assert_eq!(s.audits(&s.org).await[0].0, "device.policy.update");
 }
 
+/// 全部のログインは今の所属先にも効くので、管理者が切れるのは今この組織にいる人だけ。PC は外せる。
+#[tokio::test]
+async fn an_admin_cannot_sign_out_someone_who_left() {
+    let Some(s) = server().await else { return };
+    let admin = Web::from(&s.browser_login(&s.user(), "").await);
+    let everywhere = || Some(json!({"sign_out_everywhere": true}));
+    // Keycloak の所属が移った人と、組織の member でなくなった人。
+    for by in ["keycloak", "openfga"] {
+        let user = s.user();
+        let pc = Pc::register(&s, &user).await;
+        let web = Web::from(&s.browser_login(&user, "").await);
+        match by {
+            "keycloak" => drop(s.idp.lock().groups.insert(user.clone(), "elsewhere".into())),
+            _ => s.left.0.lock().unwrap().push(user.clone()),
+        }
+        let uri = format!("/org-admin/devices/{}/revoke", pc.device_id);
+        let refused = (403, "owner_left_organization");
+        let answer = admin.call(&s, "POST", &uri, everywhere()).await;
+        assert_eq!(answer.code(), refused, "{by}");
+        assert_eq!(pc.me(&s).await.status, StatusCode::OK, "{by}");
+        let answer = admin.call(&s, "POST", &uri, Some(json!({}))).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{by}");
+        assert_eq!(pc.me(&s).await.code(), (401, "device_revoked"));
+        // 外した後のやり直しの形でも、毎回断る。
+        let answer = admin.call(&s, "POST", &uri, everywhere()).await;
+        assert_eq!(answer.code(), refused, "{by}");
+        assert!(s.idp.lock().logged_out.is_empty());
+        let session = s.sessions.get("default", &web.session_id).await.unwrap();
+        assert!(session.is_some(), "{by}");
+    }
+    let user = s.user();
+    let pc = Pc::register(&s, &user).await;
+    let web = Web::from(&s.browser_login(&user, "").await);
+    let uri = format!("/org-admin/devices/{}/revoke", pc.device_id);
+    let answer = admin.call(&s, "POST", &uri, everywhere()).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(web.status(&s).await, 401);
+    assert_eq!(s.idp.lock().logged_out, [user]);
+}
+
 /// 管理者でない人は、一覧も失効も設定も使えない。端末の機能を閉じた環境では、端末の API は無い。
 #[tokio::test]
 async fn members_and_closed_environments_get_nothing() {
@@ -1387,9 +1613,22 @@ async fn members_and_closed_environments_get_nothing() {
         mine,
         json!({"available": false, "devices": [], "revoked": []})
     );
-    for uri in ["/device/me", "/device/token", "/auth/device/pending"] {
-        let (status, _) = get_with_session(app.clone(), uri).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    let (_, me) = get_with_session(app.clone(), "/me").await;
+    assert_eq!(me["desktop_devices_available"], false);
+    for uri in [
+        "/device/me",
+        "/device/register",
+        "/device/token",
+        "/device/web-ticket",
+        "/device/web-session",
+        "/auth/device/login",
+        "/auth/device/pending",
+        "/auth/device/confirm",
+    ] {
+        for method in ["GET", "POST"] {
+            let (status, _) = send_with_session(app.clone(), method, uri, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        }
     }
 }
 

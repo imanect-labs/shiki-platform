@@ -121,7 +121,7 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/auth/backchannel-logout", &["POST"], Public, || {
             post(routes::auth::backchannel_logout)
         }),
-        // Shiki Desktop のログイン（ブラウザで動く側）。`device.enabled` でなければハンドラが 404 を返す。
+        // Shiki Desktop のログイン（ブラウザで動く側）。`device.enabled` でなければ配線しない（404）。
         r("/auth/device/login", &["GET"], Public, || {
             get(routes::auth::device::device_login)
         }),

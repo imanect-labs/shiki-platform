@@ -17,9 +17,10 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
+    config::Tenancy,
     device::{audit_revoked, DeviceRuntime},
     error::ApiError,
-    extract::{AuthContextExt, SessionAccessToken, TraceIdExt},
+    extract::{group_layout, org_of_groups, AuthContextExt, SessionAccessToken, TraceIdExt},
     keycloak_account::KeycloakAccount,
     keycloak_admin::KeycloakAdmin,
     server::{AccessPolicy, RouteDecl},
@@ -296,7 +297,7 @@ fn parse_cursor(cursor: &str) -> Option<(DateTime<Utc>, Uuid)> {
     request_body = RevokeDeviceRequest,
     responses(
         (status = 204, description = "外した"),
-        (status = 403, description = "組織管理者でない"),
+        (status = 403, description = "組織管理者でない。または、全部のログインを切ろうとした人が今は組織にいない（`owner_left_organization`）"),
         (status = 404, description = "組織の登録中の PC ではない"),
         (status = 503, description = "PC は外したが、全部のログインを切れなかった（同じ要求でやり直せる）"),
     ),
@@ -314,6 +315,16 @@ pub async fn revoke_org_device(
     let device = device
         .filter(|d| d.org == ctx.org())
         .ok_or(ApiError::NotFound)?;
+    // PC は登録した組織の管理者が外せるが、全部のログインは今の所属先にも効くので、今この組織にいる人に限る。
+    // やり直し（PC はもう外れている）でも、毎回確かめる。断るときは PC も外さない。
+    if req.sign_out_everywhere && !is_current_member(&state, &ctx, &device.principal.id).await? {
+        return Err(ApiError::ForbiddenJson(json!({
+            "status": 403,
+            "title": "Forbidden",
+            "code": "owner_left_organization",
+            "message": "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください",
+        })));
+    }
     let revoked = runtime
         .ledger
         .revoke_in_org(ctx.tenant(), ctx.org(), id, &ctx.principal().id)
@@ -328,6 +339,50 @@ pub async fn revoke_org_device(
         sign_out_everywhere(&state, runtime, &device, None).await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 利用者が今、管理者（`ctx`）の組織にいるか。
+///
+/// 組織の member（OpenFGA）で確かめ、provisioner の設定があれば Keycloak の今の所属とも照らす（OpenFGA の側は、
+/// 移った人の次のログインか定期の照合まで古いことがある）。
+async fn is_current_member(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    user_id: &str,
+) -> Result<bool, ApiError> {
+    let member = state
+        .authz
+        .check(
+            &ctx.ns().user(user_id),
+            authz::Relation::Member,
+            &ctx.ns().organization(ctx.org()),
+            authz::Consistency::HigherConsistency,
+        )
+        .await?;
+    if !member {
+        return Ok(false);
+    }
+    let auth = &state.config.auth;
+    let Ok(admin) = KeycloakAdmin::from_config(&state.http, auth) else {
+        return Ok(true);
+    };
+    let failed = |e| ApiError::ServiceUnavailable(format!("Keycloak の所属の確かめ: {e}"));
+    let mut session = admin.session().await.map_err(failed)?;
+    let Some(groups) = session.user_group_paths(user_id).await.map_err(failed)? else {
+        return Ok(false);
+    };
+    let tenant = ctx.tenant().as_str();
+    if org_of_groups(&groups, tenant, group_layout(auth)) != ctx.org() {
+        return Ok(false);
+    }
+    if matches!(auth.tenancy, Tenancy::Single) {
+        return Ok(true);
+    }
+    let attribute = session
+        .user_attribute(user_id, "tenant")
+        .await
+        .map_err(failed)?;
+    Ok(attribute.is_some_and(|t| t.first().is_some_and(|t| t == tenant)))
 }
 
 /// 利用者の、ブラウザも含めた全部のログインを切る。ほかの PC は、登録は残るが、もう一度ログインが要る。

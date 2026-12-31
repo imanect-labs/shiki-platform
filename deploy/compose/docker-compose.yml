@@ -823,6 +823,8 @@ services:
       - shiki-index-data:/var/lib/shiki/index
       # 背景地図のデータ（basemap.pmtiles）。ホスト側のディレクトリが未設定なら空のボリュームを付けるだけ。
       - ${SHIKI_MAP_DATA_HOST_DIR:-shiki-map-data}:/var/lib/shiki/map:ro
+      # 秘密の親の鍵（SHIKI__SECRETS__MASTER_KEY_FILE=/run/secrets/master_key で使う）。未設定なら空のファイル。
+      - ${SHIKI_MASTER_KEY_HOST_FILE:-/dev/null}:/run/secrets/master_key:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use storage::db_tenant::begin_tenant_tx;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{
     admin::policy,
@@ -54,6 +55,15 @@ pub struct PendingLogin {
 pub struct Approved {
     pub login: Login,
     pub code: Handle,
+}
+
+/// 使い切った登録のコードの中身。
+pub struct Consumed {
+    pub tenant: TenantId,
+    pub org: String,
+    pub principal: Principal,
+    pub login: Login,
+    pub upstream_token: Zeroizing<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -268,15 +278,15 @@ impl DeviceLedger {
         Ok(parse_registration(registration.ok_or(DeviceError::InvalidGrant)?)?.login)
     }
 
-    /// コードを使って端末を登録し、端末と更新用の情報を返す。コードは、断るときも使い切る。
-    pub async fn register(
+    /// コードを使い切り、登録しようとしている人と PC を返す。鍵か PKCE が違えば断る（そのときも使い切る）。
+    ///
+    /// この後、利用者が今も有効かを Keycloak で確かめてから [`Self::register`] を呼ぶ。
+    pub async fn consume_code(
         &self,
         code: &Handle,
         code_verifier: &str,
         thumbprint: &KeyThumbprint,
-        os_version: &str,
-        app_version: &str,
-    ) -> Result<(Device, Handle), DeviceError> {
+    ) -> Result<Consumed, DeviceError> {
         let tenant = &code.tenant;
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
         // org-sql: allow(秘密のハッシュで 1 行に決まり、組織は行から決まる)
@@ -298,14 +308,34 @@ impl DeviceLedger {
         if challenge != login.code_challenge || thumbprint.as_str() != login.thumbprint {
             return Err(DeviceError::InvalidGrant);
         }
-        let grant_place = Place {
+        let place = Place {
             table: sealed::GRANT,
             tenant_id: tenant.as_str(),
             org: &row.org,
             id: row.grant_id,
         };
-        let upstream = sealed::open(&*self.keys, grant_place, row.sealed).await?;
+        let upstream_token = sealed::open(&*self.keys, place, row.sealed).await?;
+        Ok(Consumed {
+            tenant: tenant.clone(),
+            org: row.org,
+            principal,
+            login,
+            upstream_token,
+        })
+    }
 
+    /// 端末を登録し、端末と更新用の情報を返す。`principal` と `upstream_token` は、登録の直前に確かめたもの。
+    pub async fn register(
+        &self,
+        consumed: &Consumed,
+        principal: &Principal,
+        upstream_token: &str,
+        os_version: &str,
+        app_version: &str,
+    ) -> Result<(Device, Handle), DeviceError> {
+        let Consumed {
+            tenant, org, login, ..
+        } = consumed;
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
         // 同じ人の登録を 1 本に並べる（同時に来ても台数の上限を超えない）。
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -317,15 +347,16 @@ impl DeviceLedger {
             .execute(&mut *tx)
             .await?;
         let existing = self
-            .registrable(&mut tx, tenant, &row.org, &principal.id, &login.thumbprint)
+            .registrable(&mut tx, tenant, org, &principal.id, &login.thumbprint)
             .await?;
         let device_id = existing.unwrap_or_else(Uuid::new_v4);
         let place = Place {
             table: sealed::DEVICE,
+            tenant_id: tenant.as_str(),
+            org,
             id: device_id,
-            ..grant_place
         };
-        let sealed = sealed::seal(&*self.keys, place, &upstream).await?;
+        let sealed = sealed::seal(&*self.keys, place, upstream_token).await?;
         let refresh = Handle::generate(tenant);
         // querylint: allow(scope) 組織を移った人が同じ鍵で登録し直したら、本人の行の組織も移す（id は本人の行か新しい乱数）
         let inserted = sqlx::query(
@@ -345,7 +376,7 @@ impl DeviceLedger {
              WHERE d.revoked_at IS NULL",
         )
         .bind(tenant.as_str())
-        .bind(&row.org)
+        .bind(org)
         .bind(device_id)
         .bind(&principal.id)
         .bind(&login.device_name)
@@ -353,7 +384,7 @@ impl DeviceLedger {
         .bind(clean_text(os_version, 80))
         .bind(clean_text(app_version, 40))
         .bind(&login.thumbprint)
-        .bind(serde_json::to_value(&principal).map_err(|_| DeviceError::Corrupt)?)
+        .bind(serde_json::to_value(principal).map_err(|_| DeviceError::Corrupt)?)
         .bind(refresh.hash())
         .bind(sealed.upstream_sealed)
         .bind(sealed.upstream_nonce)

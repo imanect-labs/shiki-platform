@@ -92,23 +92,8 @@ async fn revoke_devices(state: &AppState, sub: &str) -> Result<(), ApiError> {
     let Some(runtime) = state.devices.as_deref() else {
         return Ok(());
     };
-    let revoked = runtime.ledger.revoke_subject(sub).await?;
-    for d in &revoked {
-        // 通知は利用者の id しか持たないので、監査の主体は id だけで組む。
-        let Ok(tenant) = authz::TenantId::parse(d.tenant_id.as_str()) else {
-            continue;
-        };
-        let principal = authz::Principal {
-            kind: authz::PrincipalKind::User,
-            id: d.user_id.clone(),
-            email: None,
-            groups: vec![],
-            roles: vec![],
-            tenant_id: Some(d.tenant_id.clone()),
-        };
-        let ctx = authz::AuthContext::new(principal, d.org.clone(), tenant);
-        let one = std::slice::from_ref(d);
-        crate::device::audit_revoked(state, &ctx, one, device::RevokeReason::Logout, None).await;
-    }
+    let reason = device::RevokeReason::Logout;
+    let revoked = runtime.ledger.revoke_subject(sub, reason).await?;
+    crate::device::audit_owner_revoked(state, &revoked, reason, None).await;
     Ok(())
 }

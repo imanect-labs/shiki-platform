@@ -8,7 +8,10 @@ use authz::TenantId;
 use chrono::{TimeDelta, Utc};
 use device::{Device, DeviceState};
 
-use super::{renew::renew, DeviceApiError, DeviceRuntime};
+use super::{
+    renew::{renew, Ask},
+    DeviceApiError, DeviceRuntime,
+};
 use crate::{
     error::ApiError,
     session::{DeviceBinding, SessionRecord},
@@ -69,8 +72,10 @@ pub(crate) async fn check(
         state,
         runtime,
         device.clone(),
-        Some(fresh_after),
-        None,
+        Ask {
+            fresh_after: Some(fresh_after),
+            ..Ask::NOW
+        },
         None,
     );
     // 手元の access token が使える間は、Keycloak が遅くても画面を長く待たせない（確かめは裏で続く）。
@@ -91,7 +96,7 @@ pub(crate) async fn check(
             return Ok(record);
         }
         // 先に聞いたのは端末の側（トークンの更新）で、このセッションは新しくなっていない。
-        answer = renew(state, runtime, device, None, None, None).await;
+        answer = renew(state, runtime, device, Ask::NOW, None).await;
     }
     match answer {
         Ok(renewed) => {

@@ -33,6 +33,14 @@ async function stubRevoke(page: Page, scope: "me" | "org-admin") {
   return state;
 }
 
+/// `/api/me` の、PC を登録できる環境かどうかだけを差し替える。
+async function stubAvailable(page: Page, available: boolean) {
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), desktop_devices_available: available } });
+  });
+}
+
 test.describe("登録した PC", () => {
   test("設定から自分の PC を外すと、一覧から消えて「最近外した PC」に移る", async ({ page }) => {
     await loginViaKeycloak(page);
@@ -76,8 +84,12 @@ test.describe("登録した PC", () => {
     await page.goto("/settings/sessions");
     await expect(page.getByRole("heading", { name: "ログイン中の端末" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "登録した PC" })).toHaveCount(0);
+    await stubAvailable(page, false);
     await page.goto("/admin/devices");
     await expect(page.getByText("この環境では PC を登録できません")).toBeVisible();
+    await expect(page.getByRole("link", { name: "メンバー", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "登録した PC" })).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
   });
 
   test("管理者は組織の PC を外し、登録を止められる", async ({ page }) => {
@@ -101,6 +113,7 @@ test.describe("登録した PC", () => {
           : { devices: [LAPTOP], next_cursor: "next" },
       });
     });
+    await stubAvailable(page, true);
     await page.goto("/admin/members");
     await page.getByRole("link", { name: "登録した PC" }).click();
     await page.waitForURL(/\/admin\/devices$/);
@@ -120,6 +133,28 @@ test.describe("登録した PC", () => {
     await allow.click();
     await expect(allow).not.toBeChecked();
     expect(allowed).toBe(false);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+
+  test("組織を移った人の全部のログインは切れず、理由を出す", async ({ page }) => {
+    await loginViaKeycloak(page);
+    const message = "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください";
+    await page.route("**/api/org-admin/devices/policy", (route) =>
+      route.fulfill({ json: { available: true, registration_allowed: true } }),
+    );
+    await page.route(/\/api\/org-admin\/devices\?/, (route) =>
+      route.fulfill({ json: { devices: [LAPTOP], next_cursor: null } }),
+    );
+    await page.route(`**/api/org-admin/devices/${LAPTOP.id}/revoke`, (route) =>
+      route.fulfill({ status: 403, json: { status: 403, title: "Forbidden", code: "owner_left_organization", message } }),
+    );
+    await page.goto("/admin/devices");
+    await page.getByRole("button", { name: /仕事のノート PC を外す$/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("switch", { name: /全部のログインも切る/ }).click();
+    await dialog.getByRole("button", { name: "この PC を外す" }).click();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(dialog).toBeVisible();
   });
 
   test("登録の確認の画面は、返事をしてからアプリの待ち受けへ移る", async ({ page }) => {

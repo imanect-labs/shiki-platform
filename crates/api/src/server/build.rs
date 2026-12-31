@@ -46,8 +46,9 @@ pub fn build_router(state: AppState) -> Router {
         if decl.path.starts_with("/office/") && state.office.is_none() {
             continue;
         }
-        // 端末専用の入口: `device.enabled` でなければ配線しない（同じく 404）。
-        if matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device)
+        // 端末専用の入口と、ブラウザの側の登録の入口: `device.enabled` でなければ配線しない（同じく 404）。
+        if (matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device)
+            || decl.path.starts_with("/auth/device/"))
             && state.devices.is_none()
         {
             continue;

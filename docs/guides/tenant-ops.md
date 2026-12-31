@@ -259,6 +259,20 @@ shiki-admin retenant --from default --to acme --execute
 - **副産物を移送できないテナントは拒否**する（fail-closed・#420）。artifact/secret/構造化データ/
   RAG/ワークフロー/ミニアプリの行があると、FGA タプル・索引・バンドル実体が旧テナントに残り
   不整合になるため、dry-run の時点で止まる。該当サブシステムの移行実装が入るまで移行できない。
+- **登録した PC（Shiki Desktop）は移せない**: Keycloak のトークンを元のテナントに縛って封じているため、
+  `desktop_device`・`desktop_device_grant`・`desktop_device_policy` に行があると拒否する。移すときは次の順に行う。
+  1. `SHIKI__DEVICE__ENABLED=false` にして全部のサーバーを起動し直す（PC と、PC で開いた本体画面が使えなくなる）。
+  2. 3 つの表から、移行元のテナントの行だけを消す（登録・失効の記録は `audit_log` に残る）。
+     ```sql
+     BEGIN;
+     SELECT set_config('app.tenant_id', '<from>', true);
+     DELETE FROM desktop_device_grant WHERE tenant_id = '<from>';
+     DELETE FROM desktop_device WHERE tenant_id = '<from>';
+     DELETE FROM desktop_device_policy WHERE tenant_id = '<from>';
+     COMMIT;
+     ```
+  3. retenant を実行し、機能を有効に戻す。
+  4. 利用者は PC で登録し直す。登録を止めていた組織は、管理の画面でもう一度止める。
 - 他テナントの識別子には触れない（移行元名前空間に属さないタプルは skipped として報告）。
 - **監査チェーンの注意**: audit_log の `entry_hash` は tenant_id を含んで計算されるため、
   リネーム**以前**の chained エントリは**旧 tenant_id で検証**する必要がある。CLI は

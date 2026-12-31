@@ -446,6 +446,8 @@ async fn run() -> anyhow::Result<()> {
         devices,
     };
 
+    api::device::watch::spawn(state.clone());
+
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .context("bind に失敗")?;

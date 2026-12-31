@@ -23,6 +23,7 @@ import {
   sectionFor,
   visibleSections,
   type AdminSection,
+  visibleMenu,
 } from "./admin-nav";
 import { MockBadge } from "./mock-banner";
 
@@ -96,10 +97,11 @@ function ProductMenu({
   pathname: string;
   onNavigate?: () => void;
 }) {
+  const { data } = useMe();
   if (!section.menu) return null;
   return (
     <div className="flex flex-col gap-0.5 px-2 py-2.5">
-      {section.menu.map((group) => (
+      {visibleMenu(section.menu, data).map((group) => (
         <div key={group.label} className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1.5 pt-3 font-mono text-[11px] tracking-wide text-muted-foreground">
             {group.label}

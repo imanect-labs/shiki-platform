@@ -51,6 +51,44 @@ pub struct SessionRecord {
     pub device: Option<DeviceBinding>,
 }
 
+impl SessionRecord {
+    /// ストアに置く JSON。
+    ///
+    /// 端末のセッションは 1 段包む。端末を知らない前の版のサーバーは、包まない形だと `device` を読み飛ばし、失効を
+    /// 確かめずに通してしまう。包めば読めずに断る（更新の途中や切り戻しで、新旧が同じ Redis を使うとき）。
+    pub fn to_stored(&self) -> Result<String, SessionError> {
+        let json = if self.device.is_some() {
+            serde_json::to_string(&DeviceSessionRef {
+                device_session: self,
+            })
+        } else {
+            serde_json::to_string(self)
+        };
+        json.map_err(|e| SessionError::Serde(e.to_string()))
+    }
+
+    /// [`Self::to_stored`] の JSON を読む。
+    pub fn from_stored(json: &str) -> Result<Self, SessionError> {
+        match serde_json::from_str(json) {
+            Ok(Stored::Device { device_session }) => Ok(*device_session),
+            Ok(Stored::Plain(record)) => Ok(*record),
+            Err(e) => Err(SessionError::Serde(e.to_string())),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DeviceSessionRef<'a> {
+    device_session: &'a SessionRecord,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Device { device_session: Box<SessionRecord> },
+    Plain(Box<SessionRecord>),
+}
+
 /// セッションが結び付いた端末。世代が変わったら（登録し直し・再ログイン待ち）使えない。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceBinding {
@@ -156,6 +194,36 @@ mod tests {
         assert_eq!(restored.id_token.as_deref(), Some("id"));
         assert_eq!(restored.access_expires_at, 1_700_000_000);
         assert_eq!(restored.csrf_token, "csrf");
+    }
+
+    /// 前の版のサーバーが必ず読む項目だけの形（`device` を知らない）。
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct PreviousRecord {
+        principal: Principal,
+        tenant_id: String,
+        access_token: String,
+        access_expires_at: i64,
+        csrf_token: String,
+    }
+
+    #[test]
+    fn device_sessions_are_unreadable_for_the_previous_version() {
+        let plain = sample_record().to_stored().unwrap();
+        assert!(serde_json::from_str::<PreviousRecord>(&plain).is_ok());
+        assert_eq!(SessionRecord::from_stored(&plain).unwrap().device, None);
+
+        let binding = DeviceBinding {
+            id: uuid::Uuid::from_u128(1),
+            generation: 2,
+        };
+        let mut record = sample_record();
+        record.device = Some(binding.clone());
+        let stored = record.to_stored().unwrap();
+        assert!(serde_json::from_str::<PreviousRecord>(&stored).is_err());
+        let read = SessionRecord::from_stored(&stored).unwrap();
+        assert_eq!(read.device, Some(binding));
+        assert!(SessionRecord::from_stored("{}").is_err());
     }
 
     #[test]

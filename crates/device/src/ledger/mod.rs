@@ -17,7 +17,7 @@ use storage::db_tenant::begin_tenant_tx;
 use uuid::Uuid;
 
 pub use admin::{DevicePage, ListState, RevokeReason, RevokedDevice};
-pub use grant::{Approved, Login, NewLogin, PendingLogin, GRANT_TTL_SECS};
+pub use grant::{Approved, Consumed, Login, NewLogin, PendingLogin, GRANT_TTL_SECS};
 pub use renewal::{Lease, Renewal};
 
 use crate::{handle::Handle, proof::KeyThumbprint};
