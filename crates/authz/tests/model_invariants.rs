@@ -190,6 +190,25 @@ fn miniapp_principal_is_bound_to_data_tables_and_secrets() {
 }
 
 #[test]
+fn submitter_is_granted_only_to_users_and_roles() {
+    // D-113: 追加だけの共有は人とロールにだけ付ける（ワークフロー・ミニアプリの主体へは委譲しない）。
+    let m = model();
+    let mut subjects: Vec<String> = assignables(&m)
+        .into_iter()
+        .filter(|(_, rel, _)| rel == "submitter")
+        .map(|(ty, rel, s)| format!("{ty}#{rel}@{s}"))
+        .collect();
+    subjects.sort();
+    assert_eq!(
+        subjects,
+        [
+            "data_table#submitter@role#member",
+            "data_table#submitter@user"
+        ]
+    );
+}
+
+#[test]
 fn link_relations_accept_only_users() {
     // #366: redeem 由来の付与は per-user だけ（リンクの失効で明示共有を誤剥奪しないよう出自を分ける）。
     let m = model();

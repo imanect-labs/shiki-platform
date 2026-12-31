@@ -60,6 +60,9 @@ tuples:
   - { user: "miniapp:t1|crm", relation: owner, object: "data_table:t1|deals" }
   - { user: "role:t1|sales#member", relation: viewer, object: "data_table:t1|deals" }
   - { user: "user:t1|editor", relation: editor, object: "data_table:t1|deals" }
+  # 追加だけの共有（submitter）。人への直接付与と、ロール経由の付与
+  - { user: "user:t1|submitter", relation: submitter, object: "data_table:t1|deals" }
+  - { user: "role:t1|sales#member", relation: submitter, object: "data_table:t1|requests" }
   - { user: "user:t1|bob", relation: editor, object: "data_record:t1|deal-1" }
   - { user: "role:t1|sales-1#member", relation: viewer, object: "data_record:t1|deal-2" }
 
@@ -259,6 +262,36 @@ tests:
         object: "data_table:t1|deals"
         assertions: { editor: true, viewer: true, owner: false }
 
+  - name: data_table の submitter は追加だけで、viewer とは互いに含意しない（D-113）
+    check:
+      - user: "user:t1|submitter"
+        object: "data_table:t1|deals"
+        assertions: { submitter: true, viewer: false, editor: false, owner: false }
+      - user: "user:t1|submitter"
+        object: "data_record:t1|deal-1"
+        assertions: { viewer: false, editor: false }
+      # 閲覧だけの人（営業部のメンバー）は追加できない
+      - user: "user:t1|salesboss"
+        object: "data_table:t1|deals"
+        assertions: { viewer: true, submitter: false }
+      # editor・owner は追加もできる
+      - user: "user:t1|editor"
+        object: "data_table:t1|deals"
+        assertions: { submitter: true }
+      - user: "miniapp:t1|crm"
+        object: "data_table:t1|deals"
+        assertions: { submitter: true }
+      # ロールへの付与は配下ロールまで届くが、閲覧は付かない
+      - user: "user:t1|sales1"
+        object: "data_table:t1|requests"
+        assertions: { submitter: true, viewer: false, editor: false }
+      - user: "user:t1|admin"
+        object: "data_table:t1|requests"
+        assertions: { submitter: false }
+      - user: "user:t2|alice"
+        object: "data_table:t1|requests"
+        assertions: { submitter: false }
+
   - name: data_record の個別共有は editor ⊇ viewer で、テーブルの権限とは連動しない（Task 9.3）
     check:
       - user: "user:t1|bob"
@@ -291,6 +324,11 @@ tests:
       - user: "user:t1|admin"
         type: file
         assertions:
+          viewer: []
+      - user: "user:t1|submitter"
+        type: data_table
+        assertions:
+          submitter: ["data_table:t1|deals"]
           viewer: []
       - user: "user:t2|alice"
         type: artifact
