@@ -100,7 +100,7 @@ pub fn render_markdown(blocks: &[Block]) -> String {
 fn render_block(out: &mut String, block: &Block, prefix: &str) {
     match block {
         Block::Paragraph(inlines) => {
-            push_prefixed_lines(out, prefix, &render_inlines(inlines));
+            push_prefixed_lines(out, prefix, &render_paragraph(inlines));
         }
         Block::Heading { level, content } => {
             let hashes = "#".repeat((*level).clamp(1, 6) as usize);
@@ -230,6 +230,58 @@ fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize,
         out.push_str(marker.trim_end());
         out.push('\n');
     }
+}
+
+/// 段落を描画する。強制改行の後の行頭がブロックの記号に一致するときは、その記号をエスケープ
+/// して、読み直しても同じ段落の続きになるようにする。
+fn render_paragraph(inlines: &[Inline]) -> String {
+    let rendered = render_inlines(inlines);
+    let mut lines = rendered.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        out.push('\n');
+        match block_marker_at(line) {
+            Some(at) => {
+                out.push_str(&line[..at]);
+                out.push('\\');
+                out.push_str(&line[at..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// 段落の続きの行がブロックとして読まれるときの、エスケープする位置（バイト）。`*`・`>`・
+/// `` ` ``・`~` は [`escape_inline`] が済ませているので、見出し・`-`/`+`/番号のリスト・水平線・
+/// 下線の見出し（`---`・`===`）だけを見る。
+fn block_marker_at(line: &str) -> Option<usize> {
+    let text = line.trim_start();
+    let start = line.len() - text.len();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+    let run = |c: char| text.len() - text.trim_start_matches(c).len();
+    let hashes = run('#');
+    if (1..=6).contains(&hashes) && ends(&text[hashes..]) {
+        return Some(start);
+    }
+    if text.starts_with(['-', '+']) && ends(&text[1..]) {
+        return Some(start);
+    }
+    let body = text.trim_end();
+    if !body.is_empty()
+        && (body.chars().all(|c| c == '=')
+            || (body.starts_with('-') && body.chars().all(|c| matches!(c, '-' | ' ' | '\t'))))
+    {
+        return Some(start);
+    }
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if (1..=9).contains(&digits)
+        && text[digits..].starts_with(['.', ')'])
+        && ends(&text[digits + 1..])
+    {
+        return Some(start + digits);
+    }
+    None
 }
 
 /// 複数行文字列を prefix 付きで out へ（末尾に改行 1 つ）。

@@ -20,12 +20,10 @@ pub const MAX_NESTING: usize = 64;
 
 /// 記録された Yjs をそのままにしておく深さの上限（引用の段数に換算）。
 ///
-/// 要素を置き直すと、切断中の利用者が元の要素に加えた編集の行き先が無くなる。そのため、これ
-/// 以下の枝には手を付けず、読むときにだけ平らにする。これを超える枝はエディタで編集できず
-/// （実測）、送られていない編集も無いので、開けるように直す。
-pub const MAX_STORED_DEPTH: usize = 1000;
-/// 直した枝の深さ（引用の段数に換算）。エディタで余裕をもって編集できる深さにする。
-pub const REPAIRED_DEPTH: usize = 800;
+/// 要素を置き直すと、切断中の利用者が元の要素に加えた編集の行き先が無くなる。そのため、この
+/// 深さまでの要素は、どの枝にあっても動かさず、読むときにだけ平らにする。エディタで安定して
+/// 編集できるのはここまで（実測）で、これより深い所だけを、開けるように置き直す。
+pub const MAX_STORED_DEPTH: usize = 900;
 
 /// 引用 1 段の重さ。
 const QUOTE_COST: usize = 10;
@@ -34,8 +32,8 @@ const QUOTE_COST: usize = 10;
 fn cost(tag: &str) -> usize {
     match tag {
         "blockquote" => QUOTE_COST,
-        "bulletList" | "orderedList" => 22,
-        _ => 23,
+        "bulletList" | "orderedList" => 20,
+        _ => 21,
     }
 }
 
@@ -94,29 +92,19 @@ impl<'a, T: ReadTxn> Walk<'a, T> {
     }
 }
 
-/// [`MAX_STORED_DEPTH`] を超える枝を、エディタで開ける形に直す。直した枝の数を返す
+/// [`MAX_STORED_DEPTH`] より深い所を、その段に平らに置き直す。直した所の数を返す
 /// （0 なら何も書かない）。
 pub(crate) fn repair_depth(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
-    flatten_deep(
-        txn,
-        fragment,
-        MAX_STORED_DEPTH * QUOTE_COST,
-        REPAIRED_DEPTH * QUOTE_COST,
-    )
+    flatten_deep(txn, fragment, MAX_STORED_DEPTH * QUOTE_COST)
 }
 
-/// 重さの合計が `limit` を超える枝の、`keep` より深い所を、`keep` の段に平らに置き直す。
-/// 超えていない枝と、`keep` までの要素はそのまま残す。
+/// 重さの合計が `limit` を超える入れ物だけを、その親の中に平らに置き直す。`limit` までの要素は、
+/// 深い枝と親を共有していても、そのまま残す。
 ///
 /// AST を経由せず要素ごと写すので、提案の印・書式・要素の属性は残る（ほどいた入れ物に付いて
 /// いた提案の印は、中のブロックへ移す）。
-fn flatten_deep(
-    txn: &mut TransactionMut<'_>,
-    fragment: &XmlFragmentRef,
-    limit: usize,
-    keep: usize,
-) -> usize {
-    let branches = deep_branches(txn, fragment, limit, keep);
+fn flatten_deep(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef, limit: usize) -> usize {
+    let branches = deep_branches(txn, fragment, limit);
     let fixed = branches.len();
     // 後ろの枝から直す（同じ親の、前の枝の位置を動かさない）。
     for b in branches.into_iter().rev() {
@@ -134,21 +122,15 @@ struct Branch {
     in_table: bool,
 }
 
-/// `limit` を超える枝のうち、重さの合計が初めて `keep` を超える入れ物を、文書の順に集める。
-fn deep_branches<T: ReadTxn>(
-    txn: &T,
-    fragment: &XmlFragmentRef,
-    limit: usize,
-    keep: usize,
-) -> Vec<Branch> {
+/// 重さの合計が初めて `limit` を超える入れ物を、文書の順に集める。
+fn deep_branches<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef, limit: usize) -> Vec<Branch> {
     struct Node {
         el: XmlElementRef,
         /// 親の位置と、その中の何番目か（最上位は None）。
         parent: Option<(usize, u32)>,
         in_table: bool,
-        /// ここまでの重さの合計と、この中で一番深い所の合計。
+        /// ここまでの重さの合計。
         depth: usize,
-        deepest: usize,
     }
     let node = |el: XmlElementRef, parent, in_table: bool, outer: usize| {
         let opened = opens_level(el.tag()) || (in_table && &**el.tag() == "table");
@@ -158,7 +140,6 @@ fn deep_branches<T: ReadTxn>(
             parent,
             in_table,
             depth,
-            deepest: depth,
         }
     };
     let mut nodes: Vec<Node> = fragment
@@ -181,18 +162,13 @@ fn deep_branches<T: ReadTxn>(
         }
         i += 1;
     }
-    for i in (0..nodes.len()).rev() {
-        if let Some((parent, _)) = nodes[i].parent {
-            nodes[parent].deepest = nodes[parent].deepest.max(nodes[i].deepest);
-        }
-    }
     nodes
         .iter()
-        .filter(|n| n.deepest > limit && n.depth > keep)
+        .filter(|n| n.depth > limit)
         .filter_map(|n| {
             let (parent, index) = n.parent?;
             let parent = &nodes[parent];
-            (parent.depth <= keep).then(|| Branch {
+            (parent.depth <= limit).then(|| Branch {
                 parent: parent.el.clone(),
                 index,
                 el: n.el.clone(),
@@ -339,13 +315,13 @@ mod tests {
     /// リスト [`MAX_NESTING`] 段分の重さで平らにする。
     fn flatten(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
         let limit = MAX_NESTING * cost("taskList");
-        flatten_deep(txn, fragment, limit, limit)
+        flatten_deep(txn, fragment, limit)
     }
 
     /// 引用 [`MAX_NESTING`] 段分の重さで平らにする。
     fn flatten_quotes(txn: &mut TransactionMut<'_>, fragment: &XmlFragmentRef) -> usize {
         let limit = MAX_NESTING * QUOTE_COST;
-        flatten_deep(txn, fragment, limit, limit)
+        flatten_deep(txn, fragment, limit)
     }
 
     fn attrs(key: &str) -> yrs::types::Attrs {
@@ -366,44 +342,47 @@ mod tests {
         assert_eq!(txn.state_vector(), before);
     }
 
-    /// 編集できない深さの枝だけを直し、ほかの枝と、直した枝の浅い所の要素はそのまま残す。
+    /// 編集できる深さの要素は、深い枝とどこで分かれていても、そのまま残す。
     #[test]
-    fn only_branches_too_deep_to_edit_are_rewritten() {
-        for (levels, rewritten) in [(MAX_STORED_DEPTH, 0), (MAX_STORED_DEPTH + 1, 1)] {
+    fn elements_within_the_editable_depth_are_never_moved() {
+        for (levels, rewritten) in [(MAX_STORED_DEPTH, 0), (MAX_STORED_DEPTH + 5, 1)] {
             let doc = Doc::new();
             let fragment = doc.get_or_insert_xml_fragment(FRAGMENT_NAME);
             let mut txn = doc.transact_mut();
-            let mut texts = Vec::new();
-            // 別の最上位の枝と、同じ最上位の枝の中で分かれる枝。どちらも編集できる深さ。
-            let other = nest(&mut txn, &fragment, &["blockquote"], MAX_STORED_DEPTH);
-            texts.push(other.push_back(&mut txn, XmlElementPrelim::empty("paragraph")));
-            let deep = fragment.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
-            let mut sibling = deep.clone();
-            for _ in 1..MAX_STORED_DEPTH {
-                sibling = sibling.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            let mut chain =
+                vec![fragment.push_back(&mut txn, XmlElementPrelim::empty("blockquote"))];
+            for i in 1..levels {
+                let next = chain[i - 1].push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+                chain.push(next);
             }
-            texts.push(sibling.push_back(&mut txn, XmlElementPrelim::empty("paragraph")));
-            let mut cur = deep;
-            for _ in 1..levels {
-                cur = cur.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
-            }
-            let bottom = cur.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let bottom =
+                chain[levels - 1].push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
             bottom.push_back(&mut txn, XmlTextPrelim::new("奥の文字"));
+            // 深い枝の途中（上限の段まで）から分かれる兄弟の枝。どれも編集できる一番深い所まで。
+            let mut siblings = Vec::new();
+            for from in [1, MAX_NESTING, MAX_STORED_DEPTH - 1, MAX_STORED_DEPTH] {
+                let mut cur = chain[from - 1].clone();
+                for _ in from..MAX_STORED_DEPTH {
+                    cur = cur.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+                }
+                siblings.push(cur.push_back(&mut txn, XmlElementPrelim::empty("paragraph")));
+            }
 
-            let blocks = read_blocks(&txn, &fragment);
             assert_eq!(repair_depth(&mut txn, &fragment), rewritten, "{levels}");
             assert_eq!(repair_depth(&mut txn, &fragment), 0, "{levels}");
             // 残した要素に、あとから届いた文字も読める。
-            for (i, para) in texts.iter().enumerate() {
-                para.push_back(&mut txn, XmlTextPrelim::new(format!("追記{i}")));
+            for (i, para) in siblings.iter().enumerate() {
+                para.push_back(&mut txn, XmlTextPrelim::new(format!("追記{i}。")));
             }
             let after = format!("{:?}", read_blocks(&txn, &fragment));
-            assert!(
-                after.contains("追記0") && after.contains("追記1"),
-                "{levels}"
-            );
+            for i in 0..siblings.len() {
+                assert_eq!(
+                    after.matches(&format!("追記{i}。")).count(),
+                    1,
+                    "{levels} {i}"
+                );
+            }
             assert_eq!(after.matches("奥の文字").count(), 1);
-            assert_eq!(format!("{blocks:?}").matches("奥の文字").count(), 1);
         }
     }
 

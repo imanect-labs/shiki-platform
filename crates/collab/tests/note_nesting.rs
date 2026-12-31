@@ -213,6 +213,33 @@ fn blocks_inside_checklists_survive_the_round_trip() {
     assert_eq!(parse_markdown(&out), blocks);
 }
 
+/// 強制改行の後の行頭が記号でも、段落の続きのまま残る。
+#[test]
+fn lines_after_a_hard_break_stay_in_the_paragraph() {
+    for second in [
+        "- B", "+ B", "-", "--", "---", "- - -", "===", "# B", "### B", "1. B", "12) B", "2026年",
+        "-B",
+    ] {
+        let text = |s: &str| Inline::Text {
+            text: s.into(),
+            marks: Marks::default(),
+        };
+        let para = Block::Paragraph(vec![text("A"), Inline::HardBreak, text(second)]);
+        for block in [
+            para.clone(),
+            Block::BulletList(vec![vec![para.clone()]]),
+            Block::TaskList(vec![TaskItem {
+                checked: true,
+                content: vec![para.clone()],
+            }]),
+        ] {
+            let md = render_markdown(std::slice::from_ref(&block));
+            assert_eq!(parse_markdown(&md), vec![block], "{second}: {md}");
+            assert_eq!(normalize_markdown(&md), md);
+        }
+    }
+}
+
 /// 上限を超えた項目のチェックが、外側の項目のチェックを書き換えない。
 #[test]
 fn checkbox_beyond_the_limit_does_not_change_the_outer_item() {

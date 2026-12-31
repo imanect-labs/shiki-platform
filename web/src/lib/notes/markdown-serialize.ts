@@ -92,17 +92,15 @@ function renderBlock(node: PMNode): string {
     case "paragraph": {
       // 段落の先頭行がブロック記法（見出し #・箇条書き -/+・番号 1.）に一致すると、
       // 素テキストで貼り戻したとき別ブロックに再解釈される。先頭行だけエスケープして
-      // 往復で意味が変わらないようにする（継続行は同一段落に属するので対象外）。
+      // 往復で意味が変わらないようにする（強制改行の後の行頭は、すぐ下で見る）。
       let rendered = renderInlineChildren(node);
-      // literalText は素の文字に読み戻せる記号を残すので、強制改行の後の行頭も
-      // [`escapeLiteralLineStart`] で引用・箇条書き・水平線・フェンスにならないようにする
-      // （先頭行は下の escapeBlockStart が見る）。
-      if (current.literalText) {
-        rendered = rendered.replace(
-          /(\\\n)([^\n]*)/g,
-          (_, br: string, line: string) => br + escapeLiteralLineStart(line),
-        );
-      }
+      // 強制改行の後の行頭も、別のブロック（引用・リスト・水平線・フェンスなど）や下線の見出し
+      // （`---`・`===`）にしない（Rust の `render_paragraph` と同じ）。
+      rendered = rendered.replace(
+        /(\\\n)([^\n]*)/g,
+        (_, br: string, line: string) =>
+          br + (/^\s*(-+|=+)\s*$/.test(line) ? line.replace(/[-=]/, "\\$&") : escapeBlockStart(line)),
+      );
       const nl = rendered.indexOf("\n");
       return nl === -1
         ? escapeBlockStart(rendered)
@@ -350,7 +348,7 @@ function escapeBlockStart(line: string): string {
     const escaped = escapeLiteralLineStart(line);
     if (escaped !== line) return escaped;
   }
-  const marker = /^(\s*)([#\-+])(\s|$)/.exec(line);
+  const marker = /^(\s*)(#{1,6}|[\-+])(\s|$)/.exec(line);
   if (marker) {
     return `${marker[1]}\\${line.slice(marker[1].length)}`;
   }

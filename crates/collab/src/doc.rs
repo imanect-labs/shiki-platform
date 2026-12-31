@@ -52,10 +52,6 @@ pub struct LiveDoc {
     /// 進んでも、その新 seq を snapshot 外で削除して失う事故を防ぐ（`compact_latest` の
     /// `next_seq - 1` 再計算が起こしていたデータロスの修正）。
     last_persisted_seq: AtomicI64,
-    /// 適用したが記録に失敗した変更の数と、そのうち後から記録できた所まで。差があれば、次の記録は
-    /// 差分ではなく全状態を書く（失敗した変更の上に積まれた編集だけが残らないようにする）。
-    record_failures: AtomicUsize,
-    recovered_failures: AtomicUsize,
     /// ファイル保存（Task 11P.2/11.1）用の未保存状態。kind 無しのドキュメントでは使われない。
     dirty: DirtyState,
 }
@@ -99,8 +95,6 @@ impl LiveDoc {
             appended_since_compact: AtomicUsize::new(persisted.updates.len()),
             // ロード時点の最終 seq（next_seq は「次に発番する」ので -1 が最後の実在 seq）。
             last_persisted_seq: AtomicI64::new(persisted.next_seq - 1),
-            record_failures: AtomicUsize::new(0),
-            recovered_failures: AtomicUsize::new(0),
             dirty: DirtyState::default(),
         })
     }
@@ -196,40 +190,6 @@ impl LiveDoc {
             .map_err(|e| CollabError::InvalidUpdate(format!("awareness: {e}")))
     }
 
-    /// 適用済みの update を追記し、seq を返す。前に記録できなかった変更があれば、それを含む
-    /// 全状態を代わりに追記する。
-    async fn record(
-        &self,
-        store: &DocStore,
-        update: &[u8],
-        author: &str,
-    ) -> Result<i64, CollabError> {
-        let failures = self.record_failures.load(Ordering::SeqCst);
-        let full = if failures > self.recovered_failures.load(Ordering::SeqCst) {
-            Some(self.full_state()?)
-        } else {
-            None
-        };
-        let payload = full.as_deref().unwrap_or(update);
-        match store
-            .append_update(self.node_id, &self.tenant_id, payload, author)
-            .await
-        {
-            Ok(seq) => {
-                if full.is_some() {
-                    self.recovered_failures
-                        .fetch_max(failures, Ordering::SeqCst);
-                }
-                self.last_persisted_seq.store(seq, Ordering::SeqCst);
-                Ok(seq)
-            }
-            Err(e) => {
-                self.record_failures.fetch_add(1, Ordering::SeqCst);
-                Err(e)
-            }
-        }
-    }
-
     /// update を「適用 → 追記 → （しきい値で）圧縮」まで済ませる。
     ///
     /// 順序と失敗時の扱い（重要）:
@@ -252,7 +212,10 @@ impl LiveDoc {
     ) -> Result<(), CollabError> {
         self.apply_update_bytes(payload)?;
         let author = ctx.principal().id.as_str();
-        let seq = self.record(store, payload, author).await?;
+        let seq = store
+            .append_update(self.node_id, &self.tenant_id, payload, author)
+            .await?;
+        self.last_persisted_seq.store(seq, Ordering::SeqCst);
         self.mark_dirty(ctx);
         let appended = self.appended_since_compact.fetch_add(1, Ordering::SeqCst) + 1;
         if appended as i64 >= COMPACT_EVERY {
@@ -270,13 +233,6 @@ impl LiveDoc {
     /// 呼び出し時点の全状態を snapshot にし、発番済み seq 全てを消し込む
     /// （アンロード時＝新規 update が来ない前提で hub が直列に呼ぶ）。
     pub async fn compact_now(&self, store: &DocStore) -> Result<(), CollabError> {
-        // 記録に失敗した変更が残っていれば、先に全状態を追記する。
-        if self.record_failures.load(Ordering::SeqCst)
-            > self.recovered_failures.load(Ordering::SeqCst)
-        {
-            self.record(store, &[], "system:recover").await?;
-            self.appended_since_compact.fetch_add(1, Ordering::SeqCst);
-        }
         if self.appended_since_compact.swap(0, Ordering::SeqCst) == 0 {
             return Ok(());
         }
@@ -457,27 +413,25 @@ impl LiveDoc {
         // （追記失敗時もデバウンス保存がファイルへ回収し、編集が黙って消えない）。
         self.mark_dirty(ctx);
         let author = format!("ai:{}", ctx.principal().id);
-        let seq = match self.record(store, update, &author).await {
+        let seq = match store
+            .append_update(self.node_id, &self.tenant_id, update, &author)
+            .await
+        {
             Ok(seq) => seq,
             Err(e) => {
                 // update log に残せなかった編集は再ロードで消える（snapshot+log 再生に
-                // 含まれない）ため、全状態の snapshot で残す。書けたと確かめられたときだけ成功に
-                // する（失敗を返せば、呼び出し側は配信せず、次の記録が全状態を書く）。
-                let failures = self.record_failures.load(Ordering::SeqCst);
+                // 含まれない）ため、全状態 snapshot への即時圧縮で durable に回収を試みる。
                 let upto = self.last_persisted_seq.load(Ordering::SeqCst);
                 let snapshot = self.full_state()?;
-                let saved = store
-                    .replace_snapshot_at(self.node_id, ctx.org(), &self.tenant_id, &snapshot, upto)
-                    .await;
-                if !matches!(saved, Ok(true)) {
-                    return Err(e);
-                }
-                self.recovered_failures
-                    .fetch_max(failures, Ordering::SeqCst);
+                store
+                    .compact(self.node_id, &self.tenant_id, &snapshot, upto)
+                    .await
+                    .map_err(|_| e)?;
                 self.appended_since_compact.store(0, Ordering::SeqCst);
                 return Ok(());
             }
         };
+        self.last_persisted_seq.store(seq, Ordering::SeqCst);
         let appended = self.appended_since_compact.fetch_add(1, Ordering::SeqCst) + 1;
         if appended as i64 >= COMPACT_EVERY {
             self.appended_since_compact.store(0, Ordering::SeqCst);
