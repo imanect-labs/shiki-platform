@@ -12,18 +12,25 @@ if ($Notifications) {
   $named = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
   Start-Process "ms-settings:notifications"
-  $switch = $null
-  foreach ($try in 1..60) {
+  # 画面が出た直後は、押しても変わらないか、変わるのが遅れることがある。変わるのを待ち、変わらなければ押し直す。
+  $state = "見つからない"
+  $pressed = 0
+  foreach ($try in 1..120) {
     Start-Sleep -Milliseconds 500
     $switch = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst("Descendants", $named)
-    if ($switch) { break }
+    if (-not $switch) { continue }
+    $toggle = $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $state = $toggle.Current.ToggleState
+    if ($state -eq "Off") { break }
+    # 押してから 5 秒（10 回）は、変わるのを待つ。
+    if ($pressed -eq 0 -or $try - $pressed -ge 10) {
+      "「応答不可」のスイッチを押す（$try 回目の確認）"
+      $toggle.Toggle()
+      $pressed = $try
+    }
   }
-  if (-not $switch) { throw "「応答不可」のスイッチが見つからない" }
-  $toggle = $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-  "「応答不可」: $($toggle.Current.ToggleState)"
-  if ($toggle.Current.ToggleState -eq "On") { $toggle.Toggle(); Start-Sleep 1 }
-  if ($toggle.Current.ToggleState -ne "Off") { throw "「応答不可」を切れない" }
-  "「応答不可」を切った"
+  if ($state -ne "Off") { throw "「応答不可」を切れない: $state" }
+  "「応答不可」は切れている"
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
 }
 
