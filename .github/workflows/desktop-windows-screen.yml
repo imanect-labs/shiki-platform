@@ -51,10 +51,11 @@ jobs:
       # 入力方式の追加は十数分かかるので、アプリを作るあいだに裏で進める。
       - name: 日本語の入力方式を裏で入れ始める
         if: matrix.japanese
-        run: >
-          Start-Process pwsh -WindowStyle Hidden
-          -ArgumentList "-NoProfile", "-File", "app/tests/windows_screen/setup.ps1", "-Japanese"
-          -RedirectStandardOutput "$env:RUNNER_TEMP/japanese.log" -RedirectStandardError "$env:RUNNER_TEMP/japanese.err"
+        run: |
+          $process = Start-Process pwsh -PassThru -WindowStyle Hidden `
+            -ArgumentList "-NoProfile", "-File", "app/tests/windows_screen/setup.ps1", "-Japanese" `
+            -RedirectStandardOutput "$env:RUNNER_TEMP/japanese.log" -RedirectStandardError "$env:RUNNER_TEMP/japanese.err"
+          $process.Id | Set-Content "$env:RUNNER_TEMP/japanese.pid"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.96.0"
@@ -80,12 +81,15 @@ jobs:
         run: ./app/tests/windows_screen/setup.ps1 -Notifications
       - name: 日本語の入力方式が入るのを待つ
         if: matrix.japanese
-        timeout-minutes: 30
         run: |
-          $log, $err = "$env:RUNNER_TEMP/japanese.log", "$env:RUNNER_TEMP/japanese.err"
-          while (-not ((Get-Content $log -Raw) -match "準備ができた") -and -not (Get-Content $err -Raw)) { Start-Sleep 5 }
-          Get-Content $log, $err
-          if (Get-Content $err -Raw) { throw "日本語の入力方式を入れられない" }
+          $id = [int](Get-Content "$env:RUNNER_TEMP/japanese.pid")
+          # いつまでも待たない。途中で終わっていれば、すぐ次へ進んで結果を見る。
+          Wait-Process -Id $id -Timeout 1500 -ErrorAction SilentlyContinue
+          $running = [bool](Get-Process -Id $id -ErrorAction SilentlyContinue)
+          $log = Get-Content "$env:RUNNER_TEMP/japanese.log" -Raw
+          $log; Get-Content "$env:RUNNER_TEMP/japanese.err"
+          if ($running) { throw "日本語の入力方式が、時間内に入らない" }
+          if ($log -notmatch "準備ができた") { throw "日本語の入力方式を入れられない" }
       - name: 動かす
         run: ./app/tests/windows_screen/run.ps1 ${{ matrix.tests }}
       # 写真・画面に届いた出来事・回ごとの結果。映るのは作り物の文と localhost のアドレスだけ。
