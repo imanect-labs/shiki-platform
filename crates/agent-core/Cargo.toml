@@ -42,6 +42,7 @@ dom_smoothie.workspace = true
 dom_query.workspace = true
 htmd.workspace = true
 html5ever.workspace = true
+markup5ever_rcdom.workspace = true
 # 抽出の削減率・フォールバック率を観測する（回帰検知）。
 tracing.workspace = true
 # ツール名語彙（vocab.rs）を TS へ生成する（codegen が正・workflow-engine と同型）。

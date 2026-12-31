@@ -182,6 +182,8 @@ htmd = "0.5"
 dom_query = "0.28"
 # 抽出の解析を、ノードの数を見ながら進めるために直接使う。dom_query が使う版と揃える（ずれると型が合わない）。
 html5ever = "0.39"
+# Markdown 化の木の型（htmd の Node の中身）。htmd が使う版と揃える（ずれると型が合わない）。
+markup5ever_rcdom = "0.38"
 # 文字コード判定（Shift_JIS/EUC-JP の国内サイトやファイルが from_utf8_lossy で全滅するため）。
 # chardetng は encoding_rs と同作者の推定器（Firefox 実績）。宣言が無い/嘘のページの最後の砦。
 # 判定は crates/textenc の 1 か所に置き、web_fetch・ファイルを読む・CSV・データの取り込みが共有する（GAP-45）。

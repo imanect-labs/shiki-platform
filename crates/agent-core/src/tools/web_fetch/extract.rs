@@ -23,6 +23,7 @@ use dom_smoothie::{Config, Readability};
 
 use super::extract_dom::{self, MathStash};
 use super::extract_limits;
+use super::extract_markdown::to_markdown;
 
 /// 抽出結果。
 pub(super) struct Article {
@@ -137,23 +138,6 @@ fn readability_article(doc: dom_query::Document, url: &str) -> Option<dom_smooth
         .ok()?
         .parse()
         .ok()
-}
-
-/// HTML 断片を Markdown へ。htmd は失敗し得るが、その場合は空を返して呼び出し側に委ねる。
-///
-/// 渡す HTML は前の段で組み直しているので、htmd が読んだ後の木で深さを確かめる。2 つ目は、切ったか。
-fn to_markdown(html: &str) -> (String, bool) {
-    let converter = htmd::HtmlToMarkdown::builder()
-        // clean() で落とし切れなかった残骸への保険（属性由来のノイズを本文にしない）。
-        .skip_tags(vec![
-            "script", "style", "noscript", "template", "svg", "iframe",
-        ])
-        .build();
-    let Ok(tree) = converter.html_to_tree(html) else {
-        return (String::new(), false);
-    };
-    let pruned = extract_limits::prune_tree(&tree);
-    (converter.tree_to_markdown(&tree), pruned)
 }
 
 /// `<title>` を素朴に拾う（フォールバック時の見出し用）。

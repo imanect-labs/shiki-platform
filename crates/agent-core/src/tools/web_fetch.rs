@@ -54,6 +54,7 @@ pub const PAGE_CLOSE: &str = envelope::CLOSE;
 mod extract;
 mod extract_dom;
 mod extract_limits;
+mod extract_markdown;
 mod extract_sink;
 mod input;
 mod render;
@@ -344,6 +345,7 @@ impl Tool for WebFetchTool {
             status,
             kind = page.kind,
             extractor = page.extractor,
+            clipped = page.clipped,
             encoding = %page.encoding,
             bytes_in,
             chars_body = page.body.chars().count(),

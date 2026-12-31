@@ -373,16 +373,24 @@ mod tests {
                     ("spread", full_size_page("", &branch, "")),
                     ("lines", full_size_page(&open, "<h2>x</h2>x", &close)),
                 ] {
-                    let started = std::time::Instant::now();
-                    let article = extract(&html);
-                    let elapsed = started.elapsed();
-                    println!(
-                        "{elapsed:>12.1?} {shape} {depth} {} {name}",
-                        article.extractor
-                    );
-                    assert!(elapsed.as_secs_f64() < 1.0, "{shape} {depth}: {elapsed:?}");
+                    timed(&format!("{shape} {depth} {name}"), &html);
                 }
             }
         }
+        // 表の 2 通り。
+        let wide_cell = format!("<table><tr><th>{}</th></tr>", "x".repeat(BASE_BYTES / 2));
+        let many_columns = format!("<table><tr>{}</tr>", "<th>x</th>".repeat(BASE_BYTES / 20));
+        for (name, open) in [("wide", &wide_cell), ("columns", &many_columns)] {
+            let html = full_size_page(open, "<tr><td>x</td></tr>", "</table>");
+            timed(&format!("table {name}"), &html);
+        }
+    }
+
+    fn timed(name: &str, html: &str) {
+        let started = std::time::Instant::now();
+        let article = extract(html);
+        let elapsed = started.elapsed();
+        println!("{elapsed:>12.1?} {} {name}", article.extractor);
+        assert!(elapsed.as_secs_f64() < 1.0, "{name}: {elapsed:?}");
     }
 }

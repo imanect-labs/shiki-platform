@@ -5209,6 +5209,7 @@ dependencies = [
  "futures",
  "htmd",
  "html5ever 0.39.0",
+ "markup5ever_rcdom",
  "opentelemetry",
  "opentelemetry_sdk",
  "proptest",

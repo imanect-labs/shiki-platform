@@ -639,9 +639,8 @@ impl Tool for WebTranslateTool {
             cost_usd_micros: cost,
         });
         if let Some(msg) = self.stopped(&shared) {
-            let mut out = ToolOutcome::error(msg);
-            out.usage = usage;
-            return Ok(out);
+            let out = ToolOutcome::error(msg);
+            return Ok(ToolOutcome { usage, ..out });
         }
 
         let assembled = assemble::assemble(&chunks[range.clone()], &results, &protected);
@@ -654,6 +653,7 @@ impl Tool for WebTranslateTool {
             attempts = results.iter().map(|r| r.attempts).sum::<usize>(),
             glossary = terms.len(),
             chars_in = page.body.chars().count(),
+            clipped = page.clipped,
             chars_out = assembled.markdown.chars().count(),
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             tokens,
