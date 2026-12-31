@@ -311,6 +311,28 @@ pub(crate) async fn revoke_stale(
     revoked
 }
 
+/// member を外した組織ごとに、その組織の文書へパスワード付きリンクで得た権限を片付ける（#395・PIT-53）。
+///
+/// 失敗しても同期・照合は止めない（台帳の行が残るので、storage の定期の掃除がやり直す）。
+pub(crate) async fn release_link_grants(
+    storage: &storage::StorageService,
+    source: MembershipSource,
+    tenant: &TenantId,
+    user: &str,
+    revoked_orgs: &[String],
+) {
+    for org in revoked_orgs {
+        // 誤りの種別は storage の span とログに残る（OpenFGA の応答の本文を写さない）。
+        if storage
+            .revoke_link_grants_of_former_member(tenant, org, user, source.actor())
+            .await
+            .is_err()
+        {
+            tracing::warn!(%org, "外した組織のリンクの権限を片付けられません（定期の掃除でやり直す）");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

@@ -381,6 +381,7 @@ async fn run() -> anyhow::Result<()> {
             authz: authz.clone(),
             directory: Arc::clone(&directory),
             data: Arc::clone(&data_store),
+            storage: Arc::clone(&storage),
             http: keycloak_http.clone(),
             auth: config.auth.clone(),
             batch_size: config.membership_reconcile.batch_size,

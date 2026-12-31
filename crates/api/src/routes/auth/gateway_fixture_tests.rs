@@ -83,6 +83,21 @@ impl ObjectStore for NoObjects {
     }
 }
 
+/// 実体を置かないストレージ（メタデータと権限だけを扱う試し用）。
+pub(crate) fn metadata_storage(
+    pool: &sqlx::PgPool,
+    authz: &Arc<dyn AuthzClient>,
+) -> Arc<storage::StorageService> {
+    Arc::new(storage::StorageService::new(
+        pool.clone(),
+        Arc::new(NoObjects),
+        Arc::clone(authz),
+        Duration::from_mins(1),
+        Duration::from_mins(1),
+        1024 * 1024,
+    ))
+}
+
 /// 参照の確かめ（この試しのアプリはテーブルを持たない）。
 pub(super) struct NoRefs;
 
@@ -256,14 +271,7 @@ impl GatewayFixture {
             tenant_source: authz::TenantSource::Claim,
             caps: app_gateway::CapabilityDeps {
                 db: pool.clone(),
-                storage: Arc::new(storage::StorageService::new(
-                    pool.clone(),
-                    Arc::new(NoObjects),
-                    authz.clone(),
-                    Duration::from_mins(1),
-                    Duration::from_mins(1),
-                    1024 * 1024,
-                )),
+                storage: metadata_storage(&pool, &authz),
                 data: Arc::clone(&self.data),
                 fsms: Arc::new(data::FsmStore::new(
                     Arc::new(artifact::ArtifactStore::new(pool.clone(), authz.clone())),

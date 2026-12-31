@@ -893,10 +893,15 @@ impl AuthzClient for OrgMembers {
     }
     async fn read_tuples(
         &self,
-        _object: &FgaObject,
+        object: &FgaObject,
         _relation: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        Ok(vec![])
+        // どのノードにも持ち主のタプルがある（片付けは、タプルが 1 本も無いノードには手を出さない）。
+        Ok(vec![ReadTupleKey {
+            user: "user:default|owner".into(),
+            relation: "owner".into(),
+            object: object.as_str().into(),
+        }])
     }
     async fn list_objects(
         &self,
@@ -1007,6 +1012,61 @@ async fn org_member_audit_rows(
     rows
 }
 
+/// 利用者 `user` が組織 `org` のフォルダをパスワード付きリンクで開いた形の行を書き、ノードの id を返す（タプルは
+/// 認可のダブルが持たないので書かない）。
+async fn seed_link_grant(pool: &sqlx::PgPool, org: &str, user: &str) -> uuid::Uuid {
+    let (link, node) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO node_share_link (link_id, node_id, tenant_id, org, kind, audience, role, token, \
+           password_hash, created_by, updated_by) \
+         VALUES ($1, $2, 'default', $3, 'folder', 'organization', 'viewer', $1::text, 'x', 'o', 'o')",
+    )
+    .bind(link)
+    .bind(node)
+    .bind(org)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO node_share_link_grant (link_id, node_id, user_id, tenant_id, kind, role) \
+         VALUES ($1, $2, $3, 'default', 'folder', 'viewer')",
+    )
+    .bind(link)
+    .bind(node)
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    node
+}
+
+/// ノードの台帳の行が無くなるまで待ち（片付けは裏で走る）、残った数と、片付けた主体を返す。
+async fn wait_link_grant_released(pool: &sqlx::PgPool, node: uuid::Uuid) -> (i64, Vec<String>) {
+    let mut left = 1;
+    for _ in 0..100 {
+        left = sqlx::query_scalar(
+            "SELECT count(*) FROM node_share_link_grant WHERE tenant_id = 'default' AND node_id = $1",
+        )
+        .bind(node)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let actors = sqlx::query_scalar(
+        "SELECT actor FROM audit_log WHERE tenant_id = 'default' AND object_id = $1 \
+           AND action = 'node.share_link.grant.revoke'",
+    )
+    .bind(node.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    (left, actors)
+}
+
 /// ログインは、所属グループから決まる組織の member を、リダイレクトで戻す前に OpenFGA へ書く（D-130）。戻った直後の
 /// `/me` とアプリのゲートウェイが、このタプルで組織のメンバーかを判定するため。ほかの組織の member は外す。
 /// 付け外しは監査に残し、残せない付与は外すので、実 DB が要る（`STORAGE_TEST_DATABASE_URL` が無ければスキップ）。
@@ -1030,8 +1090,18 @@ async fn login_writes_the_org_member_before_redirecting() {
         .lock()
         .unwrap()
         .push((me.clone(), "organization:default|old".into()));
+    // 前の組織の文書を、パスワード付きリンクで開いていた（#395）。
+    let node = seed_link_grant(&pool, "old", "00000000-0000-0000-0000-000000000001").await;
     let state = AppState {
         authz: members.clone(),
+        storage: Arc::new(storage::StorageService::new(
+            pool.clone(),
+            Arc::new(FakeStore),
+            members.clone(),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            1024,
+        )),
         audit: Arc::new(storage::audit::AuditRecorder::new(pool.clone())),
         ..state_with(config_with(&idp, vec![]))
     };
@@ -1084,6 +1154,11 @@ async fn login_writes_the_org_member_before_redirecting() {
                 true
             ),
         ]
+    );
+    // 外した組織の文書へリンクで得た権限も片付く。
+    assert_eq!(
+        wait_link_grant_released(&pool, node).await,
+        (0, vec![sync.to_string()])
     );
 }
 

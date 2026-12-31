@@ -173,8 +173,8 @@ flowchart LR
   レート制限はロック外＝誤パスワード連打で owner の共有操作を止められないようにする）。
   **deny のスコープは per-(link,user)**: 「このリンクはこの人向けではない」の表明であり、node 単位の
   否定 ACL ではない（OpenFGA に否定は無く、明示共有は別 relation なので触らない）。再度渡すなら新規発行。
-  per-user 付与の回収契機は ①リンク失効/期限失効 ②owner の個別取消 ③テナント撤去 の 3 つで、
-  org/テナントのメンバーシップ変化は**含まれない**（[PIT-53](design-caveats.md) の follow-up）。
+  per-user 付与の回収契機は ①リンク失効/期限失効 ②owner の個別取消 ③テナント撤去 ④組織の member から外れたとき
+  の 4 つ（④は member を外した直後と定期の掃除で、台帳の行を**消す**。戻った人は再解錠できる・[PIT-53](design-caveats.md)）。
 - **認可コンテキスト**: 全データアクセスは `principal + org + tenant_id` を持つコンテキスト経由（SaaS マルチテナントを day-1 前提・後付けで隔離境界を壊さない）。
 - **authz のテナント分離（SAAS.1 / #84）**: OpenFGA は **全テナント共有の単一ストア＋識別子名前空間化**（フルプール）で分離する。
   FGA 識別子を `<type>:<tenant_id>|<local_id>` へ名前空間化し（区切り `|` = `authz::TENANT_SEP`。AD group パスの `/` と衝突しない）、

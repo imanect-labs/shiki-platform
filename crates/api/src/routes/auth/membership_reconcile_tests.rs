@@ -218,6 +218,7 @@ async fn reconcile_revokes_members_who_left_their_groups_without_logging_in() {
         authz: authz.clone(),
         directory: Arc::clone(&directory),
         data: Arc::clone(&fx.data),
+        storage: super::gateway_fixture::metadata_storage(&fx.pool, &authz),
         http: http.clone(),
         auth: auth.clone(),
         batch_size: 1_000,
@@ -694,6 +695,7 @@ async fn keycloak_failures_neither_revoke_nor_stall_the_sweep() {
             authz.clone(),
             Arc::new(NoRefs),
         )),
+        storage: super::gateway_fixture::metadata_storage(&pool, &authz),
         http: reqwest::Client::new(),
         auth: auth_for(
             format!("{base}/realms/shiki"),

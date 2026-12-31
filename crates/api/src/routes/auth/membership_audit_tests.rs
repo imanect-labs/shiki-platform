@@ -580,7 +580,7 @@ async fn role_grants_record_only_the_roles_actually_written() {
 }
 
 /// 試しの Keycloak（token・所属グループ・属性）。どの利用者もグループ無し・属性 roles 無し。base の URL を返す。
-async fn mock_keycloak() -> String {
+pub(super) async fn mock_keycloak() -> String {
     use axum::{routing, Json, Router};
     let app = Router::new()
         .route(
@@ -602,7 +602,7 @@ async fn mock_keycloak() -> String {
 }
 
 /// Keycloak の管理 API を試しの Keycloak に向けた認証の設定（multi テナント）。
-fn mock_auth(base: &str) -> AuthConfig {
+pub(super) fn mock_auth(base: &str) -> AuthConfig {
     AuthConfig {
         directory_ldap_allowed_hosts: vec![],
         issuer: format!("{base}/realms/shiki"),
@@ -658,6 +658,7 @@ async fn login_and_reconcile_rows_are_chained_and_found_by_user() {
             authz.clone(),
             Arc::new(NoRefs),
         )),
+        storage: super::gateway_fixture::metadata_storage(&pool, &authz),
         http: reqwest::Client::new(),
         auth: mock_auth(&base),
         batch_size: 10,

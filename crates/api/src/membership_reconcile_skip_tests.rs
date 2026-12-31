@@ -160,6 +160,7 @@ async fn users_with_unusable_ids_are_counted_and_skipped_without_reading_anythin
         db: db.clone(),
         authz: Arc::clone(&authz),
         directory: Arc::new(DirectoryStore::new(db.clone())),
+        storage: crate::routes::auth::gateway_fixture::metadata_storage(&db, &authz),
         data: Arc::new(data::DataStore::new(db, authz, Arc::new(NoRefs))),
         http: reqwest::Client::new(),
         auth: auth(&base),

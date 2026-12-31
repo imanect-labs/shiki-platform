@@ -14,6 +14,9 @@
 //!   ロールはログインの同期と同じ決め方（[`role_member::desired_roles`]・所属グループとロールの claim の元の属性
 //!   `roles`・D-140）。記録の無いロール（手で書いたタプル）には触れない。
 //!
+//! 組織の member を外したら、その組織の文書へパスワード付きの共有リンクで得た権限も片付ける
+//! （[`org_member::release_link_grants`]・#395。失敗しても storage の定期の掃除がやり直す）。
+//!
 //! # 監査
 //!
 //! 外したものは、主体を `system:membership-reconcile` にした監査に残す（組織は 1 つにつき 1 行、ロールは 1 人 1 回で
@@ -126,6 +129,8 @@ pub struct ReconcileDeps {
     pub directory: Arc<DirectoryStore>,
     /// 部署を外したら構造化データの購読へ知らせる（ログインの同期と同じ）。
     pub data: Arc<data::DataStore>,
+    /// 組織の member を外したら、その組織の文書にリンクで得た権限を片付ける（#395・ログインの同期と同じ）。
+    pub storage: Arc<storage::StorageService>,
     /// Keycloak の管理 API（上限時間つきのクライアント）。
     pub http: reqwest::Client,
     pub auth: AuthConfig,
@@ -495,6 +500,15 @@ async fn reconcile_user(
     if !revoked_roles.is_empty() {
         after_roles_revoked(deps, entry, &tenant, &groups, user_org, &revoked_roles).await;
     }
+    // 件数に応じて時間がかかるので、ロールの剥奪を先に済ませる。
+    org_member::release_link_grants(
+        &deps.storage,
+        MembershipSource::Reconcile,
+        &tenant,
+        &entry.user_id,
+        &revoked_orgs,
+    )
+    .await;
     UserOutcome::Checked {
         orgs: revoked_orgs.len(),
         roles: revoked_roles.len(),

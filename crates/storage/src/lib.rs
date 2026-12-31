@@ -35,6 +35,7 @@ pub mod directory;
 pub mod error;
 pub mod event;
 pub mod expiry_timer;
+pub mod former_member_timer;
 pub mod indexing;
 pub mod model;
 pub mod naming;
@@ -66,9 +67,10 @@ pub use object_store::{ObjectStore, ObjectStoreError, S3Config, S3ObjectStore};
 pub use pool_router::PoolRouter;
 pub use service::{
     backfill_direct_shares, named_scan_sql, redo_direct_share_backfill, shared_scan_sql,
-    spawn_direct_share_backfill, sync_direct_shares, DirectShareBackfill, NodeLabel, OrgTemplate,
-    OrgTemplateDraft, OrgTemplateKind, RevertOutcome, StorageService, WriteAtOutcome,
-    MAX_NODE_LABELS, MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE,
-    NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS,
+    spawn_direct_share_backfill, sync_direct_shares, DirectShareBackfill, FormerMemberSweep,
+    LinkGrantHolder, NodeLabel, OrgTemplate, OrgTemplateDraft, OrgTemplateKind, RevertOutcome,
+    StorageService, WriteAtOutcome, MAX_NODE_LABELS, MAX_TEMPLATE_DESCRIPTION,
+    MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK,
+    SHARED_SCAN_MAX_CHECKS,
 };
 pub use tenant::{Tenant, TenantPlacement, TenantStatus, TenantStore};

@@ -79,11 +79,12 @@ impl AuthzClient for RoleAuthz {
         _object: &FgaObject,
         _consistency: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(self
-            .grants
-            .read()
-            .unwrap()
-            .contains(&(subject.as_str().to_string(), relation)))
+        let grants = self.grants.read().unwrap();
+        let has = |r| grants.contains(&(subject.as_str().to_string(), r));
+        // リンクで付いた editor は editor・viewer を含意する（本物のモデルと同じ）。
+        Ok(has(relation)
+            || (matches!(relation, Relation::Editor | Relation::Viewer)
+                && has(Relation::EditorViaLink)))
     }
 
     async fn write_tuple(
@@ -97,19 +98,28 @@ impl AuthzClient for RoleAuthz {
 
     async fn delete_tuple(
         &self,
-        _subject: &Subject,
-        _relation: Relation,
+        subject: &Subject,
+        relation: Relation,
         _object: &FgaObject,
     ) -> Result<bool, AuthzError> {
+        self.grants
+            .write()
+            .unwrap()
+            .remove(&(subject.as_str().to_string(), relation));
         Ok(true)
     }
 
     async fn read_tuples(
         &self,
-        _object: &FgaObject,
+        object: &FgaObject,
         _relation: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        Ok(vec![])
+        // どのノードにも持ち主のタプルがある。
+        Ok(vec![ReadTupleKey {
+            user: "user:default|owner".into(),
+            relation: "owner".into(),
+            object: object.as_str().into(),
+        }])
     }
 
     async fn list_objects(
@@ -304,6 +314,7 @@ struct Harness {
     addr: SocketAddr,
     authz: Arc<RoleAuthz>,
     pool: PgPool,
+    storage: Arc<storage::StorageService>,
     node_id: Uuid,
 }
 
@@ -480,7 +491,7 @@ async fn setup() -> Option<Harness> {
         jwks,
         sessions,
         http: reqwest::Client::new(),
-        storage: storage_svc,
+        storage: Arc::clone(&storage_svc),
         collab: collab_hub,
         tabular: tabular_svc,
         artifacts,
@@ -530,6 +541,7 @@ async fn setup() -> Option<Harness> {
         addr,
         authz: authz_mock,
         pool,
+        storage: storage_svc,
         node_id,
     })
 }
@@ -738,6 +750,14 @@ async fn revocation_disconnects_session() {
 
     // 剥奪 → 再チェック（200ms 間隔）で Close が届き、ストリームが終端すること。
     h.authz.revoke_all(&alice);
+    assert!(
+        closed_by_server(&mut ws).await,
+        "剥奪後にサーバから切断されること"
+    );
+}
+
+/// サーバから切断されるまで待つ（5 秒以内に切れなければ `false`）。
+async fn closed_by_server(ws: &mut Ws) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut closed = false;
     while tokio::time::Instant::now() < deadline {
@@ -751,7 +771,51 @@ async fn revocation_disconnects_session() {
             Err(_) => break,
         }
     }
-    assert!(closed, "剥奪後にサーバから切断されること");
+    closed
+}
+
+/// リンクで付いた権限の片付け（#395）も、共有解除と同じく接続を切断する。
+#[tokio::test]
+async fn link_grant_cleanup_disconnects_session() {
+    let Some(h) = setup().await else { return };
+    let alice = subject_of("alice");
+    h.authz.grant(&alice, Relation::EditorViaLink);
+    let link = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO node_share_link (link_id, node_id, tenant_id, org, kind, audience, role, token, \
+           password_hash, created_by, updated_by) \
+         VALUES ($1, $2, 'default', 'acme', 'file', 'organization', 'editor', $1::text, 'x', 'o', 'o')",
+    )
+    .bind(link)
+    .bind(h.node_id)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO node_share_link_grant (link_id, node_id, user_id, tenant_id, kind, role) \
+         VALUES ($1, $2, 'alice', 'default', 'file', 'editor')",
+    )
+    .bind(link)
+    .bind(h.node_id)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let mut ws = connect_ws(&h, "sid-alice").await.unwrap();
+    let doc = Doc::new();
+    edit_and_send(&mut ws, &doc, 0, "before cleanup").await;
+
+    // alice は組織の member ではない（認可のダブルに member が無い）。
+    let revoked = h
+        .storage
+        .revoke_link_grants_of_former_member("default", "acme", "alice", "system:test")
+        .await
+        .unwrap();
+    assert_eq!(revoked, 1);
+    assert!(
+        closed_by_server(&mut ws).await,
+        "片付けの後に切断されること"
+    );
 }
 
 /// relation が無い主体は WS ハンドシェイク前に HTTP で拒否される。

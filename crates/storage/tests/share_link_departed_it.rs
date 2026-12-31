@@ -1,0 +1,625 @@
+//! 組織を離れた人の、パスワード付き共有リンクで付いた権限の片付け（#395・PIT-53）の結合テスト。
+//!
+//! 実 Postgres と OpenFGA が必要（`STORAGE_TEST_DATABASE_URL`・`OPENFGA_TEST_URL`）。掃除は DB の全部を見るので、
+//! 共有の DB で流すとほかのテストの権限まで消す。テストごとに専用の DB を作る。
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::pedantic,
+    clippy::cognitive_complexity
+)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use authz::client::{OpenFgaClient, OpenFgaConfig};
+use authz::{
+    AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, ObjectType, Principal,
+    ReadTupleKey, Relation, Subject, TenantId,
+};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use storage::object_store::S3Config;
+use storage::{
+    GeneralAccessLevel, LinkGrantHolder, ObjectStore, S3ObjectStore, ShareLink, ShareRole,
+    ShareTarget, StorageError, StorageService,
+};
+use uuid::Uuid;
+
+#[path = "../../chat/tests/isolated_db/mod.rs"]
+mod isolated_db;
+
+use isolated_db::IsolatedDb;
+
+const TENANT: &str = "t1";
+const ORG: &str = "acme";
+const PASSWORD: &str = "pw-12345";
+const ACTOR: &str = "system:test";
+
+/// 実 OpenFGA に流し、判定と剥奪だけを失敗させられるクライアント。
+struct Flaky {
+    inner: OpenFgaClient,
+    fail_check: AtomicBool,
+    fail_delete: AtomicBool,
+}
+
+fn down() -> AuthzError {
+    AuthzError::Unexpected {
+        status: 503,
+        body: "試しの障害".into(),
+    }
+}
+
+#[async_trait]
+impl AuthzClient for Flaky {
+    async fn check(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+        c: Consistency,
+    ) -> Result<bool, AuthzError> {
+        if self.fail_check.load(Ordering::SeqCst) {
+            return Err(down());
+        }
+        self.inner.check(s, r, o, c).await
+    }
+    async fn write_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        self.inner.write_tuple(s, r, o).await
+    }
+    async fn delete_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(down());
+        }
+        self.inner.delete_tuple(s, r, o).await
+    }
+    async fn read_tuples(
+        &self,
+        o: &FgaObject,
+        r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        self.inner.read_tuples(o, r).await
+    }
+    async fn list_objects(
+        &self,
+        s: &Subject,
+        r: Relation,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        self.inner.list_objects(s, r, t).await
+    }
+    async fn delete_object_tuples(&self, o: &FgaObject) -> Result<u32, AuthzError> {
+        self.inner.delete_object_tuples(o).await
+    }
+    async fn read_subject_objects(
+        &self,
+        s: &Subject,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        self.inner.read_subject_objects(s, t).await
+    }
+}
+
+struct Env {
+    service: Arc<StorageService>,
+    pool: PgPool,
+    fga: Arc<Flaky>,
+    _db: IsolatedDb,
+}
+
+async fn connect_fga() -> Option<Arc<Flaky>> {
+    let Ok(base_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
+        eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
+        return None;
+    };
+    let inner = OpenFgaClient::connect(
+        reqwest::Client::new(),
+        &OpenFgaConfig {
+            base_url,
+            store_name: format!("shiki-departed-it-{}", Uuid::new_v4().simple()),
+        },
+        &authz::model::default_model(),
+    )
+    .await
+    .expect("OpenFGA へ接続できること");
+    Some(Arc::new(Flaky {
+        inner,
+        fail_check: AtomicBool::new(false),
+        fail_delete: AtomicBool::new(false),
+    }))
+}
+
+fn service_on(pool: &PgPool, fga: Arc<Flaky>) -> Arc<StorageService> {
+    // フォルダしか作らないので、オブジェクトストアへは繋がない。
+    let store: Arc<dyn ObjectStore> = Arc::new(S3ObjectStore::new(&S3Config {
+        internal_endpoint: "http://localhost:9000".into(),
+        public_endpoint: "http://localhost:9000".into(),
+        bucket: "unused".into(),
+        access_key: "unused".into(),
+        secret_key: "unused".into(),
+        region: "us-east-1".into(),
+        presign_get_ttl_secs: 300,
+        presign_put_ttl_secs: 900,
+        cors_allowed_origins: vec![],
+    }));
+    Arc::new(StorageService::new(
+        pool.clone(),
+        store,
+        fga,
+        Duration::from_secs(300),
+        Duration::from_secs(900),
+        1024 * 1024,
+    ))
+}
+
+async fn setup() -> Option<Env> {
+    let fga = connect_fga().await?;
+    let db = IsolatedDb::create("shiki_departed").await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(db.url())
+        .await
+        .expect("connect isolated");
+    Some(Env {
+        service: service_on(&pool, fga.clone()),
+        pool,
+        fga,
+        _db: db,
+    })
+}
+
+fn ctx(org: &str, uid: &str) -> AuthContext {
+    AuthContext::new(
+        Principal {
+            kind: authz::PrincipalKind::User,
+            id: uid.into(),
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: None,
+        },
+        org.into(),
+        TenantId::parse(TENANT).unwrap(),
+    )
+}
+
+impl Env {
+    /// 組織に入れる（redeem の判定は `MinimizeLatency` なので、見えるまで待つ）。
+    async fn join(&self, c: &AuthContext) {
+        let org = c.ns().organization(c.org());
+        self.fga
+            .write_tuple(&c.subject(), Relation::Member, &org)
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if self
+                .fga
+                .check(
+                    &c.subject(),
+                    Relation::Member,
+                    &org,
+                    Consistency::MinimizeLatency,
+                )
+                .await
+                .unwrap()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("member が見えない");
+    }
+
+    async fn leave(&self, c: &AuthContext) {
+        self.fga
+            .delete_tuple(
+                &c.subject(),
+                Relation::Member,
+                &c.ns().organization(c.org()),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn member(&self, org: &str, uid: &str) -> AuthContext {
+        let c = ctx(org, uid);
+        self.join(&c).await;
+        c
+    }
+
+    async fn folder(&self, owner: &AuthContext, name: &str) -> Uuid {
+        self.service
+            .create_folder(owner, None, name, None)
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn link(&self, owner: &AuthContext, node: Uuid, role: ShareRole) -> ShareLink {
+        self.service
+            .create_share_link(
+                owner,
+                node,
+                GeneralAccessLevel::Organization,
+                role,
+                None,
+                Some(PASSWORD),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn redeem(&self, c: &AuthContext, link: &ShareLink) -> Result<(), StorageError> {
+        self.service
+            .redeem_share_link(c, &link.token, Some(PASSWORD), None)
+            .await
+    }
+
+    /// その人のそのノードの via_link のタプルの本数。
+    async fn via_link(&self, c: &AuthContext, node: Uuid) -> usize {
+        self.fga
+            .read_tuples(&c.ns().folder(&node.to_string()), None)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|t| t.user == c.subject().as_str() && t.relation.ends_with("_via_link"))
+            .count()
+    }
+
+    /// その人のそのノードの台帳の行（有効・取り消し済み）の数。
+    async fn rows(&self, c: &AuthContext, node: Uuid) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE revoked_at IS NULL), \
+                    count(*) FILTER (WHERE revoked_at IS NOT NULL) \
+             FROM node_share_link_grant WHERE tenant_id = $1 AND node_id = $2 AND user_id = $3",
+        )
+        .bind(TENANT)
+        .bind(node)
+        .bind(&c.principal().id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn can_read(&self, c: &AuthContext, node: Uuid) -> bool {
+        self.fga
+            .check(
+                &c.subject(),
+                Relation::Viewer,
+                &c.ns().folder(&node.to_string()),
+                Consistency::HigherConsistency,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn clean(&self, c: &AuthContext) -> Result<usize, StorageError> {
+        self.service
+            .revoke_link_grants_of_former_member(TENANT, c.org(), &c.principal().id, ACTOR)
+            .await
+    }
+}
+
+/// 離れた人の、その組織の分だけがまとめて片付く。ほかの人・ほかの組織・明示の共有・owner の取り消しには触れない。
+#[tokio::test]
+async fn leaving_removes_only_that_persons_link_grants_in_that_org() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let carol = env.member(ORG, "carol").await;
+    let other_owner = env.member("other", "owner2").await;
+    let bob_other = env.member("other", "bob").await;
+
+    let doc = env.folder(&owner, "doc").await;
+    let second = env.folder(&owner, "second").await;
+    let shared = env.folder(&owner, "shared").await;
+    let foreign = env.folder(&other_owner, "foreign").await;
+    let viewer = env.link(&owner, doc, ShareRole::Viewer).await;
+    let editor = env.link(&owner, doc, ShareRole::Editor).await;
+    let denied = env.link(&owner, doc, ShareRole::Viewer).await;
+    let on_second = env.link(&owner, second, ShareRole::Viewer).await;
+    let on_shared = env.link(&owner, shared, ShareRole::Viewer).await;
+    let on_foreign = env.link(&other_owner, foreign, ShareRole::Viewer).await;
+    for l in [&viewer, &editor, &denied, &on_second, &on_shared] {
+        env.redeem(&bob, l).await.unwrap();
+    }
+    env.redeem(&bob_other, &on_foreign).await.unwrap();
+    env.redeem(&carol, &viewer).await.unwrap();
+    env.service
+        .share_node(
+            &owner,
+            shared,
+            &ShareTarget::User { id: "bob".into() },
+            ShareRole::Viewer,
+            None,
+        )
+        .await
+        .unwrap();
+    // owner が個別に取り消した行。
+    env.service
+        .revoke_share_link_grant(&owner, denied.link_id, "bob", None)
+        .await
+        .unwrap();
+    assert_eq!(env.via_link(&bob, doc).await, 2);
+    assert_eq!(env.rows(&bob, doc).await, (2, 1));
+
+    // いまも member なら何もしない。
+    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+    assert_eq!(env.rows(&bob, doc).await, (2, 1));
+
+    env.leave(&bob).await;
+    assert_eq!(env.clean(&bob).await.unwrap(), 3);
+    for (node, revoked) in [(doc, 1), (second, 0), (shared, 0)] {
+        assert_eq!(env.via_link(&bob, node).await, 0);
+        assert_eq!(env.rows(&bob, node).await, (0, revoked));
+    }
+    assert!(!env.can_read(&bob, doc).await);
+    assert!(env.can_read(&bob, shared).await, "明示の共有は残る");
+    assert_eq!(
+        env.via_link(&carol, doc).await,
+        1,
+        "残っている人は変わらない"
+    );
+    assert_eq!(env.rows(&carol, doc).await, (1, 0));
+    assert_eq!(
+        env.via_link(&bob_other, foreign).await,
+        1,
+        "別の組織の文書は変わらない"
+    );
+    assert_eq!(env.rows(&bob_other, foreign).await, (1, 0));
+
+    // 監査: システムを主体に、ノードごとに 1 行がチェーンに残る。
+    let audits: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
+        "SELECT actor, metadata, entry_hash IS NOT NULL FROM audit_log \
+         WHERE tenant_id = $1 AND org = $2 AND action = 'node.share_link.grant.revoke' \
+           AND actor = $3 AND object_id = $4",
+    )
+    .bind(TENANT)
+    .bind(ORG)
+    .bind(ACTOR)
+    .bind(doc.to_string())
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits.len(), 1, "{audits:?}");
+    assert_eq!(audits[0].1["reason"], "left_organization");
+    assert_eq!(audits[0].1["user_id"], "bob");
+    assert_eq!(audits[0].1["link_ids"].as_array().unwrap().len(), 2);
+    assert!(audits[0].2);
+
+    // もう一度呼んでも何も起きない。
+    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+
+    // 戻った人は、パスワードを入れ直せば開ける。owner が取り消したリンクでは開けない。
+    env.join(&bob).await;
+    assert!(!env.can_read(&bob, doc).await);
+    assert!(matches!(
+        env.redeem(&bob, &denied).await,
+        Err(StorageError::Forbidden)
+    ));
+    env.redeem(&bob, &viewer).await.unwrap();
+    assert!(env.can_read(&bob, doc).await);
+}
+
+/// 確かめられない・外せないときは何も消さず、次の掃除で終わる。
+#[tokio::test]
+async fn failures_remove_nothing_and_the_sweep_finishes_later() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Editor).await;
+    env.redeem(&bob, &link).await.unwrap();
+    env.leave(&bob).await;
+    let untouched = async || {
+        assert_eq!(env.via_link(&bob, doc).await, 1);
+        assert_eq!(env.rows(&bob, doc).await, (1, 0));
+    };
+
+    env.fga.fail_check.store(true, Ordering::SeqCst);
+    assert!(env.clean(&bob).await.is_err());
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.failed, r.revoked_nodes), (1, 0));
+    env.fga.fail_check.store(false, Ordering::SeqCst);
+    untouched().await;
+
+    env.fga.fail_delete.store(true, Ordering::SeqCst);
+    assert!(env.clean(&bob).await.is_err());
+    env.fga.fail_delete.store(false, Ordering::SeqCst);
+    untouched().await;
+
+    // つなぐ先のストアを間違えると全員が member でないように見える。ノードのタプルが無いので消さない。
+    let empty = service_on(&env.pool, connect_fga().await.unwrap());
+    let r = empty
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.failed, r.revoked_nodes), (1, 0));
+    untouched().await;
+
+    // テナントの撤去・移行の間は手を出さない。
+    let mut busy = env.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 118488))")
+        .bind(TENANT)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+    busy.rollback().await.unwrap();
+    untouched().await;
+
+    // この人の member はもう外れているが、掃除が台帳から見つけて終える。タイマから回す。
+    let timer = storage::former_member_timer::spawn_with(
+        env.service.clone(),
+        Duration::ZERO,
+        Duration::from_millis(50),
+    );
+    for _ in 0..200 {
+        if env.rows(&bob, doc).await == (0, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    timer.abort();
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    assert_eq!(env.via_link(&bob, doc).await, 0);
+}
+
+/// 解錠と片付けが重なっても、台帳から参照されないタプルを残さない。member の確認の後に付いた権限は次の掃除で消える。
+#[tokio::test]
+async fn a_redeem_racing_with_the_cleanup_leaves_no_orphan_tuple() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+
+    // 解錠を「member の確認の後・ノードのロックの前」で止め、その間に離れて片付けまで終わらせる。
+    let mut gate = env.pool.begin().await.unwrap();
+    let key: i64 = sqlx::query_scalar("SELECT hashtextextended('share_link:' || $1, 0)")
+        .bind(doc.to_string())
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let redeem = tokio::spawn({
+        let (service, bob, token) = (env.service.clone(), bob.clone(), link.token.clone());
+        async move {
+            service
+                .redeem_share_link(&bob, &token, Some(PASSWORD), None)
+                .await
+        }
+    });
+    let mut waiting = false;
+    for _ in 0..400 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(waiting, "解錠がロック待ちに入る");
+    env.leave(&bob).await;
+    assert_eq!(env.clean(&bob).await.unwrap(), 0, "まだ行が無い");
+    gate.rollback().await.unwrap();
+    redeem.await.unwrap().unwrap();
+    // タプルには必ず台帳の行がある。
+    assert_eq!(env.via_link(&bob, doc).await, 1);
+    assert_eq!(env.rows(&bob, doc).await, (1, 0));
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!(r.revoked_nodes, 1);
+    assert_eq!(env.via_link(&bob, doc).await, 0);
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+
+    // 同時に走らせても、タプルだけが残ることはない。
+    for _ in 0..10 {
+        env.join(&bob).await;
+        let left = async {
+            env.leave(&bob).await;
+            env.clean(&bob).await
+        };
+        let (_, cleaned) = tokio::join!(env.redeem(&bob, &link), left);
+        cleaned.unwrap();
+        if env.via_link(&bob, doc).await > 0 {
+            assert_eq!(env.rows(&bob, doc).await, (1, 0), "行の無いタプルが残った");
+        }
+        env.service
+            .sweep_link_grants_of_former_members(None, 10)
+            .await
+            .unwrap();
+        assert_eq!(env.via_link(&bob, doc).await, 0);
+        assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    }
+}
+
+/// 掃除は少しずつ進んで 1 周し、離れた人だけを片付ける。続けて失敗したら止まり、位置は進める。
+#[tokio::test]
+async fn the_sweep_pages_through_everyone_and_stops_on_repeated_failures() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+    let mut people = Vec::new();
+    for i in 0..5 {
+        let c = env.member(ORG, &format!("u{i}")).await;
+        env.redeem(&c, &link).await.unwrap();
+        people.push(c);
+    }
+    for i in [1, 4] {
+        env.leave(&people[i]).await;
+    }
+
+    env.fga.fail_check.store(true, Ordering::SeqCst);
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    env.fga.fail_check.store(false, Ordering::SeqCst);
+    assert_eq!((r.checked, r.failed), (3, 3), "3 人続けて失敗したら止める");
+    assert_eq!(r.next, None, "1 ページで読み終えていれば頭に戻る");
+
+    let (mut after, mut checked, mut revoked, mut pages) = (None, 0, 0, 0);
+    loop {
+        let r = env
+            .service
+            .sweep_link_grants_of_former_members(after.as_ref(), 2)
+            .await
+            .unwrap();
+        checked += r.checked;
+        revoked += r.revoked_nodes;
+        pages += 1;
+        after = r.next;
+        if after.is_none() {
+            break;
+        }
+        if pages == 1 {
+            let expected = LinkGrantHolder {
+                tenant_id: TENANT.into(),
+                user_id: "u1".into(),
+            };
+            assert_eq!(after, Some(expected));
+        }
+        assert!(pages < 10);
+    }
+    assert_eq!((checked, revoked, pages), (5, 2, 3));
+    for (i, c) in people.iter().enumerate() {
+        let left = i == 1 || i == 4;
+        assert_eq!(env.via_link(c, doc).await, usize::from(!left), "u{i}");
+        assert_eq!(env.rows(c, doc).await, (i64::from(!left), 0), "u{i}");
+    }
+}
