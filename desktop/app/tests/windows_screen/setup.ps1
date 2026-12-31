@@ -4,6 +4,9 @@
 # 保護の機能（Defender・SmartScreen・証明書の検査）には触らない。
 param([switch] $Notifications, [switch] $Japanese)
 $ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted") {
+  throw "GitHub の使い捨てのランナーだけで動かす（通知の設定と入力の言語を変える）"
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
 
 if ($Notifications) {

@@ -21,10 +21,31 @@
     const event = { seq: seq++, target: target.id, type, text: text(target), ...more };
     fetch("/event", { method: "POST", body: JSON.stringify(event) });
   }
-  // 画面の点で、変換中の文字がある所を返す。
-  function place(target) {
-    const range = getSelection().rangeCount && target !== field ? getSelection().getRangeAt(0) : null;
-    const box = range?.getClientRects()[0] ?? target.getBoundingClientRect();
+  // 欄の中の文字がある所（ページの中の位置）。文字が無いか測れなければ null。欄全体では代用しない。
+  function textBox(target) {
+    if (target === chat) {
+      const range = document.createRange();
+      range.selectNodeContents(chat);
+      return range.getClientRects()[0] ?? null;
+    }
+    if (field.value === "") return null;
+    // input の中の文字の位置は DOM から取れないので、同じ書体で幅を測る。
+    const style = getComputedStyle(field);
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = style.font;
+    const box = field.getBoundingClientRect();
+    const inset = (side) => parseFloat(style[`border${side}Width`]) + parseFloat(style[`padding${side}`]);
+    const left = box.left + inset("Left") - field.scrollLeft;
+    return {
+      left,
+      top: box.top + inset("Top"),
+      right: left + pen.measureText(field.value).width,
+      bottom: box.bottom - inset("Bottom"),
+    };
+  }
+  // 画面の点に直す。
+  function onScreen(box) {
+    if (!box) return null;
     const ratio = devicePixelRatio;
     const left = screenX + (outerWidth - innerWidth) / 2;
     const top = screenY + (outerHeight - innerHeight) - (outerWidth - innerWidth) / 2;
@@ -38,7 +59,7 @@
   }
   for (const target of [field, chat]) {
     for (const type of ["compositionstart", "compositionupdate", "compositionend", "input", "focus"])
-      target.addEventListener(type, (e) => tell(target, type, { data: e.data ?? null, place: place(target) }));
+      target.addEventListener(type, (e) => tell(target, type, { data: e.data ?? null, place: onScreen(textBox(target)) }));
     target.addEventListener("keydown", (e) => {
       tell(target, "keydown", { key: e.key, code: e.keyCode, composing: e.isComposing });
       // web/src/components/prompt-kit/prompt-input-editor.tsx と同じ判定。
@@ -52,5 +73,6 @@
     e.preventDefault();
     send(field);
   });
-  tell(field, "ready", { field: place(field), chat: place(chat) });
+  const whole = (target) => onScreen(target.getBoundingClientRect());
+  tell(field, "ready", { field: whole(field), chat: whole(chat) });
 </script>

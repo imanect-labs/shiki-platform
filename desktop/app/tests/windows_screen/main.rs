@@ -30,6 +30,12 @@ const DETAIL: usize = 20;
 /// 画面に出ている絵と窓の絵が、これだけ（千分率）は同じこと。変換の候補の一覧が重なる分は違ってよい。
 const LIKENESS: usize = 800;
 
+/// GitHub の使い捨てのランナーか。設定を消し、ほかの窓を閉じるので、手元の PC では何もせずに止める。
+fn is_disposable(variable: impl Fn(&str) -> Option<String>) -> bool {
+    variable("GITHUB_ACTIONS").as_deref() == Some("true")
+        && variable("RUNNER_ENVIRONMENT").as_deref() == Some("github-hosted")
+}
+
 fn folder(variable: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(variable).unwrap())
 }
@@ -40,10 +46,6 @@ struct Installed;
 impl Installed {
     /// 初めての人（`None`）か、前にアドレスを入れた人として、スタートメニューの項目から開く。
     fn open(address: Option<&str>) -> Self {
-        assert!(
-            std::env::var_os("SHIKI_DESKTOP_SHOTS").is_some(),
-            "使い捨ての環境だけで動かす（アプリの設定を消し、ほかの窓を最小化する）"
-        );
         let app = Self;
         app.close();
         for place in ["APPDATA", "LOCALAPPDATA"] {
@@ -132,7 +134,16 @@ fn photograph(window: &Window, name: &str) {
     alone.save(&format!("{name}-window"));
 }
 
+/// どのテストも、Windows の状態に触る前にここを通る。
 fn prepare() -> World {
+    assert!(
+        is_disposable(|name| std::env::var(name).ok()),
+        "GitHub の使い捨てのランナーだけで動かす（アプリの設定を消し、ほかの窓を閉じる）"
+    );
+    assert!(
+        std::env::var_os("SHIKI_DESKTOP_SHOTS").is_some(),
+        "写真の置き場所が無い"
+    );
     screen::use_real_pixels();
     screen::clear_desktop();
     let world = World::new();
@@ -218,16 +229,40 @@ impl Field<'_> {
     }
 }
 
-/// 候補の一覧が、変換中の文字（の行）のすぐ下かすぐ上にあること。
-fn assert_beside(candidates: &Window, [left, top, right, bottom]: [i32; 4]) {
-    const NEAR: i32 = 40;
-    let [list_left, list_top, list_right, list_bottom] = candidates.area;
-    println!("変換中の文字 {left},{top},{right},{bottom} 候補の一覧 {candidates:?}");
+/// 候補の一覧が、変換中の文字のすぐ下かすぐ上にあり、横の範囲も重なっていること。
+fn is_beside(
+    [list_left, list_top, list_right, list_bottom]: [i32; 4],
+    [left, top, right, bottom]: [i32; 4],
+) -> bool {
+    /// 文字の下線と行の高さの分。1 行（24 点ほど）より小さくする。
+    const NEAR: i32 = 16;
     let level = (list_top - bottom).abs() <= NEAR || (list_bottom - top).abs() <= NEAR;
-    assert!(
-        level && list_left <= right + NEAR && list_right >= left - NEAR,
-        "候補の一覧が文字から離れている"
-    );
+    level && list_left < right && list_right > left
+}
+
+#[test]
+fn a_candidate_list_away_from_the_text_is_noticed() {
+    // 実際に撮れた位置（文字は幅 87 点、一覧は幅 132 点）。
+    let text = [44, 245, 131, 269];
+    assert!(is_beside([2, 269, 134, 525], text));
+    assert!(is_beside([2, -11, 134, 245], text), "上に出る場合");
+    assert!(!is_beside([381, 269, 513, 525], text), "右へ 250 点");
+    assert!(!is_beside([2, 319, 134, 575], text), "下へ 50 点");
+}
+
+#[test]
+fn only_a_hosted_runner_is_disposable() {
+    let on = |actions: Option<&'static str>, kind: Option<&'static str>| {
+        is_disposable(|name| match name {
+            "GITHUB_ACTIONS" => actions.map(str::to_owned),
+            "RUNNER_ENVIRONMENT" => kind.map(str::to_owned),
+            _ => None,
+        })
+    };
+    assert!(on(Some("true"), Some("github-hosted")));
+    assert!(!on(None, None), "手元の PC");
+    assert!(!on(Some("true"), Some("self-hosted")));
+    assert!(!on(None, Some("github-hosted")));
 }
 
 /// 日本語入力をオンにし、1 文字打って本当に変換中になるのを確かめてから消す。次に起きる出来事の番号を返す。
@@ -294,8 +329,15 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     });
     sleep(Duration::from_millis(500));
     photograph(web, &format!("ime-{target}-2-candidates"));
-    let place: [i32; 4] = serde_json::from_value(typed["place"].clone()).unwrap();
-    assert_beside(&candidates.unwrap(), place);
+    // 出来事の `input` は、文字が画面に入った後に届く。いま変換中の文字の位置と比べる。
+    let shown = field.wait("変換中の文字の位置", "input", |_| true);
+    let text: [i32; 4] = serde_json::from_value(shown["place"].clone()).unwrap();
+    let list = candidates.unwrap().area;
+    println!(
+        "変換中の文字 {} の位置 {text:?} 候補の一覧 {list:?}",
+        shown["text"]
+    );
+    assert!(is_beside(list, text), "候補の一覧が文字から離れている");
 
     screen::press(ENTER);
     let settled = field.wait("変換が決まる", "compositionend", |_| true);
@@ -372,9 +414,17 @@ fn a_notification_is_shown_and_opens_the_app() {
         screen::foreground().process != web.process
     });
 
-    let listed = app.command(json!({ "notify": { "text": TEXT, "path": "/approvals" } }));
-    app.wait_event("notification submitted");
-    assert_eq!(listed, 1, "通知の一覧に残っていない");
+    let listed = |tag: &str| {
+        let tags = app.command(json!("notifications"));
+        tags.as_array().unwrap().iter().any(|listed| listed == tag)
+    };
+    // 途中で落ちた前の回の通知が残っていても、数え間違えない。
+    app.command(json!("clear_notifications"));
+    let tag = format!("test-{}", std::process::id());
+    assert!(!listed(&tag));
+    app.command(json!({ "notify": { "tag": tag, "text": TEXT, "path": "/approvals" } }));
+    app.wait_event(&format!("notification submitted {tag}"));
+    wait_for("今回の通知が一覧に残る", || listed(&tag));
     let mut toast = None;
     wait_for("通知が画面に出る", || {
         toast = screen::windows()
@@ -392,7 +442,7 @@ fn a_notification_is_shown_and_opens_the_app() {
     assert!(photo.crop(toast.area).detail() >= DETAIL);
 
     screen::click(toast.center());
-    app.wait_event("notification activated");
+    app.wait_event(&format!("notification activated {tag}"));
     app.wait_url("web", &world.shiki.url("/approvals"));
     wait_for("アプリが前に出る", || {
         screen::foreground().process == web.process
@@ -400,4 +450,12 @@ fn a_notification_is_shown_and_opens_the_app() {
     world.shiki.wait_hit("/approvals");
     sleep(Duration::from_secs(1));
     Photo::screen().save("notification-2-opened");
+
+    // 片付けが本当に効くことも、残した通知で確かめる。
+    app.command(json!({ "notify": { "tag": "left", "text": "片付ける通知", "path": "/" } }));
+    wait_for("片付ける前の通知", || listed("left"));
+    app.command(json!("clear_notifications"));
+    wait_for("通知の片付け", || {
+        app.command(json!("notifications")) == json!([])
+    });
 }

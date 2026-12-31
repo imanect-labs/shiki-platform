@@ -38,12 +38,19 @@ enum Command {
     /// まだ解放されていない Web の窓の数。
     #[cfg(target_os = "macos")]
     LiveWebviews,
-    /// OS の通知を出す。押すとアプリが前に出て、Shiki の `path` を開く。
+    /// OS の通知を、名札 `tag` を付けて出す。押すとアプリが前に出て、Shiki の `path` を開く。
     #[cfg(windows)]
     Notify {
+        tag: String,
         text: String,
         path: String,
     },
+    /// 通知の一覧に残っている、`Notify` で出した通知の名札。
+    #[cfg(windows)]
+    Notifications,
+    /// `Notify` で出した通知を、一覧から消す。
+    #[cfg(windows)]
+    ClearNotifications,
     /// 開いている窓と URL。
     Windows,
     Exit,
@@ -155,8 +162,18 @@ fn run(app: &AppHandle, command: Command) -> Value {
             }
         }
         #[cfg(windows)]
-        Command::Notify { text, path } => match notify::show(app, &text, path) {
-            Ok(listed) => json!({ "value": listed }),
+        Command::Notify { tag, text, path } => match notify::show(app, &tag, &text, path) {
+            Ok(()) => json!({}),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
+        #[cfg(windows)]
+        Command::Notifications => match notify::listed(app) {
+            Ok(tags) => json!({ "value": tags }),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
+        #[cfg(windows)]
+        Command::ClearNotifications => match notify::clear(app) {
+            Ok(()) => json!({}),
             Err(error) => json!({ "error": error.to_string() }),
         },
         Command::Windows => {

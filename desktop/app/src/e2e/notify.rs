@@ -3,7 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use tauri::{AppHandle, Manager};
-use windows::core::HSTRING;
+use windows::core::{HRESULT, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
@@ -13,14 +13,42 @@ use windows::UI::Notifications::{
 use super::log;
 use crate::state::AppState;
 
+/// この口が出した通知の印。片付けるときに、これだけを消す。
+const GROUP: &str = "e2e";
+
 /// 押した結果を受け取るまで手放さない。
 static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
-/// 通知を OS に渡し、通知の一覧に残っている数を返す。
-///
 /// 送り主は、インストーラーがスタートメニューに作るショートカットの名前（identifier）で OS に伝わる。
-pub fn show(app: &AppHandle, text: &str, path: String) -> windows::core::Result<u32> {
-    let sender = HSTRING::from(app.config().identifier.as_str());
+fn sender(app: &AppHandle) -> HSTRING {
+    HSTRING::from(app.config().identifier.as_str())
+}
+
+/// 通知の一覧に残っている、この口が出した通知の名札（tag）。
+pub fn listed(app: &AppHandle) -> windows::core::Result<Vec<String>> {
+    let mut tags = Vec::new();
+    for toast in &ToastNotificationManager::History()?.GetHistoryWithId(&sender(app))? {
+        if toast.Group()? == GROUP {
+            tags.push(toast.Tag()?.to_string());
+        }
+    }
+    Ok(tags)
+}
+
+/// この口が出した通知を、一覧から消す。途中で落ちた前の回の分も消える。
+pub fn clear(app: &AppHandle) -> windows::core::Result<()> {
+    /// 「要素が見つからない」。消すものが無いだけなので、失敗にしない。
+    const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+    match ToastNotificationManager::History()?
+        .RemoveGroupWithId(&HSTRING::from(GROUP), &sender(app))
+    {
+        Err(error) if error.code() == NOT_FOUND => Ok(()),
+        result => result,
+    }
+}
+
+/// 通知を、名札 `tag` を付けて OS に渡す。
+pub fn show(app: &AppHandle, tag: &str, text: &str, path: String) -> windows::core::Result<()> {
     let content = XmlDocument::new()?;
     content.LoadXml(&HSTRING::from(
         "<toast><visual><binding template='ToastGeneric'><text>Shiki</text><text/></binding></visual></toast>",
@@ -31,9 +59,11 @@ pub fn show(app: &AppHandle, text: &str, path: String) -> windows::core::Result<
     line.AppendChild(&content.CreateTextNode(&HSTRING::from(text))?)?;
 
     let toast = ToastNotification::CreateToastNotification(&content)?;
-    let clicked = app.clone();
+    toast.SetTag(&HSTRING::from(tag))?;
+    toast.SetGroup(&HSTRING::from(GROUP))?;
+    let (clicked, name) = (app.clone(), tag.to_owned());
     toast.Activated(&TypedEventHandler::new(move |_, _| {
-        log("notification", "activated");
+        log("notification", &format!("activated {name}"));
         let (app, path) = (clicked.clone(), path.clone());
         if let Err(error) = clicked.run_on_main_thread(move || open(&app, &path)) {
             eprintln!("e2e: 主スレッドに渡せない: {error}");
@@ -58,15 +88,13 @@ pub fn show(app: &AppHandle, text: &str, path: String) -> windows::core::Result<
             Ok(())
         },
     ))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&sender)?.Show(&toast)?;
-    log("notification", "submitted");
+    ToastNotificationManager::CreateToastNotifierWithId(&sender(app))?.Show(&toast)?;
+    log("notification", &format!("submitted {tag}"));
     SHOWN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(toast);
-    ToastNotificationManager::History()?
-        .GetHistoryWithId(&sender)?
-        .Size()
+    Ok(())
 }
 
 fn open(app: &AppHandle, path: &str) {

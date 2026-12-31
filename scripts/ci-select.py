@@ -525,7 +525,7 @@ def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     PR では変更から選んで速く回し、取りこぼしはマージ前（マージキュー）の全量で止める。docs だけの変更まで
     全量にすると、キューの待ち時間が CI 1 回分（約 30 分）伸びるだけなので、選択と同じ無視規則で外す。
     """
-    if any(not is_ignored(f) for f in files):
+    if any(not is_ignored(f) and f != DESKTOP_SCREEN_WORKFLOW for f in files):
         return True, []
     return False, files
 
