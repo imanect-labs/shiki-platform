@@ -62,19 +62,30 @@ RAG / sandbox / office は既定で**オフ**。該当機能を触る変更で�
 import { test } from "@playwright/test";
 import { loginViaKeycloak } from "./helpers";
 
-test.use({ deviceScaleFactor: 2 });
+// 幅だけを 390px にしてもタッチの見た目（pointer-coarse・常に出る行メニューなど）にならないので、
+// スマホは hasTouch・isMobile も付ける。
+const DEVICES = {
+  pc: { viewport: { width: 1280, height: 800 } },
+  phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+} as const;
 
-for (const theme of ["light", "dark"] as const) {
-  test(`対象画面 ${theme}`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: theme });
-    await loginViaKeycloak(page);
-    await page.goto("/<対象パス>");
-    await page.waitForLoadState("networkidle");
-    // 出力先は test-results/ にする（web/.gitignore 済み。他の場所だと
-    // 生成画像を誤ってコミットする）。
-    await page.screenshot({ path: `test-results/target-${theme}.png`, fullPage: true });
-  });
-}
+test("対象画面", async ({ browser, page }) => {
+  test.setTimeout(180_000);
+  await loginViaKeycloak(page); // ログインは PC の画面で済ませ、セッションを引き継ぐ
+  const storageState = await page.context().storageState();
+  for (const [device, options] of Object.entries(DEVICES)) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      const ctx = await browser.newContext({ storageState, deviceScaleFactor: 2, colorScheme, ...options });
+      const shot = await ctx.newPage();
+      await shot.goto("/<対象パス>");
+      await shot.waitForLoadState("networkidle");
+      // 出力先は test-results/ にする（web/.gitignore 済み。他の場所だと
+      // 生成画像を誤ってコミットする）。
+      await shot.screenshot({ path: `test-results/target-${device}-${colorScheme}.png`, fullPage: true });
+      await ctx.close();
+    }
+  }
+});
 ```
 
 ```bash
@@ -85,9 +96,9 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/_shot
 
 確認する軸:
 
-- **ライト / ダーク両テーマ**（`emulateMedia({ colorScheme })`）。
+- **ライト / ダーク両テーマ**（`colorScheme`）。
 - **`deviceScaleFactor: 2`** — 等倍だと線の歪みや余白のズレが見えない。
-- **狭幅**（`page.setViewportSize({ width: 390, height: 844 })`。`md`（768px）未満の見た目を見る）とパネル開閉状態。
+- **スマホ**（390px ＋ タッチ。`md`（768px）未満の配置と、`pointer-coarse` の大きさ・常に出る操作を見る）とパネル開閉状態。
 - 動きのある UI（画面遷移・共同編集・ドラッグ・ストリーミング）は `test.use({ video: "on" })` で録画し、実際に再生して見る。
 
 撮ったら**必ず自分の目で見る**。崩れ・違和感を直して再撮影し、納得いくまで反復する。
@@ -110,9 +121,10 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/_shot
 次の画像を見て、UI として破綻している箇所・不自然な箇所を挙げよ。
 
 画像:
-- <ROOT>/web/test-results/<name>-light.png（ライトテーマ）
-- <ROOT>/web/test-results/<name>-dark.png（ダークテーマ）
-- <ROOT>/web/test-results/<name>-narrow.png（幅 390px）
+- <ROOT>/web/test-results/target-pc-light.png（PC 幅 1280px・ライト）
+- <ROOT>/web/test-results/target-pc-dark.png（PC 幅 1280px・ダーク）
+- <ROOT>/web/test-results/target-phone-light.png（幅 390px・タッチ・ライト）
+- <ROOT>/web/test-results/target-phone-dark.png（幅 390px・タッチ・ダーク）
 
 この製品の見た目の決まり: <ROOT>/docs/guides/design-system.md を先に全部読む。
 お手本との比較のために <ROOT>/web/src/components/ 配下の既存画面のコードを読んでよい。
