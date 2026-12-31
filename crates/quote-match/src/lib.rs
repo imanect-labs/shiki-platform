@@ -30,15 +30,34 @@ pub struct Normalized {
 
 impl Normalized {
     pub fn new(source: &str) -> Self {
-        let mut chars = Vec::with_capacity(source.len());
-        let mut origins = Vec::with_capacity(source.len());
+        Self::with_capacity(source, source.len())
+    }
+
+    /// [`Self::new`] と同じ結果を、`budget` の範囲で作り、使った分を引く。足りなければ何も作らず `None` を返し、
+    /// `budget` は変えない。
+    ///
+    /// 量は、NFKC の途中で原文の文字を分解した後の文字数で数える（漢字・英数字は 1、「が」は 2、「㍿」は 4。照合で
+    /// 落とす空白・約物も数える）。原文の文字数も、正規化の途中と結果の文字数も、これを超えない。メモリを確保せずに
+    /// 数えられるので、作り始める前に足りるかどうかが決まる。結果が持つのは 1 文字あたり約 20 バイトまで。
+    pub fn new_within(source: &str, budget: &mut usize) -> Option<Self> {
+        let cost = decomposed_len(source, *budget)?;
+        *budget -= cost;
+        Some(Self::with_capacity(source, cost))
+    }
+
+    fn with_capacity(source: &str, capacity: usize) -> Self {
+        let mut chars = Vec::with_capacity(capacity);
+        let mut origins = Vec::with_capacity(capacity);
         for segment in segments(source) {
             for c in source[segment.clone()].nfkc() {
                 chars.push(fold(c));
                 origins.push(segment.clone());
             }
         }
-        let (spans, text) = kept(&chars).map(|(i, c)| (origins[i].clone(), c)).unzip();
+        let (mut spans, mut text): (Vec<_>, String) =
+            kept(&chars).map(|(i, c)| (origins[i].clone(), c)).unzip();
+        spans.shrink_to_fit();
+        text.shrink_to_fit();
         Normalized { text, spans }
     }
 
@@ -57,36 +76,64 @@ impl Normalized {
 
     /// 抜き書きが原文に現れる位置（バイト範囲）を、前から順に全部返す。無ければ空。
     ///
+    /// 数え方は [`Self::find_iter`]。出現が多くなり得るときは、そちらで必要な分だけ取る。
+    pub fn find_all(&self, excerpt: &str) -> Vec<Range<usize>> {
+        self.find_iter(excerpt).collect()
+    }
+
+    /// 抜き書きが原文に現れる位置（バイト範囲）を、前から順に 1 つずつ返す。
+    ///
     /// - 範囲は、一致した最初の文字から最後の文字まで。間の空白・約物は含み、両端の外側の約物は含まない。
     /// - **重なる出現も別々に返す**（「はははは」の中の「ははは」は 2 か所）。ただし原文の範囲が同じになる
     ///   もの（`⑪` → `11` の中の「1」）は 1 つにまとめる。
     /// - 正規化して空になる抜き書き（空白・約物だけ）は「見つからない」とする。
     /// - 部分文字列の照合なので、語や数値の途中にも一致する（「3.2%」は「13.2%」の中にも見つかる）。
-    pub fn find_all(&self, excerpt: &str) -> Vec<Range<usize>> {
+    pub fn find_iter<'a>(&'a self, excerpt: &str) -> impl Iterator<Item = Range<usize>> + 'a {
         let needle: Vec<char> = normalize(excerpt).chars().collect();
-        let mut found: Vec<Range<usize>> = Vec::new();
-        if needle.is_empty() {
-            return found;
-        }
         // KMP 法。重なる出現も、同じ文字が続く長い原文でも、長さの和に比例する時間で拾う。
         let borders = borders(&needle);
         let mut matched = 0;
-        for (i, c) in self.text.chars().enumerate() {
+        let mut last: Option<Range<usize>> = None;
+        // 探すものが無ければ原文を走査しない。
+        let text = if needle.is_empty() { "" } else { &self.text };
+        text.chars().enumerate().filter_map(move |(i, c)| {
             while matched > 0 && (matched == needle.len() || needle[matched] != c) {
                 matched = borders[matched - 1];
             }
             if needle[matched] == c {
                 matched += 1;
             }
-            if matched == needle.len() {
-                let span = self.spans[i + 1 - matched].start..self.spans[i].end;
-                if found.last() != Some(&span) {
-                    found.push(span);
-                }
+            if matched < needle.len() {
+                return None;
             }
-        }
-        found
+            let span = self.spans[i + 1 - matched].start..self.spans[i].end;
+            if last.as_ref() == Some(&span) {
+                return None;
+            }
+            last = Some(span.clone());
+            Some(span)
+        })
     }
+}
+
+/// 互換分解した後の文字数。`limit` を超えると分かった時点でやめて `None` を返す。
+fn decomposed_len(source: &str, limit: usize) -> Option<usize> {
+    // UTF-8 の 1 文字は 4 バイトまでなので、長すぎる原文は読まずに断れる。
+    if source.len().div_ceil(4) > limit {
+        return None;
+    }
+    let mut len = 0;
+    for c in source.chars() {
+        if c.is_ascii() {
+            len += 1;
+        } else {
+            decompose_compatible(c, |_| len += 1);
+        }
+        if len > limit {
+            return None;
+        }
+    }
+    Some(len)
 }
 
 /// KMP 法の表: `needle[..=i]` の、先頭と末尾に共通して現れる最長の部分（全体は除く）の長さ。
@@ -298,6 +345,41 @@ mod tests {
     }
 
     #[test]
+    fn budget_counts_decomposed_characters_before_normalizing() {
+        let cost = |source: &str| {
+            let mut budget = 1000;
+            let n = Normalized::new_within(source, &mut budget);
+            assert_eq!(n, Some(Normalized::new(source)), "{source:?}");
+            1000 - budget
+        };
+        assert_eq!(cost(""), 0);
+        assert_eq!(cost("漢字 a。"), 5);
+        assert_eq!((cost("が"), cost("ｶﾞ"), cost("㍿")), (2, 2, 4));
+        assert_eq!(cost("\u{FDFA}"), 18);
+        // 結合文字だけが続く、割れない長い区切り。U+0344 は 1 文字が 2 文字に分かれる。
+        assert_eq!(cost(&"\u{344}".repeat(500)), 1000);
+    }
+
+    #[test]
+    fn a_source_over_the_budget_leaves_the_budget_as_it_was() {
+        for source in [
+            "abcdef",
+            "\u{FDFA}",
+            "\u{344}\u{344}\u{344}",
+            "\u{20BB7}123456789",
+        ] {
+            let mut budget = 5;
+            assert_eq!(Normalized::new_within(source, &mut budget), None);
+            assert_eq!(budget, 5);
+        }
+        let mut budget = 5;
+        assert!(Normalized::new_within("abcde", &mut budget).is_some());
+        assert_eq!(budget, 0);
+        assert!(Normalized::new_within("", &mut budget).is_some());
+        assert_eq!(Normalized::new_within("a", &mut budget), None);
+    }
+
+    #[test]
     fn numbers_keep_sign_decimal_point_and_percent() {
         assert_eq!(found("前年比３．２％増", "3.2%"), vec!["３．２％"]);
         assert_eq!(found("前年比3.2%増", "32%"), Vec::<&str>::new());
@@ -326,6 +408,17 @@ mod tests {
             let n = Normalized::new(&source);
             prop_assert_eq!(n.as_str(), normalize(&source));
             prop_assert_eq!(n.spans().len(), n.as_str().chars().count());
+            // ちょうどの量で足り、1 でも少なければ作らない。量は、原文・途中・結果のどの文字数より小さくない。
+            let cost = source.nfkd().count();
+            prop_assert!(cost >= source.chars().count() && cost >= source.nfkc().count());
+            let mut budget = cost;
+            let within = Normalized::new_within(&source, &mut budget);
+            prop_assert_eq!(within.as_ref(), Some(&n));
+            prop_assert_eq!(budget, 0);
+            if let Some(mut short) = cost.checked_sub(1) {
+                prop_assert_eq!(Normalized::new_within(&source, &mut short), None);
+                prop_assert_eq!(short, cost - 1);
+            }
             for (span, c) in n.spans().iter().zip(n.as_str().chars()) {
                 // 範囲が文字の途中なら get が None になる。切り出した所にその文字がある。
                 let piece = source.get(span.clone());
