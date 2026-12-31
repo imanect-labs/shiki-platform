@@ -193,6 +193,10 @@ sqlparser = "0.62"
 # CSV パッチ書換（ストリーム読み書き）。
 csv = "1"
 
+# 端末の中の台帳（crates/outpost-ledger）。サーバーの DB には使わない。純 Rust で、既定の機能だけを使う
+# （`logging` を有効にすると、開いたファイルの情報がログに出る）。
+redb = "5.0.1"
+
 # 内部クレート
 shiki-authz = { path = "crates/authz" }
 shiki-collab = { path = "crates/collab" }
