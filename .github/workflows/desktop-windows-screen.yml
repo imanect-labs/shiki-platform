@@ -3,8 +3,11 @@ name: Desktop Windows screen
 # Shiki Desktop を GitHub の Windows で人と同じように操作し、画面の写真を撮る試し（docs/desktop/webview-poc.md §5）。
 # ci.yml の外に置く。落ちても ci-ok は落ちず、マージを止めない。desktop/ かこの定義を変えた PR でだけ動く。
 on:
-  push:
-    branches: [claude/pensive-dirac-nfxueq]
+  pull_request:
+    paths:
+      - desktop/**
+      - .github/workflows/desktop-windows-screen.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,16 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: 起動・通知
+            id: start-notification
+            japanese: false
+            tests: the_installed_app_opens_and_connects, a_notification_is_shown_and_opens_the_app
           - name: 日本語入力
             id: japanese
-            japanese: true
-            tests: japanese_is_typed_with_the_real_input_method
-          - name: 日本語入力B
-            id: jp-b
-            japanese: true
-            tests: japanese_is_typed_with_the_real_input_method
-          - name: 日本語入力C
-            id: jp-c
             japanese: true
             tests: japanese_is_typed_with_the_real_input_method
     defaults:
