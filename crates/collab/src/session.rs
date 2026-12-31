@@ -195,8 +195,10 @@ async fn handle_client_message(
             if !announce(announced_clients, update.clients.keys().copied()) {
                 return Ok(Some("invalid message"));
             }
-            doc.apply_awareness(update.clone())?;
-            doc.broadcast(conn_id, Message::Awareness(update).encode_v1());
+            let taken = doc.apply_awareness(update)?;
+            if !taken.clients.is_empty() {
+                doc.broadcast(conn_id, Message::Awareness(taken).encode_v1());
+            }
         }
         Message::AwarenessQuery => {
             if let Some(update) = doc.awareness_full()? {

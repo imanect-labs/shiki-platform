@@ -804,6 +804,7 @@ async fn messages_over_the_limit_close_only_their_own_connection() {
     let alice = subject_of("alice");
     h.authz.grant(&alice, Relation::Editor);
     h.authz.grant(&alice, Relation::Viewer);
+    h.authz.grant(&subject_of("bob"), Relation::Viewer);
 
     let mut ws1 = connect_ws(&h, "sid-alice").await.unwrap();
     let mut ws2 = connect_ws(&h, "sid-alice").await.unwrap();
@@ -816,18 +817,25 @@ async fn messages_over_the_limit_close_only_their_own_connection() {
     let clients = collab::MAX_AWARENESS_CLIENTS;
     let vector = collab::MAX_STATE_VECTOR_CLIENTS;
     let depth = collab::MAX_VALUE_DEPTH;
-    let cases = [
-        (awareness_of(1..=clients), awareness_of(1..=clients + 1)),
-        // 1 通ずつは上限の中でも、接続の累計で超える。
-        (
-            awareness_of(1..=clients),
-            awareness_of(clients + 1..=clients + 1),
-        ),
-        (sync_step1_of(vector), sync_step1_of(vector + 1)),
-        (nested_update(depth), nested_update(depth + 1)),
-    ];
-    for (i, (at_limit, over)) in cases.into_iter().enumerate() {
-        let mut ws = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut cases = vec![("sid-alice", nested_update(depth), nested_update(depth + 1))];
+    for sid in ["sid-alice", "sid-bob"] {
+        cases.extend([
+            (
+                sid,
+                awareness_of(1..=clients),
+                awareness_of(1..=clients + 1),
+            ),
+            // 1 通ずつは上限の中でも、接続の累計で超える。
+            (
+                sid,
+                awareness_of(1..=clients),
+                awareness_of(clients + 1..=clients + 1),
+            ),
+            (sid, sync_step1_of(vector), sync_step1_of(vector + 1)),
+        ]);
+    }
+    for (i, (sid, at_limit, over)) in cases.into_iter().enumerate() {
+        let mut ws = connect_ws(&h, sid).await.unwrap();
         await_server_ready(&mut ws).await;
         send_msg(&mut ws, at_limit).await;
         let doc = Doc::new();
@@ -850,42 +858,83 @@ async fn messages_over_the_limit_close_only_their_own_connection() {
     }
 }
 
+/// 読み取り専用の接続から届いた編集は、上限の内外によらず捨てられる。接続は続き、ほかの人は
+/// 編集を続けられる。
+#[tokio::test]
+async fn updates_from_a_read_only_connection_are_discarded_regardless_of_limits() {
+    let Some(h) = setup().await else { return };
+    let alice = subject_of("alice");
+    h.authz.grant(&alice, Relation::Editor);
+    h.authz.grant(&alice, Relation::Viewer);
+    h.authz.grant(&subject_of("bob"), Relation::Viewer);
+    let mut editor = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut reader = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut editor).await;
+    await_server_ready(&mut reader).await;
+    let (edited, read) = (Doc::new(), Doc::new());
+
+    for depth in [collab::MAX_VALUE_DEPTH, collab::MAX_VALUE_DEPTH + 1] {
+        send_msg(&mut reader, nested_update(depth)).await;
+        edit_and_send(&mut editor, &edited, 0, "続き").await;
+        let expected = text_of(&edited);
+        assert!(
+            pump_until(&mut reader, &read, |d| text_of(d) == expected).await,
+            "{depth}: 接続が続き、編集が届く"
+        );
+    }
+
+    let fresh = Doc::new();
+    let mut late = connect_ws(&h, "sid-alice").await.unwrap();
+    request_sync(&mut late, &fresh).await;
+    let expected = text_of(&edited);
+    assert!(pump_until(&mut late, &fresh, |d| text_of(d) == expected).await);
+    let map = fresh.get_or_insert_map("m");
+    assert_eq!(
+        yrs::Map::len(&map, &fresh.transact()),
+        0,
+        "取り込まれていない"
+    );
+}
+
 /// 累計の上限で切れた接続が名乗っていた client は、ほかの接続に削除が届き、文書にも残らない。
 #[tokio::test]
 async fn presence_of_a_closed_connection_is_cleaned_up() {
     use yrs::sync::Message;
-    let Some(h) = setup().await else { return };
-    h.authz.grant(&subject_of("alice"), Relation::Editor);
-    h.authz.grant(&subject_of("alice"), Relation::Viewer);
     let clients = collab::MAX_AWARENESS_CLIENTS;
+    // 前の回の記録と重ならないよう、接続の種類ごとに別の文書で確かめる。
+    for sid in ["sid-alice", "sid-bob"] {
+        let Some(h) = setup().await else { return };
+        h.authz.grant(&subject_of("alice"), Relation::Editor);
+        h.authz.grant(&subject_of("alice"), Relation::Viewer);
+        h.authz.grant(&subject_of("bob"), Relation::Viewer);
+        let mut watcher = connect_ws(&h, "sid-alice").await.unwrap();
+        await_server_ready(&mut watcher).await;
+        let mut ws = connect_ws(&h, sid).await.unwrap();
+        await_server_ready(&mut ws).await;
+        send_msg(&mut ws, awareness_of(1..=clients)).await;
+        send_msg(&mut ws, awareness_of(clients + 1..=clients + 1)).await;
+        assert!(closed_by_server(&mut ws).await, "送った接続は切れる");
 
-    let mut watcher = connect_ws(&h, "sid-alice").await.unwrap();
-    await_server_ready(&mut watcher).await;
-    let mut ws = connect_ws(&h, "sid-alice").await.unwrap();
-    await_server_ready(&mut ws).await;
-    send_msg(&mut ws, awareness_of(1..=clients)).await;
-    send_msg(&mut ws, awareness_of(clients + 1..=clients + 1)).await;
-    assert!(closed_by_server(&mut ws).await, "送った接続は切れる");
-
-    let (mut joined, mut removed) = (0, 0);
-    while removed == 0 {
-        let msg = tokio::time::timeout(Duration::from_secs(5), watcher.next()).await;
-        let Ok(Some(Ok(TgMessage::Binary(bytes)))) = msg else {
-            panic!("awareness が届かない");
-        };
-        if let Ok(Message::Awareness(update)) = Message::decode_v1(&bytes) {
-            let gone = update.clients.values().filter(|e| &*e.json == "null");
-            removed = gone.count();
-            joined += update.clients.len() - removed;
+        let (mut joined, mut removed) = (0, 0);
+        while removed == 0 {
+            let msg = tokio::time::timeout(Duration::from_secs(5), watcher.next()).await;
+            let Ok(Some(Ok(TgMessage::Binary(bytes)))) = msg else {
+                panic!("awareness が届かない");
+            };
+            if let Ok(Message::Awareness(update)) = Message::decode_v1(&bytes) {
+                let gone = update.clients.values().filter(|e| &*e.json == "null");
+                removed = gone.count();
+                joined += update.clients.len() - removed;
+            }
         }
-    }
-    assert_eq!((joined, removed), (clients, clients));
+        assert_eq!((joined, removed), (clients, clients));
 
-    // 後からつないだ接続に、在席として配られない。
-    let mut late = connect_ws(&h, "sid-alice").await.unwrap();
-    let mut awareness = yrs::sync::Awareness::new(Doc::new());
-    receive_initial_awareness(&mut late, &mut awareness).await;
-    assert!(awareness.iter().all(|(_, s)| s.data.is_none()));
+        // 後からつないだ接続に、在席として配られない。
+        let mut late = connect_ws(&h, "sid-alice").await.unwrap();
+        let mut awareness = yrs::sync::Awareness::new(Doc::new());
+        receive_initial_awareness(&mut late, &mut awareness).await;
+        assert!(awareness.iter().all(|(_, s)| s.data.is_none()));
+    }
 }
 
 /// 接続直後の配信から awareness を受け取って反映する。

@@ -26,7 +26,7 @@ use authz::{
     ReadTupleKey, Relation, Subject,
 };
 use collab::note::{EditMode, EditOp};
-use collab::{CollabHub, LiveDoc, PersistedDoc};
+use collab::{CollabHub, DocKind, LiveDoc, PersistedDoc};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::{Node, StorageService};
 use uuid::Uuid;
@@ -203,6 +203,7 @@ struct Env {
     storage: Arc<StorageService>,
     hub: Arc<CollabHub>,
     authz: Arc<RoleAuthz>,
+    pool: PgPool,
 }
 
 async fn setup() -> Option<Env> {
@@ -229,11 +230,12 @@ async fn setup() -> Option<Env> {
         Duration::from_secs(900),
         64 * 1024 * 1024,
     ));
-    let hub = Arc::new(CollabHub::new(pool, authz_dyn, storage.clone()));
+    let hub = Arc::new(CollabHub::new(pool.clone(), authz_dyn, storage.clone()));
     Some(Env {
         storage,
         hub,
         authz,
+        pool,
     })
 }
 
@@ -527,4 +529,172 @@ fn ai_edit_produces_applicable_update() {
         "AI 編集が別クライアントへ収束: {md}"
     );
     assert!(md.contains("人間の段落"), "人間の内容も保持される");
+}
+
+/// 指定した表への、このノードの書き込みだけを失敗させる。
+async fn fail_writes(env: &Env, table: &str, node_id: Uuid) {
+    let name = format!("fail_{table}_{}", node_id.simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'test: write failed'; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT OR UPDATE ON {table} FOR EACH ROW
+             WHEN (NEW.node_id = '{node_id}') EXECUTE FUNCTION {name}()"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&env.pool).await.expect("trigger");
+    }
+}
+
+async fn allow_writes(env: &Env, table: &str, node_id: Uuid) {
+    let name = format!("fail_{table}_{}", node_id.simple());
+    let sql = format!("DROP FUNCTION {name}() CASCADE");
+    sqlx::query(&sql).execute(&env.pool).await.expect("drop");
+}
+
+fn append_paragraph(text: &str) -> Vec<EditOp> {
+    vec![EditOp::Append {
+        markdown: text.to_string(),
+    }]
+}
+
+/// 保存済みの内容だけから復元した md。
+async fn stored_markdown(env: &Env, node_id: Uuid) -> String {
+    let persisted = env.hub.store().load(node_id, "default").await.unwrap();
+    LiveDoc::restore(node_id, "default", Some(DocKind::Note), &persisted)
+        .unwrap()
+        .serialize_content()
+        .unwrap()
+}
+
+/// log が圧縮済みで追記に失敗しても、AI の編集は snapshot に残ってから成功を返す。
+#[tokio::test]
+async fn ai_edit_survives_reload_when_the_log_cannot_be_written() {
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let node = create_note(&env, &alice, "本文\n").await;
+    // 開いて閉じ、log を圧縮済みにする。
+    let edit = |text: &'static str| {
+        let (hub, alice, node) = (&env.hub, &alice, &node);
+        async move {
+            hub.apply_ai_edit(alice, node, &append_paragraph(text), EditMode::Direct)
+                .await
+        }
+    };
+    edit("一つ目").await.expect("ふだんの編集");
+    let before = env.hub.store().load(node.id, "default").await.unwrap();
+    assert!(before.updates.is_empty(), "圧縮済み");
+
+    fail_writes(&env, "collab_update", node.id).await;
+    let keeper = env.hub.join(&alice, &node).await.expect("join"); // アンロードさせない
+    let result = edit("二つ目").await;
+    let stored = stored_markdown(&env, node.id).await;
+    allow_writes(&env, "collab_update", node.id).await;
+    assert_eq!(result.expect("代わりの保存で成功する").applied, 1);
+    assert!(
+        stored.contains("一つ目") && stored.contains("二つ目"),
+        "{stored}"
+    );
+
+    // その後の編集も、復元したときに残る。
+    edit("三つ目").await.expect("続きの編集");
+    let stored = stored_markdown(&env, node.id).await;
+    assert!(
+        stored.contains("二つ目") && stored.contains("三つ目"),
+        "{stored}"
+    );
+    env.hub.leave(&keeper).await;
+}
+
+/// どこにも残せなければ成功を返さず、ほかの接続へ配らない。次に書けたときに残る。
+#[tokio::test]
+async fn ai_edit_reports_failure_when_nothing_can_be_written() {
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let node = create_note(&env, &alice, "本文\n").await;
+    let keeper = env.hub.join(&alice, &node).await.expect("join");
+    let mut frames = keeper.subscribe();
+    let ops = append_paragraph("残せない編集");
+
+    fail_writes(&env, "collab_doc", node.id).await;
+    let result = env
+        .hub
+        .apply_ai_edit(&alice, &node, &ops, EditMode::Direct)
+        .await;
+    allow_writes(&env, "collab_doc", node.id).await;
+    assert!(result.is_err());
+    assert!(frames.try_recv().is_err(), "配らない");
+    let stored = stored_markdown(&env, node.id).await;
+    assert!(!stored.contains("残せない編集"), "{stored}");
+
+    let ops = append_paragraph("次の編集");
+    env.hub
+        .apply_ai_edit(&alice, &node, &ops, EditMode::Direct)
+        .await
+        .expect("書けるようになった後");
+    let stored = stored_markdown(&env, node.id).await;
+    assert!(
+        stored.contains("残せない編集") && stored.contains("次の編集"),
+        "{stored}"
+    );
+    env.hub.leave(&keeper).await;
+}
+
+/// 旧形式の値を含むノートをふだんの入口から開いても、開く前にオフラインで行われた、その値への
+/// 編集が残る（ロード時に書き込まない・#886）。
+#[tokio::test]
+async fn offline_edit_of_a_legacy_attribute_survives_opening_the_note() {
+    use yrs::{Any, GetString, Xml, XmlFragment, XmlOut};
+    // yrs 0.27.2 で書いた見本（`stored_format.rs` と同じもの）。
+    const SNAPSHOT: &[u8] = include_bytes!("fixtures/note_snapshot.bin");
+    const LEGACY_LEVEL: &[u8] = include_bytes!("fixtures/note_update_1.bin");
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let node = create_note(&env, &alice, "仮の本文\n").await;
+    env.hub
+        .read_note_markdown(&alice, &node)
+        .await
+        .expect("read"); // Yjs へ取り込む（以後は Yjs が正本）
+    let store = env.hub.store();
+    let seq = store.load(node.id, "default").await.unwrap().next_seq - 1;
+    store
+        .overwrite_snapshot(node.id, "default", SNAPSHOT, seq)
+        .await
+        .expect("snapshot");
+    store
+        .append_update(node.id, "default", LEGACY_LEVEL, "test:legacy")
+        .await
+        .expect("append");
+    let stored = store.load(node.id, "default").await.unwrap().next_seq;
+
+    // 切断中のクライアントが、旧形式の段（2）を 3 に変える。
+    let client = Doc::new();
+    let fragment = client.get_or_insert_xml_fragment("default");
+    for bytes in [SNAPSHOT, LEGACY_LEVEL] {
+        let update = Update::decode_v1(bytes).unwrap();
+        client.transact_mut().apply_update(update).unwrap();
+    }
+    let known = client.transact().state_vector();
+    {
+        let mut txn = client.transact_mut();
+        let heading = fragment.children(&txn).find_map(|child| match child {
+            XmlOut::Element(el) if el.get_string(&txn).contains("節") => Some(el),
+            _ => None,
+        });
+        let heading = heading.expect("節の見出し");
+        heading.insert_attribute(&mut txn, "level", Any::from(3));
+    }
+    let edit = client.transact().encode_state_as_update_v1(&known);
+
+    let live = env.hub.join(&alice, &node).await.expect("join");
+    let opened = store.load(node.id, "default").await.unwrap().next_seq;
+    assert_eq!(opened, stored, "開いただけでは書き込まない");
+    live.apply_and_persist(store, &edit, &alice)
+        .await
+        .expect("再接続で届いた編集");
+    let md = live.serialize_content().unwrap();
+    assert!(md.contains("\n### 節\n"), "{md}");
+    env.hub.leave(&live).await;
 }

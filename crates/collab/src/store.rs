@@ -179,6 +179,45 @@ impl DocStore {
         Ok(())
     }
 
+    /// log に残せなかった編集を含む全状態を snapshot に残す。書けたら `true`。
+    ///
+    /// [`Self::compact`] は seq が進んだときだけ snapshot を書くので、log が圧縮済みだと何も
+    /// 書かない。log に残せなかった編集は seq を進めないため、同じ seq でも書く。DB の
+    /// snapshot の方が新しければ書かずに `false` を返す（ほかの編集を巻き戻さない）。
+    pub async fn compact_unlogged(
+        &self,
+        node_id: Uuid,
+        tenant_id: &str,
+        snapshot: &[u8],
+        upto_seq: i64,
+    ) -> Result<bool, CollabError> {
+        let mut tx = self.pool.begin().await?;
+        let written = sqlx::query(
+            "UPDATE collab_doc SET snapshot = $2, snapshot_seq = $3, updated_at = now()
+             WHERE node_id = $1 AND tenant_id = $4 AND snapshot_seq <= $3",
+        )
+        .bind(node_id)
+        .bind(snapshot)
+        .bind(upto_seq)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if written == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM collab_update WHERE node_id = $1 AND tenant_id = $2 AND seq <= $3",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(upto_seq)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// snapshot を**無条件に**差し替え、`upto_seq` までの update を削除する（md インポート用）。
     ///
     /// [`Self::compact`] は `snapshot_seq < upto_seq` のときだけ snapshot を書くが、インポートは
