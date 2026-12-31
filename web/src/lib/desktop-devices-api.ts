@@ -10,8 +10,11 @@ export type MyDevices = Schemas["MyDevicesResponse"];
 export type OrgDevices = Schemas["OrgDevicesResponse"];
 export type DevicePolicy = Schemas["DevicePolicy"];
 
-/// 管理者が全部のログインを切ろうとした人が、今は組織にいない。
-const OWNER_LEFT = "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください";
+/// 管理者が全部のログインを切れない理由。
+const SIGN_OUT_REFUSED: Record<string, string> = {
+  owner_left_organization: "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください",
+  membership_unverifiable: "この環境では、管理者は全部のログインを切れません。PC だけを外してください",
+};
 
 async function errorCode(res: Response): Promise<string | undefined> {
   const body = (await res.json().catch(() => null)) as { code?: string } | null;
@@ -20,7 +23,10 @@ async function errorCode(res: Response): Promise<string | undefined> {
 
 async function ok(res: Response): Promise<Response> {
   if (res.ok) return res;
-  if (res.status === 403 && (await errorCode(res)) === "owner_left_organization") throw new Error(OWNER_LEFT);
+  if (res.status === 403) {
+    const refused = SIGN_OUT_REFUSED[(await errorCode(res)) ?? ""];
+    if (refused) throw new Error(refused);
+  }
   if (res.status === 401 && typeof window !== "undefined") {
     const next = `${window.location.pathname}${window.location.search}`;
     window.location.assign(`/login?next=${encodeURIComponent(next)}`);

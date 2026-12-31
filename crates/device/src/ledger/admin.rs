@@ -177,7 +177,44 @@ impl DeviceLedger {
         Ok(row)
     }
 
-    /// 利用者の全端末を失効させる（Keycloak で無効になっていた）。
+    /// 利用者（Keycloak の `sub`・realm の中で一意）を止める。全テナントの端末を失効させ、登録の途中のもの
+    /// （確認待ち・コード）と引換券も消す。
+    ///
+    /// Keycloak の利用者はテナントをまたいで 1 人で、通知もテナントを持たない。全テナントを 1 つのトランザクションで
+    /// 確定し、一部のテナントだけ止まって残りの記録が失われることが無いようにする。
+    pub async fn revoke_subject(
+        &self,
+        sub: &str,
+        reason: RevokeReason,
+    ) -> Result<Vec<RevokedDevice>, DeviceError> {
+        let mut tx = begin_cross_tenant_tx(&self.db, "desktop_device_stop_user").await?;
+        // 端末より先に消す。登録が書いている途中なら、ここで終わりを待ち、次の文がその端末も止める。
+        // querylint: allow(scope) 利用者はテナントを持たない。検証済みの sub だけで引く
+        sqlx::query("DELETE FROM desktop_device_grant WHERE user_id = $1")
+            .bind(sub)
+            .execute(&mut *tx)
+            .await?;
+        // querylint: allow(scope) 利用者はテナントを持たない。検証済みの sub だけで引く
+        let rows = sqlx::query_as(
+            "UPDATE desktop_device SET revoked_at = now(), revoked_reason = $2, \
+                 refresh_hash = NULL, upstream_sealed = NULL, \
+                 upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
+                 key_provider = NULL, enc_version = NULL \
+             WHERE user_id = $1 AND revoked_at IS NULL \
+             RETURNING tenant_id, org, device_id, user_id",
+        )
+        .bind(sub)
+        .bind(reason.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// 利用者の、1 つのテナントの分だけを止める。
+    ///
+    /// ふつうは [`Self::revoke_subject`] を使う。テナントの横断ができないとき（保守のロールが無い DB など）に、
+    /// 確かめたテナントだけでも止めるためのもの。
     pub async fn revoke_user(
         &self,
         tenant: &TenantId,
@@ -185,6 +222,12 @@ impl DeviceLedger {
         reason: RevokeReason,
     ) -> Result<Vec<RevokedDevice>, DeviceError> {
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
+        // org-sql: allow(利用者を止めるときは、どの組織での登録の途中のものも消す)
+        sqlx::query("DELETE FROM desktop_device_grant WHERE tenant_id = $1 AND user_id = $2")
+            .bind(tenant.as_str())
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
         // org-sql: allow(利用者が無効なら、どの組織で登録した端末も止める)
         let rows = sqlx::query_as(
             "UPDATE desktop_device SET revoked_at = now(), revoked_reason = $3, \
@@ -201,31 +244,6 @@ impl DeviceLedger {
         .await?;
         tx.commit().await?;
         Ok(rows)
-    }
-
-    /// 利用者（Keycloak の `sub`・realm の中で一意）の全端末を、テナントを指定せずに失効させる。
-    ///
-    /// Keycloak の利用者はテナントをまたいで 1 人で、通知もテナントを持たないので、端末を持つテナントを横断で調べ、失効はテナントごとに行う。
-    pub async fn revoke_subject(
-        &self,
-        sub: &str,
-        reason: RevokeReason,
-    ) -> Result<Vec<RevokedDevice>, DeviceError> {
-        let mut cross = begin_cross_tenant_tx(&self.db, "desktop_device_logout").await?;
-        // querylint: allow(scope) Keycloak の通知はテナントを持たない。sub の検証済みの値だけで引く
-        let tenants: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT tenant_id FROM desktop_device WHERE user_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(sub)
-        .fetch_all(&mut *cross)
-        .await?;
-        cross.commit().await?;
-        let mut revoked = Vec::new();
-        for tenant in tenants {
-            let tenant = TenantId::parse(tenant).map_err(|_| DeviceError::Corrupt)?;
-            revoked.extend(self.revoke_user(&tenant, sub, reason).await?);
-        }
-        Ok(revoked)
     }
 
     /// 組織が登録を許しているか（既定は許す）。

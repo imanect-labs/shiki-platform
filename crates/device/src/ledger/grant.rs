@@ -19,6 +19,8 @@ use crate::{handle::Handle, proof::KeyThumbprint};
 
 /// 本人の確認を待つ長さ（秒）。
 const PENDING_TTL_SECS: i32 = 600;
+/// コードを使い切ってから、台帳に書くまでの長さ（秒）。Keycloak への通信の時間切れより長くする。
+const CLAIM_TTL_SECS: i32 = 120;
 /// 登録のコードと引換券の有効な長さ（秒）。
 pub const GRANT_TTL_SECS: i32 = 60;
 
@@ -59,6 +61,7 @@ pub struct Approved {
 
 /// 使い切った登録のコードの中身。
 pub struct Consumed {
+    grant_id: Uuid,
     pub tenant: TenantId,
     pub org: String,
     pub principal: Principal,
@@ -280,7 +283,8 @@ impl DeviceLedger {
 
     /// コードを使い切り、登録しようとしている人と PC を返す。鍵か PKCE が違えば断る（そのときも使い切る）。
     ///
-    /// この後、利用者が今も有効かを Keycloak で確かめてから [`Self::register`] を呼ぶ。
+    /// この後、利用者が今も有効かを Keycloak で確かめてから [`Self::register`] を呼ぶ。行は「登録の途中」として
+    /// 残し、その間に利用者が止められたら（[`Self::revoke_subject`] が消す）、登録を断る。
     pub async fn consume_code(
         &self,
         code: &Handle,
@@ -291,37 +295,51 @@ impl DeviceLedger {
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
         // org-sql: allow(秘密のハッシュで 1 行に決まり、組織は行から決まる)
         let row: Option<CodeRow> = sqlx::query_as(
-            "DELETE FROM desktop_device_grant \
+            "UPDATE desktop_device_grant \
+             SET kind = 'claimed', expires_at = now() + make_interval(secs => $3) \
              WHERE tenant_id = $1 AND secret_hash = $2 AND kind = 'code' AND expires_at > now() \
              RETURNING org, grant_id, registration, upstream_sealed, upstream_nonce, encrypted_dek, \
                  dek_nonce, key_provider, enc_version",
         )
         .bind(tenant.as_str())
         .bind(code.hash())
+        .bind(f64::from(CLAIM_TTL_SECS))
         .fetch_optional(&mut *tx)
         .await?;
         // ここで確定する。この後で断っても、同じコードは二度と通らない。
         tx.commit().await?;
         let row = row.ok_or(DeviceError::InvalidGrant)?;
         let Registration { principal, login } = parse_registration(row.registration)?;
+        let mut consumed = Consumed {
+            grant_id: row.grant_id,
+            tenant: tenant.clone(),
+            org: row.org,
+            principal,
+            login,
+            upstream_token: Zeroizing::default(),
+        };
+        let login = &consumed.login;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
         if challenge != login.code_challenge || thumbprint.as_str() != login.thumbprint {
+            self.discard(&consumed).await?;
             return Err(DeviceError::InvalidGrant);
         }
         let place = Place {
             table: sealed::GRANT,
             tenant_id: tenant.as_str(),
-            org: &row.org,
+            org: &consumed.org,
             id: row.grant_id,
         };
-        let upstream_token = sealed::open(&*self.keys, place, row.sealed).await?;
-        Ok(Consumed {
-            tenant: tenant.clone(),
-            org: row.org,
-            principal,
-            login,
-            upstream_token,
-        })
+        consumed.upstream_token = sealed::open(&*self.keys, place, row.sealed).await?;
+        Ok(consumed)
+    }
+
+    /// 登録をやめた。使い切ったコードの行を、封をしたトークンごと消す（消せなくても、期限が来れば通らない）。
+    pub async fn discard(&self, consumed: &Consumed) -> Result<(), DeviceError> {
+        let mut tx = begin_tenant_tx(&self.db, &consumed.tenant).await?;
+        take_claim(&mut tx, consumed).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// 端末を登録し、端末と更新用の情報を返す。`principal` と `upstream_token` は、登録の直前に確かめたもの。
@@ -337,6 +355,11 @@ impl DeviceLedger {
             tenant, org, login, ..
         } = consumed;
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
+        // 本人を確かめた後に利用者が止められていれば、行は無い。止める処理とは、この行のロックで順番が決まる:
+        // 止める方が先なら行が消えていて断り、登録が先なら、止める処理はここの確定を待ってから端末も止める。
+        if !take_claim(&mut tx, consumed).await? {
+            return Err(DeviceError::InvalidGrant);
+        }
         // 同じ人の登録を 1 本に並べる（同時に来ても台数の上限を超えない）。
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!(
@@ -472,6 +495,21 @@ impl DeviceLedger {
 
 fn parse_registration(value: serde_json::Value) -> Result<Registration, DeviceError> {
     serde_json::from_value(value).map_err(|_| DeviceError::Corrupt)
+}
+
+/// 登録の途中の行を消す。無ければ（期限切れか、利用者が止められた）`false`。
+async fn take_claim(tx: &mut PgConnection, consumed: &Consumed) -> Result<bool, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM desktop_device_grant \
+         WHERE tenant_id = $1 AND org = $2 AND grant_id = $3 AND kind = 'claimed' \
+           AND expires_at > now()",
+    )
+    .bind(consumed.tenant.as_str())
+    .bind(&consumed.org)
+    .bind(consumed.grant_id)
+    .execute(tx)
+    .await?;
+    Ok(deleted.rows_affected() == 1)
 }
 
 /// 期限の切れたものを、封をしたトークンごと消す（新しく作るときのついで）。

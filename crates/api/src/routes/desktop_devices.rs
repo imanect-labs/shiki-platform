@@ -5,7 +5,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -45,12 +45,12 @@ pub(crate) fn desktop_device_route_decls() -> Vec<RouteDecl> {
         r("/org-admin/devices", &["GET"], OrgAdmin, || {
             get(list_org_devices)
         }),
-        r(
-            "/org-admin/devices/policy",
-            &["GET", "PUT"],
-            OrgAdmin,
-            || get(get_device_policy).put(update_device_policy),
-        ),
+        r("/org-admin/devices/policy", &["GET"], OrgAdmin, || {
+            get(get_device_policy)
+        }),
+        r("/org-admin/devices/policy", &["PUT"], OrgAdmin, || {
+            put(update_device_policy)
+        }),
         r(
             "/org-admin/devices/{id}/revoke",
             &["POST"],
@@ -297,7 +297,7 @@ fn parse_cursor(cursor: &str) -> Option<(DateTime<Utc>, Uuid)> {
     request_body = RevokeDeviceRequest,
     responses(
         (status = 204, description = "外した"),
-        (status = 403, description = "組織管理者でない。または、全部のログインを切ろうとした人が今は組織にいない（`owner_left_organization`）"),
+        (status = 403, description = "組織管理者でない。または、全部のログインを切ろうとした人が今は組織にいない（`owner_left_organization`）か、所属を確かめられない（`membership_unverifiable`）"),
         (status = 404, description = "組織の登録中の PC ではない"),
         (status = 503, description = "PC は外したが、全部のログインを切れなかった（同じ要求でやり直せる）"),
     ),
@@ -317,13 +317,8 @@ pub async fn revoke_org_device(
         .ok_or(ApiError::NotFound)?;
     // PC は登録した組織の管理者が外せるが、全部のログインは今の所属先にも効くので、今この組織にいる人に限る。
     // やり直し（PC はもう外れている）でも、毎回確かめる。断るときは PC も外さない。
-    if req.sign_out_everywhere && !is_current_member(&state, &ctx, &device.principal.id).await? {
-        return Err(ApiError::ForbiddenJson(json!({
-            "status": 403,
-            "title": "Forbidden",
-            "code": "owner_left_organization",
-            "message": "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください",
-        })));
+    if req.sign_out_everywhere {
+        require_current_member(&state, &ctx, &device.principal.id).await?;
     }
     let revoked = runtime
         .ledger
@@ -341,13 +336,42 @@ pub async fn revoke_org_device(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 利用者が今、管理者（`ctx`）の組織にいるか。
+/// 利用者が今、管理者（`ctx`）の組織にいなければ断る。
 ///
-/// 組織の member（OpenFGA）で確かめ、provisioner の設定があれば Keycloak の今の所属とも照らす（OpenFGA の側は、
-/// 移った人の次のログインか定期の照合まで古いことがある）。
+/// 組織の member（OpenFGA）と、Keycloak の今の所属の両方で確かめる（OpenFGA の側は、移った人の次のログインか定期の
+/// 照合まで古いことがある）。provisioner の設定が無く、Keycloak に聞けない環境では、確かめられないので断る。
+async fn require_current_member(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let refused = |code: &str, message: &str| {
+        Err(ApiError::ForbiddenJson(json!({
+            "status": 403,
+            "title": "Forbidden",
+            "code": code,
+            "message": message,
+        })))
+    };
+    let Ok(admin) = KeycloakAdmin::from_config(&state.http, &state.config.auth) else {
+        return refused(
+            "membership_unverifiable",
+            "この環境では、管理者は全部のログインを切れません。PC だけを外してください",
+        );
+    };
+    if is_current_member(state, ctx, &admin, user_id).await? {
+        return Ok(());
+    }
+    refused(
+        "owner_left_organization",
+        "この人は今この組織にいないので、全部のログインは切れません。PC だけを外してください",
+    )
+}
+
 async fn is_current_member(
     state: &AppState,
     ctx: &authz::AuthContext,
+    admin: &KeycloakAdmin<'_>,
     user_id: &str,
 ) -> Result<bool, ApiError> {
     let member = state
@@ -363,9 +387,6 @@ async fn is_current_member(
         return Ok(false);
     }
     let auth = &state.config.auth;
-    let Ok(admin) = KeycloakAdmin::from_config(&state.http, auth) else {
-        return Ok(true);
-    };
     let failed = |e| ApiError::ServiceUnavailable(format!("Keycloak の所属の確かめ: {e}"));
     let mut session = admin.session().await.map_err(failed)?;
     let Some(groups) = session.user_group_paths(user_id).await.map_err(failed)? else {
@@ -409,9 +430,7 @@ async fn sign_out_everywhere(
             .delete_all_sessions()
             .await
             .map_err(|e| failed(e.to_string()))?,
-        (Err(_), None) => tracing::warn!(
-            "provisioner の設定が無いので、利用者の Keycloak のログインを終えられません"
-        ),
+        (Err(e), None) => return Err(failed(e.to_string())),
     }
     // Keycloak の管理の API でのログアウトは、それより前に出した offline のトークンも無効にする。どの経路でも
     // 同じになるよう、台帳でもほかの PC を再ログイン待ちにする。

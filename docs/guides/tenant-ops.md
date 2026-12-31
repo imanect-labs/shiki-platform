@@ -260,19 +260,25 @@ shiki-admin retenant --from default --to acme --execute
   RAG/ワークフロー/ミニアプリの行があると、FGA タプル・索引・バンドル実体が旧テナントに残り
   不整合になるため、dry-run の時点で止まる。該当サブシステムの移行実装が入るまで移行できない。
 - **登録した PC（Shiki Desktop）は移せない**: Keycloak のトークンを元のテナントに縛って封じているため、
-  `desktop_device`・`desktop_device_grant`・`desktop_device_policy` に行があると拒否する。移すときは次の順に行う。
-  1. `SHIKI__DEVICE__ENABLED=false` にして全部のサーバーを起動し直す（PC と、PC で開いた本体画面が使えなくなる）。
-  2. 3 つの表から、移行元のテナントの行だけを消す（登録・失効の記録は `audit_log` に残る）。
+  `desktop_device`・`desktop_device_grant` に行があると拒否する。組織が PC の登録を止める設定
+  （`desktop_device_policy`）は、テナントと一緒に移る。移すときは次の順に行う。
+  1. dry-run を流し、拒否の理由に出る表が `desktop_device`・`desktop_device_grant` だけなのを確かめる。ほかの表も
+     出るテナントは移せないので、PC を消さずにここでやめる。
+  2. `SHIKI__DEVICE__ENABLED=false` にして全部のサーバーを起動し直す（PC と、PC で開いた本体画面が使えなくなる）。
+  3. 2 つの表から、移行元のテナントの行だけを消す（登録・失効の記録は `audit_log` に残る）。`desktop_device_policy` は消さない。
      ```sql
      BEGIN;
      SELECT set_config('app.tenant_id', '<from>', true);
      DELETE FROM desktop_device_grant WHERE tenant_id = '<from>';
      DELETE FROM desktop_device WHERE tenant_id = '<from>';
-     DELETE FROM desktop_device_policy WHERE tenant_id = '<from>';
      COMMIT;
      ```
-  3. retenant を実行し、機能を有効に戻す。
-  4. 利用者は PC で登録し直す。登録を止めていた組織は、管理の画面でもう一度止める。
+  4. もう一度 dry-run を流し、通ったら retenant を実行する。
+  5. 登録を止める設定が移ったことを確かめる（`<from>` に行が残らず、止めていた組織が `<to>` で `false` のまま）。
+     ```sql
+     SELECT tenant_id, org, registration_allowed FROM desktop_device_policy WHERE tenant_id IN ('<from>', '<to>');
+     ```
+  6. 確かめてから、機能を有効に戻す。利用者は PC で登録し直す。
 - 他テナントの識別子には触れない（移行元名前空間に属さないタプルは skipped として報告）。
 - **監査チェーンの注意**: audit_log の `entry_hash` は tenant_id を含んで計算されるため、
   リネーム**以前**の chained エントリは**旧 tenant_id で検証**する必要がある。CLI は

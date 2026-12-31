@@ -3,7 +3,8 @@
 -- desktop_device        = 登録した PC。失効しても行を残す（一覧と監査の突合のため）。失効・再ログイン待ちでは、
 --                         更新用の情報のハッシュと、封をした Keycloak のトークンを消す。
 -- desktop_device_grant  = 1 回限りのもの（登録の確認待ち・登録のコード・Web のセッションの引換券）。使うときに
---                         DELETE … RETURNING で消すので、同時に来ても 1 回しか通らない。
+--                         1 文で消すか種類を替えるので、同時に来ても 1 回しか通らない。利用者を止めるときは、端末より
+--                         先にこの行を消す（登録の途中の人が、止めた後に端末を作れない）。
 -- desktop_device_policy = 組織の設定。行が無ければ登録を許す。
 --
 -- 平文の秘密は持たない。コード・引換券・更新用の情報は SHA-256、Keycloak の offline のトークンは行に束縛した封
@@ -54,13 +55,16 @@ create table desktop_device (
 create unique index desktop_device_key_uniq on desktop_device (tenant_id, thumbprint);
 create index desktop_device_user_idx on desktop_device (tenant_id, user_id, registered_at desc);
 create index desktop_device_org_idx on desktop_device (tenant_id, org, registered_at desc, device_id desc);
+-- 利用者の端末を、全テナントでまとめて止める。
+create index desktop_device_subject_idx on desktop_device (user_id) where revoked_at is null;
 
 create table desktop_device_grant (
     tenant_id        text        not null,
     org              text        not null,
     grant_id         uuid        not null,
-    -- pending = 本人の確認待ち、code = 登録のコード、web = Web のセッションの引換券。
-    kind             text        not null check (kind in ('pending', 'code', 'web')),
+    -- pending = 本人の確認待ち、code = 登録のコード、claimed = コードを使い切り、登録の途中、
+    -- web = Web のセッションの引換券。
+    kind             text        not null check (kind in ('pending', 'code', 'claimed', 'web')),
     user_id          text        not null,
     secret_hash      bytea       not null check (length(secret_hash) = 32),
     thumbprint       text        not null,
@@ -68,7 +72,7 @@ create table desktop_device_grant (
     -- web だけ。
     device_id        uuid,
     generation       bigint,
-    -- pending と code だけ（登録する PC と、ログインした本人）。
+    -- web 以外（登録する PC と、ログインした本人）。
     registration     jsonb,
     upstream_sealed  bytea,
     upstream_nonce   bytea,
@@ -84,6 +88,7 @@ create table desktop_device_grant (
 );
 create unique index desktop_device_grant_secret_uniq on desktop_device_grant (tenant_id, secret_hash);
 create index desktop_device_grant_expiry_idx on desktop_device_grant (tenant_id, expires_at);
+create index desktop_device_grant_subject_idx on desktop_device_grant (user_id);
 
 create table desktop_device_policy (
     tenant_id             text        not null,

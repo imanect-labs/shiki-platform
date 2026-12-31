@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use axum::{http::StatusCode, middleware, Router};
+use axum::{http::StatusCode, middleware, routing::put, Router};
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 
 use super::http_util::{cors_layer, make_request_span, record_response};
-use super::{route_table, AccessPolicy};
+use super::{route_table, AccessPolicy, RouteDecl};
 use crate::{
     middleware::{
         require_device, require_device_key, require_org_admin, require_org_auditor, require_session,
@@ -18,6 +18,17 @@ use crate::{
     state::AppState,
     telemetry,
 };
+
+const DEVICE_POLICY: &str = "/org-admin/devices/policy";
+
+/// 登録した PC の機能が無効なら配線しないルートか。画面が「使えない」と知るための 2 つの GET だけは残す。
+fn needs_devices(decl: &RouteDecl) -> bool {
+    let shown = ["/me/devices", DEVICE_POLICY].contains(&decl.path) && decl.methods == ["GET"];
+    let desktop = ["/auth/device/", "/me/devices", "/org-admin/devices"]
+        .iter()
+        .any(|p| decl.path.starts_with(p));
+    matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device) || (desktop && !shown)
+}
 
 /// アプリの axum ルータを構築する（テストからも利用）。
 pub fn build_router(state: AppState) -> Router {
@@ -46,11 +57,12 @@ pub fn build_router(state: AppState) -> Router {
         if decl.path.starts_with("/office/") && state.office.is_none() {
             continue;
         }
-        // 端末専用の入口と、ブラウザの側の登録の入口: `device.enabled` でなければ配線しない（同じく 404）。
-        if (matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device)
-            || decl.path.starts_with("/auth/device/"))
-            && state.devices.is_none()
-        {
+        // 登録した PC: `device.enabled` でなければ配線しない（同じく 404）。
+        if state.devices.is_none() && needs_devices(&decl) {
+            // 同じパスに GET が残ると、残りのメソッドは 405 になる。ほかと同じ 404 にそろえる。
+            if decl.path == DEVICE_POLICY && decl.methods == ["PUT"] {
+                public = public.route(decl.path, put(|| async { StatusCode::NOT_FOUND }));
+            }
             continue;
         }
         let method_router = (decl.handler)();

@@ -13,8 +13,8 @@ pub mod token;
 
 pub use handle::Handle;
 pub use ledger::{
-    Device, DeviceError, DeviceLedger, DevicePage, DeviceState, ListState, Login, NewLogin,
-    Platform, Renewal, RevokeReason, RevokedDevice,
+    Consumed, Device, DeviceError, DeviceLedger, DevicePage, DeviceState, ListState, Login,
+    NewLogin, Platform, Renewal, RevokeReason, RevokedDevice,
 };
 pub use proof::{verify_proof, KeyThumbprint, ProofError, ProofExpectation, VerifiedProof};
 pub use token::{AccessClaims, TokenError, TokenKey};

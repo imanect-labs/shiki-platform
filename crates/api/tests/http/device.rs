@@ -1584,50 +1584,102 @@ async fn an_admin_cannot_sign_out_someone_who_left() {
     assert_eq!(s.idp.lock().logged_out, [user]);
 }
 
-/// 管理者でない人は、一覧も失効も設定も使えない。端末の機能を閉じた環境では、端末の API は無い。
+/// Keycloak に今の所属を聞けない環境では、管理者は全部のログインを切れない。PC は外せる。
 #[tokio::test]
-async fn members_and_closed_environments_get_nothing() {
-    let sessions = Arc::new(MemorySessionStore::new());
+async fn an_admin_cannot_sign_out_anyone_without_a_way_to_check() {
+    let Some(mut s) = server().await else { return };
+    let mut config = (*s.state.config).clone();
+    config.auth.provisioner_client_id = None;
+    config.auth.provisioner_client_secret = None;
+    s.state.config = Arc::new(config);
+    s.app = build_router(s.state.clone());
+    let user = s.user();
+    let pc = Pc::register(&s, &user).await;
+    let web = Web::from(&s.browser_login(&user, "").await);
+    let admin = Web::from(&s.browser_login(&s.user(), "").await);
+    let uri = format!("/org-admin/devices/{}/revoke", pc.device_id);
+    let everywhere = || Some(json!({"sign_out_everywhere": true}));
+    let refused = (403, "membership_unverifiable");
+    let answer = admin.call(&s, "POST", &uri, everywhere()).await;
+    assert_eq!(answer.code(), refused);
+    assert_eq!(pc.me(&s).await.status, StatusCode::OK);
+    let answer = admin.call(&s, "POST", &uri, Some(json!({}))).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let answer = admin.call(&s, "POST", &uri, everywhere()).await;
+    assert_eq!(answer.code(), refused);
+    assert_eq!(web.status(&s).await, 200);
+}
+
+/// 管理者でない人は、一覧も失効も設定も使えない。
+#[tokio::test]
+async fn members_cannot_use_the_admin_routes() {
+    let Some(s) = server().await else { return };
     let record = session_record(now() + 3600, None, "csrf");
     let ttl = Duration::from_secs(600);
-    sessions
-        .put("default", "sid-valid", &record, ttl)
-        .await
-        .unwrap();
-    let gate = Arc::new(AdminGate {
+    let put = s.sessions.put("default", "sid-valid", &record, ttl);
+    put.await.unwrap();
+    let mut state = s.state.clone();
+    state.authz = Arc::new(AdminGate {
         admin: false,
         auditor: true,
     });
-    let app = build_router(state_with_authz(sessions, gate));
+    let app = build_router(state);
     let id = Uuid::new_v4();
     for (method, uri) in [
         ("GET", "/org-admin/devices".to_string()),
         ("POST", format!("/org-admin/devices/{id}/revoke")),
         ("GET", "/org-admin/devices/policy".into()),
+        ("PUT", "/org-admin/devices/policy".into()),
     ] {
         let (status, _) = send_with_session(app.clone(), method, &uri, None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
+}
+
+/// 端末の機能を閉じた環境では、画面が「使えない」と知るための 2 つの GET のほかは、誰にも 404。
+#[tokio::test]
+async fn closed_environments_have_no_device_routes() {
+    let sessions = Arc::new(MemorySessionStore::new());
+    let record = session_record(now() + 3600, None, "csrf");
+    let ttl = Duration::from_secs(600);
+    let put = sessions.put("default", "sid-valid", &record, ttl);
+    put.await.unwrap();
+    let app = build_router(state_with(sessions, None));
     let (_, mine) = get_with_session(app.clone(), "/me/devices").await;
     assert_eq!(
         mine,
         json!({"available": false, "devices": [], "revoked": []})
     );
+    let (_, policy) = get_with_session(app.clone(), "/org-admin/devices/policy").await;
+    assert_eq!(policy["available"], false);
     let (_, me) = get_with_session(app.clone(), "/me").await;
     assert_eq!(me["desktop_devices_available"], false);
-    for uri in [
-        "/device/me",
-        "/device/register",
-        "/device/token",
-        "/device/web-ticket",
-        "/device/web-session",
-        "/auth/device/login",
-        "/auth/device/pending",
-        "/auth/device/confirm",
+    let id = Uuid::new_v4();
+    for (uri, methods) in [
+        ("/device/me", &["GET", "POST"][..]),
+        ("/device/register", &["GET", "POST"]),
+        ("/device/token", &["GET", "POST"]),
+        ("/device/web-ticket", &["GET", "POST"]),
+        ("/device/web-session", &["GET", "POST"]),
+        ("/auth/device/login", &["GET", "POST"]),
+        ("/auth/device/pending", &["GET", "POST"]),
+        ("/auth/device/confirm", &["GET", "POST"]),
+        ("/org-admin/devices", &["GET"]),
+        ("/org-admin/devices/policy", &["PUT"]),
+        (&format!("/org-admin/devices/{id}/revoke"), &["POST"]),
+        (&format!("/me/devices/{id}/revoke"), &["POST"]),
     ] {
-        for method in ["GET", "POST"] {
+        for method in methods {
             let (status, _) = send_with_session(app.clone(), method, uri, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            let req = Request::builder().method(*method).uri(uri);
+            let req = req.body(Body::empty()).unwrap();
+            let status = app.clone().oneshot(req).await.unwrap().status();
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{method} {uri}（ログインなし）"
+            );
         }
     }
 }

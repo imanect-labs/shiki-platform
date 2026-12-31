@@ -11,7 +11,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Utc};
-use device::{token::ACCESS_TOKEN_TTL_SECS, AccessClaims, Device, Handle, VerifiedProof};
+use device::{token::ACCESS_TOKEN_TTL_SECS, AccessClaims, Consumed, Device, Handle, VerifiedProof};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use storage::audit::{AuditAction, Decision};
@@ -244,6 +244,23 @@ async fn register_confirmed(
     let consumed = ledger
         .consume_code(code, &req.code_verifier, &proof.thumbprint)
         .await?;
+    let registered = register_consumed(state, runtime, &consumed, req, trace_id).await;
+    if registered.is_err() {
+        // 断る理由は変えない。消せなくても、期限が来れば通らない。
+        if let Err(e) = ledger.discard(&consumed).await {
+            tracing::warn!(error = %e, "使い切った登録のコードを消せません");
+        }
+    }
+    registered
+}
+
+async fn register_consumed(
+    state: &AppState,
+    runtime: &DeviceRuntime,
+    consumed: &Consumed,
+    req: &RegisterDeviceRequest,
+    trace_id: Option<&str>,
+) -> Result<(Device, Handle), DeviceApiError> {
     let user_id = &consumed.principal.id;
     let old_token = consumed.upstream_token.as_str();
     let confirmed = confirm_user(state, &consumed.tenant, &consumed.org, user_id, old_token).await;
@@ -257,9 +274,10 @@ async fn register_confirmed(
         Err(_) => return Err(DeviceApiError::InvalidGrant),
     };
     let token = tokens.refresh_token.as_deref().unwrap_or(old_token);
-    let registered = ledger
+    let registered = runtime
+        .ledger
         .register(
-            &consumed,
+            consumed,
             &principal,
             token,
             &req.os_version,

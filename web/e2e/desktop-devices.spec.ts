@@ -92,6 +92,30 @@ test.describe("登録した PC", () => {
     await page.unrouteAll({ behavior: "wait" });
   });
 
+  test("スマホのメニューも同じ判定に従い、開いても /me を取り直さない", async ({ page }) => {
+    await loginViaKeycloak(page);
+    let available = false;
+    let calls = 0;
+    await page.route("**/api/me", async (route) => {
+      calls += 1;
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), desktop_devices_available: available } });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (available of [false, true]) {
+      await page.goto("/admin/members");
+      await page.waitForLoadState("networkidle");
+      const before = calls;
+      await page.getByRole("button", { name: "管理メニューを開く" }).click();
+      const menu = page.getByRole("dialog");
+      await expect(menu.getByRole("link", { name: "メンバー", exact: true })).toBeVisible();
+      await expect(menu.getByRole("link", { name: "登録した PC" })).toHaveCount(available ? 1 : 0);
+      await page.waitForLoadState("networkidle");
+      expect(calls).toBe(before);
+    }
+    await page.unrouteAll({ behavior: "wait" });
+  });
+
   test("管理者は組織の PC を外し、登録を止められる", async ({ page }) => {
     await loginViaKeycloak(page);
     const state = await stubRevoke(page, "org-admin");

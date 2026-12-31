@@ -8,13 +8,13 @@
     clippy::many_single_char_names
 )]
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use authz::{Principal, PrincipalKind, TenantId};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use device::{
-    Device, DeviceError, DeviceLedger, DeviceState, Handle, KeyThumbprint, ListState, Login,
-    NewLogin, Platform, Renewal, RevokeReason,
+    Consumed, Device, DeviceError, DeviceLedger, DeviceState, Handle, KeyThumbprint, ListState,
+    Login, NewLogin, Platform, Renewal, RevokeReason,
 };
 use futures::future::join_all;
 use secrets::LocalKeyFileProvider;
@@ -566,4 +566,101 @@ async fn the_watch_picks_one_device_per_unverified_owner() {
         .await;
     e.expire("desktop_device", "last_used_at", "91 days").await;
     assert_eq!(mine(now).await, 0, "90 日使っていない端末は見回らない");
+}
+
+impl Env {
+    /// 本人が認めた登録のコードを使い切り、台帳に書く手前まで進める。
+    async fn claim(&self, user: &str, k: u8) -> Consumed {
+        let code = self.code("o1", user, k).await;
+        let l = &self.ledger;
+        l.consume_code(&code, VERIFIER, &key(k)).await.unwrap()
+    }
+}
+
+/// 本人を確かめてから台帳に書くまでの間に利用者が止められたら、新しい端末は作れない。
+#[tokio::test]
+async fn a_registration_in_progress_stops_with_the_user() {
+    let Some(e) = env().await else { return };
+    let l = &e.ledger;
+    for whole in [true, false] {
+        let user = Uuid::new_v4().to_string();
+        let c = e.claim(&user, if whole { 1 } else { 2 }).await;
+        let reason = RevokeReason::UserDisabled;
+        let stopped = if whole {
+            l.revoke_subject(&user, reason).await
+        } else {
+            l.revoke_user(&e.tenant, &user, reason).await
+        };
+        assert_eq!(stopped.unwrap().len(), 0);
+        let late = l
+            .register(&c, &c.principal, &c.upstream_token, "11", "1.0")
+            .await;
+        assert!(matches!(late, Err(DeviceError::InvalidGrant)));
+        let left = l.list_for_user(&e.tenant, &user, ListState::Registered, 10);
+        assert!(left.await.unwrap().is_empty());
+    }
+}
+
+/// 登録が台帳に書いている途中で利用者を止めると、書き終わるのを待ってから、その端末も止める。
+#[tokio::test]
+async fn stopping_the_user_waits_for_a_registration_being_written() {
+    let Some(e) = env().await else { return };
+    let user = Uuid::new_v4().to_string();
+    let c = e.claim(&user, 1).await;
+    // 登録を、使い切った行のロックを取った後（同じ人の登録を並べる所）で止める。
+    let mut gate = e.db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("desktop_device:{}|{user}", e.tenant.as_str()))
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let register = e
+        .ledger
+        .register(&c, &c.principal, &c.upstream_token, "11", "1.0");
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        e.ledger
+            .revoke_subject(&user, RevokeReason::UserDisabled)
+            .await
+    };
+    let open = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        gate.commit().await.unwrap();
+    };
+    let (registered, stopped, ()) = tokio::join!(register, stop, open);
+    let stopped = stopped.unwrap();
+    assert_eq!(stopped.len(), 1);
+    // 書き終わった直後に止まるので、登録の応答は、止まった端末か失敗のどちらか。
+    if let Ok((device, _)) = registered {
+        assert_eq!(e.reload(&device).await.id, stopped[0].device_id);
+        assert!(e.reload(&device).await.revoked_at.is_some());
+    }
+}
+
+/// 全テナントの失効は 1 回で確定する。途中で止まっても、一部のテナントだけ止まることは無い。
+#[tokio::test]
+async fn stopping_the_user_is_all_or_nothing_across_tenants() {
+    let (Some(a), Some(b)) = (env().await, env().await) else {
+        return;
+    };
+    let user = Uuid::new_v4().to_string();
+    let (one, _) = a.register("o1", &user, 1).await;
+    let (two, _) = b.register("o1", &user, 2).await;
+    for held in [&one, &two] {
+        // 片方の行を押さえると、もう片方も、まだ止まったことにならない。
+        let mut hold = a.db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM desktop_device WHERE device_id = $1 FOR UPDATE")
+            .bind(held.id)
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        let stop = a.ledger.revoke_subject(&user, RevokeReason::UserDisabled);
+        let cut = tokio::time::timeout(Duration::from_millis(300), stop).await;
+        assert!(cut.is_err());
+        assert!(a.reload(&one).await.revoked_at.is_none());
+        assert!(b.reload(&two).await.revoked_at.is_none());
+        hold.rollback().await.unwrap();
+    }
+    let stop = a.ledger.revoke_subject(&user, RevokeReason::UserDisabled);
+    assert_eq!(stop.await.unwrap().len(), 2);
 }
