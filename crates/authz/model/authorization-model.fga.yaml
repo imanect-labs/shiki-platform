@@ -46,11 +46,13 @@ tuples:
 
   # --- thread ---
   - { user: "user:t1|owner", relation: owner, object: "thread:t1|chat" }
+  - { user: "user:t1|editor", relation: editor, object: "thread:t1|chat" }
   - { user: "user:t1|commenter", relation: commenter, object: "thread:t1|chat" }
   - { user: "role:t1|sales-1#member", relation: viewer, object: "thread:t1|chat" }
 
   # --- artifact ---
   - { user: "user:t1|owner", relation: owner, object: "artifact:t1|skill" }
+  - { user: "user:t1|editor", relation: editor, object: "artifact:t1|skill" }
   - { user: "organization:t1|acme#member", relation: viewer, object: "artifact:t1|skill" }
   - { user: "workflow:t1|nightly", relation: viewer, object: "artifact:t1|ir" }
 
@@ -222,6 +224,9 @@ tests:
       - user: "user:t1|owner"
         object: "thread:t1|chat"
         assertions: { owner: true, editor: true, commenter: true, viewer: true }
+      - user: "user:t1|editor"
+        object: "thread:t1|chat"
+        assertions: { editor: true, commenter: true, viewer: true, owner: false }
       - user: "user:t1|commenter"
         object: "thread:t1|chat"
         assertions: { commenter: true, viewer: true, editor: false, owner: false }
@@ -231,6 +236,15 @@ tests:
       - user: "user:t1|alice"
         object: "thread:t1|chat"
         assertions: { viewer: false }
+
+  - name: artifact は owner ⊇ editor ⊇ viewer
+    check:
+      - user: "user:t1|owner"
+        object: "artifact:t1|skill"
+        assertions: { owner: true, editor: true, viewer: true }
+      - user: "user:t1|editor"
+        object: "artifact:t1|skill"
+        assertions: { editor: true, viewer: true, owner: false }
 
   - name: artifact の organization#member は閲覧だけ（公式 skill を org 全員が書き換えない・#387）
     check:

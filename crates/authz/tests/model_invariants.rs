@@ -15,6 +15,15 @@ fn model() -> Value {
     authz::model::default_model()
 }
 
+/// 書き換え規則が直接付与（`this`）を含むか。
+fn is_directly_assignable(userset: &Value) -> bool {
+    match userset {
+        Value::Object(map) => map.contains_key("this") || map.values().any(is_directly_assignable),
+        Value::Array(items) => items.iter().any(is_directly_assignable),
+        _ => false,
+    }
+}
+
 /// `(型, relation, 付与できる subject)` を全部並べる。subject は `user`・`user:*`・`role#member` の形。
 fn assignables(model: &Value) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
@@ -23,14 +32,24 @@ fn assignables(model: &Value) -> Vec<(String, String, String)> {
         .expect("type_definitions")
     {
         let ty = def["type"].as_str().expect("type");
-        let Some(relations) = def["metadata"]["relations"].as_object() else {
+        let Some(relations) = def["relations"].as_object() else {
             continue;
         };
-        for (rel, meta) in relations {
-            for d in meta["directly_related_user_types"]
-                .as_array()
-                .expect("directly_related_user_types")
-            {
+        for (rel, userset) in relations {
+            let meta = &def["metadata"]["relations"][rel.as_str()];
+            // 他の relation を参照するだけの relation は、付与できる型を持たない（fga CLI は空の
+            // メタデータを出す）。直接付与できるのに型の一覧が無いのは壊れたモデルなので落とす。
+            let Some(types) = meta.get("directly_related_user_types") else {
+                assert!(
+                    !is_directly_assignable(userset),
+                    "{ty}#{rel} は直接付与できるのに directly_related_user_types が無い"
+                );
+                continue;
+            };
+            let types = types.as_array().unwrap_or_else(|| {
+                panic!("{ty}#{rel} の directly_related_user_types が配列でない")
+            });
+            for d in types {
                 let mut s = d["type"].as_str().expect("type").to_string();
                 if let Some(r) = d.get("relation").and_then(Value::as_str) {
                     s = format!("{s}#{r}");
@@ -101,6 +120,32 @@ fn relation_def<'a>(model: &'a Value, ty: &str, rel: &str) -> &'a Value {
         .find(|d| d["type"] == ty)
         .and_then(|d| d["relations"].get(rel))
         .unwrap_or_else(|| panic!("{ty}#{rel} が無い"))
+}
+
+#[test]
+fn assignables_skips_computed_only_relations() {
+    let m = serde_json::json!({ "type_definitions": [{
+        "type": "doc",
+        "relations": { "owner": { "this": {} }, "reader": { "computedUserset": { "relation": "owner" } } },
+        "metadata": { "relations": {
+            "owner": { "directly_related_user_types": [{ "type": "user" }] },
+            "reader": {}
+        } }
+    }] });
+    assert_eq!(
+        assignables(&m),
+        [("doc".to_string(), "owner".to_string(), "user".to_string())]
+    );
+}
+
+#[test]
+#[should_panic(expected = "直接付与できるのに")]
+fn assignables_rejects_missing_types_on_assignable_relation() {
+    assignables(&serde_json::json!({ "type_definitions": [{
+        "type": "doc",
+        "relations": { "owner": { "union": { "child": [{ "this": {} }] } } },
+        "metadata": { "relations": { "owner": {} } }
+    }] }));
 }
 
 #[test]
