@@ -127,6 +127,12 @@ script-runtime は **wasmtime 上の QuickJS**（javy 方式・二層隔離）�
 
 ### 4.2 プロセスモデル
 
+> **現状（目標との差）**: 本節は目標の設計で、script の実行はまだ専用のプロセスに分かれていない（プロセスプール・再起動・予防的リサイクルも無い）。インスタンス使い捨てと、Module をプロセスで 1 回だけ作ることは、今の実行でも行っている。
+>
+> - 別のプロセスで行うのはコンパイルだけ（§3）。実行は、ワークフローの script もミニアプリの関数も、`EngineHandle::shared()` のエンジンを使って **shiki-server のプロセスの中**で行う（`crates/api/src/workflow_runtime/mod.rs`・`crates/api/src/wiring_gateway.rs`）。
+> - gRPC over UDS のサーバ（`crates/script-runtime/src/server.rs`）は実装済みだが、本番の配線にはつながっていない。
+> - 実行を別プロセスにする作業は [#685](https://github.com/imanect-labs/shiki-platform/issues/685) で扱う。ワークフロー側の今の配線は [implementation.md](./implementation.md) §1 にも書いてある。
+
 - **専用の非特権プロセス**として `crates/script-runtime` を立てる（seccomp・no network・no fs・最小権限）。shiki-server から **gRPC over UDS** で呼ぶ。in-process 実行は脱出＝全テナント侵害になるため採らない。
 - **プロセスプール**: 初期値 **CPU コア数 / 2**（設定可）。プロセスは複数実行を**直列**に処理してよいが、分離はインスタンス境界で担保する（下記）。
 - **インスタンス使い捨て**: 1 実行 = 1 wasmtime Store / Instance。実行後に破棄し、**テナント間で共有しない**。
@@ -238,7 +244,7 @@ runtime→server の**全フレーム**に対し、server 側は次を検証す�
 
 以下は実装の受け入れ条件としてそのまま使える不変条件文である。
 
-- **[INV-1]** script-runtime プロセスは資格情報・シークレット・AuthContext を**一切保持しない**（`ExecStart` にも含まれない）。
+- **[INV-1]** script-runtime プロセスは資格情報・シークレット・AuthContext を**一切保持しない**（`ExecStart` にも含まれない）。※実行はまだ別プロセスになっていない（§4.2 の「現状」）。
 - **[INV-2]** 能力の認可・監査・レダクト・rate limit・scope_ceiling 交差検証は**例外なくエンジンワーカー側の能力ゲートウェイで**行われ、script-runtime も個別ノード実装もこれを判断しない。
 - **[INV-3]** HostCall 処理はゲストへ**再入しない**（深さ 1 固定・コールバック API 不在）。
 - **[INV-4]** runtime→server の全フレームはサイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致で検証され、違反は即実行破棄＋監査に残る。
@@ -469,10 +475,10 @@ Shiki.fail(message: string, opts?: { permanent?: boolean }): never;
 | 脅威 | 防御 | 根拠節 |
 |---|---|---|
 | QuickJS 脱出（JS エンジンのバグ） | wasm 境界（wasmtime のメモリ空間に閉じる二層隔離） | §4.1 |
-| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て） | §4.1・§4.2 |
+| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て）。※プロセスの分離は目標（§4.2 の「現状」） | §4.1・§4.2 |
 | ブリッジ入力の悪用（巨大ペイロード・不正 UTF-8・再入・ホスト側 panic → DoS） | フレーム検証（サイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致）＋深さ 1 固定＋`catch_unwind`＋fuzzing（PIT-23/35 と同型） | §5.3・§5.4 |
 | リソース枯渇（無限ループ・メモリ爆発） | fuel（CPU）・epoch interruption（wall-clock）・メモリ上限＋プロセスリサイクル | §4.3 |
-| 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1） | §5・§5.4 |
+| 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1）。※プロセスの分離は目標（§4.2 の「現状」） | §5・§5.4 |
 | シークレット窃取 | 参照名のみ渡し・エンジン側解決＋宛先束縛（PIT-36）。平文がゲストに乗る経路なし | §6.7 |
 | テナント混線 | インスタンス使い捨て＋exec_id 検証＋キャッシュキーの tenant prefix | §4.2・§5.3・§3 |
 | 権限昇格（script→ワークフロー起動経由） | 起動先は起動側実行主体で interactive 評価（昇格経路にならない） | §6.8 |

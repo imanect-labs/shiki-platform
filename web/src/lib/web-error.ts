@@ -8,6 +8,8 @@
 /// `schema_version`・`route`・`release`・`tab_id` は、今後 Web の記録（利用統計など）を足すときも同じ名前で使う。
 /// 見方は docs/guides/tracing.md。
 
+import { isInquiryId } from "./inquiry";
+
 /// 記録のイベント名（「領域.対象.動作」の固定語。画面の文言は使わない）。
 export const WEB_ERROR_EVENT = "web.error.raised";
 
@@ -23,6 +25,19 @@ export const CLIENT_ERROR_PATH = "/api/client-error";
 /// - `unhandled_rejection`: 未処理の Promise の失敗
 export const CLIENT_ERROR_SOURCES = ["render", "uncaught", "unhandled_rejection"] as const;
 export type ClientErrorSource = (typeof CLIENT_ERROR_SOURCES)[number];
+
+/// API 呼び出し（`apiFetch`）の失敗（固定語彙）。
+/// - `api_5xx`: サーバーが 5xx を返した
+/// - `api_network`: 応答を受け取れなかった（通信の失敗）
+export type ApiFailureSource = "api_5xx" | "api_network";
+
+/// 記録に載せる HTTP のメソッド（固定語彙）。中継（`app/api/[...path]/route.ts`）が受けるもの。
+const API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// 記録に載せてよいメソッドか（送信側と受け口の両方で確かめる）。
+export function isApiMethod(v: unknown): v is string {
+  return typeof v === "string" && API_METHODS.includes(v);
+}
 
 /// エラーの種類（固定語彙）。言語の標準・ブラウザの標準（DOMException）・webpack・shiki の `this.name`。
 /// 無いものは `Other`（位置から追える）、Error ではない値を投げたものは `NonError`。
@@ -57,6 +72,21 @@ export type ClientErrorReport = {
   /// ブラウザが読み込んだ Web のコミット（イメージのビルドで渡したとき）。
   release?: string;
 } & Partial<ErrorPosition>;
+
+/// API 呼び出しの失敗の本文。どの API かは載せず（URL には ID やクエリが混ざる）、問い合わせ番号で api のログを引く。
+export type ApiFailureReport = {
+  schema_version: typeof WEB_ERROR_SCHEMA_VERSION;
+  source: ApiFailureSource;
+  method: string;
+  tab_id: string;
+  /// 呼び出しを始めたときの画面のひな形。
+  route?: string;
+  release?: string;
+  /// 5xx の status（`api_5xx` だけ）。
+  status?: number;
+  /// 応答ヘッダーの問い合わせ番号（`api_5xx` で、応答に付いていたとき）。
+  inquiry_id?: string;
+};
 
 /// サーバー描画の失敗の記録（ブラウザの記録と同じ項目名）。
 export type ServerErrorRecord = {
@@ -179,6 +209,41 @@ function isPosition(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 9_999_999;
 }
 
+/// API 呼び出しの失敗の本文を検査する（決まりは `parseClientError` と同じ）。
+function parseApiFailure(o: Record<string, unknown>, routes: ReadonlySet<string>): ApiFailureReport | null {
+  const failed = o.source === "api_5xx";
+  const required = ["schema_version", "source", "method", "tab_id", ...(failed ? ["status"] : [])];
+  const allowed = [...required, "route", "release", ...(failed ? ["inquiry_id"] : [])];
+  const keys = Object.keys(o);
+  if (!required.every((k) => keys.includes(k)) || !keys.every((k) => allowed.includes(k))) return null;
+  if (o.schema_version !== WEB_ERROR_SCHEMA_VERSION) return null;
+  if (!isApiMethod(o.method)) return null;
+  if (typeof o.tab_id !== "string" || !UUID_V4.test(o.tab_id)) return null;
+  const report: ApiFailureReport = {
+    schema_version: WEB_ERROR_SCHEMA_VERSION,
+    source: failed ? "api_5xx" : "api_network",
+    method: o.method,
+    tab_id: o.tab_id,
+  };
+  if ("route" in o) {
+    if (typeof o.route !== "string") return null;
+    if (routes.has(o.route)) report.route = o.route;
+  }
+  if ("release" in o) {
+    if (typeof o.release !== "string" || !RELEASE.test(o.release)) return null;
+    report.release = o.release;
+  }
+  if (failed) {
+    if (typeof o.status !== "number" || !Number.isInteger(o.status) || o.status < 500 || o.status > 599) return null;
+    report.status = o.status;
+    if ("inquiry_id" in o) {
+      if (!isInquiryId(o.inquiry_id)) return null;
+      report.inquiry_id = o.inquiry_id;
+    }
+  }
+  return report;
+}
+
 /// 受け口の本文を検査する。キー・語彙・形が決まったとおりでなければ null（受けない）。
 /// 画面のひな形は形だけでは固有名と区別できないので、実在する画面の一覧にあるものだけを載せる（無ければひな形だけを落とし、
 /// エラーの記録は残す）。
@@ -187,9 +252,10 @@ export function parseClientError(
   v: unknown,
   routes: ReadonlySet<string>,
   chunks: ReadonlySet<string>,
-): ClientErrorReport | null {
+): ClientErrorReport | ApiFailureReport | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
+  if (o.source === "api_5xx" || o.source === "api_network") return parseApiFailure(o, routes);
   const keys = Object.keys(o);
   if (!REQUIRED.every((k) => keys.includes(k))) return null;
   if (!keys.every((k) => REQUIRED.includes(k) || OPTIONAL.includes(k))) return null;
