@@ -165,10 +165,10 @@ Mac の欄は、shuya の依頼で Claude が shuya の Mac を操作して確�
 
 | | Windows（プライベートの合計） | macOS（`phys_footprint` の合計） |
 | --- | --- | --- |
-| 測った機械 | GitHub の windows-latest（Windows Server 2025） | @@MACHINE@@ |
-| 出しているあいだ | 133.2 MiB・0.62% | @@A@@ |
-| 隠した直後 | 134.8 MiB・0.26% | @@B@@ |
-| 隠して 30 分後 | 133.6 MiB・0.13% | @@C@@ |
+| 測った機械 | GitHub の windows-latest（Windows Server 2025） | GitHub の macos-latest（macOS 26・Apple M1 の仮想マシン・7GB） |
+| 出しているあいだ | 133.2 MiB・0.62% | 135.0 MiB・3.71% |
+| 隠した直後 | 134.8 MiB・0.26% | 137.7 MiB・0.25% |
+| 隠して 30 分後 | 133.6 MiB・0.13% | 105.5 MiB・0.82% |
 
 ## 4. 試作の作りと、分かっている制限
 
