@@ -85,55 +85,6 @@ fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
         && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)))
 }
 
-/// 記号のうち、次に項（列・リテラルなど）が来るもの（始まりも含む）。
-fn opens_operand(t: Option<&Token>) -> bool {
-    matches!(
-        t,
-        None | Some(
-            Token::LParen
-                | Token::LBracket
-                | Token::LBrace
-                | Token::Comma
-                | Token::Colon
-                | Token::DoubleColon
-                | Token::Period
-                | Token::Plus
-                | Token::Minus
-                | Token::Mul
-                | Token::Div
-                | Token::Mod
-                | Token::StringConcat
-                | Token::Eq
-                | Token::DoubleEq
-                | Token::Neq
-                | Token::Lt
-                | Token::LtEq
-                | Token::Gt
-                | Token::GtEq
-        )
-    )
-}
-
-/// この語の次に項が来るか。`before` はこの語の 1 つ前の語。
-fn expects_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
-    // 比較の右（`= on`）や `別名.on` は列。`別名.not` だけは、パーサが演算子としても読むので除かない。
-    let column = matches!(
-        before,
-        Some(
-            Token::Period
-                | Token::Eq
-                | Token::Neq
-                | Token::Lt
-                | Token::LtEq
-                | Token::Gt
-                | Token::GtEq
-        )
-    );
-    opens_operand(t)
-        || is_word(t, &["NOT"])
-        || (!column && is_word(t, &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR"]))
-}
-
 /// `<` で書く型の入れ子の深さの上限。
 pub(crate) const MAX_TYPE_DEPTH: usize = 16;
 
@@ -260,12 +211,8 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             Token::LParen | Token::LBracket | Token::LBrace => {
                 let kind = match prev {
                     Some(Token::Word(_)) if !word(prev, STRUCTURAL) => Open::Function,
-                    // 左の項に続く AND / OR は演算子にしかならない。
-                    Some(Token::Word(_))
-                        if !expects_operand(back(3), before) && word(prev, &["AND", "OR"]) =>
-                    {
-                        Open::Plain
-                    }
+                    // AND / OR の後は式の括弧。
+                    Some(Token::Word(_)) if word(prev, &["AND", "OR"]) => Open::Plain,
                     Some(Token::Word(_)) => Open::Reserved,
                     _ => Open::Plain,
                 };

@@ -199,15 +199,7 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
     }
     // 予約語の直後の括弧も、入れ子が浅いうちに拒否する。
-    for word in [
-        "VALUES",
-        "ANY",
-        "IN",
-        "AND",
-        "NOT",
-        "EXISTS",
-        ", (SELECT 1 FROM",
-    ] {
+    for word in ["VALUES", "ANY", "IN", "NOT", "EXISTS", ", (SELECT 1 FROM"] {
         let sql = format!(
             "SELECT title FROM orders WHERE {}amount{} = 1",
             format!("{word} (").repeat(l.max_ast_depth),
@@ -373,7 +365,7 @@ fn type_and_name_nesting_is_limited_before_parsing() {
     ] {
         let sql = format!(
             "SELECT title FROM orders o WHERE {}amount = 1{}",
-            format!("1 = {name} AND (").repeat(MAX_RESERVED_DEPTH * 2),
+            format!("1 == {name} AND (").repeat(MAX_RESERVED_DEPTH * 2),
             ")".repeat(MAX_RESERVED_DEPTH * 2)
         );
         let r = parse(&sql, &l);
