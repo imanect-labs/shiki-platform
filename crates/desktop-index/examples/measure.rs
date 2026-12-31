@@ -234,9 +234,6 @@ fn main() {
             .map_or(default, |a| a.parse::<usize>().unwrap())
     };
     let (files, memory, batch, count) = (arg(1, 10_000), arg(2, 20), arg(3, 200), arg(4, 1));
-    let folders: Vec<_> = (0..count)
-        .map(|f| folder(f * files / count, files, count))
-        .collect();
     let config = Config {
         writer_memory_bytes: memory * 1_000_000,
         batch_files: batch,
@@ -265,6 +262,8 @@ fn main() {
             index.commit().unwrap();
         },
     );
+    let folders = index.folders().unwrap();
+    assert_eq!(folders.len(), count);
     println!("索引の大きさ: {:.1} MB", dir_mb(dir.path()));
 
     let text = [

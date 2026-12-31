@@ -203,6 +203,8 @@ impl DesktopIndex {
                 Err(IndexError::NotIndexed(_)) if !create => return Ok(WriteState::Committed),
                 other => other?,
             };
+            // フォルダの作成を確定できていなければ、書けたと返さない。
+            self.store.sync_root()?;
             writer.open(folder, &self.config)?;
         }
         writer.stage(bytes, op)?;
