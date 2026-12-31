@@ -309,6 +309,7 @@ fn respond(
                 .as_deref()
                 .unwrap_or("<h1>ok</h1>"),
         ),
+        (Kind::Shiki { .. }, "/approvals") => page("<h1>承認待ち（テスト用の画面）</h1>"),
         (_, "/ipc" | "/realms/shiki/ipc") => page(&format!("<script>{IPC}</script>")),
         (Kind::Shiki { other, .. }, "/frames") => page(&format!(
             "<iframe src='/ipc?page=same-origin-frame&to={origin}'></iframe>\

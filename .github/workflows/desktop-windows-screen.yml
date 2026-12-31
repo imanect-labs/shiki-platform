@@ -46,6 +46,14 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "インストーラーが $($p.ExitCode) で終わった" }
           Get-ChildItem "$env:LOCALAPPDATA/Shiki Desktop Preview", "$env:APPDATA/Microsoft/Windows/Start Menu/Programs" | Format-Table FullName, Length
       - run: cargo test --locked -p shiki-desktop --features e2e --test windows_screen --no-run
+      # テスト用の口を入れたビルドには印があり、入れたアプリには無いこと。印が無くなって検査が空振りするのも防ぐ。
+      - name: 配るビルドにテスト用の口が無い
+        run: |
+          $mark = "SHIKI_DESKTOP_E2E_DIR"
+          $has = { param($path) [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($path)).Contains($mark) }
+          if (-not (& $has "target/debug/shiki-desktop.exe")) { throw "テスト用のビルドに印が無い（検査が効いていない）" }
+          if (& $has "$env:LOCALAPPDATA/Shiki Desktop Preview/shiki-desktop.exe") { throw "配るビルドにテスト用の口が入っている" }
+          "配るビルドにテスト用の口は無い"
       - run: ./app/tests/windows_screen/setup.ps1 ${{ matrix.setup }}
       - name: 動かす
         run: ./app/tests/windows_screen/run.ps1 ${{ matrix.tests }}

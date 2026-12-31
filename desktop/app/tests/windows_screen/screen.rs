@@ -114,17 +114,23 @@ pub fn foreground() -> Window {
 
 /// 作業用の黒い画面など、アプリと関係のない窓をどける。中身を写真に残さないためでもある。
 pub fn clear_desktop() {
-    for window in windows() {
-        match window.class.as_str() {
-            "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass" | "ApplicationFrameWindow" => {
-                window.minimize();
+    // お知らせを閉じると、その元の設定の窓が次に出てくることがあるので、出なくなるまで繰り返す。
+    for _ in 0..5 {
+        let mut found = false;
+        for window in windows() {
+            match window.class.as_str() {
+                "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass" => window.minimize(),
+                // ランナーが起動したときから出ている、ページングファイルのお知らせ。
+                "#32770" => window.close(),
+                _ => continue,
             }
-            // ランナーが起動したときから出ている、ページングファイルのお知らせ。
-            "#32770" if window.title == "System Properties" => window.close(),
-            _ => {}
+            found = true;
         }
+        if !found {
+            return;
+        }
+        sleep(Duration::from_secs(1));
     }
-    sleep(Duration::from_secs(1));
 }
 
 pub struct Photo {

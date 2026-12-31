@@ -297,7 +297,7 @@ fn a_notification_is_shown_and_opens_the_app() {
 
     let listed = app.command(json!({ "notify": { "text": TEXT, "path": "/approvals" } }));
     app.wait_event("notification submitted");
-    println!("通知の一覧に残った数: {listed}");
+    assert_eq!(listed, 1, "通知の一覧に残っていない");
     let mut toast = None;
     wait_for("通知が画面に出る", || {
         toast = screen::windows()
