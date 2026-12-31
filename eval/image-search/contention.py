@@ -22,7 +22,6 @@ import torch
 from common import RURI, dtype_for, load_gemma, load_manifest, open_image
 
 READY = "ready"
-QUERY_INTERVAL = 0.05
 
 
 def run_images(device: str, threads: int, tokens: int) -> None:
@@ -70,7 +69,7 @@ class ImageProcess:
         return f"画像 {count / (end - start):.2f} 枚/秒（{count} 枚）"
 
 
-def measure_queries(model, seconds: float) -> str:
+def measure_queries(model, seconds: float, interval: float) -> str:
     model.encode(["検索クエリ: 段ボール"])
     taken = []
     end = time.perf_counter() + seconds
@@ -78,7 +77,7 @@ def measure_queries(model, seconds: float) -> str:
         start = time.perf_counter()
         model.encode(["検索クエリ: 倉庫の写真"])
         taken.append(1000 * (time.perf_counter() - start))
-        time.sleep(QUERY_INTERVAL)
+        time.sleep(interval)
     median, p95 = np.quantile(taken, [0.5, 0.95])
     return f"問い 1 件 中央値 {median:.1f} ms / p95 {p95:.1f} ms（{len(taken)} 件）"
 
@@ -98,6 +97,7 @@ def main() -> None:
     )
     parser.add_argument("--tokens", type=int, default=70, choices=[70, 140, 280])
     parser.add_argument("--seconds", type=float, default=30, help="1 つの場面を測る秒数")
+    parser.add_argument("--interval", type=float, default=0.05, help="問いと問いの間を空ける秒数")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
@@ -110,14 +110,14 @@ def main() -> None:
     model = SentenceTransformer(
         RURI, device=args.text_device, model_kwargs={"dtype": dtype_for(args.text_device)}
     )
-    print("問いだけ:", measure_queries(model, args.seconds), flush=True)
+    print("問いだけ:", measure_queries(model, args.seconds, args.interval), flush=True)
     images = ImageProcess(args)
     try:
         start = time.time()
         time.sleep(args.seconds)
         print("画像だけ:", images.rate(start, time.time()), flush=True)
         start = time.time()
-        queries = measure_queries(model, args.seconds)
+        queries = measure_queries(model, args.seconds, args.interval)
         print("両方:", f"{queries}、{images.rate(start, time.time())}", flush=True)
     finally:
         images.process.terminate()
