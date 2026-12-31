@@ -46,11 +46,18 @@ class ProblemInfo(BaseModel):
     blocking: bool
 
 
+class ValueInfo(BaseModel):
+    """`{{名前}}`。`used_in` は、それが入る文。"""
+
+    name: str
+    used_in: str
+
+
 class PageInfo(BaseModel):
     page: int
     usage: str
     slots: list[SlotInfo]
-    values: list[str]
+    values: list[ValueInfo]
     problems: list[ProblemInfo]
 
 
@@ -75,6 +82,8 @@ class TableInput(BaseModel):
 class ValueInput(BaseModel):
     name: str = Field(max_length=200)
     value: str = Field(max_length=20_000)
+    # 返すときだけ: 値を入れた後の文。
+    shown: str = ""
 
 
 class PictureInput(BaseModel):
@@ -163,7 +172,7 @@ def _page_info(prs: Any, number: int) -> PageInfo:
         page=number,
         usage=page.usage,
         slots=slots,
-        values=page.values,
+        values=[ValueInfo(name=n, used_in=c) for n, c in page.values.items()],
         problems=[ProblemInfo(**vars(p)) for p in page.problems],
     )
 
@@ -199,7 +208,9 @@ def fill(req: FillRequest) -> FillResponse:
         tables=[
             TableInput(slot=t.slot, columns=t.columns, rows=t.rows) for t in done.content.tables
         ],
-        values=[ValueInput(name=n, value=v) for n, v in done.content.values],
+        values=[
+            ValueInput(name=n, value=v, shown=done.shown.get(n, "")) for n, v in done.content.values
+        ],
         alts=[p.alt for p in done.content.pictures],
         data_base64=base64.b64encode(done.data).decode("ascii") if done.data else None,
     )

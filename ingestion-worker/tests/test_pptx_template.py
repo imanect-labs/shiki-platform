@@ -86,7 +86,8 @@ def test_every_paper_goes_through_the_same_code(client, paper):
         assert kinds["text"]["max_chars"] > 20
         assert kinds["table"]["columns"] == ["開始", "内容"]
         assert kinds["table"]["max_rows"] >= 4
-        assert page["values"] == [args.get("value", "回数")]
+        name = args.get("value", "回数")
+        assert page["values"] == [{"name": name, "used_in": f"全{{{{{name}}}}}回"}]
         result = fill(
             client,
             data,
@@ -246,7 +247,8 @@ def test_awkward_text_still_makes_an_openable_file(client, text):
 def test_unused_values_are_not_part_of_the_result(client):
     values = [{"name": "回数", "value": "4"}, {"name": "定員", "value": "30"}]
     result = fill(client, save(template()), values=values)
-    assert result["values"] == values[:1]
+    # 使った値だけが、入れた後の文と一緒に返る。
+    assert result["values"] == [{"name": "回数", "value": "4", "shown": "全4回"}]
     assert "定員" in result["notes"][0]
 
 
@@ -359,7 +361,7 @@ def test_value_split_by_the_editor_is_joined(client):
         extra.get_or_add_rPr().set("lang", "ja-JP")
         p._p.append(extra)
     data = save(prs)
-    assert read(client, data)["pages"][0]["values"] == ["回数"]
+    assert read(client, data)["pages"][0]["values"] == [{"name": "回数", "used_in": "全{{回数}}回"}]
     _, out = made(fill(client, data))
     assert shapes_of(out.slides[0])["回数の札"].text_frame.text == "全4回"
 
@@ -502,7 +504,7 @@ def test_value_in_the_sample_row_is_ignored(client):
         0
     ].text = "{{時刻}}"
     data = save(prs)
-    assert read(client, data)["pages"][0]["values"] == ["回数"]
+    assert read(client, data)["pages"][0]["values"] == [{"name": "回数", "used_in": "全{{回数}}回"}]
     made(fill(client, data))
 
 

@@ -14,8 +14,9 @@ test("枠ごとの中身を見せ、会話から写した値と出どころの�
   await expect(full.getByTestId("pptx-unsourced")).toHaveText("この紙に入れる値と表に無い数字: 30");
 
   await expect(full.getByTestId("pptx-spoken-values")).toContainText("こもれび 2階");
-  await expect(full.getByTestId("pptx-spoken-values")).not.toContainText("1月23日");
+  await expect(full.getByTestId("pptx-spoken-values")).not.toContainText("催しの数");
   await expect(full.getByTestId("pptx-data-values")).toContainText("1月23日");
+  await expect(full.getByTestId("pptx-data-values")).toContainText("紙では「この日の催しは全部で 5 件。」");
 
   const table = full.getByRole("table");
   await expect(table.getByRole("columnheader")).toHaveText(["時間", "催し", "場所", "定員", "参加費"]);

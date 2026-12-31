@@ -21,6 +21,7 @@ _IGNORED_RUN_ATTRS = {
 }  # fmt: skip
 _MAX_CHARS = 3000
 _MAX_SLOTS = 100
+_MAX_CONTEXT = 100
 _MAX_NOTE = 4000
 _MAX_DESCRIPTION = 500
 
@@ -53,7 +54,8 @@ class Page:
     usage: str
     slots: list[Slot] = field(default_factory=list)
     others: list[Placed] = field(default_factory=list)
-    values: list[str] = field(default_factory=list)
+    # 値の名前と、それが入る文（「全{{件数}}件」など。単位を二重に付けないために使う側へ見せる）。
+    values: dict[str, str] = field(default_factory=dict)
     problems: list[Problem] = field(default_factory=list)
 
     def slot(self, kind: str, name: str) -> Slot | None:
@@ -395,8 +397,7 @@ class _Reader:
                         f"「{label}」の {{{{{m[1]}}}}} の途中で、字の書式が変わっています。"
                         "同じ書式にそろえてください。",
                     )
-                if m[1] not in self.page.values:
-                    self.page.values.append(m[1])
+                self.page.values.setdefault(m[1], joined.strip()[:_MAX_CONTEXT])
             if "{{" in VALUE.sub("", joined):
                 self.problem(
                     label,

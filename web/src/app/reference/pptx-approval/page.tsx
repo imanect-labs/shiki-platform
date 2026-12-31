@@ -21,9 +21,9 @@ const FULL = {
     { slot: "誘い", text: "はじめての方も歓迎します。先着30名に小さなおみやげがあります。", unsourced: ["30"] },
   ],
   values: [
-    { name: "開催日", value: "1月23日", origin: "data" },
-    { name: "催しの数", value: "5", origin: "data" },
-    { name: "会場", value: "こもれび 2階", origin: "conversation" },
+    { name: "開催日", value: "1月23日", shown: "1月23日　こもれび 2階", origin: "data" },
+    { name: "催しの数", value: "5", shown: "この日の催しは全部で 5 件。", origin: "data" },
+    { name: "会場", value: "こもれび 2階", shown: "1月23日　こもれび 2階", origin: "conversation" },
   ],
   tables: [
     {

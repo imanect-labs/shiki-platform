@@ -11,10 +11,10 @@ export type PptxApproval = {
   parentId: string | null;
   dataName: string | null;
   texts: { slot: string; text: string; unsourced: string[] }[];
-  /// SQL で資料から引いた値。
-  dataValues: { name: string; value: string }[];
+  /// SQL で資料から引いた値。`shown` は、値を入れた後の紙の上の文。
+  dataValues: { name: string; value: string; shown: string }[];
   /// AI が会話から写した値。
-  spokenValues: { name: string; value: string }[];
+  spokenValues: { name: string; value: string; shown: string }[];
   tables: { slot: string; columns: string[]; rows: string[][] }[];
   pictures: { slot: string; name: string; alt: string }[];
   notes: string[];
@@ -49,8 +49,13 @@ export function pptxApproval(input: unknown): PptxApproval | null {
     list(p.tables).every((t) => Array.isArray(t.columns) && Array.isArray(t.rows) && t.rows.every(Array.isArray));
   if (!wellFormed) return null;
   const pictureNames = list(sources.pictures).map((s) => str(s.name));
-  const values = list(p.values).map((v) => ({ name: str(v.name), value: str(v.value), origin: str(v.origin) }));
-  const plain = ({ name, value }: { name: string; value: string }) => ({ name, value });
+  const values = list(p.values).map((v) => ({
+    name: str(v.name),
+    value: str(v.value),
+    shown: str(v.shown),
+    origin: str(v.origin),
+  }));
+  const plain = ({ name, value, shown }: (typeof values)[number]) => ({ name, value, shown });
   return {
     name: p.name,
     page: typeof p.page === "number" ? p.page : 1,

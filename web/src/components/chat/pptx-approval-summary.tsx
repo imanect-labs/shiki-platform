@@ -174,13 +174,19 @@ function Section({ title, testId, children }: { title: string; testId: string; c
   );
 }
 
-function Values({ items }: { items: { name: string; value: string }[] }) {
+function Values({ items }: { items: { name: string; value: string; shown?: string }[] }) {
   return (
     <dl className="divide-y divide-border/60 rounded-lg border border-border/60 bg-card/40 text-[12px]">
       {items.map((v, i) => (
         <div key={`${v.name}-${i}`} className="flex items-start gap-2 px-2.5 py-1.5">
           <dt className="w-24 shrink-0 text-muted-foreground [overflow-wrap:anywhere]">{v.name}</dt>
-          <dd className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">{v.value}</dd>
+          <dd className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
+            {v.value}
+            {/* 値だけでは、見本の文とつながりがおかしい（単位が二重など）ことに気づけない。 */}
+            {v.shown && v.shown !== v.value ? (
+              <span className="block text-[11px] text-muted-foreground">紙では「{v.shown}」</span>
+            ) : null}
+          </dd>
         </div>
       ))}
     </dl>

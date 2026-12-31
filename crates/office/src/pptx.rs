@@ -65,9 +65,16 @@ pub struct TemplatePage {
     /// 発表者ノート（そのページの使い方）。
     pub usage: String,
     pub slots: Vec<TemplateSlot>,
-    /// 必要な値の名前（`{{名前}}`）。
-    pub values: Vec<String>,
+    /// 必要な値（`{{名前}}`）。
+    pub values: Vec<TemplateValue>,
     pub problems: Vec<TemplateProblem>,
+}
+
+/// `{{名前}}` と、それが入る文（「全{{件数}}件」など）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TemplateValue {
+    pub name: String,
+    pub used_in: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +118,9 @@ pub struct SlotTable {
 pub struct NamedValue {
     pub name: String,
     pub value: String,
+    /// 値を入れた後の文（確かめた結果で返る。渡すときは空でよい）。
+    #[serde(default)]
+    pub shown: String,
 }
 
 /// 枠に入れる絵（ドライブの画像）。

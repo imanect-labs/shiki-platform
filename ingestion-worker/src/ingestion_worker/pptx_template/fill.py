@@ -82,6 +82,8 @@ class Filled:
     notes: list[str]
     content: Content
     data: bytes | None = None
+    # 値の名前と、入れた後の文。
+    shown: dict[str, str] = field(default_factory=dict)
 
 
 def clean_text(text: str) -> str:
@@ -122,12 +124,12 @@ def fill(data: bytes, number: int, content: Content, output: bool) -> Filled:
     job = _Filler(page, content)
     job.run()
     if job.problems or not output:
-        return Filled(job.problems, job.notes, content)
+        return Filled(job.problems, job.notes, content, None, job.shown)
     drop_animation_of(page.slide, job.touched)
     keep_only(prs, page.slide)
     out = io.BytesIO()
     prs.save(out)
-    return Filled([], job.notes, content, out.getvalue())
+    return Filled([], job.notes, content, out.getvalue(), job.shown)
 
 
 def _problem(slot: str, code: str, message: str, **numbers: Any) -> dict[str, Any]:
@@ -143,6 +145,7 @@ class _Filler:
         self.notes: list[str] = []
         self.touched: set[int] = set()
         self.replaced: set[str] = set()
+        self.shown: dict[str, str] = {}
 
     def bad(self, slot: str, code: str, message: str, **numbers: Any) -> None:
         self.problems.append(_problem(slot, code, message, **numbers))
@@ -297,7 +300,10 @@ class _Filler:
             )
             return
         for p in ctx.body.iter(qn("a:p")):
+            names = value_names(p)
             replace_values(p, values)
+            for name in names:
+                self.shown.setdefault(name, "".join(text for text, _ in runs_of(p)).strip())
         self.touched.add(shape.shape_id)
 
     # --- 表 ---

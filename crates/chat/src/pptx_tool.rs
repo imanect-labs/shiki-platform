@@ -221,7 +221,7 @@ impl Tool for PptxTemplateReadTool {
     }
     fn description(&self) -> &'static str {
         "見本の PowerPoint（.pptx）を読み、ページごとの使い方・枠の一覧（名前・種類・説明・入る字数・表の列の見出し）・\
-         必要な値の名前・見本の誤りを返す。pptx.create で作る前に必ず 1 回呼ぶ。template_id は、スキルの本文の \
+         必要な値の名前とそれが入る文・見本の誤りを返す。pptx.create で作る前に必ず 1 回呼ぶ。template_id は、スキルの本文の \
          shiki://drive/file/<id> の id か、drive.find で引いた id。kind が text の枠は max_chars（全角の字数の目安）より \
          1 割ほど短く書く。problems は見本を作った人が PowerPoint で直すもので、利用者にそのまま伝える。"
     }
@@ -288,13 +288,19 @@ struct CreateInput {
     #[serde(default)]
     data: Option<DataInput>,
     #[serde(default)]
-    inputs: Vec<NamedValue>,
+    inputs: Vec<ValueInput>,
     #[serde(default)]
     pictures: Vec<PictureInput>,
 }
 
 fn first_page() -> i64 {
     1
+}
+
+#[derive(Debug, Deserialize)]
+struct ValueInput {
+    name: String,
+    value: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -365,6 +371,7 @@ impl PptxCreateTool {
                         .map(|(name, value)| NamedValue {
                             name,
                             value: value.unwrap_or_default(),
+                            shown: String::new(),
                         })
                         .collect();
                 }
@@ -475,7 +482,8 @@ impl Tool for PptxCreateTool {
          先に pptx.template_read で枠を確かめ、text の枠は全部 texts に、table の枠は全部 data.tables に渡す。\
          数字と表は文に書かずに SQL で入れる: values_sql はちょうど 1 行を返す SELECT で、列の名前が {{名前}} になる\
          （例: SELECT count(*) AS \"件数\" FROM data）。表の SQL は列の数と順番を見出しに合わせ、並べ順も書く。\
-         SQL の書き方は csv.query と同じ（テーブル名は data）。日付や値段の見せ方も SQL で整える。\
+         SQL の書き方は csv.query と同じ（テーブル名は data）。日付や値段の見せ方も SQL で整える。値は見本の文（template_read の used_in）の中に入るので、\
+         そこに書いてある単位や語を値に重ねて付けない（「全{{件数}}件」なら値は数字だけ）。\
          資料に無く、利用者が会話で言った値だけを inputs に書く。資料にも会話にも無いことは、作らずに利用者に聞く。\
          色・書体・大きさ・位置は変えられない。入らないときは、直す所を全部まとめて返すので、その分だけ直して呼び直す。\
          承認は、このツールを呼ぶと画面が自動で求める（検査に通った中身を見せて、利用者が承認か却下を押す）。\
@@ -608,7 +616,16 @@ impl Tool for PptxCreateTool {
             page: input.page,
             texts: input.texts,
             tables: data.tables.clone(),
-            values: data.values.iter().cloned().chain(input.inputs).collect(),
+            values: data
+                .values
+                .iter()
+                .cloned()
+                .chain(input.inputs.into_iter().map(|v| NamedValue {
+                    name: v.name,
+                    value: v.value,
+                    shown: String::new(),
+                }))
+                .collect(),
             pictures: input
                 .pictures
                 .into_iter()
