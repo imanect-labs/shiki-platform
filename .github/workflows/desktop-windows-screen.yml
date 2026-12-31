@@ -23,7 +23,7 @@ jobs:
     name: ${{ matrix.name }}
     # 標準のランナーだけを使う（公開リポジトリでは無料）。
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +34,10 @@ jobs:
             tests: japanese_is_typed_with_the_real_input_method
           - name: 日本語入力B
             id: jp-b
+            japanese: true
+            tests: japanese_is_typed_with_the_real_input_method
+          - name: 日本語入力C
+            id: jp-c
             japanese: true
             tests: japanese_is_typed_with_the_real_input_method
     defaults:
@@ -71,10 +75,10 @@ jobs:
       - name: 通知の「応答不可」を切る
         if: ${{ !matrix.japanese }}
         run: ./app/tests/windows_screen/setup.ps1 -Notifications
-      # 10 分前後かかり、日によって大きく変わる。
+      # 10 分前後かかり、回によって大きく変わる（docs/desktop/webview-poc.md §5.2）。
       - name: 日本語の入力方式を入れる
         if: matrix.japanese
-        timeout-minutes: 30
+        timeout-minutes: 25
         run: ./app/tests/windows_screen/setup.ps1 -Japanese
       - name: 動かす
         run: ./app/tests/windows_screen/run.ps1 ${{ matrix.tests }}

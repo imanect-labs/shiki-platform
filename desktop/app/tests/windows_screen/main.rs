@@ -4,7 +4,7 @@
 //! ランナーで動かす。入っている試作アプリの設定を消し、ほかの窓を最小化するので、手元の PC では動かさない。
 //! 分かったことは docs/desktop/webview-poc.md。
 #![cfg(all(windows, feature = "e2e"))]
-#![allow(clippy::unwrap_used, unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::panic, unsafe_code)]
 
 mod screen;
 #[allow(dead_code, unused_imports)]
@@ -23,6 +23,8 @@ use support::{wait_for, App, World};
 const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const IME_ON: u16 = 0x16;
+const BACKSPACE: u16 = 0x08;
+const ESCAPE: u16 = 0x1B;
 
 /// 1 色だけの写真を「撮れた」にしない。いちばん多い色のほかが、これだけ（千分率）はあること。
 const DETAIL: usize = 20;
@@ -175,12 +177,18 @@ fn the_installed_app_opens_and_connects() {
 struct Field<'a> {
     world: &'a World,
     target: &'a str,
+    /// この番号より後の出来事だけを見る。
+    after: u64,
 }
 
 impl Field<'_> {
     fn events(&self, kind: &str) -> Vec<Value> {
         let mut events = self.world.shiki.page_events();
-        events.retain(|event| event["target"] == self.target && event["type"] == kind);
+        events.retain(|event| {
+            event["target"] == self.target
+                && event["type"] == kind
+                && event["seq"].as_u64().unwrap() >= self.after
+        });
         events
     }
 
@@ -206,10 +214,42 @@ fn assert_beside(candidates: &Window, [left, top, right, bottom]: [i32; 4]) {
     );
 }
 
+/// 日本語入力をオンにし、1 文字打って本当に変換中になるのを確かめてから消す。次に起きる出来事の番号を返す。
+///
+/// 入れたばかりの IME は、アプリで初めて使うときに読み込みが遅れ、オンにするキーが効かずに英字が入ることがある。
+fn turn_input_method_on(world: &World, target: &str) -> u64 {
+    let next = || world.shiki.page_events().len() as u64;
+    for attempt in 1..=10 {
+        let field = Field {
+            world,
+            target,
+            after: next(),
+        };
+        screen::press(IME_ON);
+        sleep(Duration::from_millis(500));
+        screen::type_keys("a");
+        field.wait("打った文字が届く", "input", |_| true);
+        let on = !field.events("compositionstart").is_empty();
+        screen::press(if on { ESCAPE } else { BACKSPACE });
+        wait_for("打った文字が消える", || {
+            let events = world.shiki.page_events();
+            events.last().is_some_and(|event| event["text"] == "")
+        });
+        sleep(Duration::from_millis(500));
+        if on {
+            println!("{target}: 日本語入力が {attempt} 回目でオンになった");
+            return next();
+        }
+    }
+    panic!("日本語入力がオンにならない: {target}");
+}
+
 fn type_japanese(world: &World, target: &str, web: &Window) {
-    let field = Field { world, target };
-    screen::press(IME_ON);
-    sleep(Duration::from_millis(500));
+    let field = Field {
+        world,
+        target,
+        after: turn_input_method_on(world, target),
+    };
 
     screen::type_keys("kyounotenki");
     let typed = field.wait(
@@ -280,6 +320,7 @@ fn japanese_is_typed_with_the_real_input_method() {
     let field = Field {
         world,
         target: "field",
+        after: 0,
     };
     field.wait("画面が動き始める", "ready", |_| true);
     photograph(&web, "ime-0-ready");
@@ -287,7 +328,12 @@ fn japanese_is_typed_with_the_real_input_method() {
         let place = field.events("ready")[0][target].clone();
         let at = |index: usize| place[index].as_i64().unwrap() as i32;
         screen::click(((at(0) + at(2)) / 2, (at(1) + at(3)) / 2));
-        Field { world, target }.wait("入力欄が選ばれる", "focus", |_| true);
+        Field {
+            world,
+            target,
+            after: 0,
+        }
+        .wait("入力欄が選ばれる", "focus", |_| true);
         type_japanese(world, target, &web);
     }
 }
