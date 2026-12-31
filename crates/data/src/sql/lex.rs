@@ -85,39 +85,53 @@ fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
         && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)))
 }
 
-/// この語の次に項（列・リテラルなど）が来るか。`before` はこの語の 1 つ前の語。
-fn expects_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
-    match t {
-        None
-        | Some(
+/// 記号のうち、次に項（列・リテラルなど）が来るもの（始まりも含む）。
+fn opens_operand(t: Option<&Token>) -> bool {
+    matches!(
+        t,
+        None | Some(
             Token::LParen
-            | Token::LBracket
-            | Token::LBrace
-            | Token::Comma
-            | Token::Colon
-            | Token::DoubleColon
-            | Token::Period
-            | Token::Plus
-            | Token::Minus
-            | Token::Mul
-            | Token::Div
-            | Token::Mod
-            | Token::StringConcat
-            | Token::Eq
-            | Token::DoubleEq
-            | Token::Neq
-            | Token::Lt
-            | Token::LtEq
-            | Token::Gt
-            | Token::GtEq,
-        ) => true,
-        // `別名.on` は列。`別名.not` だけは、パーサが演算子としても読むので除かない。
-        t => {
-            is_word(t, &["NOT"])
-                || (before != Some(&Token::Period)
-                    && is_word(t, &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR"]))
-        }
-    }
+                | Token::LBracket
+                | Token::LBrace
+                | Token::Comma
+                | Token::Colon
+                | Token::DoubleColon
+                | Token::Period
+                | Token::Plus
+                | Token::Minus
+                | Token::Mul
+                | Token::Div
+                | Token::Mod
+                | Token::StringConcat
+                | Token::Eq
+                | Token::DoubleEq
+                | Token::Neq
+                | Token::Lt
+                | Token::LtEq
+                | Token::Gt
+                | Token::GtEq
+        )
+    )
+}
+
+/// この語の次に項が来るか。`before` はこの語の 1 つ前の語。
+fn expects_operand(before: Option<&Token>, t: Option<&Token>) -> bool {
+    // 比較の右（`= on`）や `別名.on` は列。`別名.not` だけは、パーサが演算子としても読むので除かない。
+    let column = matches!(
+        before,
+        Some(
+            Token::Period
+                | Token::Eq
+                | Token::Neq
+                | Token::Lt
+                | Token::LtEq
+                | Token::Gt
+                | Token::GtEq
+        )
+    );
+    opens_operand(t)
+        || is_word(t, &["NOT"])
+        || (!column && is_word(t, &["SELECT", "WHERE", "HAVING", "ON", "BY", "AND", "OR"]))
 }
 
 /// `<` で書く型の入れ子の深さの上限。

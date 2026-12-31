@@ -369,7 +369,7 @@ fn type_and_name_nesting_is_limited_before_parsing() {
     assert!(parse(&nested, &l).is_ok());
     for name in [
         "title", "o.rows", "o.end", "o.values", "o.on", "o.by", "o.where", "o.having", "o.select",
-        "o.and", "o.or",
+        "o.and", "o.or", "on", "by", "where", "having", "select", "and", "or",
     ] {
         let sql = format!(
             "SELECT title FROM orders o WHERE {}amount = 1{}",
