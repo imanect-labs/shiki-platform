@@ -297,6 +297,10 @@ jobs:
       # 穴が戻るので、shiki_testenv::var 経由に限る（crates/testenv）。
       - name: it-env gate (結合テストの接続先は shiki_testenv::var で読む)
         run: bash scripts/check-it-env.sh
+      # mutants は PR を止めないので、coverage にだけ接続先を足すと、最初の素のテスト実行で止まり
+      # 何も測れないまま気づけない。2 つのジョブの接続先と起動するサービスが同じかを見る。
+      - name: it-job-parity gate (coverage と mutants の接続先を揃える)
+        run: python3 scripts/check-it-job-parity.py
       # 同じく CI で拾えない構造的バグ（#453）。CI は全サービスをまとめて起動せず必要な
       # ものだけ名指しで起動するため、ホストポートの二重 publish が衝突する組み合わせは
       # 一度も同時に立ち上がらない。ローカルの `docker compose up` だけが壊れる。
@@ -1084,15 +1088,20 @@ jobs:
         run: bash scripts/ci-docker-hub-mirror.sh
       # ミラーの設定に失敗した（dockerd を元の設定に戻せなかった）ときは compose を起こさない。
       - id: services
-        name: compose up (postgres + rustfs + openfga + redis + qdrant → healthy 待ち)
+        name: compose up (postgres + rustfs + openfga + redis + qdrant + keycloak → healthy 待ち)
         if: steps.docker-mirror.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 10
         working-directory: deploy/compose
+        env:
+          # keycloak の guid-mapper を Maven Central のミラーから取ってビルドする（coverage ジョブと同じ）。
+          # docker-compose.ci-test.yml（postgres のデータを tmpfs に置く）は重ねない。変異ごとにテストを繰り返すので、
+          # テストが作る DB がメモリに溜まり、ビルドと取り合うおそれがある。
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
         run: |
           cp .env.example .env
-          docker compose up -d postgres rustfs openfga redis qdrant
-          for svc in postgres rustfs openfga redis qdrant; do
+          docker compose up -d postgres rustfs openfga redis qdrant keycloak
+          for svc in postgres rustfs openfga redis qdrant keycloak; do
             ok=""
             for i in $(seq 1 60); do
               [ "$(docker compose ps "$svc" --format '{{.Health}}' || true)" = "healthy" ] && { ok=1; break; }
@@ -1117,6 +1126,7 @@ jobs:
           FULL: ${{ needs.changes.outputs.full }}
           CARGO_PACKAGES: ${{ needs.changes.outputs.cargo_packages }}
           MUTANTS_BUDGET: "2400"
+          # 接続先は coverage ジョブと揃える（quality ジョブの it-job-parity gate が比べる）。
           SHIKI_REQUIRE_IT: "1"
           OPENFGA_TEST_URL: http://localhost:8082
           REDIS_TEST_URL: redis://localhost:6379
@@ -1124,6 +1134,7 @@ jobs:
           STORAGE_TEST_S3_ENDPOINT: http://localhost:9000
           RAG_TEST_QDRANT_URL: http://localhost:6333
           RAG_TEST_QDRANT_API_KEY: shiki-qdrant-dev-key
+          KEYCLOAK_TEST_URL: http://localhost:8081
           SHIKI_TABULAR_RUNNER: ${{ runner.temp }}/tabular-runner/shiki-tabular-runner
         run: |
           if [ "$FULL" = "true" ]; then
