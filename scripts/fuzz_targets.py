@@ -26,11 +26,13 @@ TABLE = "ci/fuzz/README.md"
 # cargo-fuzz は nightly でしか動かない。日付で固定し、上げるときはここだけ直す。
 TOOLCHAIN = "nightly-2026-12-20"
 SEED_TOTAL_BYTES = 1_000_000
+# smoke は最適化なしで動かし、製品の上限いっぱいの見本も流すので、1 件の時間の上限をこの倍率で緩める。
+SMOKE_TIMEOUT_FACTOR = 6
 
 BEGIN, END = "<!-- fuzz-targets:begin -->", "<!-- fuzz-targets:end -->"
 # 値はコマンドの引数・パスになるので、想定外の文字は通さない。
 NAME = re.compile(r"[a-z0-9_]+")
-CRATE = re.compile(r"crates/[a-z0-9-]+(?:/[a-z0-9-]+)*")
+CRATE = re.compile(r"crates/[a-z0-9-]+")
 
 
 @dataclass(frozen=True)
@@ -41,8 +43,8 @@ class Target:
     timeout: int
     rss_mb: int
 
-    def limits(self) -> list[str]:
-        return [f"-timeout={self.timeout}", f"-rss_limit_mb={self.rss_mb}"]
+    def limits(self, timeout_factor: int = 1) -> list[str]:
+        return [f"-timeout={self.timeout * timeout_factor}", f"-rss_limit_mb={self.rss_mb}"]
 
 
 def parse(text: str) -> list[Target]:
@@ -81,7 +83,7 @@ def errors(root: Path, targets: list[Target]) -> list[str]:
     found = []
     listed = {(t.crate, t.name) for t in targets}
     actual = set()
-    for manifest in sorted(root.glob("crates/**/fuzz/Cargo.toml")):
+    for manifest in sorted(root.glob("crates/*/fuzz/Cargo.toml")):
         crate = manifest.parent.parent.relative_to(root).as_posix()
         actual |= {(crate, b["name"]) for b in tomllib.loads(manifest.read_text(encoding="utf-8")).get("bin", [])}
     found += [f"{TABLE} の一覧に無い: {c} の {n}" for c, n in sorted(actual - listed)]
@@ -131,7 +133,8 @@ def smoke(root: Path, targets: list[Target]) -> list[str]:
         for target in mine:
             with tempfile.TemporaryDirectory() as tmp:
                 seeds = [str(p) for p in unpack_seeds(seed_dir(root, target), Path(tmp))]
-                if not cargo_fuzz(root, crate, "run", "--dev", target.name, *seeds, "--", *target.limits()):
+                if not cargo_fuzz(root, crate, "run", "--dev", target.name, *seeds, "--",
+                                  *target.limits(SMOKE_TIMEOUT_FACTOR)):
                     failed.append(target.name)
     return failed
 

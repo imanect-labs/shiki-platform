@@ -6,7 +6,8 @@
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
-use std::io::{Cursor, Write};
+use std::fmt::Write as _;
+use std::io::{Cursor, Write as _};
 use std::path::PathBuf;
 
 use jtd::{JtdFile, JtdFormat, JtdLimits};
@@ -35,9 +36,11 @@ fn just_compressed(data: &[u8]) -> Vec<u8> {
     let mut bits = String::new();
     for block in data.chunks(0xffff) {
         // 符号長の表は「256 種のバイトがすべて長さ 8」。距離の表は使わないので 1 種だけ。
-        bits += &format!("{:016b}", block.len());
-        bits += &format!("{:05b}{:05b}{:09b}{:04b}{:04b}", 0, 8 + 2, 256, 0, 0);
-        bits.extend(block.iter().map(|byte| format!("{byte:08b}")));
+        write!(bits, "{:016b}", block.len()).unwrap();
+        write!(bits, "{:05b}{:05b}{:09b}{:04b}{:04b}", 0, 8 + 2, 256, 0, 0).unwrap();
+        for byte in block {
+            write!(bits, "{byte:08b}").unwrap();
+        }
     }
     while !bits.len().is_multiple_of(8) {
         bits.push('0');

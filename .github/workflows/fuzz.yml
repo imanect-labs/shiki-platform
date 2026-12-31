@@ -1,0 +1,50 @@
+name: Fuzz
+
+# fuzz の対象のビルドと、見本の実行（ci/fuzz/README.md）。ci.yml の fuzz ジョブが、対象のビルドに入るものが変わった
+# ときだけ、そのクレートを渡して呼ぶ（scripts/ci-select.py の fuzz_crates）。結果は ci-ok に入る。
+#
+# ここに探索（run）を足さない。公開リポジトリのログと成果物は誰でも読めるので、未修正の不具合の再現入力が漏れる。
+on:
+  workflow_call:
+    inputs:
+      crates:
+        description: 確かめるクレート（JSON の配列）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  smoke:
+    name: ビルドと見本 (${{ matrix.crate }})
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(inputs.crates) }}
+    runs-on: ubuntu-latest
+    # 重いほう（script-runtime）で 2〜4 分。
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        run: echo "name=$(python3 scripts/fuzz_targets.py toolchain)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.name }}
+      - name: cargo-fuzz を入れる
+        env:
+          TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
+        run: cargo "+$TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
+      - name: ビルドして見本を流す
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: python3 scripts/fuzz_targets.py smoke --crate "$CRATE"

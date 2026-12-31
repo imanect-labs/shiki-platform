@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_scenarios  # noqa: E402  (scripts/ 直下の兄弟モジュール)
 import ci_shards  # noqa: E402
+import fuzz_targets  # noqa: E402
 
 # 変更されたら全量にするパス。依存グラフ・ツールチェーン・CI 自体・全テストが共有する入力
 # （migrations は Postgres を使う全テストが流す）・compose（結合テストの実行環境）。
@@ -87,6 +88,12 @@ IGNORED_PREFIXES = ("docs/", ".claude/")
 # ジョブだけが見る。サーバーと Web のテストは読まないので選ばない。
 DESKTOP_PREFIX = "desktop/"
 DESKTOP_WORKFLOW = ".github/workflows/desktop.yml"
+
+# fuzz（crates/*/fuzz・ルートの workspace の外）と、その一覧・実行スクリプト・ワークフロー。専用の fuzz ジョブだけが
+# 見るので、workspace のテストは選ばない。FUZZ_SHARED を変えたら、一覧のすべての対象を確かめる。
+FUZZ_CRATE_FILE = re.compile(r"crates/[^/]+/fuzz/")
+FUZZ_SHARED = (fuzz_targets.TABLE, "scripts/fuzz_targets.py", ".github/workflows/fuzz.yml")
+FUZZ_TEST = "scripts/test_fuzz_targets.py"
 
 # querylint（SQL の構文木検査・#1418）の設定とベースライン。ci.yml の querylint ジョブが変更の選択に依らず
 # 毎回回すので、ここが変わっても workspace のテストは選ばない。
@@ -211,6 +218,10 @@ def is_desktop(path: str) -> bool:
     return path.startswith(DESKTOP_PREFIX) or path == DESKTOP_WORKFLOW
 
 
+def is_fuzz(path: str) -> bool:
+    return bool(FUZZ_CRATE_FILE.match(path)) or path in (*FUZZ_SHARED, FUZZ_TEST)
+
+
 def parse_lock(text: str) -> dict[str, dict]:
     """Cargo.lock → {"名前 版": {"name", "id"（版・出所・checksum）, "deps"（依存先の名前）}}。"""
     data = tomllib.loads(text)
@@ -261,6 +272,8 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
         if any(f == t or (t.endswith("/") and f.startswith(t)) for t in FULL_TRIGGERS):
             full = True
             reasons.append(f"全量: {f}")
+        elif is_fuzz(f):
+            pass  # 専用の fuzz ジョブが回す（fuzz_crates）
         elif f == "Cargo.lock":
             try:
                 if lock is None:
@@ -504,15 +517,57 @@ def tracked_files(root: Path) -> list[str]:
 def deps_changed(files: list[str]) -> bool:
     """依存の定義（Cargo.lock・Cargo.toml・deny.toml・.cargo/ の設定）を変えたか。cargo-deny の advisories を回すかの判定。
 
-    desktop/ の依存は desktop ジョブが自分の設定で検査するので、ここでは数えない。"""
+    desktop/ の依存は desktop ジョブが自分の設定で検査するので、ここでは数えない。fuzz クレートは配らず、自分の lock も
+    持たない（ルートの Cargo.lock に合わせる）ので数えない。"""
     return any(f in DEPS_FILES or f.startswith(DEPS_PREFIXES) or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES
-               for f in files if not is_desktop(f))
+               for f in files if not is_desktop(f) and not is_fuzz(f))
 
 
 def desktop_changed(files: list[str]) -> bool:
     """Windows・macOS のランナーでアプリを検査・ビルドする desktop ジョブを回すか。時間がかかるので、全量のときも
     差分だけで決める。"""
     return any(is_desktop(f) and not f.endswith(".md") for f in files)
+
+
+def fuzz_crates(root: Path, members: dict[str, dict], targets: list, files: list[str],
+                lock: tuple[str, str] | None = None, manifest: tuple[str, str] | None = None) -> list[str]:
+    """fuzz ジョブが確かめるクレート（一覧の「クレート」）。対象のビルドに入るものが変わったときだけ選ぶ。
+
+    desktop と同じく、時間がかかるので全量のときも差分だけで決める。lock・manifest はルートの Cargo.lock・Cargo.toml の
+    （base, head）の中身で、変わったのに読めなければ None（そのときは選ぶ）。"""
+    crates = list(dict.fromkeys(t.crate for t in targets))
+    if any(f in FUZZ_SHARED for f in files):
+        return crates
+    by_dir = {info["dir"]: name for name, info in members.items()}
+    locked = lock_changed_packages(*lock, members) if lock else set()
+    root_before, root_after = (tomllib.loads(t).get("workspace", {}) for t in manifest or ("", ""))
+    picked = []
+    for crate in crates:
+        closure, inputs, inherited = {by_dir[crate]}, set(), set()
+        while (grown := closure.union(*(members[n]["deps"] for n in closure))) != closure:
+            closure = grown
+        for name in closure:
+            folder = members[name]["dir"]
+            inputs.add(folder + "/")
+            data = tomllib.loads((root / folder / "Cargo.toml").read_text())
+            for table in [data, *data.get("target", {}).values()]:
+                for key, spec in {k: s for t in DEP_TABLES for k, s in table.get(t, {}).items()}.items():
+                    if isinstance(spec, dict) and spec.get("workspace"):
+                        inherited.add(key)
+        workspace_deps = tomllib.loads((root / "Cargo.toml").read_text())["workspace"].get("dependencies", {})
+        for key in inherited:
+            path = workspace_deps[key].get("path", "") if isinstance(workspace_deps[key], dict) else ""
+            if path.startswith("vendor/"):
+                # 所有フォークの中の依存は辿らず、フォーク（vendor/<名前>/）ごと入力とみなす。
+                inputs.add("/".join(path.split("/")[:2]) + "/")
+        if (
+            any(f.startswith(tuple(inputs)) for f in files)
+            or ("Cargo.lock" in files and (lock is None or closure & locked))
+            or ("Cargo.toml" in files and (manifest is None or root_before.get("package") != root_after.get("package") or any(
+                root_before.get("dependencies", {}).get(k) != root_after.get("dependencies", {}).get(k) for k in inherited)))
+        ):
+            picked.append(crate)
+    return picked
 
 
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
@@ -526,6 +581,16 @@ def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     return False, files
 
 
+def both_sides(args: argparse.Namespace, files: list[str], path: str) -> tuple[str, str] | None:
+    """変わったファイルの（base, head）の中身。変わっていない・片側に無いときは None。"""
+    if path not in files:
+        return None
+    try:
+        return git_show(args.base, path), git_show(args.head, path)
+    except subprocess.CalledProcessError:
+        return None
+
+
 def cmd_select(args: argparse.Namespace) -> int:
     root = Path(args.root)
     members = workspace_packages(root)
@@ -535,20 +600,19 @@ def cmd_select(args: argparse.Namespace) -> int:
     deps = args.deps or deps_changed(files)
     # deps と同じく、main の push では回さず（マージキューで済んでいる）、差分を見られないときは回す。
     desktop = args.deps or desktop_changed(files)
+    lock = both_sides(args, files, "Cargo.lock")  # 片側に無い（追加・削除）なら None で、select が全量に倒す
+    targets = fuzz_targets.load(root)
+    fuzz = (list(dict.fromkeys(t.crate for t in targets)) if args.deps
+            else fuzz_crates(root, members, targets, files, lock, both_sides(args, files, "Cargo.toml")))
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
-    lock = None
-    if "Cargo.lock" in files:
-        try:
-            lock = (git_show(args.base, "Cargo.lock"), git_show(args.head, "Cargo.lock"))
-        except subprocess.CalledProcessError:
-            lock = None  # 片側に無い（追加・削除）: select が全量に倒す
     tracked = tracked_files(root)
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked)
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
     sel["desktop"] = desktop
+    sel["fuzz"] = fuzz
     sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
@@ -559,7 +623,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     )
     # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
     write_outputs(args.github_output, {k: json.dumps(sel[k], ensure_ascii=False, separators=(",", ":"))
-                                       for k in ("e2e_matrix", "coverage_matrix")})
+                                       for k in ("e2e_matrix", "coverage_matrix", "fuzz")})
     if args.json:
         Path(args.json).write_text(json.dumps(sel, ensure_ascii=False, indent=1), encoding="utf-8")
     if args.github_output:
@@ -571,7 +635,7 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose", "deps", "desktop"):
+            for key in ("rust", "web", "python", "compose", "deps", "desktop", "fuzz"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
@@ -884,7 +948,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
-    "cargo-deny-advisories": "deps", "desktop": "desktop",
+    "cargo-deny-advisories": "deps", "desktop": "desktop", "fuzz": "fuzz",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",

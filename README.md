@@ -81,4 +81,6 @@ pnpm lint
 pnpm build
 ```
 
+ファジングの対象と動かし方は [ci/fuzz/README.md](ci/fuzz/README.md)。
+
 詳細な開発フロー（ブランチ → issue → 実装 → PR）は `.claude/skills/dev-workflow` を参照。

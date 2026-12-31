@@ -237,7 +237,7 @@ runtime→server の**全フレーム**に対し、server 側は次を検証す�
 
 - server 側の hostfn ハンドラは **`catch_unwind` 境界**を張り、panic は**そのゲスト実行のみを失敗**させる（プロセスを巻き添えにしない・ホスト側 panic 起因 DoS を封じる）。
 - runtime プロセス側も**同様に server 応答（`ServerToRuntime`）を検証する**（双方向不信）。
-- **CI に fuzzing を必須で載せる**: フレームデコーダと hostfn 引数を `cargo-fuzz` で継続 fuzzing する（受け入れ条件に含める）。
+- **フレームデコーダと hostfn 引数を `cargo-fuzz` で継続 fuzzing する**（受け入れ条件に含める）。CI が見るのはビルドと見本の実行までで、新しい入力の探索は CI の外で定期に行う（分担と理由は [ci/fuzz/README.md](../../ci/fuzz/README.md)）。
 - **キャンセル**: エンジンからの `Cancel` → epoch interruption で wasm を強制中断 → インスタンス破棄（§4.2）。
 
 ### 5.4 受け入れ条件に使える不変条件（PIT-35 への回答の核）
@@ -250,7 +250,7 @@ runtime→server の**全フレーム**に対し、server 側は次を検証す�
 - **[INV-4]** runtime→server の全フレームはサイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致で検証され、違反は即実行破棄＋監査に残る。
 - **[INV-5]** server 側 hostfn ハンドラは `catch_unwind` 境界を持ち、panic は当該ゲスト実行のみを失敗させプロセスを再起動しても他実行の正当性を壊さない。
 - **[INV-6]** runtime プロセスも server 応答を検証する（双方向不信）。
-- **[INV-7]** フレームデコーダ・hostfn 引数の fuzzing（cargo-fuzz）が CI に存在する。
+- **[INV-7]** フレームデコーダ・hostfn 引数の fuzz ターゲット（cargo-fuzz）があり、CI がそのビルドと見本の実行を確かめる。新しい入力の探索は CI の外で定期に行う。
 
 ---
 
