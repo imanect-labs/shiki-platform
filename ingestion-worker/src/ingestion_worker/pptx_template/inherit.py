@@ -1,7 +1,7 @@
 """書式と位置の継承。図形 → レイアウト → マスター → プレゼンテーションの既定の順に探す。"""
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pptx.oxml.ns import qn
@@ -174,6 +174,14 @@ class TextContext:
                 out[-1].glyphs.extend(self.run_glyphs(line, rpr, p))
         return out
 
+    def line_maker(self, p: Any, rpr: Any) -> Callable[[str], Paragraph]:
+        """`p` と `rpr` の書式で 1 行を段落にする関数（書式を 1 回だけ引く。何度も測るため）。"""
+        base = self.paragraphs(p, [("あ", rpr)])[0]
+        size = base.glyphs[0].size
+        spacing = int(self._run_attr(rpr, p, "spc") or 0) / 100
+        bold = self._run_attr(rpr, p, "b") in ("1", "true")
+        return lambda line: replace(base, glyphs=glyphs(line, size, spacing, bold))
+
     @staticmethod
     def _spacing(levels: list[Any], tag: str, ratio: float, exact: float | None):
         for level in levels:
@@ -196,6 +204,38 @@ def _percent(raw: str | None, default: float) -> float:
     return float(raw[:-1]) / 100 if raw.endswith("%") else int(raw) / 100_000
 
 
+_WHOLE = (1.0, 1.0)
+# 図形の中で字が入る四角の、幅と高さの割合（図形の既定の形のとき。OOXML の図形の定義から）。
+_TEXT_AREA = {
+    name: area
+    for area, names in (
+        (_WHOLE, "rect flowChartProcess flowChartPredefinedProcess wedgeRectCallout"),
+        (_WHOLE, "wedgeRoundRectCallout"),
+        ((0.88, 0.88), "round1Rect round2SameRect round2DiagRect snip1Rect snip2SameRect"),
+        ((0.88, 0.88), "snip2DiagRect snipRoundRect flowChartAlternateProcess plaque"),
+        ((0.707, 0.707), "ellipse flowChartConnector wedgeEllipseCallout"),
+        ((0.5, 0.5), "diamond flowChartDecision triangle rtTriangle"),
+        ((0.65, 0.65), "hexagon octagon trapezoid frame bevel can"),
+        ((0.7, 0.5), "rightArrow leftArrow"),
+        ((0.5, 0.7), "upArrow downArrow"),
+        ((0.75, 1.0), "homePlate"),
+        ((1.0, 0.83), "foldedCorner"),
+        ((1.0, 0.75), "wave"),
+    )
+    for name in names.split()
+}
+
+
+def text_area(shape: Any) -> tuple[float, float] | None:
+    """字が入る四角の割合。計算できない形なら None（角丸の分は `text_box` が引く）。"""
+    if shape._element.find(f".//{qn('a:custGeom')}") is not None:  # noqa: SLF001
+        return None
+    geom = shape._element.find(f".//{qn('a:prstGeom')}")  # noqa: SLF001
+    if geom is None or geom.get("prst") == "roundRect":
+        return _WHOLE
+    return _TEXT_AREA.get(geom.get("prst"))
+
+
 def text_box(ctx: TextContext, placed: Placed) -> Box:
     """図形の中で、字を入れられる大きさ。"""
     shape = placed.shape
@@ -203,9 +243,10 @@ def text_box(ctx: TextContext, placed: Placed) -> Box:
     height = (shape.height or 0) * placed.sy / EMU_PER_PT
     geom = shape._element.find(f".//{qn('a:prstGeom')}")  # noqa: SLF001
     kind = geom.get("prst") if geom is not None else None
-    if kind == "ellipse":
-        width, height = width * 0.707, height * 0.707
-    elif kind == "roundRect":
+    # 分からない形では、少なめに見る（入ると言って、はみ出させない）。
+    across, down = text_area(shape) or (0.5, 0.5)
+    width, height = width * across, height * down
+    if kind == "roundRect":
         guide = geom.find(f".//{qn('a:gd')}")
         adj = 16667
         if guide is not None and guide.get("fmla", "").startswith("val "):

@@ -85,7 +85,7 @@ class PictureInput(BaseModel):
 
 class FillRequest(TemplateRequest):
     page: int
-    texts: list[TextInput] = Field(default_factory=list, max_length=200)
+    texts: list[TextInput] = Field(default_factory=list, max_length=100)
     tables: list[TableInput] = Field(default_factory=list, max_length=50)
     values: list[ValueInput] = Field(default_factory=list, max_length=500)
     pictures: list[PictureInput] = Field(default_factory=list, max_length=50)

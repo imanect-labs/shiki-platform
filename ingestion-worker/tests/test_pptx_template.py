@@ -3,11 +3,17 @@
 import base64
 import copy
 import io
+import re
+import time
 import zipfile
 
 import pytest
 from lxml import etree
+from PIL import Image
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.opc.package import Part
+from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Mm, Pt
@@ -453,3 +459,206 @@ def test_missing_page_and_shrunk_text(client):
     pr.append(parse_xml(f'<a:normAutofit {nsdecls("a")} fontScale="62500"/>'))
     codes = [p["code"] for p in read(client, save(prs))["pages"][0]["problems"]]
     assert codes == ["shrunk"]
+
+
+# --- 本物の PowerPoint が書く形と、時間のかかる入力 ---
+
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def wrap(element) -> None:
+    """要素を mc:AlternateContent（新しい形と、古い版向けの写し）で包む。"""
+    parent, at = element.getparent(), element.getparent().index(element)
+    outer = etree.fromstring(
+        f"<mc:AlternateContent {MC}><mc:Choice Requires='p14'/><mc:Fallback/></mc:AlternateContent>"
+    )
+    outer[0].append(copy.deepcopy(element))
+    outer[1].append(element)
+    parent.insert(at, outer)
+
+
+def parts(data: bytes) -> dict[str, bytes]:
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    return {n: archive.read(n) for n in archive.namelist()}
+
+
+def assert_no_dangling(files: dict[str, bytes]) -> None:
+    """どの部品も、自分の関係の一覧に無い番号を指していない。"""
+    for name, blob in files.items():
+        if not name.endswith(".xml") or not name.startswith("ppt/"):
+            continue
+        folder, _, base = name.rpartition("/")
+        rels = files.get(f"{folder}/_rels/{base}.rels", b"")
+        known = set(re.findall(rb'Id="([^"]+)"', rels))
+        used = set(re.findall(rb'r:(?:id|embed|link|pict)="([^"]+)"', blob))
+        assert used <= known, (name, used - known)
+
+
+def test_value_in_the_sample_row_is_ignored(client):
+    prs = template()
+    shapes_of(prs.slides[0])["表:timetable"].table.cell(1, 0).text_frame.paragraphs[0].runs[
+        0
+    ].text = "{{時刻}}"
+    data = save(prs)
+    assert read(client, data)["pages"][0]["values"] == ["回数"]
+    made(fill(client, data))
+
+
+def test_value_inside_a_field_is_reported(client):
+    prs = template()
+    p = shapes_of(prs.slides[0])["題"].text_frame.paragraphs[0]._p
+    p.append(
+        parse_xml(
+            f'<a:fld {nsdecls("a")} id="{{0}}" type="slidenum"><a:t>{{{{日付}}}}</a:t></a:fld>'
+        )
+    )
+    codes = [p["code"] for p in read(client, save(prs))["pages"][0]["problems"]]
+    assert codes == ["broken_value"]
+
+
+def test_comments_and_links_from_the_layout_leave_nothing(client):
+    prs = template()
+    slide = prs.slides[0]
+    comments = Part(
+        PackURI("/ppt/comments/c1.xml"), "application/xml", prs.part.package, b"<c>secret</c>"
+    )
+    rid = slide.part.relate_to(
+        comments, "http://schemas.microsoft.com/office/2018/10/relationships/comments"
+    )
+    slide._element.append(
+        parse_xml(
+            f'<p:extLst {nsdecls("p")} {R}><p:ext uri="{{6950BFC3-D8DA-4A85-94F7-54DA5524770B}}">'
+            f'<p188:commentRel xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main" r:id="{rid}"/>'  # noqa: E501
+            "</p:ext></p:extLst>"
+        )
+    )
+    # レイアウトに置いた「使わないページへ飛ぶボタン」と、マスターに付いたタグ
+    layout, master = slide.slide_layout, slide.slide_layout.slide_master
+    jump = layout.part.relate_to(prs.slides[1].part, f"{OFFICE}/slide")
+    layout.shapes._spTree.append(
+        parse_xml(
+            f'<p:sp {nsdecls("p", "a")} {R}><p:nvSpPr><p:cNvPr id="90" name="b"><a:hlinkClick r:id="{jump}" '  # noqa: E501
+            'action="ppaction://hlinksldjump"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>'
+        )
+    )
+    tags = Part(
+        PackURI("/ppt/tags/tag1.xml"), "application/xml", prs.part.package, b"<t>secret</t>"
+    )
+    tag = master.part.relate_to(tags, f"{OFFICE}/tags")
+    master._element.find(".//{*}cSld").append(
+        parse_xml(f'<p:custDataLst {nsdecls("p")} {R}><p:tags r:id="{tag}"/></p:custDataLst>')
+    )
+    out, _ = made(fill(client, save(prs)))
+    files = parts(out)
+    assert not [n for n in files if "slide2" in n or "tag" in n or "comment" in n]
+    assert "使わないページの秘密の文".encode() not in b"".join(files.values())
+    assert_no_dangling(files)
+
+
+@pytest.mark.parametrize("kind,share", [("DIAMOND", 0.25), ("RIGHT_ARROW", 0.35), ("CLOUD", 0.25)])
+def test_shapes_with_less_room_hold_less_text(client, kind, share):
+    def capacity(shape_kind) -> tuple[int, list[str]]:
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        shape = slide.shapes.add_shape(shape_kind, Mm(10), Mm(10), Mm(120), Mm(80))
+        shape.name = "文:x"
+        describe(shape, "説明")
+        shape.text_frame.text = "見本"
+        page = read(client, save(prs))["pages"][0]
+        return page["slots"][0]["max_chars"], [p["code"] for p in page["problems"]]
+
+    whole, _ = capacity(MSO_SHAPE.RECTANGLE)
+    less, problems = capacity(getattr(MSO_SHAPE, kind))
+    assert 0 < less <= whole * share
+    assert problems == (["unknown_area"] if kind == "CLOUD" else [])
+
+
+def test_phone_photo_in_a_multi_picture_file(client):
+    out = io.BytesIO()
+    frames = [Image.new("RGB", (80, 40), c) for c in ("red", "blue")]
+    frames[0].save(out, "MPO", save_all=True, append_images=frames[1:])
+    picture = {"slot": "picture", "data_base64": b64(out.getvalue())}
+    _, prs = made(fill(client, save(template()), pictures=[picture]))
+    assert shapes_of(prs.slides[0])["絵:picture"].image.content_type == "image/jpeg"
+
+
+def test_slot_wrapped_by_powerpoint_is_reported(client):
+    prs = template()
+    wrap(shapes_of(prs.slides[0])["文:lead"]._element)
+    problems = read(client, save(prs))["pages"][0]["problems"]
+    assert [(p["code"], p["blocking"]) for p in problems] == [("unsupported_shape", True)]
+
+
+def test_replaced_picture_and_links_are_not_left_behind(client):
+    prs = template()
+    slide = prs.slides[0]
+    pic = shapes_of(slide)["絵:picture"]
+    describe(pic, "長い使い方" * 200)
+    photo = Part(
+        PackURI("/ppt/media/hdphoto1.wdp"), "image/vnd.ms-photo", prs.part.package, b"original"
+    )
+    rid = slide.part.relate_to(
+        photo, "http://schemas.microsoft.com/office/2007/relationships/hdphoto"
+    )
+    pic._element.find(".//{*}blip").append(
+        parse_xml(
+            f'<a:extLst {nsdecls("a")} {R}><a:ext uri="{{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}}">'
+            '<a14:imgProps xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
+            f'<a14:imgLayer r:embed="{rid}"/></a14:imgProps></a:ext></a:extLst>'
+        )
+    )
+    run = shapes_of(slide)["文:lead"].text_frame.paragraphs[0].runs[0]
+    run.hyperlink.address = "https://example.com/old-customer"
+    data = save(prs)
+    out, _ = made(fill(client, data, pictures=[{"slot": "picture", "data_base64": b64(png())}]))
+    files = parts(out)
+    assert not [n for n in files if "hdphoto" in n]
+    assert b"old-customer" not in b"".join(files.values())
+    assert_no_dangling(files)
+    # 差し替えない絵にも、AI への使い方は残さない。
+    out, _ = made(fill(client, data))
+    assert "長い使い方".encode() not in b"".join(parts(out).values())
+
+
+def test_wrapped_animation_is_removed(client):
+    prs = template()
+    slide = prs.slides[0]
+    spid = shapes_of(slide)["文:lead"].shape_id
+    slide._element.append(
+        parse_xml(
+            f'<p:timing {nsdecls("p")}><p:bldLst><p:bldP spid="{spid}" grpId="0"/></p:bldLst></p:timing>'  # noqa: E501
+        )
+    )
+    wrap(slide._element.find("{*}timing"))
+    out, _ = made(fill(client, save(prs)))
+    slide_xml = next(b for n, b in parts(out).items() if n.startswith("ppt/slides/slide"))
+    assert b"timing" not in slide_xml and b"AlternateContent" not in slide_xml
+
+
+def test_format_comes_from_the_visible_text(client):
+    prs = template()
+    p = shapes_of(prs.slides[0])["文:lead"].text_frame.paragraphs[0]._p
+    p.insert(0, parse_xml(f'<a:r {nsdecls("a")}><a:rPr sz="4000"/><a:t/></a:r>'))
+    _, out = made(fill(client, save(prs)))
+    assert shapes_of(out.slides[0])["文:lead"].text_frame.paragraphs[0].runs[0].font.size == Pt(14)
+
+
+def test_too_many_shapes_are_refused_quickly(client):
+    prs = template()
+    sample = shapes_of(prs.slides[0])["題"]._element
+    for _ in range(1000):
+        prs.slides[0].shapes._spTree.append(copy.deepcopy(sample))
+    assert refused(client, save(prs))["error"] == "too_large"
+
+    prs = template()
+    for i in range(100):
+        box(prs.slides[0].shapes, f"文:s{i}", "見本", 10, 10, 40, 10)
+    assert refused(client, save(prs))["error"] == "too_large"
+
+    started = time.monotonic()
+    texts = [{"slot": "lead", "text": "あ\n" * 10_000}]
+    result = fill(client, save(template()), texts=texts)
+    assert result["problems"][0]["code"] == "overflow"
+    assert time.monotonic() - started < 3

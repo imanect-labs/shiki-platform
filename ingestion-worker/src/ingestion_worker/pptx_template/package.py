@@ -9,7 +9,11 @@ from lxml import etree
 
 _MAX_ENTRIES = 5000
 _MAX_TOTAL_BYTES = 200 * 1024 * 1024
-_MAX_XML_BYTES = 20 * 1024 * 1024
+_MAX_XML_BYTES = 10 * 1024 * 1024
+_MAX_TOTAL_XML_BYTES = 40 * 1024 * 1024
+# 図形の数の上限（1 ページ・全体）。小さなファイルに図形を詰めて、計算を長引かせる入力を断る。
+_MAX_SHAPES = 1000
+_MAX_TOTAL_SHAPES = 5000
 _REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _LINK_SCHEMES = ("http://", "https://", "mailto:")
 _MAIN_TYPE = b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -39,8 +43,12 @@ def check_package(data: bytes) -> None:
         _check_entries(infos)
         try:
             _check_content_types(archive)
+            total_bytes = total_shapes = 0
             for info in infos:
-                _check_part(archive, info)
+                size, shapes = _check_part(archive, info)
+                total_bytes, total_shapes = total_bytes + size, total_shapes + shapes
+                if total_bytes > _MAX_TOTAL_XML_BYTES or total_shapes > _MAX_TOTAL_SHAPES:
+                    raise _too_many()
         except (zipfile.BadZipFile, KeyError, OSError, NotImplementedError, EOFError) as exc:
             raise TemplateError(
                 "broken", "ファイルが壊れています。PowerPoint で開いて保存し直してください。"
@@ -49,6 +57,12 @@ def check_package(data: bytes) -> None:
             raise TemplateError(
                 "broken", "ファイルの中身を読めません。PowerPoint で開いて保存し直してください。"
             ) from exc
+
+
+def _too_many() -> TemplateError:
+    return TemplateError(
+        "too_large", "図形の数か文字の量が多すぎます。使わないページと図形を減らしてください。"
+    )
 
 
 def _check_entries(infos: list[zipfile.ZipInfo]) -> None:
@@ -100,16 +114,21 @@ def _read_xml(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     return archive.read(info)
 
 
-def _check_part(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
+def _check_part(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> tuple[int, int]:
+    """XML の部品を検査し、大きさと図形の数を返す（XML でなければ 0）。"""
     name = info.filename.lower()
     if not name.endswith((".xml", ".rels", ".vml", ".svg")):
-        return
+        return 0, 0
     blob = _read_xml(archive, info)
     # 実体の展開を使う攻撃を、構文解析の前に断る（OOXML は DTD を使わない）。UTF-16 でも見つける。
     if re.search(rb"<!(DOCTYPE|ENTITY)", blob.replace(b"\0", b""), re.IGNORECASE):
         raise TemplateError("broken", "ファイルに使えない記述（DTD）があります。")
     if name.endswith(".rels"):
         _check_relationships(blob)
+    shapes = len(re.findall(rb"<(?:\w+:)?cNvPr\b", blob))
+    if shapes > _MAX_SHAPES:
+        raise _too_many()
+    return len(blob), shapes
 
 
 def _check_relationships(blob: bytes) -> None:

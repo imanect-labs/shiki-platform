@@ -11,7 +11,7 @@ from pptx import Presentation
 from pptx.oxml.ns import qn
 
 from . import measure
-from .inherit import EMU_PER_PT, Placed, TextContext, text_box, walk
+from .inherit import EMU_PER_PT, Placed, TextContext, text_area, text_box, walk
 from .package import TemplateError, check_package
 
 VALUE = re.compile(r"\{\{\s*([^{}\n]+?)\s*\}\}")
@@ -20,6 +20,7 @@ _IGNORED_RUN_ATTRS = {
     "lang", "altLang", "dirty", "err", "smtClean", "smtId", "noProof", "kumimoji", "bmk",
 }  # fmt: skip
 _MAX_CHARS = 3000
+_MAX_SLOTS = 100
 _MAX_NOTE = 4000
 _MAX_DESCRIPTION = 500
 
@@ -127,6 +128,15 @@ def _run_groups(p: Any) -> list[list[Any]]:
     return [g for g in groups if g]
 
 
+def value_names(p: Any) -> list[str]:
+    """段落の `{{名前}}`（[`replace_values`] が替えられるものだけ）。"""
+    return [
+        m[1]
+        for group in _run_groups(p)
+        for m in VALUE.finditer("".join(r.findtext(qn("a:t")) or "" for r in group))
+    ]
+
+
 def replace_values(p: Any, values: dict[str, str]) -> None:
     """段落の `{{名前}}` を値に替える（字の書式は残す。値の無い名前はそのまま）。"""
     for group in _run_groups(p):
@@ -164,9 +174,15 @@ class _Reader:
             self.page.problems.append(found)
 
     def read(self) -> Page:
-        for placed in walk(self.page.slide.shapes):
+        walked = list(walk(self.page.slide.shapes))
+        self._check_wrapped(walked)
+        for placed in walked:
             prefix, colon, name = placed.shape.name.replace("：", ":", 1).partition(":")
             kind = _KINDS.get(prefix.strip()) if colon else None
+            if kind and len(self.page.slots) >= _MAX_SLOTS:
+                raise TemplateError(
+                    "too_large", f"1 ページの枠が多すぎます。{_MAX_SLOTS} 個までにしてください。"
+                )
             if kind:
                 self._add_slot(kind, name.strip(), placed)
             else:
@@ -177,6 +193,20 @@ class _Reader:
             self._read_values(placed, skip_sample_row=False)
         self._check_unreachable()
         return self.page
+
+    def _check_wrapped(self, walked: list[Placed]) -> None:
+        """数式などを含み、PowerPoint が特別な形で保存した枠は読めないので知らせる。"""
+        seen = {placed.shape._element for placed in walked}  # noqa: SLF001
+        for props in self.page.slide._element.iter(qn("p:cNvPr")):  # noqa: SLF001
+            name = (props.get("name") or "").replace("：", ":", 1)
+            prefix, colon, _ = name.partition(":")
+            if colon and prefix.strip() in _KINDS and props.getparent().getparent() not in seen:
+                self.problem(
+                    name,
+                    "unsupported_shape",
+                    f"「{name}」は数式などを含むため、枠として使えません。"
+                    "新しいテキスト ボックスに作り直してください。",
+                )
 
     def _add_slot(self, kind: str, name: str, placed: Placed) -> None:
         label = placed.shape.name
@@ -263,6 +293,14 @@ class _Reader:
             return
         ctx = TextContext(shape._element, self.page.slide.part, shape)  # noqa: SLF001
         self._check_autofit(shape.name, ctx)
+        if text_area(shape) is None:
+            self.problem(
+                shape.name,
+                "unknown_area",
+                f"「{shape.name}」の形は、字の入る広さを正しく計算できないので、少なめに見ています。"
+                "四角形かテキスト ボックスを重ねて使うと、広く使えます。",
+                blocking=False,
+            )
         body = shape._element  # noqa: SLF001
         keys = {
             _format_key(r.find(qn("a:rPr"))) for r in body.iter(qn("a:r")) if r.findtext(qn("a:t"))
@@ -337,6 +375,13 @@ class _Reader:
                 self._check_autofit(placed.shape.name, ctx)
 
     def _read_paragraph(self, label: str, p: Any) -> None:
+        if any("{{" in (f.findtext(qn("a:t")) or "") for f in p.iter(qn("a:fld"))):
+            self.problem(
+                label,
+                "broken_value",
+                f"「{label}」の {{{{ }}}} が、日付やページ番号などの自動で変わる字の中にあります。"
+                "ふつうの字で書き直してください。",
+            )
         for group in _run_groups(p):
             texts = [r.findtext(qn("a:t")) or "" for r in group]
             owner = [i for i, t in enumerate(texts) for _ in t]
@@ -383,13 +428,13 @@ class _Reader:
         found = found or any(
             b"{{" in rel.target_part.blob
             for rel in slide.part.rels.values()
-            if not rel.is_external and "diagram" in rel.reltype
+            if not rel.is_external and ("diagram" in rel.reltype or rel.reltype.endswith("/chart"))
         )
         if found:
             self.problem(
                 "",
                 "unreachable_value",
-                "スライド マスターや SmartArt など、値を入れられない所に {{ }} があります。"
+                "スライド マスター、SmartArt、グラフなど、値を入れられない所に {{ }} があります。"
                 "ページの上のテキスト ボックスに書いてください。",
             )
 
@@ -408,11 +453,11 @@ def text_capacity(slot: Slot, part: Any) -> int:
         ctx = TextContext(placed.shape._element, part, placed.shape)  # noqa: SLF001
         box, sample = text_box(ctx, placed), measured(ctx)
         p = sample_paragraph(ctx)
+        make = ctx.line_maker(p, sample_format(p))
         best = longest(
-            best, lambda n, c=ctx, b=box, s=sample, q=p: measure.fits_with_sample(
-                c.paragraphs(q, [("あ" * n, sample_format(q))]), b, s
-            )
-        )  # fmt: skip
+            best,
+            lambda n, m=make, b=box, s=sample: measure.fits_with_sample([m("あ" * n)], b, s),
+        )
     return best
 
 
@@ -430,11 +475,19 @@ def longest(upper: int, ok: Any) -> int:
 
 def sample_paragraph(ctx: TextContext) -> Any:
     """書式を写す元の段落（字のある最初の段落。無ければ最初の段落）。"""
-    paragraphs = list(ctx.body.iter(qn("a:p")))
-    return next((p for p in paragraphs if p.find(qn("a:r")) is not None), paragraphs[0])
+    return sample_of(list(ctx.body.iter(qn("a:p"))))
+
+
+def sample_of(paragraphs: list[Any]) -> Any:
+    return next((p for p in paragraphs if _written_run(p) is not None), paragraphs[0])
+
+
+def _written_run(p: Any) -> Any:
+    """字のある最初の run（空の run の書式は、画面に見えていないので写さない）。"""
+    return next((r for r in p.findall(qn("a:r")) if r.findtext(qn("a:t"))), None)
 
 
 def sample_format(p: Any) -> Any:
     """書式を写す元の字の書式。"""
-    run = p.find(qn("a:r"))
+    run = _written_run(p)
     return run.find(qn("a:rPr")) if run is not None else p.find(qn("a:endParaRPr"))

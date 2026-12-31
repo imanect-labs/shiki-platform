@@ -4,6 +4,7 @@ import copy
 import io
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,7 +17,6 @@ from .clean import drop_animation_of, keep_only
 from .inherit import EMU_PER_PT, TextContext, text_box
 from .measure import Box
 from .model import (
-    VALUE,
     Page,
     Slot,
     longest,
@@ -26,12 +26,16 @@ from .model import (
     replace_values,
     runs_of,
     sample_format,
+    sample_of,
     sample_paragraph,
     text_contexts,
+    value_names,
 )
 
 _MAX_ALT = 200
 _MAX_PIXELS = 50_000_000
+# 1 つの枠に入りうる字数の上限（これより先は、測らずに入らないとする）。
+_MAX_FIT = 4000
 
 
 @dataclass
@@ -138,6 +142,7 @@ class _Filler:
         self.problems: list[dict[str, Any]] = []
         self.notes: list[str] = []
         self.touched: set[int] = set()
+        self.replaced: set[str] = set()
 
     def bad(self, slot: str, code: str, message: str, **numbers: Any) -> None:
         self.problems.append(_problem(slot, code, message, **numbers))
@@ -202,13 +207,14 @@ class _Filler:
         limit = len(text)
         for placed in slot.placed:
             ctx = TextContext(placed.shape._element, self.part, placed.shape)  # noqa: SLF001
-            box, sample, p = text_box(ctx, placed), measured(ctx), sample_paragraph(ctx)
+            box, sample = text_box(ctx, placed), measured(ctx)
+            make = _paragraph_maker(ctx, sample_paragraph(ctx))
 
-            def ok(n: int, ctx=ctx, box=box, sample=sample, p=p) -> bool:
-                return measure.fits_with_sample(_as_paragraphs(ctx, p, text[:n]), box, sample)
+            def ok(n: int, make=make, box=box, sample=sample) -> bool:
+                return measure.fits_with_sample(make(text[:n]), box, sample)
 
-            if not ok(len(text)):
-                limit = min(limit, longest(len(text) - 1, ok))
+            if len(text) > _MAX_FIT or not ok(len(text)):
+                limit = min(limit, longest(min(len(text) - 1, _MAX_FIT), ok))
         if limit < len(text):
             self.bad(
                 slot.name,
@@ -247,14 +253,18 @@ class _Filler:
             self.notes.append(f"見本に無いので使わなかった値: {'、'.join(unused)}")
             # 紙に入らない値は、確定した中身に含めない（承認の画面で「入る値」に見えるため）。
             self.content.values = [(n, v) for n, v in self.content.values if n not in unused]
-        targets = [
-            *self.page.others,
-            *(x for s in self.page.slots if s.kind == "table" for x in s.placed),
-        ]
-        for placed in targets:
+        # `表:` は見出しの行だけを見る（中身の行は、行ごと入れ替わる）。
+        targets = [(placed, None) for placed in self.page.others]
+        for slot in self.page.slots:
+            if slot.kind == "table":
+                shape = slot.placed[0].shape
+                targets.append((slot.placed[0], shape._element.find(f".//{qn('a:tr')}")))  # noqa: SLF001
+        for placed, header in targets:
             boxes = _boxes(placed, self.part)
+            if header is not None:
+                boxes = [b for b in boxes if b[0].body.getparent() is header]
             for ctx, box in boxes:
-                used = [n for p in ctx.body.iter(qn("a:p")) for n in _names(p)]
+                used = [n for p in ctx.body.iter(qn("a:p")) for n in value_names(p)]
                 if used:
                     self._fill_value_text(placed.shape, ctx, box, used, values)
 
@@ -381,7 +391,6 @@ class _Filler:
         element = shape._element  # noqa: SLF001
         fill = element.find(qn("p:blipFill"))
         blip = fill.find(qn("a:blip"))
-        old = blip.get(qn("r:embed"))
         for ext in blip.findall(qn("a:extLst")):  # SVG など、元の絵の別の形
             blip.remove(ext)
         blip.attrib.pop(qn("r:link"), None)
@@ -396,32 +405,24 @@ class _Filler:
         shape.left, shape.top = left + (w - new_w) // 2, top + (h - new_h) // 2
         shape.width, shape.height = new_w, new_h
         element.find(f".//{qn('p:cNvPr')}").set("descr", picture.alt)
-        used = {v for el in self.page.slide._element.iter() for v in el.attrib.values()}  # noqa: SLF001
-        for rel_id in [r for r in list(self.part.rels) if r not in used]:
-            # 差し替えた元の絵（ほかの図形が使っていなければ）を残さない。
-            if rel_id == old or self.part.rels[rel_id].reltype.endswith("/image"):
-                self.part.rels.pop(rel_id)
+        self.replaced.add(slot.name)
 
     def _clear_description(self, slot: Slot, shape: Any) -> None:
         """枠の説明は AI への使い方なので、できたファイルには残さない。"""
         props = shape._element.find(f".//{qn('p:cNvPr')}")  # noqa: SLF001
-        if slot.kind != "picture" or props.get("descr") == slot.description:
+        if slot.kind != "picture" or slot.name not in self.replaced:
             props.attrib.pop("descr", None)
 
 
-def _names(p: Any) -> list[str]:
-    return VALUE.findall("".join(text for text, _ in runs_of(p)))
-
-
-def _as_paragraphs(ctx: TextContext, p: Any, text: str) -> list[measure.Paragraph]:
-    fmt = sample_format(p)
-    return [q for line in text.split("\n") for q in ctx.paragraphs(p, [(line, fmt)])]
+def _paragraph_maker(ctx: TextContext, p: Any) -> Callable[[str], list[measure.Paragraph]]:
+    make = ctx.line_maker(p, sample_format(p))
+    return lambda text: [make(line) for line in text.split("\n")]
 
 
 def _write_text(body: Any, text: str, fixed: bool = True) -> None:
     """見本の字の書式を写して、文を入れる。`fixed` なら枠の大きさを変えない設定にする。"""
     paragraphs = body.findall(qn("a:p"))
-    sample = next((p for p in paragraphs if p.find(qn("a:r")) is not None), paragraphs[0])
+    sample = sample_of(paragraphs)
     ppr, fmt = sample.find(qn("a:pPr")), sample_format(sample)
     for p in paragraphs:
         body.remove(p)
@@ -460,18 +461,18 @@ class _Cell:
 
     def __init__(self, ctx: TextContext, width: int, height: int) -> None:
         self.ctx = ctx
-        self.sample = sample_paragraph(ctx)
+        self.make = _paragraph_maker(ctx, sample_paragraph(ctx))
         self.sample_height = height
         self.margin = _cell_margin(ctx)
         self.box = _cell_box(ctx, width, height)
 
     def lines(self, text: str) -> int:
-        paragraphs = _as_paragraphs(self.ctx, self.sample, text)
+        paragraphs = self.make(text)
         return measure.layout(paragraphs, self.box, measure.LINE_HIGH, measure.FILL_WIDTH_RATIO)[0]
 
     def height(self, text: str) -> int:
         """この値を入れた行に要る高さ（EMU）。"""
-        paragraphs = _as_paragraphs(self.ctx, self.sample, text)
+        paragraphs = self.make(text)
         ratio = measure.FILL_WIDTH_RATIO
         count, low = measure.layout(paragraphs, self.box, measure.LINE_LOW, ratio)
         high = measure.layout(paragraphs, self.box, measure.LINE_HIGH, ratio)[1]
@@ -541,10 +542,13 @@ def _read_picture(data: bytes) -> tuple[bytes, tuple[int, int]] | str:
             if image.width * image.height > _MAX_PIXELS:
                 return "大きすぎる"
             image.load()
-            if image.getexif().get(0x0112, 1) == 1:
+            # スマホの写真には、複数の絵をまとめた JPEG（MPO）がある。1 枚目だけにする。
+            plain = image.format in ("PNG", "JPEG")
+            if plain and image.getexif().get(0x0112, 1) == 1:
                 return data, image.size
             # 撮った向きの印は読まないソフトがあるので、画素の並びを直しておく。
-            upright, kind = ImageOps.exif_transpose(image), image.format
+            kind = image.format if plain else "JPEG"
+            upright = ImageOps.exif_transpose(image)
             out = io.BytesIO()
             upright.save(out, kind, **({"quality": 92} if kind == "JPEG" else {}))
             return out.getvalue(), upright.size
