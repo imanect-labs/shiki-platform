@@ -52,6 +52,7 @@ struct Shared {
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
+    pages_down: AtomicBool,
     holding: AtomicBool,
     held: Mutex<Vec<(String, Sender<bool>)>>,
 }
@@ -113,6 +114,11 @@ impl Site {
     /// 画面は返せるが、ログインの入口だけが 503 を返す状態にする。
     pub fn set_login_down(&self, down: bool) {
         self.shared.login_down.store(down, Ordering::SeqCst);
+    }
+
+    /// ログインの入口は動いているが、画面は 503 を返す状態にする。
+    pub fn set_pages_down(&self, down: bool) {
+        self.shared.pages_down.store(down, Ordering::SeqCst);
     }
 
     /// アプリ自身が出す接続の確認を、`answer` するまで待たせる。
@@ -254,7 +260,8 @@ fn respond(
 ) -> String {
     let origin = format!("http://127.0.0.1:{port}");
     let login_down = path == "/auth/login" && state.login_down.load(Ordering::SeqCst);
-    if refused || login_down || state.unavailable.load(Ordering::SeqCst) {
+    let page_down = path != "/auth/login" && state.pages_down.load(Ordering::SeqCst);
+    if refused || login_down || page_down || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }

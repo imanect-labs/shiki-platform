@@ -1,6 +1,5 @@
 //! 本体の窓の大きさ・場所・最大化を覚え、次に開くときに戻す。
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,9 +9,9 @@ use tauri::{
     WebviewWindow,
 };
 
-use crate::settings;
 use crate::state::AppState;
 use crate::windows::{Builder, WEB};
+use crate::{disk, settings};
 
 pub const DEFAULT_SIZE: (f64, f64) = (1280.0, 860.0);
 pub const MIN_SIZE: (f64, f64) = (400.0, 480.0);
@@ -57,15 +56,14 @@ impl Store {
         }
     }
 
-    fn set(&mut self, geometry: Geometry) -> io::Result<()> {
-        if self.saved == Some(geometry) {
-            return Ok(());
+    fn set(&mut self, geometry: Geometry) -> serde_json::Result<()> {
+        if self.saved != Some(geometry) {
+            self.saved = Some(geometry);
+            if let Some(path) = self.path.clone() {
+                disk::save(path, serde_json::to_vec_pretty(&geometry)?);
+            }
         }
-        self.saved = Some(geometry);
-        match &self.path {
-            Some(path) => settings::write_file(path, &serde_json::to_vec_pretty(&geometry)?),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 

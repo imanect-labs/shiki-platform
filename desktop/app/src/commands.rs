@@ -41,13 +41,25 @@ pub async fn connect(
 ) -> Result<(), Failure> {
     let refuse = |message: String| Failure { message, hint: "" };
     let server = ServerAddress::parse(&address).map_err(|error| refuse(error.to_string()))?;
-    let (number, lost) = {
+    let (number, lost, unanswered) = {
         let mut inner = state.lock();
         let number = inner.restart_connection();
         inner.connecting = true;
-        (number, matches!(inner.screen, Screen::Lost(_)))
+        let same = inner.policy.as_ref().map(Policy::server) == Some(&server);
+        (
+            number,
+            matches!(inner.screen, Screen::Lost(_)),
+            same && inner.unanswered,
+        )
     };
-    let login = probe::find_login(&server).await;
+    let mut login = probe::find_login(&server).await;
+    if unanswered && login.is_ok() {
+        // 出ている画面を開き直したときの確認が失敗していた。その画面は読み込み直さないので、ログインの入口だけでなく、
+        // 失敗したのと同じ所が答えることを、ここで確かめる。
+        if let Err(failure) = probe::is_available(&server, server.url()).await {
+            login = Err(failure);
+        }
+    }
     let opening = {
         let mut inner = state.lock();
         if inner.connection != number {
@@ -60,10 +72,8 @@ pub async fn connect(
         let changed = inner.policy.as_ref().map(Policy::server) != Some(&server);
         let resume = std::mem::take(&mut inner.resume);
         inner.screen = Screen::Start;
-        if let Err(error) = inner.settings.set_address(server.clone()) {
-            // 覚えられなくても、今回つなぐことはできる。次に開いたときにもう一度聞くだけ。
-            eprintln!("アドレスを保存できませんでした: {error}");
-        }
+        inner.settings.set_address(server.clone());
+        inner.unanswered = false;
         inner.policy = Some(Policy::new(server, login));
         match (changed, lost) {
             (true, _) => {

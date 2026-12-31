@@ -3047,6 +3047,7 @@ name = "shiki-desktop"
 version = "0.0.1"
 dependencies = [
  "block2",
+ "libc",
  "native-tls",
  "objc2",
  "objc2-app-kit",

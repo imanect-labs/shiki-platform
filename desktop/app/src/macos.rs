@@ -10,9 +10,9 @@ pub mod notification;
 mod window;
 
 pub use login_item::launched_at_login;
-#[cfg(feature = "e2e")]
-pub use window::right_click;
 pub use window::{after_full_screen, trim_context_menu};
+#[cfg(feature = "e2e")]
+pub use window::{processes, right_click};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -141,4 +141,24 @@ pub fn live_webviews() -> usize {
             .filter(|webview| webview.load().is_some())
             .count()
     })
+}
+
+/// OS がこの利用者だけのために作る、短いパスのフォルダ。一時フォルダと違い、使っているあいだに掃除されない。
+pub fn user_cache_dir() -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut buffer = [0_u8; libc::PATH_MAX as usize];
+    // SAFETY: 書き込み先と、その長さを渡す。終わりの 0 を含めた長さが返り、失敗なら 0。
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    match length {
+        0 => Err(std::io::Error::last_os_error()),
+        length if length > buffer.len() => Err(std::io::ErrorKind::InvalidFilename.into()),
+        length => Ok(std::ffi::OsStr::from_bytes(&buffer[..length - 1]).into()),
+    }
 }

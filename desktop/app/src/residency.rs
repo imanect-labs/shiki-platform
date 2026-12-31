@@ -4,9 +4,9 @@
 
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindow};
 
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Screen, Setup};
 use crate::windows::{self, SETUP, WEB};
-use crate::{geometry, notice, tray};
+use crate::{disk, geometry, notice};
 
 /// ログイン時の起動に付ける印。窓を出さずに始める。
 pub const HIDDEN: &str = "--hidden";
@@ -29,6 +29,7 @@ pub fn on_event(app: &AppHandle, event: &RunEvent) {
             tell_once(app);
         }
         RunEvent::ExitRequested { .. } => geometry::remember(app),
+        RunEvent::Exit => disk::finish(),
         // Dock のアイコンが押された。画面から開いた窓だけが見えているときも、本体の窓を出す。
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -63,12 +64,11 @@ pub fn open_or_log(app: &AppHandle) {
 
 /// 閉じる前の画面のまま、窓を前に出す。
 pub fn open(app: &AppHandle) -> tauri::Result<()> {
-    tray::refresh(app);
     unhide(app)?;
-    // macOS では、閉じた同梱画面が、捨てられるまで少しのあいだ隠れて残っている。
+    // 閉じた同梱画面が、捨てられるまで残っていることがある。
     let setup = app
         .get_webview_window(SETUP)
-        .filter(|setup| setup.is_visible().unwrap_or(true));
+        .filter(|_| app.state::<AppState>().lock().setup == Setup::Kept);
     let Some(web) = app.get_webview_window(WEB) else {
         // まだつないでいない。
         if let Some(setup) = setup {
@@ -96,7 +96,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
         return windows::show_setup(app);
     }
     if was_hidden {
-        windows::check_shown(app, &web)?;
+        windows::check_shown(app);
     }
     Ok(())
 }

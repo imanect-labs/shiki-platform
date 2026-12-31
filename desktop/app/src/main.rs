@@ -13,6 +13,7 @@ mod autostart;
 mod commands;
 #[cfg(any(windows, target_os = "macos", test))]
 mod context_menu;
+mod disk;
 #[cfg(feature = "e2e")]
 mod e2e;
 mod external;

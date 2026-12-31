@@ -175,3 +175,22 @@ pub fn right_click(webview: &PlatformWebview, x: f64, y: f64) {
         }
     }
 }
+
+/// この WebView が使う子プロセス。ほかのアプリの分と混ざらないよう、WebKit に直接聞く（テストだけで使う非公開の口）。
+#[cfg(feature = "e2e")]
+pub fn processes(webview: &PlatformWebview) -> Vec<i32> {
+    use objc2_foundation::NSObjectProtocol as _;
+
+    let webview = webview_of(webview);
+    let mut found = Vec::new();
+    for selector in [sel!(_webProcessIdentifier), sel!(_gpuProcessIdentifier)] {
+        if webview.respondsToSelector(selector) {
+            // SAFETY: あることを確かめた。引数は無く、pid_t（i32）を返す。
+            let id: i32 =
+                unsafe { objc2::runtime::MessageReceiver::send_message(webview, selector, ()) };
+            found.push(id);
+        }
+    }
+    found.retain(|id| *id > 0);
+    found
+}

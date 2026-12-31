@@ -62,8 +62,13 @@ enum Command {
         x: f64,
         y: f64,
     },
-    /// ログイン時の起動の、今の印。
-    Autostart,
+    /// トレイのメニューを開くところまで行い、ログイン時の起動の印を見る。
+    OpenTrayMenu,
+    /// ログイン時の起動の、いま出ている印。OS には聞かない。
+    ShownAutostart,
+    /// WebView の子プロセスの番号（macOS）。
+    #[cfg(target_os = "macos")]
+    WebviewProcesses,
     Exit,
 }
 
@@ -229,7 +234,18 @@ fn run(app: &AppHandle, command: Command) -> Value {
             window.with_webview(move |webview| right_click(&webview, x, y))?;
             Ok(json!(null))
         }),
-        Command::Autostart => json!({ "value": crate::tray::autostart_checked(app) }),
+        Command::OpenTrayMenu => json!({ "value": crate::tray::menu_mark(app) }),
+        Command::ShownAutostart => json!({ "value": crate::tray::shown_mark(app) }),
+        #[cfg(target_os = "macos")]
+        Command::WebviewProcesses => on(app, "web", |window| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            window.with_webview(move |webview| {
+                sender.send(crate::macos::processes(&webview)).ok();
+            })?;
+            Ok(json!(receiver
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_default()))
+        }),
         Command::Exit => {
             app.exit(0);
             json!({})

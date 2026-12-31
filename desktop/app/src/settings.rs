@@ -1,12 +1,13 @@
 //! 手元に残す設定。つなぐアドレスと、一度だけの知らせを出したかを持つ（秘密情報は置かない）。
 
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 use shiki_desktop_policy::ServerAddress;
 use tauri::{AppHandle, Manager};
+
+use crate::disk;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
@@ -40,9 +41,9 @@ impl Settings {
     }
 
     /// 書き込みに失敗しても、動いているあいだは新しいアドレスを使う。「もう一度」が前の接続先を開かないように。
-    pub fn set_address(&mut self, address: ServerAddress) -> io::Result<()> {
+    pub fn set_address(&mut self, address: ServerAddress) {
         self.address = Some(address);
-        self.save()
+        self.save();
     }
 
     /// まだ知らせていなければ `true`。次からは、アプリを開き直しても `false`。
@@ -50,21 +51,22 @@ impl Settings {
         if std::mem::replace(&mut self.residency_told, true) {
             return false;
         }
-        if let Err(error) = self.save() {
-            eprintln!("知らせたことを保存できませんでした: {error}");
-        }
+        self.save();
         true
     }
 
-    fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.path else {
-            return Ok(());
+    fn save(&self) {
+        let Some(path) = self.path.clone() else {
+            return;
         };
         let file = File {
             address: self.address.as_ref().map(|a| a.as_str().to_owned()),
             residency_told: self.residency_told,
         };
-        write_file(path, &serde_json::to_vec_pretty(&file)?)
+        match serde_json::to_vec_pretty(&file) {
+            Ok(bytes) => disk::save(path, bytes),
+            Err(error) => eprintln!("設定を保存できませんでした: {error}"),
+        }
     }
 }
 
@@ -79,19 +81,6 @@ pub fn dir(app: &AppHandle) -> Option<PathBuf> {
 /// 読めない・壊れているなら、無かったことにする。
 fn read(path: &Path) -> Option<File> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
-/// 途中で電源が落ちても半端な中身を残さないよう、書き終えてから名前を付ける。
-pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let partial = path.with_extension("partial");
-    let mut file = fs::File::create(&partial)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&partial, path)
 }
 
 #[cfg(test)]
@@ -110,7 +99,9 @@ mod tests {
             residency_told: false,
         };
         let new = ServerAddress::parse("https://new.example.com").unwrap();
-        assert!(settings.set_address(new.clone()).is_err());
+        settings.set_address(new.clone());
+        disk::finish();
+        assert!(!file.join("settings.json").exists());
         assert_eq!(settings.address(), Some(&new));
         fs::remove_file(file).unwrap();
     }

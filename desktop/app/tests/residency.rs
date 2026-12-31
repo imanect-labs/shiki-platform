@@ -282,43 +282,114 @@ fn opening_while_the_server_is_down_shows_the_reason() {
     });
 }
 
-/// WebView の子プロセス。
-fn webview_processes() -> BTreeSet<u32> {
+/// 手前のプロキシとログインの入口は動いていて、画面だけが止まっているとき。
+#[test]
+fn a_retry_checks_the_page_that_failed() {
+    let world = World::new();
+    let app = connected(&world);
+    write_draft(&app);
+    hide(&app);
+    world.shiki.set_pages_down(true);
+    app.menu("open");
+    app.wait_text("failure", "エラー 503");
+    app.eval("setup", RETRY);
+    // 止まったままなら、案内は消えない。
+    std::thread::sleep(Duration::from_secs(2));
+    app.wait_text("failure", "エラー 503");
+    world.shiki.set_pages_down(false);
+    app.eval("setup", RETRY);
+    wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    assert_eq!(app.eval("web", DRAFT), json!("書きかけ"));
+}
+
+#[test]
+fn opening_on_the_login_page_also_checks_the_server() {
+    let world = World::new();
+    let app = connected(&world);
+    let login = world.login.url("/realms/shiki/account");
+    app.act("web", &format!("location.href = '{login}'"));
+    app.wait_url("web", &login);
+    hide(&app);
+    world.shiki.stop();
+    app.menu("open");
+    app.wait_text("failure", "動いていない");
+    assert_eq!(app.url("web"), login);
+}
+
+/// 閉じかけの同梱画面を開き直しても、前の閉じる予定に巻き込まれない。
+#[test]
+fn the_address_screen_can_be_reopened_while_it_is_closing() {
+    let world = World::new();
+    let app = connected(&world);
+    for wait in [0, 100, 450, 500, 550] {
+        app.menu("change-address");
+        app.wait_text("form", "キャンセル");
+        app.eval("setup", "document.getElementById('cancel').click(); 1");
+        std::thread::sleep(Duration::from_millis(wait));
+        app.menu("change-address");
+        std::thread::sleep(Duration::from_secs(1));
+        wait_for(&format!("{wait} ミリ秒後に開き直した窓"), || {
+            app.windows() == ["setup", "web"]
+        });
+        app.wait_look("setup", "visible", true);
+        app.wait_text("form", "キャンセル");
+        app.close("setup");
+        wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    }
+}
+
+/// このアプリの WebView の子プロセス。同じ PC で動いている、ほかのアプリの分は数えない。
+fn webview_processes(app: &App) -> BTreeSet<u32> {
+    if cfg!(target_os = "macos") {
+        let ids = app.command(json!("webview_processes"));
+        let ids = ids.as_array().unwrap().iter();
+        return ids.map(|id| id.as_u64().unwrap() as u32).collect();
+    }
     let output = if cfg!(windows) {
+        // WebView2 のプロセスは、どれも起動の引数にデータの置き場所（テストごとに違う）を持つ。
+        let name = app.dir().file_name().unwrap().to_string_lossy();
+        let command = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | \
+             Where-Object {{ $_.CommandLine -like '*\\{name}\\*' }} | ForEach-Object {{ $_.ProcessId }}"
+        );
         Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }",
-            ])
+            .args(["-NoProfile", "-Command", &command])
             .output()
     } else {
-        Command::new("sh")
-            .args([
-                "-c",
-                "ps -axo pid=,command= | grep -E 'com\\.apple\\.WebKit|WebKit(Web|Network)Process' | grep -v grep | awk '{print $1}'",
-            ])
+        Command::new("ps")
+            .args(["-o", "pid=", "--ppid", &app.id().to_string()])
             .output()
     };
     let output = String::from_utf8(output.unwrap().stdout).unwrap();
-    output
-        .split_whitespace()
-        .map(|id| id.parse().unwrap())
-        .collect()
+    let ids = output.split_whitespace();
+    ids.map(|id| id.parse().unwrap()).collect()
+}
+
+fn is_alive(process: u32) -> bool {
+    let id = process.to_string();
+    let output = if cfg!(windows) {
+        let filter = format!("PID eq {id}");
+        Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &filter])
+            .output()
+    } else {
+        Command::new("ps").args(["-o", "pid=", "-p", &id]).output()
+    };
+    String::from_utf8_lossy(&output.unwrap().stdout).contains(&id)
 }
 
 /// `end` で終わり、WebView の子プロセスも残らないことを確かめる。
 fn assert_ends_cleanly(end: impl FnOnce(&App)) {
     let world = World::new();
-    let before = webview_processes();
     let mut app = connected(&world);
     hide(&app);
-    let own: BTreeSet<_> = webview_processes().difference(&before).copied().collect();
+    let own = webview_processes(&app);
     assert!(!own.is_empty());
+    assert!(own.iter().all(|id| is_alive(*id)), "{own:?}");
     end(&app);
     wait_for("アプリの終了", || !app.is_running());
     wait_for("WebView の子プロセスの終了", || {
-        webview_processes().is_disjoint(&own)
+        !own.iter().any(|id| is_alive(*id))
     });
 }
 
@@ -408,15 +479,17 @@ fn starting_at_login_follows_the_windows_settings() {
     let approved = CURRENT_USER
         .create(format!(r"{windows}\Explorer\StartupApproved\Run"))
         .unwrap();
-    let wait_checked = |on: bool| {
-        wait_for(&format!("起動の印が {on}"), || {
-            app.command(json!("autostart")) == json!(on)
-        });
+    // メニューを開くたびに、OS の今の設定が出る。
+    let open_menu = || app.command(json!("open_tray_menu"));
+    let shown = || app.command(json!("shown_autostart"));
+    // 選んだ後の印。確かめる側からは OS に聞き直さない。
+    let choose = |on: bool| {
+        app.menu("autostart");
+        wait_for(&format!("起動の印が {on}"), || shown() == json!(on));
     };
 
-    wait_checked(false);
-    app.menu("autostart");
-    wait_checked(true);
+    assert_eq!(open_menu(), json!(false));
+    choose(true);
     let command = run.get_string(&name).unwrap();
     assert!(
         command.ends_with("shiki-desktop.exe\" --hidden"),
@@ -426,13 +499,15 @@ fn starting_at_login_follows_the_windows_settings() {
     // タスクマネージャーで外したときに付く印。
     let mark = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
     approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
-    wait_checked(false);
-    app.menu("autostart");
-    wait_checked(true);
+    assert_eq!(shown(), json!(true));
+    assert_eq!(open_menu(), json!(false));
+    choose(true);
     assert!(approved.get_value(&name).is_err());
 
-    app.menu("autostart");
-    wait_checked(false);
+    // メニューを開いた後に OS の設定で外されても、選ぶと見えていた印の反対（外す）になる。
+    assert_eq!(open_menu(), json!(true));
+    approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
+    choose(false);
     assert!(run.get_value(&name).is_err());
 }
 
