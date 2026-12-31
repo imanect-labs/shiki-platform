@@ -1,8 +1,8 @@
 //! アプリのメニュー。
 
-#[cfg(target_os = "macos")]
-use tauri::menu::PredefinedMenuItem;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+#[cfg(target_os = "macos")]
+use tauri::menu::{PredefinedMenuItem, WINDOW_SUBMENU_ID};
 use tauri::{AppHandle, Wry};
 
 use crate::{residency, tray, windows};
@@ -47,7 +47,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     );
     #[cfg(target_os = "macos")]
     let menu = {
-        let window = SubmenuBuilder::new(app, "ウィンドウ")
+        // この id を付けると、開いている窓の一覧を OS が足す。
+        let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "ウィンドウ")
             .minimize_with_text("しまう")
             .item(&PredefinedMenuItem::fullscreen(
                 app,
@@ -56,8 +57,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             .separator()
             .close_window_with_text("閉じる")
             .build()?;
-        // 開いている窓の一覧は OS が足す。
-        window.set_as_windows_menu_for_nsapp()?;
         menu.item(&window)
     };
     menu.build()
