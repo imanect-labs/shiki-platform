@@ -1838,6 +1838,74 @@ async fn lost_lock_during_grant_leaves_only_current_parent() {
     }
 }
 
+/// 前の移動が残した余分な親のタプルは、同じ移動先への送り直し・改名・次の移動のどれでも、1 回目の付与で外れる
+/// （ファイル・フォルダ、フォルダの中・ルートの直下）。
+#[tokio::test]
+async fn leftover_parent_is_removed_by_next_operation() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c, &new_org()).await;
+    let mk = |name: String| {
+        let (c, ctx) = (&c, &ctx);
+        async move {
+            c.service
+                .create_folder(ctx, None, &name, None)
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let (home, other, stale) = (
+        mk("家".into()).await,
+        mk("別".into()).await,
+        mk("元".into()).await,
+    );
+    let subject = |id: Uuid| Subject::object(&ctx.ns().folder(&id.to_string()));
+    for at in [Some(home), None] {
+        for is_file in [true, false] {
+            for op in ["resend", "rename", "move"] {
+                let name = format!("{op}-{is_file}-{}", at.is_some());
+                let (id, obj) = if is_file {
+                    let f = c
+                        .service
+                        .write_file_internal(&ctx, at, &name, b"m", "text/plain", None)
+                        .await
+                        .unwrap();
+                    (f.id, ctx.ns().file(&f.id.to_string()))
+                } else {
+                    let d = c
+                        .service
+                        .create_folder(&ctx, at, &name, None)
+                        .await
+                        .unwrap();
+                    (d.id, ctx.ns().folder(&d.id.to_string()))
+                };
+                // 遅れて成立した付与に見立てて、もう親でないフォルダのタプルを直接置く。
+                c.fga
+                    .write_tuple(&subject(stale), Relation::Parent, &obj)
+                    .await
+                    .unwrap();
+                let renamed = format!("{name}-2");
+                let (new_name, to, want) = match op {
+                    "resend" => (None, Some(at), at),
+                    "rename" => (Some(renamed.as_str()), None, at),
+                    _ => (None, Some(Some(other)), Some(other)),
+                };
+                if is_file {
+                    c.service.update_file(&ctx, id, new_name, to, None).await
+                } else {
+                    c.service.update_folder(&ctx, id, new_name, to, None).await
+                }
+                .expect("操作");
+                let want: Vec<String> = want
+                    .map(|w| subject(w).as_str().to_string())
+                    .into_iter()
+                    .collect();
+                assert_eq!(parents_of(&c, &obj).await, want, "{name}");
+            }
+        }
+    }
+}
+
 /// 認可のサーバが遅く、親のタプルの付け替えが溜まっても、DB の接続を持って待つのは枠の数だけで、ほかの処理の接続が
 /// 残る（commit の前の旧親の剥奪と、commit の後の付与のどちらで溜まっても）。
 #[tokio::test]

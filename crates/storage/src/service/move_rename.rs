@@ -367,7 +367,6 @@ impl StorageService {
         let folder_subject = |p: Uuid| Subject::object(&ctx.ns().folder(&p.to_string()));
         let parents = ParentSwap {
             old: old_parent.filter(|_| parent_changed).map(folder_subject),
-            has_parent: final_parent.is_some(),
             object: self_obj,
             node_id,
             ctx: ctx.clone(),
@@ -516,8 +515,6 @@ impl StorageService {
 struct ParentSwap {
     /// 外す旧親（親が変わるときだけ）。
     old: Option<Subject>,
-    /// 確定した後に親フォルダを持つか（持てば、親が変わらなくても今の親のタプルを冪等に付け直す）。
-    has_parent: bool,
     object: FgaObject,
     node_id: Uuid,
     ctx: AuthContext,
@@ -563,23 +560,21 @@ impl ParentSwap {
             }
             return Err(StorageError::from(e));
         }
-        if self.has_parent {
-            self.ensure_current_parent(authz.as_ref()).await?;
-        }
-        Ok(())
+        // 親が変わらない改名や、ルートの直下のものでも合わせる（前の移動が残した余分なタプルを、ここで外せる）。
+        self.ensure_current_parent(authz.as_ref()).await
     }
 
-    /// DB の今の親の parent タプルを付ける。失敗したら間を空けてやり直し、使い切ったら最後の失敗を返す。
+    /// parent のタプルを DB の今の親に合わせる。失敗したら間を空けてやり直し、使い切ったら最後の失敗を返す。
     async fn ensure_current_parent(&mut self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
         let mut result = Ok(());
-        for (i, wait) in ENSURE_WAITS.into_iter().enumerate() {
+        for wait in ENSURE_WAITS {
             tokio::time::sleep(wait).await;
             // 1 回目は移動が始めから持っている枠を使う。待っている間は枠を持たない。
             let slot = match self.slot.take() {
                 Some(held) => Some(held),
                 None => swap_slot(&self.slots).await,
             };
-            result = self.write_current_parent(authz, i > 0).await;
+            result = self.write_current_parent(authz).await;
             drop(slot);
             if result.is_ok() {
                 return Ok(());
@@ -595,21 +590,18 @@ impl ParentSwap {
         result
     }
 
-    /// 行を押さえて DB の今の親を読み、押さえている間にそのタプルを付ける。
+    /// 行を押さえて DB の今の親を読み、押さえている間に、違う親のタプルを外してから今の親のタプルを付ける。
     ///
     /// commit で行のロックが外れた後、付けるまでの間に、別の移動が確定することがある。自分の移動先を確かめずに
     /// 付けると、もう親でないフォルダのタプルが残り、そこから継承した余分な権限になる。移動は行を `FOR UPDATE` で
     /// 押さえてから旧親を外すので、押さえている間に読んだ親は、付け終わるまで変わらない。
     ///
-    /// `after_failure`（前の試行が失敗した後）なら、今の親でない親のタプルも外す。付けている途中で DB の接続が切れると
-    /// 行のロックも外れ、その間に別の移動が確定した後で、前の試行の付与が成立していることがあるため。
+    /// 違う親のタプルを毎回外すのは、付けている途中で DB の接続が切れると行のロックも外れ、その間に別の移動が確定した
+    /// 後で、先の付与が成立していることがあるため。前の試行だけでなく、前の移動の最後の試行が残したものも、次の移動・
+    /// 改名・送り直しで外れる。
     ///
     /// DB の接続と行のロックを持ったまま OpenFGA を待つので、呼ぶ側が先に並行数の枠を取っておく。
-    async fn write_current_parent(
-        &self,
-        authz: &dyn AuthzClient,
-        after_failure: bool,
-    ) -> Result<(), StorageError> {
+    async fn write_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
         let tenant = TenantId::parse(self.ctx.tenant_id())
             .map_err(|e| StorageError::Invalid(e.to_string()))?;
         let mut tx = crate::db_tenant::begin_tenant_tx(&self.pool, &tenant).await?;
@@ -626,24 +618,22 @@ impl ParentSwap {
         let current = parent
             .flatten()
             .map(|p| Subject::object(&ns.folder(&p.to_string())));
-        if after_failure {
-            for t in authz
-                .read_tuples(&self.object, Some(Relation::Parent))
-                .await?
-            {
-                if current.as_ref().is_some_and(|c| c.as_str() == t.user) {
-                    continue;
-                }
-                let folder_id = t
-                    .user
-                    .strip_prefix("folder:")
-                    .and_then(|id| ns.strip_object_id(id));
-                if let Some(id) = folder_id {
-                    let stale = Subject::object(&ns.folder(id));
-                    authz
-                        .delete_tuple(&stale, Relation::Parent, &self.object)
-                        .await?;
-                }
+        for t in authz
+            .read_tuples(&self.object, Some(Relation::Parent))
+            .await?
+        {
+            if current.as_ref().is_some_and(|c| c.as_str() == t.user) {
+                continue;
+            }
+            let folder_id = t
+                .user
+                .strip_prefix("folder:")
+                .and_then(|id| ns.strip_object_id(id));
+            if let Some(id) = folder_id {
+                let stale = Subject::object(&ns.folder(id));
+                authz
+                    .delete_tuple(&stale, Relation::Parent, &self.object)
+                    .await?;
             }
         }
         if let Some(current) = &current {

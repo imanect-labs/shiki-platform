@@ -65,7 +65,8 @@ pub struct StorageService {
     /// principal / token を prefix 付き鍵で同じ器に載せる。
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
     /// 親のタプルを付け替える処理（移動の全体と、改名の後の付け直し）の並行数（プロセス内）。DB の接続と行のロックを
-    /// 持ったまま OpenFGA を待つので、OpenFGA が遅いときに接続プールを使い切らないよう、プールの半分に絞る。
+    /// 持ったまま OpenFGA を待つので、この処理が占有する接続をプールの半分までに絞る。この処理が押さえている行や
+    /// 監査のチェーンを待つほかの書き込み（内容の保存・削除・復元など）は、接続を持って待つが、絞らない。
     /// 枠は DB の接続を取る前に取り、行を押さえたまま枠を待たない（枠を持つ側がその行を待つと、進まなくなる）。
     parent_swaps: Arc<Semaphore>,
 }
