@@ -128,6 +128,7 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
          合計・平均で型エラーなら CAST(\"数量\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
          CAST(\"区分\" AS VARCHAR) のように変換する。\
+         数値を一定の幅で区切って数えるときは、整数の割り算 // を使う: SELECT \"数量\" // 10 * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1。/ の答えは小数で、CAST(… AS INTEGER) は四捨五入なので、隣の区切りに入る。\
          一度に見える行は 50 行まで（超えた分は見えない）。\
          地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
          経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず除く。\
@@ -589,6 +590,17 @@ mod tests {
             .unwrap();
         let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
         assert!(example.ends_with("<= 500"), "{example}");
+        tabular::validate_read_only(example).unwrap();
+    }
+
+    /// 説明に書いた、一定の幅で区切る例も、api の検証を通る SELECT である（// を構文として読める）。
+    #[test]
+    fn description_binning_example_is_a_valid_select() {
+        let start = QUERY_DESCRIPTION
+            .find("SELECT \"数量\" // 10 * 10")
+            .unwrap();
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(example.ends_with("GROUP BY 1 ORDER BY 1"), "{example}");
         tabular::validate_read_only(example).unwrap();
     }
 

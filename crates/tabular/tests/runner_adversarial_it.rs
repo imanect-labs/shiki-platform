@@ -820,6 +820,34 @@ async fn place_ranking_example_groups_rows_of_one_place() {
     );
 }
 
+/// csv.query の説明に載せた「一定の幅で区切る」例は、区切りの終わり側の値（9・19）も自分の区切りに数える。
+/// / の答えを整数に CAST すると四捨五入になり、その値が隣の区切りに移る（説明でそう断っている理由）。
+#[tokio::test]
+async fn binning_example_keeps_values_in_their_own_bin() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let csv = write_csv("数量\n0\n4\n5\n9\n10\n19\n");
+    let query = |sql: &str| RunnerOp::Query { sql: sql.into() };
+    let row = |v: [&str; 2]| v.map(|c| Some(c.to_string())).to_vec();
+    let r = run(
+        &csv,
+        query("SELECT \"数量\" // 10 * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows, vec![row(["0", "4"]), row(["10", "2"])]);
+
+    let r = run(
+        &csv,
+        query("SELECT CAST(\"数量\" / 10 AS INTEGER) * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_ne!(r.rows, vec![row(["0", "4"]), row(["10", "2"])]);
+}
+
 /// `distance_m`（緯度・経度 2 点の距離）: 緯度 1 度は約 111,195 m。範囲の境目の内と外を分け、日付変更線をまたいでも
 /// 近い側で測る。緯度・経度として読めない値は NULL になり、範囲に数えない。
 #[tokio::test]
