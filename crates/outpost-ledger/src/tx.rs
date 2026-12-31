@@ -100,7 +100,7 @@ impl<'a> Tx<'a> {
         let size = operation_bytes(id.as_str(), kind.as_str());
         self.prune(PRUNE_PER_ADD)?;
         if let Some(bound) = self.operation_room(size, state)? {
-            return Err(Error::Full(bound));
+            return Err(self.no_room(bound)?);
         }
         let seq = self.next_seq;
         if state == raw::QUEUED {
@@ -130,6 +130,32 @@ impl<'a> Tx<'a> {
     pub(crate) fn is_over_limit(&self) -> Result<bool> {
         Ok(self.bytes > self.limits.max_bytes
             || self.txn.open_table(OPERATIONS)?.len()? > self.limits.max_operations)
+    }
+
+    /// 空きが無い理由。待ち行列や未決着の件数のように、掃除では空かないものは [`Error::Full`] のままにする。
+    fn no_room(&self, bound: Bound) -> Result<Error> {
+        let frees = matches!(bound, Bound::Operations | Bound::Bytes);
+        Ok(if frees && self.is_over_limit()? && self.has_expired()? {
+            Error::CleanUpRequired
+        } else {
+            Error::Full(bound)
+        })
+    }
+
+    /// 期間を過ぎた、決着した記録があるか。
+    pub(crate) fn has_expired(&self) -> Result<bool> {
+        let Some(expired) = self.expired_before() else {
+            return Ok(false);
+        };
+        let settled = self.txn.open_table(SETTLED)?;
+        let found = settled.range(..(expired, ""))?.next().transpose()?;
+        Ok(found.is_some())
+    }
+
+    /// これより前に決着した記録は、期間を過ぎている。
+    fn expired_before(&self) -> Option<u64> {
+        let keep = u64::try_from(self.limits.keep_settled.as_millis()).unwrap_or(u64::MAX);
+        self.now.checked_sub(keep)
     }
 
     fn operation_room(&self, size: u64, state: u8) -> Result<Option<Bound>> {
@@ -277,7 +303,7 @@ impl<'a> Tx<'a> {
             self.prune(PRUNE_PER_ADD)?;
         }
         if is_over(self) {
-            return Err(Error::Full(Bound::Bytes));
+            return Err(self.no_room(Bound::Bytes)?);
         }
         records.insert(key, value)?;
         self.bytes = self.bytes - removed + added;
@@ -301,8 +327,7 @@ impl<'a> Tx<'a> {
 
     /// 期間を過ぎた、決着した記録を古い順に最大 `limit` 件消し、消した件数を返す。
     pub(crate) fn prune(&mut self, limit: usize) -> Result<usize> {
-        let keep = u64::try_from(self.limits.keep_settled.as_millis()).unwrap_or(u64::MAX);
-        let Some(expired) = self.now.checked_sub(keep) else {
+        let Some(expired) = self.expired_before() else {
             return Ok(0);
         };
         let mut settled = self.txn.open_table(SETTLED)?;

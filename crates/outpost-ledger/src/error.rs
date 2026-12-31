@@ -30,6 +30,9 @@ pub enum Error {
     ReopenRequired,
     #[error("上限に達した（{0}）")]
     Full(Bound),
+    /// 上限を超えているが、期間を過ぎた記録を消せば空く。[`crate::Ledger::clean_up`] を呼んでから、やり直す。
+    #[error("期間を過ぎた記録の掃除が要る")]
+    CleanUpRequired,
     #[error("使えない値（{0}）")]
     Invalid(Invalid),
     #[error("始めた記録が無い操作")]

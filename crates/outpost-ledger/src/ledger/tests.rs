@@ -348,8 +348,7 @@ fn expired_operations_never_block_new_ones() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(few);
-    ledger.make_room(later).unwrap();
-    let begun = ledger.write(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
+    let begun = ledger.register(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
     assert_eq!(begun, Ok(Begin::New));
 
     let small = Limits {
@@ -357,8 +356,10 @@ fn expired_operations_never_block_new_ones() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(small);
-    ledger.make_room(later).unwrap();
-    ledger.write(later, |tx| tx.put_record(b"k", b"v")).unwrap();
+    let put = || ledger.write(later, |tx| tx.put_record(b"k", b"v"));
+    assert_eq!(put(), Err(Error::CleanUpRequired));
+    while ledger.clean_up_at(later).unwrap() {}
+    put().unwrap();
     assert!(ledger.usage().unwrap().bytes <= 3_000);
 }
 
@@ -376,6 +377,7 @@ fn opening_and_finishing_do_not_wait_for_cleaning() {
                 assert_eq!(tx.begin(&id, &kind(), &digest())?, Begin::New);
                 tx.finish(&id, Outcome::Done, None)?;
             }
+            assert_eq!(tx.enqueue(&id("q"), &kind(), &digest())?, Begin::New);
             tx.begin(&id("a"), &kind(), &digest())
         })
         .map(|begun| assert_eq!(begun, Begin::New))
@@ -387,15 +389,27 @@ fn opening_and_finishing_do_not_wait_for_cleaning() {
     };
     let ledger = Ledger::open(&path, &binding(), few).unwrap();
     let left = || ledger.usage().unwrap().operations;
-    assert_eq!(left(), extra as u64 + 1);
+    let all = extra as u64 + 2;
+    // 記録のある ID の照会・再投入・決着は、掃除をしない。
+    let again = ledger.begin(&id("a"), &kind(), &digest()).unwrap();
+    assert!(matches!(again, Begin::Unsettled(_)));
+    let again = ledger.enqueue(&id("q"), &kind(), &digest()).unwrap();
+    assert!(matches!(again, Begin::Unsettled(_)));
     ledger.finish(&id("a"), Outcome::Done, None).unwrap();
-    assert_eq!(left(), extra as u64 + 1);
-    // まとめて書く口は 1 回分だけ。断られても、消した分は残る。
-    let begun = ledger.update(|tx| tx.begin(&id("b"), &kind(), &digest()));
-    assert_eq!(begun, Err(Error::Full(Bound::Operations)));
-    assert_eq!(left(), (extra - PRUNE_WHEN_OVER) as u64 + 1);
-    let begun = ledger.begin(&id("b"), &kind(), &digest());
-    assert_eq!(begun, Ok(Begin::New));
+    assert_eq!(left(), all);
+
+    // まとめて書く口は、掃除が要ることと、本当に空きが無いことを区別する。
+    let add = |name: &str| ledger.update(|tx| tx.begin(&id(name), &kind(), &digest()));
+    assert_eq!(add("b0"), Err(Error::CleanUpRequired));
+    assert_eq!(left(), all);
+    assert_eq!(ledger.clean_up(), Ok(true));
+    assert_eq!(left(), all - PRUNE_WHEN_OVER as u64);
+    assert_eq!(add("b0"), Err(Error::CleanUpRequired));
+    assert_eq!(ledger.clean_up(), Ok(false));
+    for n in 0..8 {
+        assert_eq!(add(&format!("b{n}")), Ok(Begin::New));
+    }
+    assert_eq!(add("more"), Err(Error::Full(Bound::Operations)));
 }
 
 /// 製品ごとの記録だけで上限を超えていて断るときも、期間を過ぎた操作の掃除は残り、やり直しにならない。
@@ -407,8 +421,7 @@ fn cleaning_up_survives_a_refusal() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(small);
-    ledger.make_room(later).unwrap();
-    let begun = ledger.write(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
+    let begun = ledger.register(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
     assert_eq!(begun, Err(Error::Full(Bound::Bytes)));
     assert_eq!(ledger.usage().unwrap().operations, 0);
 }

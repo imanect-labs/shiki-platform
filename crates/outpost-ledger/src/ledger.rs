@@ -128,8 +128,7 @@ impl Ledger {
 
     /// 操作を未決着として登録する。[`Begin::New`] が返ったときに限り、効果を適用してよい。
     pub fn begin(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
-        self.make_room(now_ms())?;
-        self.write(now_ms(), |tx| tx.begin(id, kind, digest))
+        self.register(now_ms(), |tx| tx.begin(id, kind, digest))
     }
 
     /// 操作の終わりを記録する。同じ終わりをもう一度書いてもよい。
@@ -144,8 +143,7 @@ impl Ledger {
 
     /// 送る待ち行列の最後に積む。[`Tx::enqueue`] を参照。
     pub fn enqueue(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
-        self.make_room(now_ms())?;
-        self.write(now_ms(), |tx| tx.enqueue(id, kind, digest))
+        self.register(now_ms(), |tx| tx.enqueue(id, kind, digest))
     }
 
     /// 次に送るものを、積んだ順に最大 `limit` 件返す。[`Tx::send_next`] を参照。
@@ -167,27 +165,41 @@ impl Ledger {
     /// `f` の中で操作そのものをしてはいけない。`f` の中で [`Begin::New`] を受け取っても、この関数が `Ok` を返すまで
     /// 記録は残っていない。
     ///
-    /// 上限を下げた後などで超えているときは、期間を過ぎた記録を 1 回につき 4096 件まで先に消す。それでも空かなければ
-    /// `f` の中の登録は [`Error::Full`] になるが、消した分は残るので、やり直せば進む。`f` の中から同じ台帳の書き込みを呼ぶと、終わらないか panic する。
+    /// 上限を下げた後などで超えていて、期間を過ぎた記録を消せば空くときは、`f` の中の登録が
+    /// [`Error::CleanUpRequired`] になる。[`Ledger::clean_up`] を呼んでから、やり直す。`f` の中から同じ台帳の書き込みを呼ぶと、終わらないか panic する。
     pub fn update<T, E: From<Error>>(
         &self,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        self.prune_when_over(now_ms())?;
         self.write(now_ms(), f)
     }
 
-    /// 上限を超えている間、期間を過ぎた記録を消し続ける。新しい登録の前だけに呼ぶ。起動と決着は待たせない。
-    fn make_room(&self, now: u64) -> Result<()> {
-        while self.prune_when_over(now)? {}
-        Ok(())
+    /// 上限を超えていれば、期間を過ぎた記録を 1 回につき 4096 件まで消す。まだ残っていれば `true` を返す。
+    ///
+    /// [`Ledger::begin`] と [`Ledger::enqueue`] は、要るときに自分で行う。[`Ledger::update`] が
+    /// [`Error::CleanUpRequired`] になったときと、手の空いたときに呼ぶ。
+    pub fn clean_up(&self) -> Result<bool> {
+        self.clean_up_at(now_ms())
     }
 
-    /// 上限を超えていれば、期間を過ぎた記録を 1 回分消す。消したら `true`。1 回ごとに確定して、ほかの書き込みに譲る。
-    fn prune_when_over(&self, now: u64) -> Result<bool> {
+    fn clean_up_at(&self, now: u64) -> Result<bool> {
         self.write(now, |tx| {
-            Ok(tx.is_over_limit()? && tx.prune(PRUNE_WHEN_OVER)? > 0)
+            if tx.is_over_limit()? {
+                tx.prune(PRUNE_WHEN_OVER)?;
+            }
+            Ok(tx.is_over_limit()? && tx.has_expired()?)
         })
+    }
+
+    /// 登録する。掃除が要ると分かったときだけ、空くまで掃除してやり直す。記録のある ID は、掃除の前に見つかる。
+    fn register(&self, now: u64, f: impl Fn(&mut Tx<'_>) -> Result<Begin>) -> Result<Begin> {
+        loop {
+            match self.write(now, &f) {
+                // 1 回ごとに確定して、ほかの書き込みに譲る。消すものが無くなれば、この結果にはならない。
+                Err(Error::CleanUpRequired) => self.clean_up_at(now)?,
+                other => return other,
+            };
+        }
     }
 
     fn write<T, E: From<Error>>(
