@@ -46,10 +46,26 @@ class ParityTest(unittest.TestCase):
         it_env(self.ci, "mutants")["REDIS_TEST_URL"] = "redis://localhost:1"
         self.assertEqual(len(parity.compare(self.ci)), 1)
 
+    def edit_runs(self, job: str, old: str, new: str) -> None:
+        steps = [s for s in self.ci["jobs"][job]["steps"] if old in s.get("run", "")]
+        self.assertTrue(steps, f"{job} に {old!r} が無い")
+        for step in steps:
+            step["run"] = step["run"].replace(old, new)
+
     def test_service_started_in_one_job_only_is_reported(self):
-        for step in self.ci["jobs"]["mutants"]["steps"]:
-            if "run" in step:
-                step["run"] = step["run"].replace("qdrant keycloak", "qdrant")
+        self.edit_runs("mutants", "qdrant keycloak", "qdrant")
+        self.assertEqual(parity.compare(self.ci), ["compose のサービス keycloak が coverage にあって mutants に無い"])
+
+    def test_service_not_waited_for_is_an_error(self):
+        self.edit_runs("mutants", "qdrant keycloak;", "qdrant;")
+        with self.assertRaisesRegex(ValueError, "keycloak"):
+            parity.compare(self.ci)
+
+    def test_line_continuation_and_options_are_understood(self):
+        for job in parity.JOBS:
+            self.edit_runs(job, "up -d postgres rustfs", "up -d --quiet-pull postgres \\\n  rustfs")
+        self.assertEqual(parity.compare(self.ci), [])
+        self.edit_runs("mutants", "qdrant keycloak", "qdrant")
         self.assertEqual(parity.compare(self.ci), ["compose のサービス keycloak が coverage にあって mutants に無い"])
 
     def test_unreadable_job_is_an_error(self):

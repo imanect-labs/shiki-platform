@@ -7,7 +7,7 @@ PR を止めないジョブなので、1 つも変異を試さない（baseline_
 
 比べるもの:
 - SHIKI_REQUIRE_IT を立てたステップの env（ジョブの env も含む）の名前と値。CONTROL の変数は除く
-- `docker compose up -d` に並べたサービス
+- `docker compose up -d` に並べたサービス。同じジョブの healthy 待ちの一覧（`for svc in …`）とも比べる
 
 接続先らしい名前だけを選ぶのではなく、制御用の変数を名指しで除く。命名の違う接続先を足しても見逃さない。
 
@@ -27,6 +27,13 @@ CONTROL = frozenset({
     "SHARD", "SHARD_TOTAL", "SHARD_ARGS", "MUTANTS_BUDGET",
 })
 COMPOSE_UP = re.compile(r"^\s*docker compose up -d[ \t]+(.+)$", re.MULTILINE)
+HEALTH_WAIT = re.compile(r"^\s*for svc in[ \t]+([^;\n]+)", re.MULTILINE)
+
+
+def listed_services(pattern: re.Pattern, steps: list[dict]) -> set[str]:
+    """run の中で pattern に当たる行に並んだサービス名（行の継続はつなぎ、オプションは除く）。"""
+    runs = [s.get("run", "").replace("\\\n", " ") for s in steps]
+    return {w for run in runs for args in pattern.findall(run) for w in args.split() if not w.startswith("-")}
 
 
 def read_job(workflow: dict, name: str) -> tuple[dict[str, str], set[str]]:
@@ -42,9 +49,12 @@ def read_job(workflow: dict, name: str) -> tuple[dict[str, str], set[str]]:
     if len(tests) != 1:
         raise ValueError(f"{name} ジョブに SHIKI_REQUIRE_IT を渡すステップが {len(tests)} 個あります（1 個のはず）")
     env = {k: str(v) for k, v in {**job.get("env", {}), **tests[0]}.items() if k not in CONTROL}
-    services = {svc for s in steps for args in COMPOSE_UP.findall(s.get("run", "")) for svc in args.split()}
+    services = listed_services(COMPOSE_UP, steps)
     if not services:
         raise ValueError(f"{name} ジョブに `docker compose up -d <サービス…>` が見つかりません")
+    unmatched = services ^ listed_services(HEALTH_WAIT, steps)
+    if unmatched:
+        raise ValueError(f"{name} ジョブの起動するサービスと healthy を待つサービスが違います: {', '.join(sorted(unmatched))}")
     return env, services
 
 
@@ -66,7 +76,8 @@ def main(argv: list[str]) -> int:
     try:
         problems = compare(yaml.safe_load(path.read_text(encoding="utf-8")))
     except ValueError as e:
-        print(f"❌ it-job-parity gate: {e}。scripts/check-it-job-parity.py の読み方を合わせてください。", file=sys.stderr)
+        print(f"❌ it-job-parity gate: {e}。ci.yml を直すか、"
+              "書き方を変えたなら scripts/check-it-job-parity.py の読み方を合わせてください。", file=sys.stderr)
         return 1
     if problems:
         print(f"❌ {' と '.join(JOBS)} の結合テストの接続先が揃っていません:", file=sys.stderr)
