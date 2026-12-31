@@ -140,6 +140,10 @@ vocab_enum! {
         /// Word 文書のレイアウトまで含む編集（HTML の差し込み・スタイル・ページ設定・目次。
         /// kit 内の固定エンジン・全部成功か全部取り消し。#725）。
         OfficeWordEdit => "office.word_edit",
+        /// 見本の pptx の枠・使い方・見本の誤りを読む（viewer・読み取りのみ）。
+        PptxTemplateRead => "pptx.template_read",
+        /// 見本の pptx の枠に文・表・値・絵を入れて、新しい pptx を作る（承認必須・見本は書き換えない）。
+        PptxCreate => "pptx.create",
         /// CSV への読み取り専用 SQL クエリ（隔離 DuckDB 経由・Task 11P.9）。
         CsvQuery => "csv.query",
         /// CSV のパッチ編集→新バージョン（editor・Task 11P.9）。
@@ -267,6 +271,8 @@ impl ToolName {
             | Self::OfficeRead
             | Self::OfficeExcelEdit
             | Self::OfficeWordEdit
+            | Self::PptxTemplateRead
+            | Self::PptxCreate
             | Self::CsvQuery
             | Self::CsvPatch
             | Self::CsvWrite
@@ -365,6 +371,14 @@ impl ToolName {
             Self::OfficeWordEdit => {
                 "word docx document report edit heading table style layout header footer toc page \
                  ワード 文書 報告書 編集 見出し 表 スタイル 書式 ヘッダー フッター 目次 ページ設定"
+            }
+            Self::PptxTemplateRead => {
+                "pptx powerpoint template read slots layout paper a4 flyer notice handout \
+                 見本 ひな形 テンプレート 枠 パワポ 紙 案内 お知らせ 読む"
+            }
+            Self::PptxCreate => {
+                "pptx powerpoint template create fill paper a4 flyer notice handout poster \
+                 見本 ひな形 テンプレート 枠 パワポ 紙 印刷 案内 お知らせ 掲示 報告 1枚 作成 作る"
             }
             Self::CsvQuery => "csv sql query table select aggregate 表 集計 検索",
             Self::CsvPatch => "csv table edit update row cell 表 行 セル 編集 更新",

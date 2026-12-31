@@ -40,7 +40,9 @@ impl Tool for CheckedTool {
             .as_str()
             .ok_or_else(|| ToolError::Invalid("text がありません".into()))?;
         if text.chars().count() > 3 {
-            return Ok(Prepared::Refused(ToolOutcome::error("長すぎます")));
+            return Ok(Prepared::Refused(Box::new(ToolOutcome::error(
+                "長すぎます",
+            ))));
         }
         Ok(Prepared::Ready(
             serde_json::json!({ "text": text, "rows": 7 }),

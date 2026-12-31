@@ -1,0 +1,395 @@
+//! pptx.template_read / pptx.create の単体テスト（見本と SQL は差し替え）。
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use office::pptx::PictureSource;
+
+use super::*;
+
+fn ctx() -> AuthContext {
+    AuthContext::new(
+        authz::Principal {
+            kind: authz::PrincipalKind::User,
+            id: "u1".into(),
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: Some("t1".into()),
+        },
+        "org1".into(),
+        authz::TenantId::parse("t1").unwrap(),
+    )
+}
+
+/// 決まった答えを返し、渡された中身を覚える。
+#[derive(Default)]
+struct FakePptx {
+    parent_denied: bool,
+    data_denied: Mutex<bool>,
+    /// check が返す失敗（None なら成功）。
+    check_error: Mutex<Option<PptxError>>,
+    problems: Vec<serde_json::Value>,
+    created: Mutex<Vec<(PptxContent, PptxSources, String)>>,
+    create_error: Mutex<Option<PptxError>>,
+}
+
+fn sources(content: &PptxContent) -> PptxSources {
+    PptxSources {
+        template_name: "見本.pptx".into(),
+        template_sha256: "abc".into(),
+        pictures: content
+            .pictures
+            .iter()
+            .map(|_| PictureSource {
+                name: "絵.png".into(),
+                sha256: "def".into(),
+            })
+            .collect(),
+    }
+}
+
+#[async_trait::async_trait]
+impl PptxOps for FakePptx {
+    async fn read(
+        &self,
+        _: &AuthContext,
+        _: Uuid,
+        _: Option<&str>,
+    ) -> Result<(String, TemplateInfo), PptxError> {
+        match self.check_error.lock().unwrap().take() {
+            Some(e) => Err(e),
+            None => Ok((
+                "見本.pptx".into(),
+                TemplateInfo {
+                    width_mm: 210,
+                    height_mm: 297,
+                    total_pages: 1,
+                    pages: vec![],
+                },
+            )),
+        }
+    }
+    async fn authorize_parent(
+        &self,
+        _: &AuthContext,
+        _: Option<Uuid>,
+        _: Option<&str>,
+    ) -> Result<(), PptxError> {
+        if self.parent_denied {
+            return Err(PptxError::NotFound);
+        }
+        Ok(())
+    }
+    async fn readable(
+        &self,
+        _: &AuthContext,
+        _: Uuid,
+        _: Option<&str>,
+    ) -> Result<String, PptxError> {
+        if *self.data_denied.lock().unwrap() {
+            return Err(PptxError::NotFound);
+        }
+        Ok("予定.csv".into())
+    }
+    async fn check(
+        &self,
+        _: &AuthContext,
+        _: Uuid,
+        content: &PptxContent,
+        _: Option<&str>,
+    ) -> Result<PptxCheck, PptxError> {
+        if let Some(e) = self.check_error.lock().unwrap().take() {
+            return Err(e);
+        }
+        Ok(PptxCheck {
+            problems: self.problems.clone(),
+            notes: vec!["絵の枠は見本の絵のままです。".into()],
+            content: content.clone(),
+            sources: sources(content),
+        })
+    }
+    async fn create(
+        &self,
+        _: &AuthContext,
+        _: Uuid,
+        content: &PptxContent,
+        expected: &PptxSources,
+        _: Option<Uuid>,
+        name: &str,
+        _: Option<&str>,
+    ) -> Result<(storage::Node, Vec<String>), PptxError> {
+        if let Some(e) = self.create_error.lock().unwrap().take() {
+            return Err(e);
+        }
+        self.created
+            .lock()
+            .unwrap()
+            .push((content.clone(), expected.clone(), name.into()));
+        Err(PptxError::Storage(storage::StorageError::Conflict))
+    }
+}
+
+/// SQL の文ごとに、決まった結果を返す。
+#[derive(Default)]
+struct FakeSql(HashMap<&'static str, Result<RunnerResponse, &'static str>>);
+
+#[async_trait::async_trait]
+impl DataSql for FakeSql {
+    async fn query(
+        &self,
+        _: &AuthContext,
+        _: Uuid,
+        sql: &str,
+        _: Option<&str>,
+    ) -> Result<RunnerResponse, TabularError> {
+        match self.0.get(sql) {
+            Some(Ok(resp)) => Ok(resp.clone()),
+            Some(Err("denied")) => Err(TabularError::Forbidden),
+            Some(Err("missing")) => Err(TabularError::NotFound("x".into())),
+            Some(Err(m)) => Err(TabularError::QueryFailed((*m).into())),
+            None => panic!("想定外の SQL: {sql}"),
+        }
+    }
+}
+
+fn rows(columns: &[&str], rows: &[&[Option<&str>]]) -> RunnerResponse {
+    RunnerResponse {
+        ok: true,
+        columns: columns.iter().map(ToString::to_string).collect(),
+        rows: rows
+            .iter()
+            .map(|r| r.iter().map(|c| c.map(ToString::to_string)).collect())
+            .collect(),
+        ..RunnerResponse::default()
+    }
+}
+
+fn sql() -> FakeSql {
+    FakeSql(HashMap::from([
+        ("one", Ok(rows(&["回数", "空"], &[&[Some("4"), None]]))),
+        (
+            "table",
+            Ok(rows(&["開始", "内容"], &[&[Some("10:00"), Some("受付")]])),
+        ),
+        ("none", Ok(rows(&["回数"], &[]))),
+        ("two", Ok(rows(&["回数"], &[&[Some("1")], &[Some("2")]]))),
+        ("bad", Err("列 x はありません")),
+        ("denied", Err("denied")),
+        ("missing", Err("missing")),
+    ]))
+}
+
+fn input(values_sql: &str, table_sql: &str) -> serde_json::Value {
+    json!({
+        "template_id": Uuid::from_u128(1), "page": 1, "name": "案内",
+        "texts": [{ "slot": "lead", "text": "全4回、定員20名。10時から。" }],
+        "data": {
+            "node_id": Uuid::from_u128(2), "values_sql": values_sql,
+            "tables": [{ "slot": "timetable", "sql": table_sql }]
+        },
+        "inputs": [{ "name": "部屋", "value": "第1会議室" }],
+        "pictures": [{ "slot": "picture", "node_id": Uuid::from_u128(3), "alt": "会場" }]
+    })
+}
+
+fn tool(pptx: FakePptx) -> (PptxCreateTool, Arc<FakePptx>) {
+    let pptx = Arc::new(pptx);
+    (PptxCreateTool::new(pptx.clone(), Arc::new(sql())), pptx)
+}
+
+async fn refused(tool: &PptxCreateTool, input: &serde_json::Value) -> String {
+    match tool.prepare(&ctx(), input, None).await.unwrap() {
+        Prepared::Refused(outcome) => {
+            assert!(outcome.is_error);
+            outcome.content
+        }
+        other => panic!("断られること: {other:?}"),
+    }
+}
+
+/// 承認の画面に出る中身が、値の出どころと、出どころの無い数字を含む。
+#[tokio::test]
+async fn confirmed_content_shows_where_values_come_from() {
+    let (tool, pptx) = tool(FakePptx::default());
+    let Prepared::Ready(confirmed) = tool
+        .prepare(&ctx(), &input("one", "table"), None)
+        .await
+        .unwrap()
+    else {
+        panic!("通ること")
+    };
+    assert_eq!(confirmed["name"], "案内.pptx");
+    assert_eq!(confirmed["data"]["name"], "予定.csv");
+    assert_eq!(confirmed["sources"]["template_name"], "見本.pptx");
+    let origins: Vec<(&str, &str)> = confirmed["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["name"].as_str().unwrap(), v["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        origins,
+        [("回数", "data"), ("空", "data"), ("部屋", "conversation")]
+    );
+    assert_eq!(confirmed["tables"][0]["rows"][0][1], "受付");
+    // 4 は SQL、10 は表にある。20 だけがどこにも無い。
+    assert_eq!(confirmed["texts"][0]["unsourced"], json!(["20"]));
+
+    // 承認の後は、確定した中身がそのまま作る処理へ渡る（SQL は流し直さない）。
+    let out = tool.call(&ctx(), confirmed, None).await.unwrap();
+    assert!(out.content.contains("同じ名前のファイルが多すぎます"));
+    let created = pptx.created.lock().unwrap();
+    let (content, sources, name) = &created[0];
+    assert_eq!(name, "案内.pptx");
+    assert_eq!(content.values.len(), 3);
+    assert_eq!(content.texts[0].text, "全4回、定員20名。10時から。");
+    assert_eq!(sources.pictures.len(), 1);
+}
+
+/// SQL と枠の問題が、まとめて 1 回で返る。SQL が失敗した枠を「足りない」と重ねて言わない。
+#[tokio::test]
+async fn every_problem_is_reported_once() {
+    let (tool, pptx) = tool(FakePptx {
+        problems: vec![
+            json!({ "slot": "lead", "code": "overflow", "message": "長い", "now_chars": 22, "max_chars": 19 }),
+            json!({ "slot": "timetable", "code": "missing_slot", "message": "表がない" }),
+            json!({ "slot": "回数", "code": "missing_value", "message": "値がない" }),
+        ],
+        ..FakePptx::default()
+    });
+    let out = refused(&tool, &input("none", "bad")).await;
+    assert!(out.contains("0 行") && out.contains("列 x はありません") && out.contains("長い"));
+    assert!(!out.contains("表がない") && !out.contains("値がない"));
+    assert!(
+        out.contains(r#""max_chars":19"#),
+        "数字で直せる形も返す: {out}"
+    );
+    assert!(refused(&tool, &input("two", "table"))
+        .await
+        .contains("2 行以上"));
+    assert!(pptx.created.lock().unwrap().is_empty());
+}
+
+/// 見本の誤りは、呼び直さずに利用者へ伝えるよう返す。
+#[tokio::test]
+async fn template_mistakes_are_for_the_person() {
+    let (tool, _) = tool(FakePptx {
+        problems: vec![
+            json!({ "slot": "x", "code": "template_error", "message": "名前が重なっています" }),
+        ],
+        ..FakePptx::default()
+    });
+    let out = refused(&tool, &input("one", "table")).await;
+    assert!(out.contains("呼び直しても作れません") && out.contains("名前が重なっています"));
+}
+
+/// 見られないものと無いものは、同じ文言になる。
+#[tokio::test]
+async fn hidden_and_missing_look_the_same() {
+    let (tool, _) = tool(FakePptx::default());
+    let hidden = refused(&tool, &input("denied", "table")).await;
+    assert_eq!(hidden, refused(&tool, &input("missing", "table")).await);
+
+    let denied = self::tool(FakePptx {
+        data_denied: Mutex::new(true),
+        ..FakePptx::default()
+    })
+    .0;
+    assert_eq!(hidden, refused(&denied, &input("one", "table")).await);
+
+    let parent = self::tool(FakePptx {
+        parent_denied: true,
+        ..FakePptx::default()
+    })
+    .0;
+    assert!(refused(&parent, &input("one", "table"))
+        .await
+        .starts_with("保存先のフォルダが見つかりません"));
+    let template = self::tool(FakePptx {
+        check_error: Mutex::new(Some(PptxError::NotFound)),
+        ..FakePptx::default()
+    })
+    .0;
+    assert!(refused(&template, &input("one", "table"))
+        .await
+        .starts_with("見本か絵が見つかりません"));
+}
+
+/// worker が止まっているときは、作っていないことと、繰り返さないことを伝える。
+#[tokio::test]
+async fn worker_down_is_explained() {
+    let down = || Mutex::new(Some(PptxError::Worker("connection refused".into())));
+    let (create, _) = tool(FakePptx {
+        check_error: down(),
+        ..FakePptx::default()
+    });
+    let out = refused(&create, &input("one", "table")).await;
+    assert!(out.contains("応答しない") && !out.contains("connection refused"));
+    let read = PptxTemplateReadTool::new(Arc::new(FakePptx {
+        check_error: down(),
+        ..FakePptx::default()
+    }));
+    let id = json!({ "template_id": Uuid::from_u128(1) });
+    assert!(read.call(&ctx(), id.clone(), None).await.unwrap().is_error);
+    let ok = read.call(&ctx(), id, None).await.unwrap();
+    assert!(ok.content.contains(r#""width_mm":210"#));
+    assert!(read.is_read_only() && !read.requires_confirmation());
+}
+
+/// 承認を待つ間に資料の共有が外れたら、作らない。
+#[tokio::test]
+async fn revoked_data_stops_the_creation() {
+    let (tool, pptx) = tool(FakePptx::default());
+    let Prepared::Ready(confirmed) = tool
+        .prepare(&ctx(), &input("one", "table"), None)
+        .await
+        .unwrap()
+    else {
+        panic!("通ること")
+    };
+    *pptx.data_denied.lock().unwrap() = true;
+    let out = tool.call(&ctx(), confirmed, None).await.unwrap();
+    assert!(out.is_error && out.content.starts_with("資料が見つかりません"));
+    assert!(pptx.created.lock().unwrap().is_empty());
+}
+
+/// 検査を通していない入力では作らない。
+#[tokio::test]
+async fn call_refuses_unchecked_input() {
+    let (tool, pptx) = tool(FakePptx::default());
+    assert!(tool.requires_confirmation());
+    assert!(tool
+        .call(&ctx(), input("one", "table"), None)
+        .await
+        .is_err());
+    assert!(pptx.created.lock().unwrap().is_empty());
+}
+
+/// data が JSON の文字列で来ても読む。名前の拡張子は 1 つだけ付ける。
+#[tokio::test]
+async fn small_input_slips_are_accepted() {
+    let (tool, _) = tool(FakePptx::default());
+    let mut raw = input("one", "table");
+    raw["data"] = serde_json::Value::String(raw["data"].to_string());
+    raw["parent_id"] = json!("root");
+    assert!(matches!(
+        tool.prepare(&ctx(), &raw, None).await.unwrap(),
+        Prepared::Ready(_)
+    ));
+    assert_eq!(file_name(" 案内.PPTX ").unwrap(), "案内.pptx");
+    assert_eq!(file_name("あ").unwrap(), "あ.pptx");
+    assert!(file_name(".pptx").is_err() && file_name("  ").is_err());
+}
+
+/// 引数に、大きさ・色・書体を受け取る口が無い。
+#[test]
+fn schema_has_no_styling() {
+    let (tool, _) = tool(FakePptx::default());
+    let schema = tool.input_schema().to_string();
+    for word in ["mm", "color", "font", "size", "oneOf", "anyOf"] {
+        assert!(!schema.contains(&format!("\"{word}\"")), "{word}");
+    }
+}

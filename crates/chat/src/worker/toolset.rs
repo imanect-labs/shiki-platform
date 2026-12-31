@@ -377,6 +377,16 @@ impl ChatWorker {
                 creator.clone(),
             )));
         }
+        // 見本の pptx から紙・スライドを作る。Collabora は要らず、ingestion-worker と SQL の実行があれば使える。
+        if let (Some(pptx), Some(tabular)) = (&self.pptx, &self.tabular) {
+            tools.push(Arc::new(crate::pptx_tool::PptxTemplateReadTool::new(
+                pptx.clone(),
+            )));
+            tools.push(Arc::new(crate::pptx_tool::PptxCreateTool::new(
+                pptx.clone(),
+                tabular.clone(),
+            )));
+        }
         // ドライブのファイル・フォルダを探す／移動する（種別を問わない・#942）。認可は
         // StorageService が発話ユーザーの権限で行う（移動は承認ゲート対象）。
         if let Some(storage) = &self.storage {

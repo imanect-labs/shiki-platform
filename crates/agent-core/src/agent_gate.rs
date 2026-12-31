@@ -100,7 +100,7 @@ pub(crate) async fn prepare(
             input,
             ..call.clone()
         }),
-        Ok(Prepared::Refused(outcome)) => Err(outcome),
+        Ok(Prepared::Refused(outcome)) => Err(*outcome),
         Err(e) => Err(ToolOutcome::error(format!(
             "tool '{}' failed: {e}",
             call.name

@@ -525,6 +525,8 @@ def _share(needed: list[int], preferred: int, room: int) -> list[int]:
 
 def _read_picture(data: bytes) -> tuple[bytes, tuple[int, int]] | str:
     """画像を確かめる。使えないときは理由（「〜ので」に続く形）を返す。"""
+    if not data:  # 大きさの上限を超えた画像は、呼び出し側が空にして渡す。
+        return "大きすぎる"
     try:
         with Image.open(io.BytesIO(data), formats=["PNG", "JPEG"]) as image:
             if image.width * image.height > _MAX_PIXELS:

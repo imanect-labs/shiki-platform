@@ -19,6 +19,7 @@ mod edit;
 pub mod engine;
 mod error;
 pub mod live;
+pub mod pptx;
 pub mod relay;
 mod suite;
 mod templates;

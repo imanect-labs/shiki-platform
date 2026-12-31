@@ -258,6 +258,9 @@ fn reads_material(name: &str) -> bool {
         | ToolName::OfficeLiveEdit
         | ToolName::OfficeExcelEdit
         | ToolName::OfficeWordEdit
+        // 枠の一覧と使い方で、回答の根拠になる資料ではない。
+        | ToolName::PptxTemplateRead
+        | ToolName::PptxCreate
         | ToolName::CsvPatch
         | ToolName::CsvWrite
         | ToolName::DataSchema

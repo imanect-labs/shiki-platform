@@ -335,7 +335,7 @@ pub enum Prepared {
     /// （承認する人が見た中身と、実行する中身が同じになる）。
     Ready(serde_json::Value),
     /// 検査に落ちた。承認を求めず、実行もせず、この結果をモデルへ返して直させる。
-    Refused(ToolOutcome),
+    Refused(Box<ToolOutcome>),
 }
 
 /// ツール（LLM に提示し、モデルが自律的に呼ぶ）。

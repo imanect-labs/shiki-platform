@@ -50,6 +50,7 @@ pub mod office_create_tool;
 pub mod office_engine_tool;
 pub mod office_live_tool;
 pub mod office_tool;
+pub mod pptx_tool;
 pub mod preferences;
 pub mod regenerate;
 pub mod selection;

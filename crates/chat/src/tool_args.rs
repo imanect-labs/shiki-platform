@@ -296,6 +296,13 @@ pub(crate) const SKILL_DRAFT: [ObjectArg; 2] = [
     },
 ];
 
+/// pptx.create の `data`。
+pub(crate) const PPTX_DATA: ObjectArg = ObjectArg {
+    key: "data",
+    shape: "node_id・values_sql・tables を持つオブジェクト",
+    sql_arg: None,
+};
+
 /// 入力の object の引数のうち、JSON の文字列で来たものを読んだ object に置き換える（省いた・null は触らない）。
 ///
 /// 断るときは最初に当たった引数の文を返す（呼ぶ側が [`agent_core::ToolError::Invalid`] にする）。
