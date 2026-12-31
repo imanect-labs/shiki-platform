@@ -24,7 +24,6 @@ const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const IME_ON: u16 = 0x16;
 const BACKSPACE: u16 = 0x08;
-const ESCAPE: u16 = 0x1B;
 
 /// 1 色だけの写真を「撮れた」にしない。いちばん多い色のほかが、これだけ（千分率）はあること。
 const DETAIL: usize = 20;
@@ -230,7 +229,8 @@ fn turn_input_method_on(world: &World, target: &str) -> u64 {
         screen::type_keys("a");
         field.wait("打った文字が届く", "input", |_| true);
         let on = !field.events("compositionstart").is_empty();
-        screen::press(if on { ESCAPE } else { BACKSPACE });
+        // Esc だと、1 回目は IME の予測の一覧が閉じるだけで、文字が残ることがある。
+        screen::press(BACKSPACE);
         wait_for("打った文字が消える", || {
             let events = world.shiki.page_events();
             events.last().is_some_and(|event| event["text"] == "")
