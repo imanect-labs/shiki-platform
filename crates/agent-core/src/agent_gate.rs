@@ -13,7 +13,7 @@ use crate::agent::PendingCall;
 use crate::approval::{ApprovalDecision, Approver};
 use crate::event::{AgentError, AgentEvent, EventSink};
 use crate::profile::AgentOptions;
-use crate::tool::{Tool, ToolOutcome};
+use crate::tool::{Prepared, Tool, ToolOutcome};
 
 /// 承認ゲートの判定結果。
 pub(crate) enum Authz {
@@ -79,6 +79,33 @@ pub(crate) async fn authorize(
         )),
         ApprovalDecision::Cancelled => Authz::Cancel,
     })
+}
+
+/// 承認の前の検査（[`Tool::prepare`]）を通す。
+///
+/// 通れば承認と実行に使う呼び出しを返す（確定した入力があれば差し替える）。落ちたら `Err` に
+/// モデルへ返す観測を入れる。未知のツールは素通しし、[`execute_tool`] が unknown にする。
+pub(crate) async fn prepare(
+    tool_map: &HashMap<&str, &Arc<dyn Tool>>,
+    ctx: &AuthContext,
+    call: &PendingCall,
+    trace_id: Option<&str>,
+) -> Result<PendingCall, ToolOutcome> {
+    let Some(tool) = tool_map.get(call.name.as_str()) else {
+        return Ok(call.clone());
+    };
+    match tool.prepare(ctx, &call.input, trace_id).await {
+        Ok(Prepared::AsIs) => Ok(call.clone()),
+        Ok(Prepared::Ready(input)) => Ok(PendingCall {
+            input,
+            ..call.clone()
+        }),
+        Ok(Prepared::Refused(outcome)) => Err(outcome),
+        Err(e) => Err(ToolOutcome::error(format!(
+            "tool '{}' failed: {e}",
+            call.name
+        ))),
+    }
 }
 
 /// この呼び出しが**承認ゲートの対象か**（ツール属性だけで決まる・await 不要・#349）。
