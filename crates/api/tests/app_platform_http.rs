@@ -1115,24 +1115,51 @@ async fn app_usage_endpoint_requires_owner() {
         )
         .await
         .unwrap();
-    let app = build_router(state_with(pool.clone(), sessions));
-    let cookie = "shiki_session=sid-usage.default; shiki_csrf=csrf";
-
-    // AllowAll authz なので owner チェックは通り、集計は空でも 200＋形状。
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/apps/{}/usage", uuid::Uuid::new_v4()))
-                .header(COOKIE, cookie)
-                .body(Body::empty())
-                .unwrap(),
+    let Ok(base_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
+        eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
+        return;
+    };
+    let fga: Arc<dyn AuthzClient> = Arc::new(
+        authz::client::OpenFgaClient::connect(
+            reqwest::Client::new(),
+            &authz::client::OpenFgaConfig {
+                base_url,
+                store_name: unique("app-usage-http"),
+            },
+            &authz::model::default_model(),
         )
         .await
+        .expect("OpenFGA へ接続できること"),
+    );
+    let mut state = state_with(pool.clone(), sessions);
+    state.app_usage = Arc::new(app_platform::AppUsageStore::new(pool, Arc::clone(&fga)));
+    let app = build_router(state);
+    let app_id = uuid::Uuid::new_v4();
+    let usage = || {
+        Request::builder()
+            .uri(format!("/apps/{app_id}/usage"))
+            .header(COOKIE, "shiki_session=sid-usage.default; shiki_csrf=csrf")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let ns = authz::Namespace::for_tenant("default");
+    let me = ns.user(&session_record("csrf").principal.id);
+    let object = ns.artifact(&app_id.to_string());
+
+    // アプリを閲覧・編集できるだけの人は 403。
+    for relation in [Relation::Viewer, Relation::Editor] {
+        fga.write_tuple(&me, relation, &object).await.unwrap();
+        let (status, body) = send(&app, usage()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{relation:?}: {body}");
+        assert!(body.get("capabilities").is_none(), "{body}");
+    }
+
+    // 持ち主は 200（使われていなければ集計は空）。
+    fga.write_tuple(&me, Relation::Owner, &object)
+        .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body: serde_json::Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let (status, body) = send(&app, usage()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["capabilities"].is_array());
     assert!(body["llm"].is_array());
 }
