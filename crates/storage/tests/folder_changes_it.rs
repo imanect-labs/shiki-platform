@@ -1063,6 +1063,50 @@ async fn system_areas_never_appear() {
     .await;
 }
 
+/// 監査には、何かを返した取得と拒否だけが残る。
+#[tokio::test(flavor = "multi_thread")]
+async fn only_reads_that_return_something_are_audited() {
+    run(|env| async move {
+        let (inside, _) = env.scope().await;
+        env.file(inside, "a").await;
+        let audited = || async {
+            sqlx::query_as::<_, (String, Option<i64>)>(
+                "SELECT decision, (metadata ->> 'returned')::int8 FROM audit_log \
+                 WHERE tenant_id = $1 AND action = 'folder.changes.list' AND actor = 'bob' \
+                 ORDER BY id",
+            )
+            .bind(&env.tenant)
+            .fetch_all(&env.pool)
+            .await
+            .unwrap()
+        };
+        let allow = |n| ("allow".to_owned(), Some(n));
+        let mut c = Client::default();
+        c.drain(&env, &env.bob, inside, 100).await;
+        for _ in 0..3 {
+            assert_eq!(c.drain(&env, &env.bob, inside, 100).await, 0);
+        }
+        assert_eq!(audited().await, [allow(1)], "空の取得は残らない");
+        env.file(inside, "b").await;
+        env.file(inside, "c").await;
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert_eq!(audited().await, [allow(1), allow(2)]);
+        env.unshare(inside, &user("bob"), ShareRole::Viewer).await;
+        let from = ChangesFrom::Position(c.cursor.as_deref().unwrap());
+        assert!(env
+            .service
+            .folder_changes(&env.bob, inside, from, 100, None)
+            .await
+            .is_err());
+        assert_eq!(
+            audited().await,
+            [allow(1), allow(2), ("deny".to_owned(), None)],
+            "拒否は残る"
+        );
+    })
+    .await;
+}
+
 /// 期限を過ぎた記録だけを消す。位置の期限切れは単体テストが見る。
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sweep_keeps_everything_a_valid_position_needs() {

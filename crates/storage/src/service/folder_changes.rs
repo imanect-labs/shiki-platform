@@ -274,7 +274,6 @@ impl StorageService {
         }
         if starting && scope.scope_id.is_none() {
             // 登録の前から書いているトランザクションがまだ終わらない。空のまま、次の呼び出しで続ける。
-            self.audit_changes(ctx, folder_id, 0, trace_id).await?;
             return Ok(FolderChangesPage {
                 folder_name: scope.name,
                 folder_can_edit: can_edit,
@@ -341,6 +340,9 @@ impl StorageService {
         })
     }
 
+    /// 許可した取得を監査に残す（拒否は `require_read` が残す）。
+    ///
+    /// 何も返さなかった呼び出しは残さない。定期的に聞きに来るので、残すと、読まれた事実の無い行で監査ログが埋まる。
     async fn audit_changes(
         &self,
         ctx: &AuthContext,
@@ -348,6 +350,9 @@ impl StorageService {
         returned: usize,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
+        if returned == 0 {
+            return Ok(());
+        }
         self.audit
             .record(
                 ctx,
