@@ -53,7 +53,17 @@ pub fn on_second_start(app: &AppHandle, arguments: &[String]) {
     }
     // 相手が返事を待っているあいだに WebView を作れない。先に返す。
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { open_or_log(&app) });
+    tauri::async_runtime::spawn(async move { open_later(&app) });
+}
+
+/// ほかのスレッドから、窓を開くように頼む。
+///
+/// 起動の準備中に頼まれることがある。準備は主スレッドで行うので、主スレッドに回せば、必ず準備が済んでから開く。
+pub fn open_later(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || open_or_log(&handle)) {
+        eprintln!("窓を開けませんでした: {error}");
+    }
 }
 
 pub fn open_or_log(app: &AppHandle) {

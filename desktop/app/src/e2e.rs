@@ -4,8 +4,10 @@
 //! - `command-N.json` を置くと実行し、結果を `result-N.json` に書く。
 //! - `events.log` に、ブラウザへ渡した URL（external）と断った移動（refused）を書く。
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{env, fs, thread};
 
@@ -62,8 +64,18 @@ enum Command {
         x: f64,
         y: f64,
     },
-    /// トレイのメニューを開くところまで行い、ログイン時の起動の印を見る。
-    OpenTrayMenu,
+    /// トレイのアイコンを押す。開いたメニューは `CloseTrayMenu` まで閉じない。
+    ClickTray,
+    CloseTrayMenu,
+    /// ログイン時の起動の、次の返事を決める（本物の OS に聞く代わり）。
+    AnswerAutostart {
+        after_ms: u64,
+        on: bool,
+    },
+    /// 進んでいる接続の確認の数。
+    Checks,
+    /// 同梱画面を閉じるのと開き直すのを、別々のスレッドから同時に頼む。
+    RaceSetup,
     /// ログイン時の起動の、いま出ている印。OS には聞かない。
     ShownAutostart,
     /// WebView の子プロセスの番号（macOS）。
@@ -106,6 +118,43 @@ pub fn redirect_download(destination: &mut PathBuf) {
         eprintln!("e2e: 保存先を作れない: {error}");
     }
     *destination = dir.join(name);
+}
+
+/// テストから差し込む、OS と利用者の代わり。
+#[derive(Default)]
+struct Hooks {
+    answers: VecDeque<(Duration, bool)>,
+    menu_open: bool,
+}
+
+fn hooks() -> MutexGuard<'static, Hooks> {
+    static HOOKS: OnceLock<Mutex<Hooks>> = OnceLock::new();
+    let hooks = HOOKS.get_or_init(Mutex::default);
+    hooks.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn autostart_answer() -> Option<bool> {
+    let (after, on) = hooks().answers.pop_front()?;
+    thread::sleep(after);
+    Some(on)
+}
+
+/// トレイのメニューが開いた。閉じる合図まで返らない。
+pub fn menu_opened(mark: Option<bool>) {
+    hooks().menu_open = true;
+    log("tray-menu", &format!("{mark:?}"));
+    while hooks().menu_open {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 設定の読み込みが遅い PC の代わり。環境変数 `SHIKI_DESKTOP_E2E_SLOW_START`（ミリ秒）だけ、起動の準備を止める。
+pub fn slow_start() {
+    let wait = env::var("SHIKI_DESKTOP_E2E_SLOW_START").ok();
+    if let Some(wait) = wait.and_then(|wait| wait.parse().ok()) {
+        log("starting", "");
+        thread::sleep(Duration::from_millis(wait));
+    }
 }
 
 pub fn log(kind: &str, value: &str) {
@@ -234,7 +283,31 @@ fn run(app: &AppHandle, command: Command) -> Value {
             window.with_webview(move |webview| right_click(&webview, x, y))?;
             Ok(json!(null))
         }),
-        Command::OpenTrayMenu => json!({ "value": crate::tray::menu_mark(app) }),
+        Command::ClickTray => {
+            crate::tray::open_menu(app);
+            json!({})
+        }
+        Command::CloseTrayMenu => {
+            hooks().menu_open = false;
+            json!({})
+        }
+        Command::AnswerAutostart { after_ms, on } => {
+            hooks()
+                .answers
+                .push_back((Duration::from_millis(after_ms), on));
+            json!({})
+        }
+        Command::Checks => {
+            let checks = app.state::<crate::state::AppState>().lock().checks.len();
+            json!({ "value": checks })
+        }
+        Command::RaceSetup => {
+            let (closing, opening) = (app.clone(), app.clone());
+            let close = thread::spawn(move || crate::windows::close_setup(&closing));
+            let open = thread::spawn(move || crate::windows::edit_address(&opening));
+            let done = matches!((close.join(), open.join()), (Ok(Ok(())), Ok(Ok(()))));
+            json!({ "value": done })
+        }
         Command::ShownAutostart => json!({ "value": crate::tray::shown_mark(app) }),
         #[cfg(target_os = "macos")]
         Command::WebviewProcesses => on(app, "web", |window| {

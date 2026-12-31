@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use shiki_desktop_policy::{Policy, ServerAddress};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, State};
 
 use crate::probe::{self, Failure};
 use crate::state::{AppState, Screen};
@@ -92,9 +92,9 @@ pub async fn connect(
 }
 
 #[tauri::command]
-pub fn cancel_setup(state: State<'_, AppState>, window: WebviewWindow) -> tauri::Result<()> {
+pub fn cancel_setup(app: AppHandle, state: State<'_, AppState>) -> tauri::Result<()> {
     if state.lock().policy.is_some() {
-        windows::close_setup(&window)?;
+        windows::close_setup(&app)?;
     }
     Ok(())
 }

@@ -55,6 +55,7 @@ struct Shared {
     pages_down: AtomicBool,
     holding: AtomicBool,
     held: Mutex<Vec<(String, Sender<bool>)>>,
+    checks: Mutex<Vec<String>>,
 }
 
 pub struct Site {
@@ -172,6 +173,12 @@ impl Site {
         self.shared.hits.lock().unwrap().clone()
     }
 
+    /// アプリ自身が出した確認のうち、`path` 宛ての数。
+    pub fn checks(&self, path: &str) -> usize {
+        let checks = self.shared.checks.lock().unwrap();
+        checks.iter().filter(|check| *check == path).count()
+    }
+
     /// 受けた要求そのまま（1 行目とヘッダ）。
     pub fn requests(&self) -> Vec<String> {
         self.shared.requests.lock().unwrap().clone()
@@ -205,6 +212,9 @@ fn serve(stream: TcpStream, port: u16, kind: &Kind, state: &Shared) {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         // アプリ自身の確認は User-Agent を付けない。画面の要求とは分けて数える。
         let from_app = !head.to_ascii_lowercase().contains("| user-agent:");
+        if from_app {
+            state.checks.lock().unwrap().push(path.to_owned());
+        }
         let refused = from_app && state.holding.load(Ordering::SeqCst) && {
             let (sender, receiver) = channel();
             state.held.lock().unwrap().push((path.to_owned(), sender));

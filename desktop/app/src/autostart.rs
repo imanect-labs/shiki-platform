@@ -11,10 +11,16 @@ pub fn available() -> bool {
 
 /// OS に聞くので、主スレッドからは呼ばない。
 pub fn is_on(app: &AppHandle) -> bool {
+    #[cfg(feature = "e2e")]
+    if let Some(on) = crate::e2e::autostart_answer() {
+        return on;
+    }
     platform::is_on(app)
 }
 
 pub fn set(app: &AppHandle, on: bool) -> Result<(), String> {
+    #[cfg(feature = "e2e")]
+    crate::e2e::log("autostart", if on { "on" } else { "off" });
     platform::set(app, on).map_err(|error| error.to_string())
 }
 

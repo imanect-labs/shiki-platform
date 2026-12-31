@@ -28,8 +28,25 @@ fn blank() -> WebviewUrl {
     Url::parse("about:blank").map_or_else(|_| WebviewUrl::default(), WebviewUrl::External)
 }
 
+/// 主スレッドで行う。同梱画面を隠す・捨てる・開き直すは、どれもここを通して順番に行い、途中に割り込ませない。
+fn on_main(
+    app: &AppHandle,
+    act: impl FnOnce(&AppHandle) -> tauri::Result<()> + Send + 'static,
+) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = act(&handle) {
+            eprintln!("同梱画面を扱えませんでした: {error}");
+        }
+    })
+}
+
 /// 同梱画面を、今の状態で開き直す。
 pub fn show_setup(app: &AppHandle) -> tauri::Result<()> {
+    on_main(app, open_setup)
+}
+
+fn open_setup(app: &AppHandle) -> tauri::Result<()> {
     let existing = app.get_webview_window(SETUP);
     {
         let state = app.state::<AppState>();
@@ -170,10 +187,7 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
         // 開いているあいだに、別の窓が止まった。案内を閉じずに出し直す。
         return show_setup(app);
     }
-    match app.get_webview_window(SETUP) {
-        Some(setup) => close_setup(&setup),
-        None => Ok(()),
-    }
+    close_setup(app)
 }
 
 /// 同梱画面を閉じる。
@@ -182,39 +196,49 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
 /// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`。docs/desktop/webview-poc.md §4）。描いている最中の画面を
 /// 捨てないよう、先に隠して描画を止めさせ、少し後に捨てる。
 #[cfg(target_os = "macos")]
-pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
-    let plan = {
-        let state = setup.state::<AppState>();
-        let mut state = state.lock();
-        state.next_check += 1;
-        let plan = Setup::Leaving(state.next_check);
-        state.setup = plan;
-        plan
-    };
-    setup.hide()?;
-    let setup = setup.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(SETTLING).await;
-        // 待っているあいだに開き直されていたら、この予定はもう無い。
-        {
-            let state = setup.state::<AppState>();
+pub fn close_setup(app: &AppHandle) -> tauri::Result<()> {
+    on_main(app, |app| {
+        let Some(setup) = app.get_webview_window(SETUP) else {
+            return Ok(());
+        };
+        let plan = {
+            let state = app.state::<AppState>();
             let mut state = state.lock();
-            if state.setup != plan {
-                return;
+            state.next_check += 1;
+            state.setup = Setup::Leaving(state.next_check);
+            state.setup
+        };
+        setup.hide()?;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(SETTLING).await;
+            let discarded = on_main(&app, move |app| {
+                // 待っているあいだに開き直されていたら、この予定はもう無い。
+                if app.state::<AppState>().lock().setup == plan {
+                    discard_setup(app)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = discarded {
+                eprintln!("同梱画面を閉じられませんでした: {error}");
             }
-            state.setup = Setup::Closing { reopen: false };
-        }
-        if let Err(error) = setup.close() {
-            eprintln!("同梱画面を閉じられませんでした: {error}");
-        }
-    });
-    Ok(())
+        });
+        Ok(())
+    })
 }
 
 /// 同梱画面を閉じる。
 #[cfg(not(target_os = "macos"))]
-pub fn close_setup(setup: &WebviewWindow) -> tauri::Result<()> {
-    setup.state::<AppState>().lock().setup = Setup::Closing { reopen: false };
+pub fn close_setup(app: &AppHandle) -> tauri::Result<()> {
+    on_main(app, discard_setup)
+}
+
+/// 閉じる知らせは後から届く。それまでに開き直されても使い回さないよう、先に印を付ける。
+fn discard_setup(app: &AppHandle) -> tauri::Result<()> {
+    let Some(setup) = app.get_webview_window(SETUP) else {
+        return Ok(());
+    };
+    app.state::<AppState>().lock().setup = Setup::Closing { reopen: false };
     setup.close()
 }
 

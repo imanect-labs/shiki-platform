@@ -39,6 +39,18 @@ impl App {
     }
 
     pub fn start_with(dir: PathBuf, arguments: &[&str]) -> Self {
+        Self::own(launch(&dir, arguments), dir)
+    }
+
+    /// 設定の読み込みが遅い PC の代わりに、起動の準備を `wait` だけ止めて始める。
+    pub fn start_slowly(dir: PathBuf, wait: Duration) -> Self {
+        let mut command = launch(&dir, &[]);
+        command.env("SHIKI_DESKTOP_E2E_SLOW_START", wait.as_millis().to_string());
+        Self::own(command, dir)
+    }
+
+    fn own(mut command: Command, dir: PathBuf) -> Self {
+        // 前に動かしたときのやり取りを消す。
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -46,7 +58,7 @@ impl App {
                 fs::remove_file(path).unwrap();
             }
         }
-        let process = launch(&dir, arguments);
+        let process = command.spawn().unwrap();
         Self {
             process,
             dir,
@@ -56,7 +68,7 @@ impl App {
 
     /// 動いているあいだに、もう一度起動する。2 つ目が自分から終わるのを待つ。
     pub fn start_again(&self, arguments: &[&str]) {
-        let mut second = launch(&self.dir, arguments);
+        let mut second = launch(&self.dir, arguments).spawn().unwrap();
         wait_for("2 つ目が終わる", || {
             second.try_wait().unwrap().is_some()
         });
@@ -213,14 +225,14 @@ impl App {
     }
 }
 
-fn launch(dir: &Path, arguments: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_shiki-desktop"))
+fn launch(dir: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_shiki-desktop"));
+    command
         .args(arguments)
         .env("SHIKI_DESKTOP_E2E_DIR", dir)
         // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
-        .env("NO_PROXY", "127.0.0.1,localhost")
-        .spawn()
-        .unwrap()
+        .env("NO_PROXY", "127.0.0.1,localhost");
+    command
 }
 
 impl Drop for App {

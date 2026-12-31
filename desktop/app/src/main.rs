@@ -55,6 +55,8 @@ fn main() {
         .setup(|app| {
             #[cfg(unix)]
             instance::claim(app.handle());
+            #[cfg(feature = "e2e")]
+            e2e::slow_start();
             let settings = settings::Settings::load(app.handle());
             let geometry = geometry::Store::load(app.handle());
             app.manage(state::AppState::new(settings, geometry));

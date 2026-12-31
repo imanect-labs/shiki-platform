@@ -177,20 +177,24 @@ pub fn right_click(webview: &PlatformWebview, x: f64, y: f64) {
 }
 
 /// この WebView が使う子プロセス。ほかのアプリの分と混ざらないよう、WebKit に直接聞く（テストだけで使う非公開の口）。
+/// 口が無くなっていたり、まだ動いていなかったりすれば 0。
 #[cfg(feature = "e2e")]
-pub fn processes(webview: &PlatformWebview) -> Vec<i32> {
-    use objc2_foundation::NSObjectProtocol as _;
-
+pub fn processes(webview: &PlatformWebview) -> serde_json::Value {
     let webview = webview_of(webview);
-    let mut found = Vec::new();
-    for selector in [sel!(_webProcessIdentifier), sel!(_gpuProcessIdentifier)] {
-        if webview.respondsToSelector(selector) {
-            // SAFETY: あることを確かめた。引数は無く、pid_t（i32）を返す。
-            let id: i32 =
-                unsafe { objc2::runtime::MessageReceiver::send_message(webview, selector, ()) };
-            found.push(id);
-        }
+    // SAFETY: 主スレッドで、生きている WebView の設定を読む。
+    let store = unsafe { webview.configuration().websiteDataStore() };
+    serde_json::json!({
+        "web": process_of(webview, sel!(_webProcessIdentifier)),
+        "gpu": process_of(webview, sel!(_gpuProcessIdentifier)),
+        "network": process_of(&store, sel!(_networkProcessIdentifier)),
+    })
+}
+
+#[cfg(feature = "e2e")]
+fn process_of(object: &objc2::runtime::NSObject, selector: Sel) -> i32 {
+    if !object.respondsToSelector(selector) {
+        return 0;
     }
-    found.retain(|id| *id > 0);
-    found
+    // SAFETY: あることを確かめた。引数は無く、pid_t（i32）を返す。
+    unsafe { objc2::runtime::MessageReceiver::send_message(object, selector, ()) }
 }

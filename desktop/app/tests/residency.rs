@@ -26,6 +26,14 @@ fn settle(world: &World, app: &App) {
     world.shiki.wait_hit("/");
     app.go("web", "/home");
     wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    wait_checked(app);
+}
+
+/// 画面を読み込んだときの確認が済むのを待つ。残っていると、この後に起こす障害をそちらが先に見つけてしまう。
+fn wait_checked(app: &App) {
+    wait_for("読み込みの確認", || {
+        app.command(json!("checks")) == json!(0)
+    });
 }
 
 fn write_draft(app: &App) {
@@ -289,9 +297,12 @@ fn a_retry_checks_the_page_that_failed() {
     let app = connected(&world);
     write_draft(&app);
     hide(&app);
+    let checks = world.shiki.checks("/");
     world.shiki.set_pages_down(true);
     app.menu("open");
     app.wait_text("failure", "エラー 503");
+    // 見つけたのは、開き直したときの新しい確認。
+    assert_eq!(world.shiki.checks("/"), checks + 1);
     app.eval("setup", RETRY);
     // 止まったままなら、案内は消えない。
     std::thread::sleep(Duration::from_secs(2));
@@ -309,11 +320,99 @@ fn opening_on_the_login_page_also_checks_the_server() {
     let login = world.login.url("/realms/shiki/account");
     app.act("web", &format!("location.href = '{login}'"));
     app.wait_url("web", &login);
+    wait_checked(&app);
     hide(&app);
     world.shiki.stop();
     app.menu("open");
     app.wait_text("failure", "動いていない");
     assert_eq!(app.url("web"), login);
+}
+
+/// トレイのメニューが開いた記録。そのとき出ていた、ログイン時の起動の印。
+fn menus(app: &App) -> Vec<String> {
+    let events = app.events();
+    let menus = events.iter().filter_map(|e| e.strip_prefix("tray-menu "));
+    menus.map(str::to_owned).collect()
+}
+
+/// OS の返事が遅れたり、続けて押されたりしても、選ぶと「見えていた印の反対」になる。
+#[test]
+fn the_tray_menu_acts_on_the_mark_it_showed() {
+    let app = App::start(None);
+    app.wait_text("form", "接続先の Shiki");
+    let answer = |after_ms: u64, on: bool| {
+        app.command(json!({ "answer_autostart": { "after_ms": after_ms, "on": on } }));
+    };
+    let click = || app.command(json!("click_tray"));
+    let wait_menus = |marks: &[&str]| {
+        wait_for(&format!("メニュー {marks:?}"), || menus(&app) == marks);
+    };
+    let chosen = || {
+        let events = app.events();
+        let chosen = events.iter().filter_map(|e| e.strip_prefix("autostart "));
+        chosen.map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    // 1 つ目の返事は間に合わない。待っているあいだと、開いているあいだに押した分は、重ねて開かない。
+    answer(1500, true);
+    click();
+    click();
+    wait_menus(&["None"]);
+    click();
+    // 確かめられなかった項目は、選んでも動かない。遅れて届いた返事も使わない。
+    std::thread::sleep(Duration::from_secs(1));
+    app.menu("autostart");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(menus(&app), ["None"]);
+    assert_eq!(chosen(), Vec::<String>::new());
+    app.command(json!("close_tray_menu"));
+
+    // 閉じれば、また開ける。開いているあいだに押された分は、見えている印を変えない。
+    std::thread::sleep(Duration::from_millis(200));
+    answer(0, true);
+    click();
+    wait_menus(&["None", "Some(true)"]);
+    answer(0, false);
+    click();
+    std::thread::sleep(Duration::from_millis(500));
+    app.menu("autostart");
+    app.command(json!("close_tray_menu"));
+    wait_for("外す", || chosen() == ["off"]);
+    assert_eq!(menus(&app), ["None", "Some(true)"]);
+}
+
+/// 起動の準備が終わらないうちにもう一度起動しても、その後の二重起動が効く。
+#[test]
+fn a_second_start_during_the_first_one_is_not_lost() {
+    let world = World::new();
+    let dir = App::start(Some(&world.shiki.origin())).stop();
+    let mut app = App::start_slowly(dir, Duration::from_secs(3));
+    app.wait_event("starting ");
+    app.start_again(&[]);
+    wait_for("本体の窓", || app.windows() == ["web"]);
+    wait_checked(&app);
+    hide(&app);
+    app.start_again(&[]);
+    app.wait_look("web", "visible", true);
+    assert!(app.is_running());
+}
+
+/// 閉じるのと開き直すのが同時でも、「あるのに見えない」同梱画面を残さない。
+#[test]
+fn closing_and_reopening_the_address_screen_together_never_hides_it() {
+    let world = World::new();
+    let app = connected(&world);
+    for round in 0..12 {
+        app.menu("change-address");
+        app.wait_text("form", "キャンセル");
+        assert_eq!(app.command(json!("race_setup")), json!(true));
+        std::thread::sleep(Duration::from_secs(1));
+        if app.windows() == ["setup", "web"] {
+            assert_eq!(app.look("setup")["visible"], json!(true), "{round}");
+            app.close("setup");
+        }
+        wait_for("同梱画面が閉じる", || app.windows() == ["web"]);
+    }
 }
 
 /// 閉じかけの同梱画面を開き直しても、前の閉じる予定に巻き込まれない。
@@ -342,8 +441,11 @@ fn the_address_screen_can_be_reopened_while_it_is_closing() {
 fn webview_processes(app: &App) -> BTreeSet<u32> {
     if cfg!(target_os = "macos") {
         let ids = app.command(json!("webview_processes"));
-        let ids = ids.as_array().unwrap().iter();
-        return ids.map(|id| id.as_u64().unwrap() as u32).collect();
+        // 聞く口が無くなったら、確かめたことにせずに落とす。GPU の分は、使うまで無いことがある。
+        assert!(ids["web"] != 0 && ids["network"] != 0, "{ids}");
+        let ids = ids.as_object().unwrap().values();
+        let ids = ids.map(|id| u32::try_from(id.as_u64().unwrap()).unwrap());
+        return ids.filter(|id| *id != 0).collect();
     }
     let output = if cfg!(windows) {
         // WebView2 のプロセスは、どれも起動の引数にデータの置き場所（テストごとに違う）を持つ。
@@ -480,7 +582,13 @@ fn starting_at_login_follows_the_windows_settings() {
         .create(format!(r"{windows}\Explorer\StartupApproved\Run"))
         .unwrap();
     // メニューを開くたびに、OS の今の設定が出る。
-    let open_menu = || app.command(json!("open_tray_menu"));
+    let open_menu = || {
+        let opened = menus(&app).len();
+        app.command(json!("click_tray"));
+        wait_for("トレイのメニュー", || menus(&app).len() > opened);
+        app.command(json!("close_tray_menu"));
+        menus(&app).pop().unwrap()
+    };
     let shown = || app.command(json!("shown_autostart"));
     // 選んだ後の印。確かめる側からは OS に聞き直さない。
     let choose = |on: bool| {
@@ -488,7 +596,7 @@ fn starting_at_login_follows_the_windows_settings() {
         wait_for(&format!("起動の印が {on}"), || shown() == json!(on));
     };
 
-    assert_eq!(open_menu(), json!(false));
+    assert_eq!(open_menu(), "Some(false)");
     choose(true);
     let command = run.get_string(&name).unwrap();
     assert!(
@@ -500,12 +608,12 @@ fn starting_at_login_follows_the_windows_settings() {
     let mark = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
     approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
     assert_eq!(shown(), json!(true));
-    assert_eq!(open_menu(), json!(false));
+    assert_eq!(open_menu(), "Some(false)");
     choose(true);
     assert!(approved.get_value(&name).is_err());
 
     // メニューを開いた後に OS の設定で外されても、選ぶと見えていた印の反対（外す）になる。
-    assert_eq!(open_menu(), json!(true));
+    assert_eq!(open_menu(), "Some(true)");
     approved.set_bytes(&name, Type::Bytes, &mark).unwrap();
     choose(false);
     assert!(run.get_value(&name).is_err());

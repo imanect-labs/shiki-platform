@@ -1,5 +1,6 @@
 //! トレイ（Windows）とメニューバー（macOS）のアイコン。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -20,6 +21,10 @@ struct Autostart {
     item: CheckMenuItem<Wry>,
     /// メニューに出している状態。OS に確かめられなければ `None`。
     shown: Mutex<Option<bool>>,
+    /// メニューを開いている（開く準備をしている）か。続けて押されても、開くのは 1 つ。
+    opening: AtomicBool,
+    /// 印を変えてよい順番。メニューを開く準備から閉じるまでと、切り替えは、重ならない。
+    turn: Mutex<()>,
 }
 
 /// macOS は明るさに合わせて OS が塗る、1 色の画像。
@@ -42,6 +47,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Autostart {
         item: autostart,
         shown: Mutex::default(),
+        opening: AtomicBool::new(false),
+        turn: Mutex::default(),
     });
     TrayIconBuilder::with_id(ID)
         .icon_templated(ICON)
@@ -71,15 +78,40 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 /// 起動の印を OS の今の設定に合わせてから、メニューを開く。
 ///
 /// macOS では OS の別のプロセスに聞くので、返事が遅れることがある。窓が固まらないよう、主スレッドでは待たない。
-fn open_menu(app: &AppHandle) {
+pub fn open_menu(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        match_autostart(&app);
-        let shown = app.tray_by_id(ID).map(|icon| icon.show_menu());
-        if let Some(Err(error)) = shown {
-            eprintln!("トレイのメニューを開けませんでした: {error}");
+        let Some(autostart) = app.try_state::<Autostart>() else {
+            return;
+        };
+        if autostart.opening.swap(true, Ordering::AcqRel) {
+            return;
         }
+        {
+            let _turn = lock(&autostart.turn);
+            match_autostart(&app);
+            // メニューが閉じるまで返らない。
+            show_menu(&app);
+        }
+        autostart.opening.store(false, Ordering::Release);
     });
+}
+
+#[cfg(not(feature = "e2e"))]
+fn show_menu(app: &AppHandle) {
+    let shown = app.tray_by_id(ID).map(|icon| icon.show_menu());
+    if let Some(Err(error)) = shown {
+        eprintln!("トレイのメニューを開けませんでした: {error}");
+    }
+}
+
+/// 本物のメニューは、人が閉じるまで主スレッドを止める。テストでは、開いたことを記録し、閉じる合図を待つ。
+#[cfg(feature = "e2e")]
+fn show_menu(app: &AppHandle) {
+    let mark = app
+        .try_state::<Autostart>()
+        .and_then(|autostart| *lock(&autostart.shown));
+    crate::e2e::menu_opened(mark);
 }
 
 fn match_autostart(app: &AppHandle) {
@@ -107,13 +139,19 @@ fn show_autostart(app: &AppHandle, on: Option<bool>) {
 }
 
 /// 項目が選ばれた。利用者が見ていた印の反対にする（OS の設定が後から変わっていても、見たとおりに動く）。
+///
+/// 主スレッドで呼ばれる。次のメニューの準備より先に、選ばれたメニューの印をここで読む。
 pub fn toggle_autostart(app: &AppHandle) {
+    let shown = app.try_state::<Autostart>();
+    let Some(on) = shown.and_then(|autostart| *lock(&autostart.shown)) else {
+        return;
+    };
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let shown = app.try_state::<Autostart>();
-        let Some(on) = shown.and_then(|autostart| *lock(&autostart.shown)) else {
+        let Some(autostart) = app.try_state::<Autostart>() else {
             return;
         };
+        let _turn = lock(&autostart.turn);
         if let Err(error) = autostart::set(&app, !on) {
             eprintln!("ログイン時の起動を変えられませんでした: {error}");
             notice::show(
@@ -126,15 +164,8 @@ pub fn toggle_autostart(app: &AppHandle) {
     });
 }
 
-fn lock(shown: &Mutex<Option<bool>>) -> MutexGuard<'_, Option<bool>> {
-    shown.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// メニューを開く直前までを行い、そのとき見える印を返す。
-#[cfg(feature = "e2e")]
-pub fn menu_mark(app: &AppHandle) -> Option<bool> {
-    match_autostart(app);
-    shown_mark(app)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 今メニューに出ている印。OS には聞かない。

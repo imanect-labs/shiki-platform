@@ -33,7 +33,7 @@ pub fn claim(app: &AppHandle) {
     match lock(&dir) {
         Ok(Some(lock)) => {
             let listening = app.clone();
-            let open = move || residency::open_or_log(&listening);
+            let open = move || residency::open_later(&listening);
             match socket(&dir).and_then(|socket| listen(&socket, open)) {
                 Ok(()) => {
                     app.manage(lock);
