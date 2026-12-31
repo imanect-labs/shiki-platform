@@ -4,6 +4,10 @@ CREATE TABLE feature_request_offer (
     -- 1 回の回答（run）に出すフォームは 1 つ。
     run_id uuid NOT NULL,
     report_id uuid NOT NULL, reporter_id text NOT NULL, thread_id uuid NOT NULL,
+    -- 出した試行。run のやり直し（fencing が進む）では、同じフォームを出し直す。
+    fencing_token bigint NOT NULL,
+    -- AI が付けた題のハッシュ。本人が題を直して送っても、同じ要望を出し直さない。
+    title_hash text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- 本人が保存か提出をした時刻。NULL の間は、本人の下書きの上限に数えない。
     accepted_at timestamptz,

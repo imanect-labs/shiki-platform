@@ -305,6 +305,32 @@ impl WorkerSink {
     }
 }
 
+/// 入力が報告・要望の本文になる道具か。本文は本人だけが読む下書きにだけ残し、記録・配信には載せない。
+fn drafts_report(name: &str) -> bool {
+    name == agent_core::ToolName::BugReportDraft.as_str()
+        || name == agent_core::ToolName::FeatureRequestDraft.as_str()
+}
+
+/// チェックポイントの会話履歴から、報告・要望の本文（道具の入力）を落とす。
+fn redact_report_inputs(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_report_inputs),
+        serde_json::Value::Object(map) => {
+            let report = map
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(drafts_report);
+            if report {
+                if let Some(input) = map.get_mut("input") {
+                    *input = serde_json::json!({});
+                }
+            }
+            map.values_mut().for_each(redact_report_inputs);
+        }
+        _ => {}
+    }
+}
+
 #[async_trait::async_trait]
 impl EventSink for WorkerSink {
     async fn emit(&mut self, event: AgentEvent) -> Result<(), AgentError> {
@@ -345,10 +371,7 @@ impl EventSink for WorkerSink {
         // 承認要求は、SSE で利用者に見せる前に承認待ちのツール呼び出しを run へ永続化する（承認 API が
         // 照合する・画面の再読込後も引ける・検証 C-P1-3）。
         let event = match event {
-            AgentEvent::ToolCall { id, name, step, .. }
-                if name == agent_core::ToolName::BugReportDraft.as_str()
-                    || name == agent_core::ToolName::FeatureRequestDraft.as_str() =>
-            {
+            AgentEvent::ToolCall { id, name, step, .. } if drafts_report(&name) => {
                 AgentEvent::ToolCall {
                     id,
                     name,
@@ -416,10 +439,11 @@ impl EventSink for WorkerSink {
             return Ok(());
         }
         // 封筒に「この境界までの event seq」を添える（resume 時の projection seed の上限・#351）。
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "event_seq": self.last_seq,
             "checkpoint": checkpoint,
         });
+        redact_report_inputs(&mut value);
         match self
             .store
             .save_checkpoint(self.run_id, self.fencing_token, &value)
@@ -523,6 +547,26 @@ mod tests {
             _: authz::ObjectType,
         ) -> Result<Vec<String>, authz::AuthzError> {
             Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn checkpoints_drop_report_inputs_but_keep_other_tools() {
+        let block = |name: &str| llm_gateway::Block::ToolUse {
+            id: "c1".into(),
+            name: name.into(),
+            input: serde_json::json!({"title": "本文"}),
+        };
+        for (name, kept) in [
+            ("feature_request_draft", false),
+            ("bug_report_draft", false),
+            ("emit_workflow", true),
+        ] {
+            let mut value = serde_json::json!({"checkpoint": {"messages": [
+                {"role": "assistant", "content": [serde_json::to_value(block(name)).unwrap()]}
+            ]}});
+            redact_report_inputs(&mut value);
+            assert_eq!(value.to_string().contains("本文"), kept, "{name}");
         }
     }
 

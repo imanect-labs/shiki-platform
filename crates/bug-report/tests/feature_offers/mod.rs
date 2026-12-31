@@ -145,6 +145,52 @@ async fn offer_requires_a_help_search_recorded_in_the_same_run() {
         Err(OfferRefused::AlreadyOffered)
     ));
 
+    // run のやり直し（fencing が進む）では、要約の文が変わっても同じ下書きを出し直す。
+    sqlx::query(
+        "UPDATE generation_run SET fencing_token=2 WHERE tenant_id=$1 AND org=$2 AND run_id=$3",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(second.run_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    searched(&svc, &ctx, &stale).await;
+    let retried = svc
+        .offer_feature_request(&ctx, &stale, titled("言い直した要望"), "t")
+        .await
+        .unwrap();
+    assert_eq!(
+        (retried.id, retried.content.title.as_str()),
+        (draft.id, "言い直した要望")
+    );
+    // 本人が触った後のやり直しは、本人の内容を上書きしない。
+    svc.update(&ctx, draft.id, retried.rev, titled("本人の題"), "t")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE generation_run SET fencing_token=3 WHERE tenant_id=$1 AND org=$2 AND run_id=$3",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(second.run_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let third = HelpRun {
+        run_id: second.run_id,
+        fencing: 3,
+    };
+    searched(&svc, &ctx, &third).await;
+    let kept = svc
+        .offer_feature_request(&ctx, &third, titled("また言い直した要望"), "t")
+        .await
+        .unwrap();
+    assert_eq!(
+        (kept.id, kept.content.title.as_str()),
+        (draft.id, "本人の題")
+    );
+
     // 送る前の中身は、共有の相手・管理者・別の組織の人に読めない。
     let bob = context(ctx.tenant_id(), ctx.org(), "bob");
     for relation in [Relation::Member, Relation::Admin] {
@@ -222,8 +268,12 @@ async fn settled_requests_are_not_offered_again_in_the_thread() {
             .offer_feature_request(&ctx, &offer, titled(title), "t")
             .await
             .unwrap();
+        // 送る方は、本人が題を直してから送る。AI が付けた題でも、直した題でも出し直さない。
         let command = if send {
-            submit(draft.id, 1, 1, true, "send")
+            svc.update(&ctx, draft.id, 1, titled("直した題"), "t")
+                .await
+                .unwrap();
+            submit(draft.id, 2, 1, true, "send")
         } else {
             cancel(draft.id, 1)
         };
@@ -235,12 +285,14 @@ async fn settled_requests_are_not_offered_again_in_the_thread() {
             .feature_request_context(&ctx, &again)
             .await
             .unwrap()
-            .contains(&title.to_owned()));
-        assert!(matches!(
-            svc.offer_feature_request(&ctx, &again, titled(&format!(" {title} ")), "t")
-                .await,
-            Err(OfferRefused::AlreadySettled)
-        ));
+            .contains(&if send { "直した題" } else { title }.to_owned()));
+        for same in [title, if send { "直した題" } else { title }] {
+            assert!(matches!(
+                svc.offer_feature_request(&ctx, &again, titled(&format!(" {same} ")), "t")
+                    .await,
+                Err(OfferRefused::AlreadySettled)
+            ));
+        }
         finish(&db, &ctx, &again, answer).await;
         parent = Some(answer);
     }

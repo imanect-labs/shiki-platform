@@ -2,10 +2,17 @@
 //!
 //! 不具合の下書き（[`crate::help_case`]）と違い、本人の未解決の確認を待たない。代わりに、同じ run で
 //! ヘルプの検索が成功した記録が DB にあることを条件にする（引用・LLM の引数は証拠にしない）。
-use crate::{store, BugReport, BugReportService, Category, Error, HelpRun, ReportContent};
+use crate::{
+    service::{audit, hash, save},
+    store, BugReport, BugReportService, BugReportStatus as Status, Category, Error, HelpRun,
+    ReportContent,
+};
 use authz::AuthContext;
 use sqlx::PgConnection;
-use storage::db_tenant::begin_tenant_tx;
+use storage::{
+    audit::{AuditAction, Chain},
+    db_tenant::begin_tenant_tx,
+};
 use uuid::Uuid;
 
 /// AI が出しただけの下書きの上限（1 人 24 時間）。本人の下書きの上限とは別に数える。
@@ -88,24 +95,42 @@ impl BugReportService {
         if !searched {
             return Err(OfferRefused::HelpSearchRequired);
         }
-        let offered: Option<Uuid> = sqlx::query_scalar("SELECT report_id FROM feature_request_offer WHERE tenant_id=$1 AND org=$2 AND run_id=$3 AND reporter_id=$4")
+        let title_hash = hash(&serde_json::json!(content.title.trim()));
+        let offered: Option<(Uuid, i64, bool)> = sqlx::query_as("SELECT report_id,fencing_token,accepted_at IS NOT NULL FROM feature_request_offer WHERE tenant_id=$1 AND org=$2 AND run_id=$3 AND reporter_id=$4")
             .bind(ctx.tenant_id()).bind(ctx.org()).bind(run.run_id).bind(&ctx.principal().id)
             .fetch_optional(&mut *tx).await?;
-        if let Some(id) = offered {
-            let report = store::report(&mut tx, ctx, id).await?;
-            // 再開した run が同じ呼び出しをやり直したときは、作ってある下書きを返す。
-            return if report.content == content {
-                Ok(report)
-            } else {
-                Err(OfferRefused::AlreadyOffered)
-            };
+        if let Some((id, fencing, accepted)) = offered {
+            let mut report = store::report(&mut tx, ctx, id).await?;
+            if report.content == content {
+                return Ok(report);
+            }
+            if fencing == run.fencing {
+                return Err(OfferRefused::AlreadyOffered);
+            }
+            // 途中で落ちた試行のやり直し。前の試行の下書きを使い回し、本人が触っていなければ新しい要約に替える。
+            if !accepted && report.status == Status::Draft {
+                report.content = content;
+                save(&mut tx, ctx, &mut report).await?;
+                audit(
+                    &mut tx,
+                    ctx,
+                    AuditAction::BugReportDraftUpdate,
+                    &id.to_string(),
+                    trace,
+                    serde_json::json!({"rev":report.rev}),
+                    Chain::Yes,
+                )
+                .await?;
+                sqlx::query("UPDATE feature_request_offer SET fencing_token=$4,title_hash=$5 WHERE tenant_id=$1 AND org=$2 AND run_id=$3")
+                    .bind(ctx.tenant_id()).bind(ctx.org()).bind(run.run_id).bind(run.fencing).bind(&title_hash).execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
+            return Ok(report);
         }
-        let title = content.title.trim();
-        if settled_titles(&mut tx, ctx, thread)
-            .await?
-            .iter()
-            .any(|settled| settled.trim() == title)
-        {
+        let settled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM feature_request_offer o JOIN bug_report r ON r.tenant_id=$1 AND r.org=$2 AND r.id=o.report_id WHERE o.tenant_id=$1 AND o.org=$2 AND o.thread_id=$3 AND o.reporter_id=$4 AND r.status<>'draft' AND (o.title_hash=$5 OR btrim(r.snapshot->'content'->>'title')=$6))")
+            .bind(ctx.tenant_id()).bind(ctx.org()).bind(thread).bind(&ctx.principal().id).bind(&title_hash).bind(content.title.trim())
+            .fetch_one(&mut *tx).await?;
+        if settled {
             return Err(OfferRefused::AlreadySettled);
         }
         let today: i64 = sqlx::query_scalar("SELECT count(*) FROM feature_request_offer WHERE tenant_id=$1 AND org=$2 AND reporter_id=$3 AND created_at > now() - interval '1 day'")
@@ -114,8 +139,8 @@ impl BugReportService {
             return Err(Error::RateLimited.into());
         }
         let report = self.insert_draft(&mut tx, ctx, content, trace).await?;
-        sqlx::query("INSERT INTO feature_request_offer (tenant_id,org,run_id,report_id,reporter_id,thread_id) VALUES ($1,$2,$3,$4,$5,$6)")
-            .bind(ctx.tenant_id()).bind(ctx.org()).bind(run.run_id).bind(report.id).bind(&ctx.principal().id).bind(thread)
+        sqlx::query("INSERT INTO feature_request_offer (tenant_id,org,run_id,report_id,reporter_id,thread_id,fencing_token,title_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(ctx.tenant_id()).bind(ctx.org()).bind(run.run_id).bind(report.id).bind(&ctx.principal().id).bind(thread).bind(run.fencing).bind(&title_hash)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(report)
@@ -133,7 +158,8 @@ async fn accepts_content(conn: &mut PgConnection, ctx: &AuthContext) -> Result<(
     Ok(())
 }
 
-/// この会話で本人が送った、または送らないと決めた要望の題（新しい順に 10 件）。
+/// この会話で本人が送った、または送らないと決めた要望の題（新しい順に 10 件・AI への説明用）。
+/// 出し直しの照合は、提示の側で全件に行う。
 async fn settled_titles(
     conn: &mut PgConnection,
     ctx: &AuthContext,

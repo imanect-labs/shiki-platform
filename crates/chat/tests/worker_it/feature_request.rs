@@ -6,7 +6,7 @@ const SECRET: &str = "記録に残してはいけない要約";
 struct NoEmbed;
 #[async_trait::async_trait]
 impl rag::EmbeddingProvider for NoEmbed {
-    fn model_version(&self) -> &str {
+    fn model_version(&self) -> &'static str {
         "fixture"
     }
     async fn embed(

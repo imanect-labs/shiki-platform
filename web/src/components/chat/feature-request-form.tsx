@@ -26,7 +26,9 @@ const CHANGED_ELSEWHERE =
   "別の画面で内容が変わりました。この画面の内容で送るときは、もう一度「内容を確認する」を押してください。";
 
 /// 書きかけの内容。会話の描き直しや別の会話への移動で消さない（画面を閉じるまで・端末には保存しない）。
-const typed = new Map<string, Content>();
+///
+/// 書き始めたときの版も持ち、その後に別の画面で保存されていたら、黙って上書きせずに知らせる。
+const typed = new Map<string, { rev: number; content: Content }>();
 
 function buildFigure(
   content: Content,
@@ -109,7 +111,7 @@ export function FeatureRequestForm({ reportId }: { reportId: string }) {
   }, [settled, load]);
 
   if (hidden)
-    return <p className="my-3 text-xs text-muted-foreground">本人用の要望のフォームです。</p>;
+    return <p className="my-3 text-xs text-muted-foreground">要望のフォームは、頼んだ本人にだけ表示されます（保存期間が過ぎると、本人にも表示されません）。</p>;
   if (!report || !policy)
     return loadError ? (
       <p role="alert" className="my-3 text-sm text-destructive">
@@ -124,6 +126,16 @@ export function FeatureRequestForm({ reportId }: { reportId: string }) {
       </p>
     );
   if (report.status !== "draft") return <Settled report={report} />;
+  // 別の画面で種別を変えた下書きを、要望として見せたまま送らない。
+  if (report.content.category !== "feature_request")
+    return (
+      <p className="my-3 text-sm">
+        この下書きは、別の画面で種別が変わりました。{" "}
+        <Link className="underline" href={`/bug-reports/${report.id}`}>
+          下書きを開く
+        </Link>
+      </p>
+    );
   if (!policy.policy.enabled || !policy.policy.allow_content_sharing)
     return (
       <p className="my-3 text-sm text-muted-foreground">
@@ -171,10 +183,13 @@ function Draft({
   // 欄の初期値。打つたびに変えると Yui の図を作り直すので、入れ直すときだけ変える。
   const [seed, setSeed] = useState(() => ({
     key: 0,
-    content: typed.get(report.id) ?? report.content,
+    content: typed.get(report.id)?.content ?? report.content,
   }));
   const [problem, setProblem] = useState<{ field: FieldKey; reason: string } | null>(null);
-  const [elsewhere, setElsewhere] = useState<Content | null>(null);
+  const [elsewhere, setElsewhere] = useState<Content | null>(() => {
+    const mine = typed.get(report.id);
+    return mine && mine.rev !== report.rev ? report.content : null;
+  });
   const [confirming, setConfirming] = useState<Content | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -206,7 +221,8 @@ function Draft({
     const el = e.target as HTMLInputElement | HTMLTextAreaElement;
     const key = FIELDS.find((f) => el.id?.includes(`-${f.key}-`))?.key;
     if (!key) return;
-    typed.set(report.id, { ...(typed.get(report.id) ?? seed.content), [key]: el.value });
+    const mine = typed.get(report.id) ?? { rev: report.rev, content: seed.content };
+    typed.set(report.id, { ...mine, content: { ...mine.content, [key]: el.value } });
   }
 
   /// 競合したときに最新の状態を読む。もう下書きでなければ、画面は受付済みの表示に変わる。
@@ -214,6 +230,8 @@ function Draft({
     const latest = await reload();
     if (!latest) return "最新の状態を読み込めませんでした。もう一度お試しください。";
     const changed = FIELDS.some(({ key }) => latest.content[key] !== mine[key]);
+    // 知らせたので、次に確かめるときは最新の版を元にする。
+    typed.set(report.id, { rev: latest.rev, content: mine });
     setElsewhere(changed ? latest.content : null);
     return CHANGED_ELSEWHERE;
   }
@@ -230,12 +248,12 @@ function Draft({
     }
     try {
       if (FIELDS.some(({ key }) => content[key] !== report.content[key])) {
-        setReport(
-          await request<Report>(`/bug-reports/${report.id}`, "PATCH", {
-            expected_rev: report.rev,
-            content,
-          }),
-        );
+        const saved = await request<Report>(`/bug-reports/${report.id}`, "PATCH", {
+          expected_rev: report.rev,
+          content,
+        });
+        typed.set(report.id, { rev: saved.rev, content });
+        setReport(saved);
       }
       setConfirming(content);
       return { ok: true, message: "内容を保存しました。" };
@@ -368,17 +386,20 @@ function Draft({
         </p>
       ) : null}
       {elsewhere && !confirming ? (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            typed.delete(report.id);
-            setSeed({ key: seed.key + 1, content: elsewhere });
-            setElsewhere(null);
-          }}
-        >
-          別の画面の内容を読み込む
-        </Button>
+        <div className="space-y-2 text-sm">
+          <p>別の画面で保存した内容があります。上は、この画面で書いた内容です。</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              typed.delete(report.id);
+              setSeed({ key: seed.key + 1, content: elsewhere });
+              setElsewhere(null);
+            }}
+          >
+            別の画面の内容を読み込む
+          </Button>
+        </div>
       ) : null}
     </section>
   );

@@ -377,7 +377,7 @@ fn owner(ctx: &AuthContext, report: &BugReport) -> Result<(), Error> {
     }
     Ok(())
 }
-fn hash(value: &serde_json::Value) -> String {
+pub(crate) fn hash(value: &serde_json::Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 fn hash_content(content: &ReportContent) -> Result<String, Error> {

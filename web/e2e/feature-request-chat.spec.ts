@@ -201,6 +201,25 @@ test("要望フォーム: 別の画面で変わっても、書いた内容を消
   expect(fake.report.status).toBe("draft");
 });
 
+test("要望フォーム: 画面を離れている間の保存を黙って上書きせず、種別が変わったら要望として送らない", async ({ page }) => {
+  const fake = await open(page);
+  const title = page.getByLabel("欲しい機能をひとことで");
+  await title.fill("書きかけの題");
+  // 画面の中で移動して（読み込み直さずに）戻る。
+  await page.getByRole("link", { name: "ドライブ" }).first().click();
+  await expect(title).toHaveCount(0);
+  fake.report = { ...fake.report, rev: 3, content: { ...draftContent, title: "別の画面の題" } };
+  await page.goBack();
+  await expect(title).toHaveValue("書きかけの題");
+  await expect(page.getByText(/別の画面で保存した内容があります/)).toBeVisible();
+  await page.getByRole("button", { name: "別の画面の内容を読み込む" }).click();
+  await expect(title).toHaveValue("別の画面の題");
+  fake.report = { ...fake.report, rev: 4, content: { ...draftContent, category: "bug" } };
+  await page.reload();
+  await expect(page.getByRole("link", { name: "下書きを開く" })).toBeVisible();
+  await expect(check(page)).toHaveCount(0);
+});
+
 test("要望フォーム: 送らないを選ぶと閉じ、開き直しても出ない", async ({ page }) => {
   const fake = await open(page);
   await page.getByRole("button", { name: "送らない" }).click();
@@ -214,7 +233,7 @@ test("要望フォーム: 送らないを選ぶと閉じ、開き直しても出
 
 test("要望フォーム: 会話を共有された相手には中身を出さない", async ({ page }) => {
   await open(page, { visible: false });
-  await expect(page.getByText("本人用の要望のフォームです。")).toBeVisible();
+  await expect(page.getByText(/頼んだ本人にだけ表示されます/)).toBeVisible();
   await expect(page.getByText(draftContent.symptom)).toHaveCount(0);
   await expect(check(page)).toHaveCount(0);
 });

@@ -99,6 +99,13 @@ export async function request<T>(
   }
   return res.json() as Promise<T>;
 }
+/** 受け付けられない欄の名前を、種別ごとの見出しで添える。 */
+function contentMessage(e: unknown, category: Category) {
+  const field = e instanceof RequestError ? e.field : undefined;
+  const label =
+    field && fieldsFor(category).find((f) => f.key === field)?.input;
+  return label ? `「${label}」を直してください。${message(e)}` : message(e);
+}
 export function message(e: unknown) {
   return e instanceof Error
     ? e.message
@@ -477,7 +484,7 @@ export function NewReport({
       if (cancel) router.push("/bug-reports");
       else toast({ title: "下書きを保存しました" });
     } catch (e) {
-      setError(message(e));
+      setError(contentMessage(e, content.category));
       await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
@@ -520,7 +527,7 @@ export function NewReport({
       });
       router.push(`/bug-reports/${current.id}?submitted=1`);
     } catch (e) {
-      setError(message(e));
+      setError(contentMessage(e, content.category));
       await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
