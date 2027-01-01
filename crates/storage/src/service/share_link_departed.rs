@@ -20,6 +20,8 @@
 //! - 離れる前に確かめた解錠が、戻った後に commit しても、確かめた時刻が古いので片付く。
 //! - 遅れて走った別の同期が、戻った後に解錠し直した行を片付けることはない（入った時刻を、member でないと確かめる前に取る）。
 //! - 入った時刻は、つないでいる OpenFGA のストアごとに持つ（別のストアにつないだときの記録で、在籍中の人の行を片付けない）。
+//! - 同じ人の同期がいくつも重なり、止まっていた同期の member の書き込みが、離れた直後に届いたときは見分けられない。その
+//!   member は所属グループに無いので、次の同期・照合で外れ、そのときに片付く。
 //! - 戻る瞬間と重なった解錠は、前の在籍のものと見なすことがある（パスワードを入れ直せば開ける）。
 //!
 //! # 決まり
@@ -39,7 +41,8 @@
 //!
 //! 1. 始める: 行が指すタプルがつないでいるストアにあると確かめ、外し始めた印（`release_started_at` とストアの
 //!    識別子 `release_store`）を付けて commit する。
-//! 2. 終える: 印の付いた行のタプルを外し、行を消し、監査を書いて commit する。タプルを外せなかった行は、印を戻して残す。
+//! 2. 終える: 印の付いた行のタプルを外し、行を消し、監査を書いて commit する。タプルを外せなかった行は、
+//!    印を付けたまま残す。
 //!
 //! 2 の途中で中断しても（commit の失敗・プロセスの停止）、印があるので、次の回に 2 から終えられる。終えるのは、印を
 //! 付けたのと同じストアにつないだサーバーだけ（別のストアでは、タプルが無いのが外し終えたからかを決められない）。
@@ -367,25 +370,22 @@ impl StorageService {
         .await?)
     }
 
-    /// 行の「外し始めた」印を付けるか戻す。
+    /// 行に「外し始めた」印を付ける。
     async fn set_release_started(
         &self,
         tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
         ctx: &AuthContext,
         user_id: &str,
         links: Vec<Uuid>,
-        started: bool,
     ) -> Result<(), StorageError> {
         sqlx::query(
             "UPDATE node_share_link_grant \
-             SET release_started_at = CASE WHEN $4 THEN now() END, \
-                 release_store = CASE WHEN $4 THEN $5 END \
+             SET release_started_at = now(), release_store = $4 \
              WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3)",
         )
         .bind(ctx.tenant_id())
         .bind(user_id)
         .bind(links)
-        .bind(started)
         .bind(&*self.authz_store)
         .execute(&mut **tx)
         .await?;
@@ -432,7 +432,7 @@ impl StorageService {
             tx.rollback().await?;
         } else {
             let links = found.iter().map(|r| r.link_id).collect();
-            self.set_release_started(&mut tx, ctx, user_id, links, true)
+            self.set_release_started(&mut tx, ctx, user_id, links)
                 .await?;
             tx.commit().await?;
         }
@@ -487,16 +487,13 @@ impl StorageService {
                 }
             }
         }
-        let (left, done): (Vec<&NodeGrant>, Vec<&NodeGrant>) = started
+        // 外せなかった行の印は残す（応答を失った剥奪が後から適用されても、次の回に続きから終えられる）。
+        let done: Vec<&NodeGrant> = started
             .iter()
-            .partition(|r| r.roles().iter().any(|role| stuck.contains(role)));
-        if !left.is_empty() {
-            let links = left.iter().map(|r| r.link_id).collect();
-            self.set_release_started(&mut tx, ctx, user_id, links, false)
-                .await?;
-        }
+            .filter(|r| !r.roles().iter().any(|role| stuck.contains(role)))
+            .collect();
         if done.is_empty() {
-            tx.commit().await?;
+            tx.rollback().await?;
         } else {
             self.delete_released_rows(tx, ctx, (node_id, kind), user_id, &done, tuple_revoked)
                 .await?;

@@ -12,7 +12,7 @@ alter table node_share_link_grant
     -- granted_at で代える。
     add column member_checked_at timestamptz,
     -- 行が指すタプルが、つないでいる OpenFGA のストアにあると確かめて外し始めた時刻と、そのストア。外した後に中断しても、
-    -- 同じストアにつないだサーバーが次の回に行を消して監査を書ける。外せなければ NULL に戻す。解錠し直しても NULL に戻る。
+    -- 同じストアにつないだサーバーが次の回に行を消して監査を書ける。解錠し直すと NULL に戻る。
     add column release_started_at timestamptz,
     add column release_store text;
 
