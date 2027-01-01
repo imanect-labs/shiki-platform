@@ -69,20 +69,27 @@ const DEVICES = {
   phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
 } as const;
 
+// 動きのある画面は true にして録画する。自分で作るコンテキストには test.use({ video }) が効かない。
+const VIDEO = false;
+
 test("対象画面", async ({ browser, page }) => {
   test.setTimeout(180_000);
   await loginViaKeycloak(page); // ログインは PC の画面で済ませ、セッションを引き継ぐ
   const storageState = await page.context().storageState();
   for (const [device, options] of Object.entries(DEVICES)) {
     for (const colorScheme of ["light", "dark"] as const) {
-      const ctx = await browser.newContext({ storageState, deviceScaleFactor: 2, colorScheme, ...options });
+      const name = `test-results/target-${device}-${colorScheme}`;
+      const recordVideo = VIDEO ? { dir: "test-results/video", size: options.viewport } : undefined;
+      const ctx = await browser.newContext({ storageState, deviceScaleFactor: 2, colorScheme, recordVideo, ...options });
       const shot = await ctx.newPage();
       await shot.goto("/<対象パス>");
       await shot.waitForLoadState("networkidle");
       // 出力先は test-results/ にする（web/.gitignore 済み。他の場所だと
       // 生成画像を誤ってコミットする）。
-      await shot.screenshot({ path: `test-results/target-${device}-${colorScheme}.png`, fullPage: true });
+      await shot.screenshot({ path: `${name}.png`, fullPage: true });
+      // 録画するなら、ここに動かす操作を書く。動画はコンテキストを閉じると書き出される。
       await ctx.close();
+      await shot.video()?.saveAs(`${name}.webm`);
     }
   }
 });
@@ -99,7 +106,7 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/_shot
 - **ライト / ダーク両テーマ**（`colorScheme`）。
 - **`deviceScaleFactor: 2`** — 等倍だと線の歪みや余白のズレが見えない。
 - **スマホ**（390px ＋ タッチ。`md`（768px）未満の配置と、`pointer-coarse` の大きさ・常に出る操作を見る）とパネル開閉状態。
-- 動きのある UI（画面遷移・共同編集・ドラッグ・ストリーミング）は `test.use({ video: "on" })` で録画し、実際に再生して見る。
+- 動きのある UI（画面遷移・共同編集・ドラッグ・ストリーミング）は雛形の `VIDEO` を `true` にして録画し、`target-*.webm` を実際に再生して見る。
 
 撮ったら**必ず自分の目で見る**。崩れ・違和感を直して再撮影し、納得いくまで反復する。
 
