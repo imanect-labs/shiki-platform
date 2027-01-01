@@ -44,9 +44,12 @@ crates = [
 # E2E の実行環境（compose の shiki-server とその依存）に載らないクレート（まだどこからも使われない部品を含む）。変更しても E2E は回さない。
 [none]
 crates = [
+    "shiki-desktop-index",
+    "shiki-desktop-sync",
     "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",
+    "shiki-outpost-ledger",
     "shiki-sandbox-agent-proto",
     "shiki-sandbox-bench",
     "shiki-sandbox-guest-agent",
@@ -146,6 +149,7 @@ e2e = [
     "drive-move-start.spec.ts",
     "drive-new-csv-name.spec.ts",
     "drive-reindex.spec.ts",
+    "drive-share-state.spec.ts",
     "drive-share.spec.ts",
     "drive-shared-paging.spec.ts",
     "drive-text-encoding.spec.ts",

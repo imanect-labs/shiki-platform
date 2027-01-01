@@ -331,7 +331,8 @@ impl StorageService {
 
     // --- 内部ヘルパ ---
 
-    /// 認可 check（deny は監査して Forbidden）。
+    /// 認可 check（deny は監査して Forbidden）。書込/管理系の権限判定で、即時の剥奪の反映は不要なので低レイテンシの
+    /// 既定で問い合わせる。
     #[allow(clippy::too_many_arguments)] // check + 監査記録に必要なフィールド一式。
     pub(crate) async fn require(
         &self,

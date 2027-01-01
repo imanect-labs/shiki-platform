@@ -179,7 +179,8 @@ else
   if [ -n "$late_inline" ] || [ "${blocking_reviews:-0}" -gt 0 ]; then
     [ -n "$late_inline" ] && printf '%s\n' "$late_inline"
     echo "  ⚠️  最終コミットより後の指摘です。未対応の可能性が高い。"
-    echo "     返信: gh api repos/$OWNER/$NAME/pulls/$PR_NUM/comments/<id>/replies -f body=\"...\""
+    echo "     返信: python3 scripts/check-private-terms.py text <返信のファイル> \\"
+    echo "           && gh api repos/$OWNER/$NAME/pulls/$PR_NUM/comments/<id>/replies -F body=@<返信のファイル>"
     echo "     （単体取得は /repos/$OWNER/$NAME/pulls/comments/<id> — /pulls/$PR_NUM/comments/<id> は 404）"
     blocked=1
   else

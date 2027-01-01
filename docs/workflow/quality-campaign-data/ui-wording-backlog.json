@@ -2431,8 +2431,8 @@
   },
   {
     "area": "アプリ・スキル・共有",
-    "file": "web/src/components/share/share-people-panel.tsx（関連 web/src/components/share/principal-names.ts:51）",
-    "line": "47-59",
+    "file": "web/src/components/share/share-people-panel.tsx",
+    "line": "73, 78, 264, 582-583",
     "kind": "label",
     "current": "部署・ロール（切り替え、placeholder「部署・ロール名で検索」、2 行目の説明）",
     "proposal": "「部署・グループ」、placeholder「部署・グループ名で検索」（管理コンソールのロールと同じものだと、管理画面の側で添える）",

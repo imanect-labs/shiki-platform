@@ -1476,6 +1476,20 @@ async fn drive_writes_ignore_a_stale_permission() {
         ),
     );
     denied(
+        "移動",
+        matches!(
+            s.move_file(&bob, node, None, None).await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
+        "フォルダの削除",
+        matches!(
+            s.soft_delete_folder(&bob, folder, None).await,
+            Err(StorageError::Forbidden)
+        ),
+    );
+    denied(
         "削除",
         matches!(
             s.soft_delete_file(&bob, node, None).await,
