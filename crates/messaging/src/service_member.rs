@@ -251,7 +251,7 @@ impl MessagingService {
             ));
         }
         let obj = ctx.ns().channel(&id.to_string());
-        let admins = self.admin_ids(&obj).await?;
+        let admins = self.effective_admin_ids(ctx, &obj).await?;
         let target = ctx.ns().user(user).to_string();
         if admins.contains(&target) && admins.len() <= 1 {
             return Err(Error::Forbidden(
@@ -290,6 +290,48 @@ impl MessagingService {
     async fn admin_ids(&self, obj: &authz::FgaObject) -> Result<Vec<String>, Error> {
         let tuples = self.authz.read_tuples(obj, Some(Relation::Admin)).await?;
         Ok(tuples.into_iter().map(|t| t.user).collect())
+    }
+
+    /// 今も管理できる管理者（`admin` のタプルがあり、`can_manage` が通る＝今も組織の member）。
+    /// 組織から外れた管理者はタプルが残っても数えない（「最後の管理者」の判定を実効の管理者で行う・S21）。
+    /// 判定の件数が合わなければ失敗にする（足りない判定を管理者と数えない）。
+    async fn effective_admin_ids(
+        &self,
+        ctx: &AuthContext,
+        obj: &authz::FgaObject,
+    ) -> Result<Vec<String>, Error> {
+        let admins = self.admin_ids(obj).await?;
+        let ns = ctx.ns();
+        let users: Vec<(String, authz::Subject)> = admins
+            .iter()
+            .filter_map(|raw| {
+                ns.parse_user_subject(raw)
+                    .map(|u| (raw.clone(), ns.user(u)))
+            })
+            .collect();
+        if users.is_empty() {
+            return Ok(Vec::new());
+        }
+        let items: Vec<CheckTuple> = users
+            .iter()
+            .map(|(_, s)| CheckTuple {
+                subject: s.clone(),
+                relation: Relation::CanManage,
+                object: obj.clone(),
+            })
+            .collect();
+        let ok = self
+            .authz
+            .batch_check(&items, Consistency::HigherConsistency)
+            .await?;
+        if ok.len() != users.len() {
+            return Err(Error::Unavailable("管理者の判定を確かめられません"));
+        }
+        Ok(users
+            .into_iter()
+            .zip(ok)
+            .filter_map(|((raw, _), on)| on.then_some(raw))
+            .collect())
     }
 
     /// admin・投稿者（アナウンス専用）を付け外しする（admin）。
@@ -400,9 +442,10 @@ impl MessagingService {
         let target = subject.to_string();
         let admin = match admin {
             Some(on) => {
-                let admins = self.admin_ids(&obj).await?;
-                let has = admins.contains(&target);
-                if !on && has && admins.len() <= 1 {
+                // 付け外しの要否は生のタプルで、「最後の管理者」は今も管理できる人で数える。
+                let has = self.admin_ids(&obj).await?.contains(&target);
+                let effective = self.effective_admin_ids(ctx, &obj).await?;
+                if !on && has && effective.iter().all(|a| *a == target) {
                     return Err(Error::Forbidden("最後の管理者は外せません"));
                 }
                 (on != has).then_some(on)
