@@ -17,7 +17,9 @@ import {
   Folder,
   Home,
   Loader2,
+  Lock,
   Presentation,
+  Users,
 } from "lucide-react";
 
 import {
@@ -44,12 +46,12 @@ import { DROP_OVER, useDropTarget, type DropHandlers } from "./use-drive-dnd";
 ///
 /// 付加列を足した後も名前列に 230px 以上残るよう閾値を選ぶ:
 ///   - `@xl`（36rem=576px）で 更新日時 ＋ サイズ → 名前 = 576 − 340 = 236px
-///   - `@4xl`（56rem=896px）で 更新者 ＋ 共有   → 名前 = 896 − 588 = 308px
+///   - `@4xl`（56rem=896px）で 更新者 ＋ 共有   → 名前 = 896 − 612 = 284px
 /// （固定幅 ＋ gap-3 ＋ 行の px-3 を差し引いた値。列を増やす時はこの計算も更新する）
 export const LIST_GRID =
   "grid items-center gap-3 grid-cols-[minmax(0,1fr)_40px] " +
   "@xl:grid-cols-[minmax(0,1fr)_9.5rem_5.5rem_40px] " +
-  "@4xl:grid-cols-[minmax(0,1fr)_9.5rem_8rem_5.5rem_6rem_40px]";
+  "@4xl:grid-cols-[minmax(0,1fr)_9.5rem_8rem_5.5rem_7.5rem_40px]";
 
 /// 拡張子/Content-Type からファイル種別アイコンと色を決める（OneDrive 風）。
 /// 種別色はファイルアイコンの慣習色（PDF=赤・Word=青・Excel=緑・PowerPoint=橙…）に合わせる。
@@ -133,19 +135,46 @@ export function formatShortDate(iso: string): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-/// 共有中か（shared フラグはバックエンドが後続で提供。未提供は false に倒す）。
-export function isShared(node: NodeResponse): boolean {
-  return Boolean((node as { shared?: boolean }).shared);
+/// 共有の状態の言葉（一覧の「共有」列・行のメタ情報・カードで共通）。
+const SHARE_STATE_LABEL: Record<NonNullable<NodeResponse["share_state"]>, string> = {
+  direct: "共有",
+  inherited: "フォルダで共有",
+  none: "プライベート",
+};
+
+/// 共有の状態の表示。状態が分からないとき（名前の検索の結果など、API が項目を返さないとき）は null を返す
+/// （「プライベート」と断定しない）。
+export function shareStateView(
+  node: Pick<NodeResponse, "share_state">,
+): { shared: boolean; label: string } | null {
+  if (!node.share_state) return null;
+  return { shared: node.share_state !== "none", label: SHARE_STATE_LABEL[node.share_state] };
 }
 
-/// 行の 2 行目に出すメタ情報（種類・更新日・サイズ・共有中）を「・」区切りで並べる。
-export function nodeMetaParts(node: NodeResponse): string[] {
+/// 共有の状態のアイコン（共有＝人・プライベート＝鍵）。
+export function ShareStateIcon({ shared, className }: { shared: boolean; className?: string }) {
+  const Icon = shared ? Users : Lock;
+  return (
+    <Icon
+      className={cn("shrink-0", shared ? "text-foreground/70" : "text-muted-foreground/55", className)}
+      aria-hidden
+    />
+  );
+}
+
+/// 種類・更新日・サイズ（共有の状態を除くメタ情報）。
+export function nodeBasicMetaParts(node: NodeResponse): string[] {
   return [
     nodeKindLabel(node),
     `${formatShortDate(node.updated_at)} 更新`,
     node.kind === "folder" ? null : formatBytes(node.size_bytes),
-    isShared(node) ? "共有中" : null,
   ].filter((p): p is string => Boolean(p));
+}
+
+/// 「・」区切りで並べるメタ情報（種類・更新日・サイズ・共有の状態）。
+export function nodeMetaParts(node: NodeResponse): string[] {
+  const share = shareStateView(node);
+  return share ? [...nodeBasicMetaParts(node), share.label] : nodeBasicMetaParts(node);
 }
 
 /// パンくず（root→自身）。各要素クリックでそのフォルダへ遷移する（PC）。

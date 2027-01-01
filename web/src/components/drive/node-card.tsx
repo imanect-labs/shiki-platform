@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Lock, Users } from "lucide-react";
 
 import type { NodeResponse } from "@/lib/storage";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -10,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { NodeActionsMenu, useLongPress, type NodeAction } from "./node-menu";
 import { ROW_MENU_TRIGGER, dragProps } from "./node-row";
 import { DROP_OVER, useDropTarget, type DropHandlers } from "./use-drive-dnd";
-import { NodeIcon, formatShortDate, isShared } from "./primitives";
+import { NodeIcon, ShareStateIcon, formatShortDate, shareStateView } from "./primitives";
 
 /// グリッド表示の 1 枚。アイコンを大きく見せるカード。フォルダは開く、ファイルはビューアへ。
 /// 操作メニューは右上（マウスはホバーで、タッチは常時）。行表示と同じ NodeActionsMenu を共有し、
@@ -28,6 +27,7 @@ export function NodeCard({
   const isFolder = node.kind === "folder";
   const drop = useDropTarget(node.id, node.name, dnd, { disabled: !isFolder });
   const [dragging, setDragging] = React.useState(false);
+  const share = shareStateView(node);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const longPress = useLongPress(() => setMenuOpen(true));
   return (
@@ -73,20 +73,22 @@ export function NodeCard({
           <p className="line-clamp-2 text-[14px] font-medium leading-snug [overflow-wrap:anywhere]">
             {node.name}
           </p>
-          <div className="mt-1 flex items-center gap-1.5 text-[12px] text-muted-foreground">
-            {/* shared フラグはバックエンド実装が入る後続 PR で提供。未提供時は Lock に degrade。 */}
-            {isShared(node) ? (
-              <Users className="size-3 shrink-0 text-foreground/60" aria-hidden />
-            ) : (
-              <Lock className="size-3 shrink-0 text-muted-foreground/50" aria-hidden />
-            )}
-            <span className="truncate">
-              {isFolder ? "フォルダ" : formatBytes(node.size_bytes)}
-              {"・"}
-              {/* 狭いカードでも切れないよう短い日付（時刻はホバーの title で補う）。 */}
-              <span title={formatDateTime(node.updated_at)}>{formatShortDate(node.updated_at)} 更新</span>
-            </span>
-          </div>
+          <p className="mt-1 truncate text-[12px] text-muted-foreground">
+            {isFolder ? "フォルダ" : formatBytes(node.size_bytes)}
+            {"・"}
+            {/* 狭いカードでも切れないよう短い日付（時刻はホバーの title で補う）。 */}
+            <span title={formatDateTime(node.updated_at)}>{formatShortDate(node.updated_at)} 更新</span>
+          </p>
+          {/* 狭いカードでは上の行に入りきらないので、共有の状態は行を分ける。 */}
+          {share ? (
+            <p
+              className="mt-0.5 flex items-center gap-1 text-[12px] text-muted-foreground"
+              data-testid="node-share-state"
+            >
+              <ShareStateIcon shared={share.shared} className="size-3" />
+              <span className="truncate">{share.label}</span>
+            </p>
+          ) : null}
         </div>
       </button>
     </div>

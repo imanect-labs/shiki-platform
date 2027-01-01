@@ -1,8 +1,9 @@
 use std::cell::Cell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -34,6 +35,35 @@ impl App {
     }
 
     pub fn start_in(dir: PathBuf) -> Self {
+        Self::start_with(dir, &[])
+    }
+
+    pub fn start_with(dir: PathBuf, arguments: &[&str]) -> Self {
+        Self::own(launch(&dir, arguments), dir)
+    }
+
+    /// 設定の読み込みが遅い PC の代わりに、起動の準備を `wait` だけ止めて始める。
+    pub fn start_slowly(dir: PathBuf, arguments: &[&str], wait: Duration) -> Self {
+        let mut command = launch(&dir, arguments);
+        command.env("SHIKI_DESKTOP_E2E_SLOW_START", wait.as_millis().to_string());
+        Self::own(command, dir)
+    }
+
+    /// 窓を作れない PC の代わり。画面を開けないアプリを起動する。
+    pub fn start_without_windows(dir: PathBuf) -> Self {
+        let mut command = launch(&dir, &[]);
+        command.env("SHIKI_DESKTOP_E2E_NO_WINDOW", "1");
+        Self::own(command, dir)
+    }
+
+    /// 自分から終わるのを待ち、終わり方の番号を返す。
+    pub fn wait_exit(&mut self) -> Option<i32> {
+        wait_for("アプリの終了", || !self.is_running());
+        self.process.wait().unwrap().code()
+    }
+
+    fn own(mut command: Command, dir: PathBuf) -> Self {
+        // 前に動かしたときのやり取りを消す。
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -41,12 +71,7 @@ impl App {
                 fs::remove_file(path).unwrap();
             }
         }
-        let process = Command::new(env!("CARGO_BIN_EXE_shiki-desktop"))
-            .env("SHIKI_DESKTOP_E2E_DIR", &dir)
-            // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .spawn()
-            .unwrap();
+        let process = command.spawn().unwrap();
         Self {
             process,
             dir,
@@ -54,21 +79,70 @@ impl App {
         }
     }
 
+    /// 動いているあいだに、もう一度起動する。2 つ目が自分から終わるのを待つ。
+    pub fn start_again(&self, arguments: &[&str]) {
+        let mut second = launch(&self.dir, arguments).spawn().unwrap();
+        wait_for("2 つ目が終わる", || {
+            second.try_wait().unwrap().is_some()
+        });
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.process.try_wait().unwrap().is_none()
+    }
+
+    pub fn menu(&self, id: &str) {
+        self.command(json!({ "menu": { "id": id } }));
+    }
+
+    pub fn close(&self, window: &str) {
+        self.command(json!({ "close": { "window": window } }));
+    }
+
+    pub fn look(&self, window: &str) -> Value {
+        self.command(json!({ "look": { "window": window } }))
+    }
+
+    pub fn wait_look(&self, window: &str, key: &str, value: bool) {
+        wait_for(&format!("{window} の {key} が {value}"), || {
+            self.look(window)[key] == value
+        });
+    }
+
+    pub fn windows(&self) -> Vec<String> {
+        let value = self.command(json!("windows"));
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
     /// 終わるのを待ち、同じ設定で起動し直せるようにフォルダを返す。
     pub fn stop(mut self) -> PathBuf {
-        self.command(json!("exit"));
+        // 終わるのが先で、答えは返らないことがある。
+        self.send(&json!("exit"));
         wait_for("アプリの終了", || {
             self.process.try_wait().unwrap().is_some()
         });
         self.dir.clone()
     }
 
-    fn try_command(&self, command: &Value) -> Result<Value, String> {
+    /// 答えを待たずに頼み、答えの置き場所を返す。
+    pub fn send(&self, command: &Value) -> PathBuf {
         let number = self.next.replace(self.next.get() + 1);
         let partial = self.dir.join("command.partial");
         fs::write(&partial, command.to_string()).unwrap();
         fs::rename(&partial, self.dir.join(format!("command-{number}.json"))).unwrap();
-        let path = self.dir.join(format!("result-{number}.json"));
+        self.dir.join(format!("result-{number}.json"))
+    }
+
+    fn try_command(&self, command: &Value) -> Result<Value, String> {
+        let path = self.send(command);
         wait_for(&format!("{command} の結果"), || path.exists());
         let result: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         match result.get("error") {
@@ -164,8 +238,42 @@ impl App {
     }
 }
 
+fn launch(dir: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_shiki-desktop"));
+    command
+        .args(arguments)
+        .env("SHIKI_DESKTOP_E2E_DIR", dir)
+        // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
+        .env("NO_PROXY", "127.0.0.1,localhost");
+    command
+}
+
 impl Drop for App {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("プロセス: {:?}", self.process.try_wait());
+            // 落ちた理由を CI の記録から追えるよう、最後の様子を残す。
+            let answer = self.send(&json!("windows"));
+            std::thread::sleep(Duration::from_secs(2));
+            let windows = fs::read_to_string(answer).unwrap_or("答えない".to_owned());
+            if cfg!(target_os = "macos") {
+                // 主スレッドがどこで止まっているか。
+                let sample = Command::new("sample")
+                    .args([&self.process.id().to_string(), "1"])
+                    .output();
+                let sample = sample.map(|o| {
+                    eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                    String::from_utf8_lossy(&o.stdout).into_owned()
+                });
+                let sample = sample.unwrap_or_default();
+                let lines: Vec<_> = sample
+                    .lines()
+                    .skip_while(|l| !l.contains("Thread_"))
+                    .collect();
+                eprintln!("{}", lines[..lines.len().min(60)].join("\n"));
+            }
+            eprintln!("最後の様子: {windows}\n{}", self.events().join("\n"));
+        }
         // すでに終わっていれば失敗してよい。
         self.process.kill().ok();
         self.process.wait().ok();

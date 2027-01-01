@@ -157,6 +157,50 @@ impl ArtifactConflictBody {
     }
 }
 
+/// ドライブのファイル・フォルダの操作に付けた条件が合わなかった理由（409 の `code`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveConflictCode {
+    /// 申告した `base_version` が今の版と違う。`current_version` に今の版。
+    VersionConflict,
+    /// `only_if_empty` を付けた削除で、フォルダの中にゴミ箱に入っていないものがある。
+    FolderNotEmpty,
+}
+
+/// ドライブのファイル・フォルダの 409。条件（`base_version`・`only_if_empty`）が合わなければ `code` を持つ。
+/// 同じ名前のものがあるときの 409 は `code` を持たない。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DriveConflictBody {
+    /// 常に 409。
+    pub status: u16,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<DriveConflictCode>,
+    /// 今の版（`version_conflict` のときだけ。呼んだ人は editor を確かめてある）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<i64>,
+}
+
+impl DriveConflictBody {
+    pub fn version_conflict(current: i64) -> Self {
+        DriveConflictBody {
+            status: 409,
+            title: "Conflict".into(),
+            code: Some(DriveConflictCode::VersionConflict),
+            current_version: Some(current),
+        }
+    }
+
+    pub fn folder_not_empty() -> Self {
+        DriveConflictBody {
+            status: 409,
+            title: "Conflict".into(),
+            code: Some(DriveConflictCode::FolderNotEmpty),
+            current_version: None,
+        }
+    }
+}
+
 /// ゴミ箱の完全削除で何も消さなかった理由（`DELETE /trash/{id}` の 409 の `code`・GAP-108b）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
