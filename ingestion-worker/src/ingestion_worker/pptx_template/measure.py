@@ -152,8 +152,26 @@ def layout(paragraphs: list[Paragraph], box: Box, line: float, ratio: float) -> 
     return count, height
 
 
+def too_wide(paragraphs: list[Paragraph], box: Box) -> bool:
+    """1 文字だけでも枠の幅を超えるか。
+
+    折り返しは 1 行に少なくとも 1 文字を置くので、幅が足りなくても行の数と高さには出ない。
+    これ以上は折り返せないので、余裕の割合は掛けずに、枠の幅そのものと比べる。
+    """
+    if not box.wraps:
+        return False  # 折り返さない枠の横のはみ出しは layout が見る。
+    for paragraph in paragraphs:
+        for index, items in enumerate(wrap(paragraph, box.width * FILL_WIDTH_RATIO)):
+            limit = box.width - (paragraph.indent_rest if index else paragraph.indent_first)
+            if any(g.width > limit + 0.5 and not g.ch.isspace() for g in items):
+                return True
+    return False
+
+
 def fits(paragraphs: list[Paragraph], box: Box, line: float, ratio: float) -> bool:
     """枠に収まるか（丸めの差は 0.5pt まで許す）。"""
+    if too_wide(paragraphs, box):
+        return False
     return layout(paragraphs, box, line, ratio)[1] <= box.height + 0.5
 
 

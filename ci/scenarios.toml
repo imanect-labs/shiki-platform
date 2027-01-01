@@ -111,6 +111,7 @@ e2e = [
     "office-frame-permissions.spec.ts",
     "office-live-real-llm-deep.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "queued-message.spec.ts",
     "sheet-swipe.spec.ts",
     "sidebar-mobile.spec.ts",
@@ -169,6 +170,7 @@ e2e = [
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "office.spec.ts",
     "search-page.spec.ts",
     "select-escape.spec.ts",
@@ -229,6 +231,7 @@ e2e = [
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "office.spec.ts",
     "share-export.spec.ts",
 ]

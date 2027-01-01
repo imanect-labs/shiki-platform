@@ -338,6 +338,19 @@ class _Filler:
         room = max(sum(int(r.get("h")) for r in rows), shape.height or 0) - header
         cells = [_Cell(TextContext(tc, self.part), w, sample_height) for tc, w in zip(
             sample.findall(qn("a:tc")), widths, strict=True)]  # fmt: skip
+        narrow = [
+            table.columns[i]
+            for i, cell in enumerate(cells)
+            if any(cell.too_wide(row[i]) for row in table.rows)
+        ]
+        if narrow:
+            self.bad(
+                name,
+                "narrow_column",
+                f"表「{name}」の列「{'」「'.join(narrow)}」は、幅が 1 文字分より狭く、字が"
+                "横にはみ出します。見本の列を広げるか、字を小さくしてもらってください。",
+            )
+            return
         needed = [
             max(cell.height(text) for cell, text in zip(cells, row, strict=True))
             for row in table.rows
@@ -475,6 +488,9 @@ class _Cell:
     def lines(self, text: str) -> int:
         paragraphs = self.make(text)
         return measure.layout(paragraphs, self.box, measure.LINE_HIGH, measure.FILL_WIDTH_RATIO)[0]
+
+    def too_wide(self, text: str) -> bool:
+        return measure.too_wide(self.make(text), self.box)
 
     def height(self, text: str) -> int:
         """この値を入れた行に要る高さ（EMU）。"""

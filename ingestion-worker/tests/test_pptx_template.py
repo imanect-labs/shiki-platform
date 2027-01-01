@@ -19,6 +19,8 @@ from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Mm, Pt
 from pptx_samples import PAPERS, b64, box, describe, png, repack, save, section_list, template
 
+from ingestion_worker.pptx_template import measure
+
 ROWS = [["10:00", "受付"], ["10:30", "体験"], ["11:30", "交流"], ["12:00", "片付け"]]
 
 
@@ -208,6 +210,33 @@ def test_table_problems_name_the_rows_and_columns(client):
         client, data, tables=[{"slot": "timetable", "columns": ["a", "内容"], "rows": long}]
     )
     assert "「内容」" in result["problems"][0]["message"]
+
+
+def test_a_character_wider_than_its_frame_is_refused(client):
+    """1 文字より狭い枠では、高さが足りていても「入る」と言わない。"""
+    prs = template()
+    shapes_of(prs.slides[0])["文:lead"].width = Mm(7)  # 余白を引くと、14pt の 1 文字より狭い
+    result = fill(client, save(prs), texts=[{"slot": "lead", "text": "あ"}])
+    assert [p["code"] for p in result["problems"]] == ["overflow"]
+    assert result["problems"][0]["max_chars"] == 0
+    assert not result.get("data_base64")
+
+    prs = template()
+    table = shapes_of(prs.slides[0])["表:timetable"].table
+    table.columns[0].width = Mm(6)
+    rows = [["あ", "はじまり"]]
+    result = fill(
+        client, save(prs), tables=[{"slot": "timetable", "columns": ["a", "b"], "rows": rows}]
+    )
+    assert [p["code"] for p in result["problems"]] == ["narrow_column"]
+    assert not result.get("data_base64")
+
+
+def test_one_character_per_line_is_allowed_when_it_fits():
+    """縦に 1 文字ずつ並ぶ細い枠は、幅に収まるなら断らない。"""
+    column = [measure.Paragraph(measure.glyphs("案内", 18.0))]
+    assert measure.fits(column, measure.Box(18.5, 80), measure.LINE_HIGH, 0.9)
+    assert not measure.fits(column, measure.Box(5, 200), measure.LINE_HIGH, 0.9)
 
 
 def test_long_value_reports_its_limit(client):
