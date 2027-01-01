@@ -492,7 +492,6 @@ impl ChatWorker {
             crate::skill_places::hinted::refresh_checkpoint(
                 storage,
                 ctx,
-                &skills,
                 sink.hinted(),
                 checkpoint,
             )

@@ -521,6 +521,7 @@ impl ChatWorker {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<agent_core::AgentEvent>();
         let store = self.store.clone();
         let (run_id, fencing) = (run.run_id, run.fencing_token);
+        let preview = hinted.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 let kind = super::stream_map::to_child_stream_kind(&hinted.hide(event));
@@ -544,6 +545,7 @@ impl ChatWorker {
             .with_model(self.config.model.clone())
             .with_session_id(Some(run.thread_id.to_string()))
             .with_tool_events(tx)
+            .with_preview(Arc::new(move |text: &str| preview.redact(text)))
             // 子は親の system を引き継がないので、今日の日付は明示して渡す（#546）。
             .with_system_note(super::opts::today_note(
                 run.created_at,

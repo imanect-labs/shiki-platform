@@ -25,6 +25,9 @@ pub(crate) struct CheckpointEnvelope {
     /// projection seed の上限 seq（この境界までのイベントだけが確定済み）。
     pub(crate) event_seq: i64,
     pub(crate) checkpoint: Checkpoint,
+    /// skill が参考にする場所として案内したものの控え（再開の前に今の権限で引き直す）。
+    #[serde(default)]
+    pub(crate) hinted: crate::skill_places::hinted::Saved,
 }
 
 /// 生成イベントの受け口（1 run 分）。
@@ -418,6 +421,7 @@ impl EventSink for WorkerSink {
         let value = serde_json::json!({
             "event_seq": self.last_seq,
             "checkpoint": checkpoint,
+            "hinted": self.hinted.saved(),
         });
         match self
             .store

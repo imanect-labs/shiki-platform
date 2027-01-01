@@ -796,6 +796,10 @@ async fn places_seen_in_an_earlier_turn_are_gone_after_revocation() {
     let call = log.lines().find(|l| l.starts_with("- doc_search")).unwrap();
     let args = call.split(" → ").next().unwrap();
     assert!(!args.contains(&w.inside.to_string()), "{args}");
+    assert!(
+        args.contains("実際の範囲と違う"),
+        "絞っていたことは残る: {args}"
+    );
 }
 
 /// 途中で止まった run の再開でも、保存した文脈の案内を今の権限で引き直す。止まっている間に共有が外れた場所は、
@@ -861,6 +865,21 @@ async fn resumed_run_drops_places_revoked_while_it_waited() {
         "保存した文脈には案内がある"
     );
 
+    // 長い run では、古いやり取りが要約に置き換わり、ID と名前が要約の文へ写る。
+    let summary = json!({
+        "type": "text",
+        "text": format!("{}\n要約: 参考 A（{a}）と 参考 B（{b}）", llm_gateway::SUMMARY_MARK),
+    });
+    sqlx::query(
+        "UPDATE generation_run SET checkpoint = jsonb_insert(checkpoint, \
+         '{checkpoint,messages,0,content,-1}', $2, true) WHERE run_id = $1",
+    )
+    .bind(res.run_id)
+    .bind(summary)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+
     w.deny(ObjectType::Folder, a);
     w.deny(ObjectType::Folder, c);
     w.requests.lock().unwrap().clear();
@@ -901,6 +920,17 @@ async fn resumed_run_drops_places_revoked_while_it_waited() {
         assert!(!whole.contains(&gone), "{gone} は渡さない");
     }
     assert!(got[0].contains(&b.to_string()) && got[0].contains("参考 B"));
+    let sent = request["messages"].to_string();
+    let summary = sent.split("要約: ").nth(1).expect("要約も渡る");
+    let summary = summary.split('"').next().unwrap();
+    assert!(
+        !summary.contains("参考 A") && !summary.contains(&a.to_string()),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("参考 B") && summary.contains(&b.to_string()),
+        "{summary}"
+    );
 }
 
 /// スキルごとに、自分のフォルダーだけが並ぶ。指定の無いスキルには案内が付かない。

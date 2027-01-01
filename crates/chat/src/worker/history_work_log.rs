@@ -99,8 +99,15 @@ pub(crate) fn work_log(
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0usize;
     for (id, name, input) in calls.iter().take(detail.max_calls) {
+        // 絞り込みを記録から外した検索は、引数を切り詰めてもそのことが残るように、引数と分けて書く。
+        let mut input = (*input).clone();
+        let omitted = input
+            .as_object_mut()
+            .and_then(|map| map.remove(crate::skill_places::hinted::OMITTED_KEY))
+            .and_then(|note| Some(format!("（{}）", note.as_str()?)))
+            .unwrap_or_default();
         let args = one_line(
-            &serde_json::to_string(input).unwrap_or_default(),
+            &serde_json::to_string(&input).unwrap_or_default(),
             detail.input_chars,
         );
         let outcome = match result_of(id) {
@@ -111,7 +118,7 @@ pub(crate) fn work_log(
             Some((false, content)) => format!("失敗: {}", one_line(content, detail.result_chars)),
             None => "結果なし（実行前に止まった）".to_string(),
         };
-        let line = format!("- {name} {args} → {outcome}");
+        let line = format!("- {name} {args}{omitted} → {outcome}");
         used += line.chars().count();
         if used > detail.total_chars && !lines.is_empty() {
             break;
@@ -171,6 +178,19 @@ mod tests {
     }
 
     /// 見つけた id・失敗・実行前に止まった呼び出しが 1 行ずつ残る（計画は残さない）。
+    /// 参考にする場所を記録から外した検索は、引数を切り詰めても、範囲が伏せられていることが残る。
+    #[test]
+    fn omitted_narrowing_is_said_apart_from_the_arguments() {
+        let key = crate::skill_places::hinted::OMITTED_KEY;
+        let long = "旅".repeat(2_000);
+        let input = serde_json::json!({ "query": long, key: "範囲は外した" });
+        let log = work_log(&[call("a", "doc_search", input)], Detail::OLDER, true).unwrap();
+        assert!(
+            log.contains("（範囲は外した） → ") && !log.contains(key),
+            "{log}"
+        );
+    }
+
     #[test]
     fn records_calls_results_and_unexecuted_calls() {
         let blocks = vec![

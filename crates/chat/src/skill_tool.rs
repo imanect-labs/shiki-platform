@@ -196,8 +196,10 @@ impl Tool for SkillTool {
 
         self.audit_invoke(ctx, &skill, trace_id).await;
         // ピンと同じ案内を添える。名前は束ではなく発話した本人の権限で引く。
+        let at = skill.loaded_content().len();
         let loaded = std::slice::from_mut(&mut skill);
         crate::skill_places::attach(self.storage.as_ref(), ctx, loaded, &self.hinted).await;
+        self.hinted.loaded(name, &skill, at);
 
         let mut outcome = ToolOutcome::ok(skill.loaded_content());
         // 発動記録（run イベント→generation_event・「何をいつ適用したか」の完全な列）。

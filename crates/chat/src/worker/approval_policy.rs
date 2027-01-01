@@ -88,6 +88,7 @@ pub(super) async fn resume_state(
     match restore_checkpoint(run) {
         Some(envelope) => {
             sink.seed_from_log(envelope.event_seq).await?;
+            sink.hinted().restore(envelope.hinted);
             Ok(Some(envelope.checkpoint))
         }
         None => Ok(None),

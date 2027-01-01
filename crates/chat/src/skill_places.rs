@@ -32,7 +32,7 @@ const _: () = assert!(agent_core::MAX_NARROW_IDS >= gui::skill::skill_limits::MA
 /// 引く処理は読むだけなので、途中で打ち切っても中途半端な状態は残らない。
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// 案内の見出し（記録から外すときの目印にもなる）。
+/// 案内の見出し。
 const HEADING: &str = "## このスキルが参考にする場所";
 
 /// 本人が見られる、参考にする場所 1 つ。
@@ -59,8 +59,8 @@ pub(crate) async fn attach(
 ) {
     let Some(storage) = storage else { return };
     let targets: Vec<Target> = skills.iter().flat_map(targets_of).collect();
-    hinted.remember(targets.iter().map(|(_, id)| *id));
-    let names = lookup(storage, ctx, targets).await;
+    let names = lookup(storage, ctx, targets.clone()).await;
+    hinted.remember(&targets, &names);
     for skill in skills {
         skill.places = targets_of(skill).filter_map(|t| place(&names, t)).collect();
     }

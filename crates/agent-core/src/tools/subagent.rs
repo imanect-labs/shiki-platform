@@ -113,7 +113,12 @@ pub struct SubagentTool {
     /// **LLM コンテキストへは入れない**（隔離の不変条件はそのまま）。`Citation` を UI へ
     /// 伝播させているのと同じ扱いで、親が読むのは合成済み findings だけ。
     tool_events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
+    /// トレースの控えに残す依頼文の写像（既定はそのまま。記録に残さない語を呼び出し側が外す）。
+    preview: Option<PreviewFilter>,
 }
+
+/// 依頼文から、トレースの控えに残す文を作る。
+pub type PreviewFilter = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 impl SubagentTool {
     /// 委譲ツールを作る。`tools` は**子に渡す read-only ツール**（`subagent` を含めない）。
@@ -137,6 +142,7 @@ impl SubagentTool {
             spawned: AtomicUsize::new(0),
             cancel,
             tool_events: None,
+            preview: None,
         }
     }
 
@@ -144,6 +150,13 @@ impl SubagentTool {
     #[must_use]
     pub fn with_tool_events(mut self, tx: tokio::sync::mpsc::UnboundedSender<AgentEvent>) -> Self {
         self.tool_events = Some(tx);
+        self
+    }
+
+    /// トレースの控えに残す依頼文の写像を設定する（子に渡す依頼文は変えない）。
+    #[must_use]
+    pub fn with_preview(mut self, filter: PreviewFilter) -> Self {
+        self.preview = Some(filter);
         self
     }
 
@@ -351,7 +364,10 @@ impl Tool for SubagentTool {
             // 親と衝突しない冪等キー（会計・Langfuse の相関に使われる）。
             idempotency_prefix: format!("{}:sub{index}", self.idempotency_prefix),
             trace_id: trace_id.map(str::to_string),
-            input_preview: objective.clone(),
+            input_preview: self
+                .preview
+                .as_ref()
+                .map_or_else(|| objective.clone(), |f| f(&objective)),
             app_id: None,
             // 親の trace に相乗りする。trace input は親のものを残す。
             owns_trace: false,
