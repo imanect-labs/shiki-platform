@@ -3,15 +3,16 @@
 //! [`super::route_table`] の GET 以外の操作は、必ずここに 1 行を持つ（`audit_map_matches_route_table`）。ルートを
 //! 足したら、次のどちらかを書く。
 //!
-//! - [`Records`]: 成功したときに残す [`AuditAction`]。複数書いたら、どれか 1 つが残ればよい（場合によって残す操作が
+//! - `Records`: 成功したときに残す [`AuditAction`]。複数書いたら、どれか 1 つが残ればよい（場合によって残す操作が
 //!   違うとき）。**その操作そのものの名前だけを書く。** ついでに残る読み取りの行を書くと、肝心の記録の漏れを隠す。
-//! - [`NotRecorded`]: 残さない理由。
+//! - `NotRecorded`: 残さない理由。
 //!
 //! 表のとおりに記録されたかは、リクエストごとに [`super::audit_check`] が確かめる。
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+#[allow(clippy::enum_glob_use)] // 表を 1 操作 1 行で読めるように、操作の名前だけで書く。
 use storage::audit::AuditAction::{self, *};
 
 use AuditRule::{NotRecorded, Records};
