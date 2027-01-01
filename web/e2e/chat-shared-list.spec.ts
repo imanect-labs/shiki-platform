@@ -175,3 +175,42 @@ test("続きの読み込みに失敗しても、読み込み済みの会話は�
   await expect(first).toHaveCount(1);
   await expect(alert).toHaveCount(0);
 });
+
+test("続きまで読み込んだ後に表へ戻ると、途中に増えた共有が出て、外れた共有が消える（#649）", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  const base = Date.now();
+  // n 分前に更新された会話（一覧は新しい順）。続きの位置は「最後に返した n」。
+  let shared = Array.from({ length: 50 }, (_, i) => (i + 1) * 2);
+  await page.route(LIST, (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const after = Number(q.get("cursor")?.slice(1) ?? 0);
+    const limit = Number(q.get("limit"));
+    const rest = shared.filter((n) => n > after).sort((a, b) => a - b);
+    const got = rest.slice(0, limit);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: got.map((n) => ({
+          id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+          title: `共有の会話 ${n} 番`,
+          owner_name: "Alice",
+          my_role: "viewer",
+          updated_at: new Date(base - n * 60_000).toISOString(),
+        })),
+        next_cursor: rest.length > limit ? `c${got[got.length - 1]}` : null,
+      }),
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "共有された会話" }).click();
+  await page.getByText("共有の会話 60 番").scrollIntoViewIfNeeded();
+  await expect(page.getByText("共有の会話 100 番")).toHaveCount(1);
+
+  shared = [...shared.filter((n) => n !== 90), 81];
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByText("共有の会話 81 番")).toHaveCount(1);
+  await expect(page.getByText("共有の会話 90 番")).toHaveCount(0);
+  await expect(page.getByText("共有の会話 100 番")).toHaveCount(1);
+});
