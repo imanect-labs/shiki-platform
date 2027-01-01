@@ -15,16 +15,27 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg"],
+    "targets": ["nsis", "msi", "dmg"],
+    "publisher": "Imanect Labs",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
     },
     "windows": {
+      "allowDowngrades": false,
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["Japanese"]
+        "languages": ["Japanese"],
+        "installerHooks": "../installer/windows/hooks.nsh"
+      },
+      "wix": {
+        "upgradeCode": "5ad6d8e1-0cca-4036-862f-a17d3bb9e0ac",
+        "language": { "ja-JP": { "localePath": "../installer/windows/ja-JP.wxl" } },
+        "fragmentPaths": ["../installer/windows/uninstall.wxs"],
+        "componentGroupRefs": ["ShikiUninstallCleanup"]
       }
     }
   }

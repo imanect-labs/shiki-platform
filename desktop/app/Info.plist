@@ -10,5 +10,14 @@
 	<array>
 		<string>ja</string>
 	</array>
+	<!-- 次は、保護されたフォルダを使うときに、OS が許可を尋ねる画面に出す理由。 -->
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Shiki の画面から保存したファイルを書き込み、選んだファイルを読み込みます。</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>あなたが選んだファイルやフォルダを、Shiki で使います。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>あなたが選んだファイルやフォルダを、Shiki で使います。</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>あなたが選んだ、取り外せるディスクのファイルを、Shiki で使います。</string>
 </dict>
 </plist>

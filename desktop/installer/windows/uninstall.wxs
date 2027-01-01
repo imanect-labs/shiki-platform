@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tauri の MSI に足す片付け。tauri.conf.json の fragmentPaths と componentGroupRefs（空の ComponentGroup を参照させて、
+  この Fragment を MSI に入れる）。Tauri はこのファイルを handlebars に通す。
+
+  アンインストールのときに、ログイン時の起動の登録を消す。消すのは、今サインインしている利用者の分のうち、この MSI が
+  入れた実行ファイルを指すものだけ（利用者ごとのインストーラーの分は残す）。サインインしていない利用者の分は、指す先の
+  無い値として残り、Windows は何もしない。利用者のデータには触らない。
+
+  入れ先は、コードに埋め込まずに HKLM の値から読む（管理者が選べるパスなので、' があるとコードとして読まれる）。
+  その値が消える前（RemoveRegistryValues の前）に動かす。
+
+  値の中の [\{] と [\}] は、MSI の書式で波かっこそのものを表す。handlebars は \{{ を置き換えないので、置き換える
+  名前の直前に \ を書かない。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="ShikiUninstallCleanup" />
+
+    <Property Id="ARPCOMMENTS" Value="!(loc.ShikiArpComments)" />
+
+    <CustomAction Id="SetShikiRemoveAutostart" Property="ShikiRemoveAutostart"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$ErrorActionPreference='SilentlyContinue'; $n='{{product_name}}'; $d=(Get-ItemProperty -LiteralPath ('HKLM:\SOFTWARE\' + '{{manufacturer}}' + '\' + $n)).InstallDir; if ($d) [\{] foreach ($u in Get-ChildItem Registry::HKEY_USERS) [\{] $v='Registry::' + $u.Name + '\Software\Microsoft\Windows\CurrentVersion'; $c=(Get-ItemProperty -LiteralPath ($v + '\Run')).$n; if ($c -and $c.ToLower().Contains($d.ToLower())) [\{] Remove-ItemProperty -LiteralPath ($v + '\Run') -Name $n; Remove-ItemProperty -LiteralPath ($v + '\Explorer\StartupApproved\Run') -Name $n [\}] [\}] [\}]&quot;" />
+    <!-- 片付けに失敗しても、アンインストールは続ける。 -->
+    <CustomAction Id="ShikiRemoveAutostart" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred"
+      Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SetShikiRemoveAutostart" Before="ShikiRemoveAutostart">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="ShikiRemoveAutostart" Before="RemoveRegistryValues">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
