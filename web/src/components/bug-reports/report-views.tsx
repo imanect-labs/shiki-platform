@@ -19,8 +19,11 @@ import {
 } from "@/components/ui/dialog";
 import {
   CATEGORIES,
+  CATEGORY_ONLY_TITLE,
+  editedAfterSubmission,
   fieldsFor,
   requiresContent,
+  withCategory,
   type Category,
   type Content,
 } from "./report-fields";
@@ -64,11 +67,12 @@ class RequestError extends Error {
 async function refusal(res: Response): Promise<string | undefined> {
   if (res.status !== 400 && res.status !== 403) return undefined;
   const body = (await res.json().catch(() => null)) as Partial<
-    Schema["BugReportRefusedBody"]
+    Schema["BugReportErrorBody"]
   > | null;
   return body?.code === "content_sharing_disabled" ||
-    body?.code === "consent_required"
-    ? body.message
+    body?.code === "consent_required" ||
+    body?.code === "content_required"
+    ? (body.message ?? undefined)
     : undefined;
 }
 async function request<T>(
@@ -133,7 +137,7 @@ function ErrorNotice({ error, retry }: { error: string; retry?: () => void }) {
     </div>
   ) : null;
 }
-function useRefresh(load: () => Promise<unknown>) {
+function useRefresh(load: () => Promise<void>) {
   useEffect(() => {
     void load();
     const focus = () => {
@@ -330,7 +334,7 @@ function ContentFields({
       <CategorySelect
         contentAllowed
         value={content.category}
-        onChange={(category) => setContent({ ...content, category })}
+        onChange={(category) => setContent(withCategory(content, category))}
       />
       {fieldsFor(content.category).map(({ key, input: label }) => {
         const max = key === "title" ? 200 : 2000;
@@ -415,7 +419,7 @@ export function NewReport({
     : {
         ...empty,
         category: content.category,
-        title: "不具合報告（カテゴリのみ）",
+        title: CATEGORY_ONLY_TITLE,
       };
   const reload = useCallback(async (id?: string) => {
     const [latestPolicy, detail] = await Promise.all([
@@ -580,7 +584,9 @@ export function NewReport({
               <CategorySelect
                 contentAllowed={false}
                 value={content.category}
-                onChange={(category) => setContent({ ...content, category })}
+                onChange={(category) =>
+                  setContent(withCategory(content, category))
+                }
               />
             </>
           )}
@@ -671,13 +677,19 @@ export function ReportDetailView({
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
+  // 操作の結果の案内。自動更新の成否では消さず、次の操作か読み直しのボタンで消す。
+  const [notice, setNotice] = useState("");
+  // 最後に始めた読み込みの番号。遅れて届いた古い応答で、新しい表示を上書きしない。
+  const latest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
   const load = useCallback(async () => {
+    const current = ++latest.current;
     try {
       const d = await request<Detail>(
         `${admin ? "/org-admin" : ""}/bug-reports/${id}`,
       );
+      if (current !== latest.current) return;
       // 下書きフォームは独自の編集状態を保持する。自動更新で再初期化しない。
       setDetail((previous) =>
         !admin &&
@@ -687,19 +699,18 @@ export function ReportDetailView({
           : d,
       );
       setError("");
-      return true;
     } catch (e) {
+      if (current !== latest.current) return;
       if (e instanceof RequestError && [403, 404].includes(e.status))
         setDetail(null);
       setError(message(e));
-      return false;
     }
   }, [id, admin]);
   useRefresh(load);
   async function act(operation: string) {
     if (!detail || busy) return;
     setBusy(true);
-    setError("");
+    setNotice("");
     try {
       await request(
         `${admin ? "/org-admin" : ""}/bug-reports/${id}/${operation}`,
@@ -708,9 +719,8 @@ export function ReportDetailView({
       );
       await load();
     } catch (e) {
-      // 読み直しは成功すると案内を消し、失敗するとその理由を出す。成功した後に競合の案内を出し直す。
-      if (!(e instanceof RequestError && e.status === 409) || (await load()))
-        setError(message(e));
+      setNotice(message(e));
+      if (e instanceof RequestError && e.status === 409) await load();
     } finally {
       setBusy(false);
     }
@@ -724,9 +734,26 @@ export function ReportDetailView({
         retryRefresh={() => void load()}
       />
     );
+  const submission = detail?.submission;
+  // 管理者には提出した内容だけが届く。本人には、提出後に変えた内容を今の報告として見せる。
+  const edited =
+    !admin &&
+    !!detail &&
+    !!submission &&
+    editedAfterSubmission(
+      detail.report.content,
+      submission.content,
+      submission.content_consent,
+    );
   return (
     <Frame admin={admin}>
-      <ErrorNotice error={error} retry={() => void load()} />
+      <ErrorNotice
+        error={error || notice}
+        retry={() => {
+          setNotice("");
+          void load();
+        }}
+      />
       {!detail && !error ? <p role="status">読み込み中…</p> : null}
       {detail ? (
         <>
@@ -738,8 +765,18 @@ export function ReportDetailView({
             </p>
           ) : null}
           <ContentPreview
-            content={detail.submission?.content ?? detail.report.content}
+            content={
+              submission && !edited ? submission.content : detail.report.content
+            }
           />
+          {submission && edited ? (
+            <section className="space-y-3">
+              <h3 className="text-sm font-medium">
+                前回提出した内容（その後に下書きで変更しています）
+              </h3>
+              <ContentPreview content={submission.content} />
+            </section>
+          ) : null}
           {detail.submission ? (
             <div className="space-y-2 text-sm">
               <p>

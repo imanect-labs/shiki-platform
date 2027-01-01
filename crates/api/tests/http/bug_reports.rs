@@ -243,6 +243,31 @@ async fn feature_request_http_follows_bug_flow_and_explains_refusals() {
     assert_eq!(body["code"], "consent_required");
     assert!(body["message"].as_str().unwrap().contains("同意"));
 
+    // 同意の未指定も同じ理由で断る。
+    let mut missing = submit(&report["rev"], false);
+    missing.as_object_mut().unwrap().remove("consent");
+    let (status, body) = call(&app, "POST", &format!("{path}/submit"), missing).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "consent_required");
+    // 自動で入る題名だけの要望は受け付けない。
+    let mut blank = content.clone();
+    for (key, value) in [
+        ("title", "不具合報告（カテゴリのみ）"),
+        ("symptom", ""),
+        ("expected_behavior", ""),
+    ] {
+        blank[key] = json!(value);
+    }
+    let (status, body) = call(&app, "POST", "/bug-reports", blank).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "content_required");
+    // 種別によらない入力の誤りも、同じ形の本文で返す。
+    let mut invalid = content.clone();
+    invalid["symptom"] = json!("<b>");
+    let (status, body) = call(&app, "POST", "/bug-reports", invalid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+
     // 提出 → 差し戻し → 下書きに戻す → 再提出 → 承認 → 取り下げが不具合と同じに動く。
     let mut rev = report["rev"].clone();
     for (operation, body, expected) in [

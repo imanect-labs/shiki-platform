@@ -51,3 +51,28 @@ export function fieldsFor(category: Category): readonly Field[] {
 export function requiresContent(category: Category): boolean {
   return category === "feature_request";
 }
+
+/** 本文を共有しない報告に自動で入れる題名。 */
+export const CATEGORY_ONLY_TITLE = "不具合報告（カテゴリのみ）";
+
+/** 種別を変える。自動で入った題名は、本文が要る種別へ持ち越さない（利用者に書いてもらう）。 */
+export function withCategory(content: Content, category: Category): Content {
+  return requiresContent(category) && content.title === CATEGORY_ONLY_TITLE
+    ? { ...content, category, title: "" }
+    : { ...content, category };
+}
+
+/** 本人が提出した後に、下書きへ戻して内容を変えたか。共有しなかった本文は提出に残らないので種別で見る。 */
+export function editedAfterSubmission(
+  current: Content,
+  submitted: Content,
+  shared: boolean,
+): boolean {
+  return (
+    current.category !== submitted.category ||
+    (shared &&
+      fieldsFor(current.category).some(
+        ({ key }) => current[key] !== submitted[key],
+      ))
+  );
+}

@@ -37,6 +37,9 @@ impl BugReportStatus {
     }
 }
 
+/// 本文を共有しない報告に自動で入れる題名。
+const CATEGORY_ONLY_TITLE: &str = "不具合報告（カテゴリのみ）";
+
 /// 添付・会話参照・任意環境 JSON は受け取らない閉じた DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -94,10 +97,14 @@ impl ReportContent {
         }
         Ok(())
     }
+    /// 本文が要る種別なのに、題名が自動で入ったまま（利用者が何も書いていない）か。
+    pub(crate) fn lacks_required_content(&self) -> bool {
+        self.category.requires_content() && self.title.trim() == CATEGORY_ONLY_TITLE
+    }
     pub(crate) fn metadata_only(&self) -> Self {
         Self {
             category: self.category,
-            title: "不具合報告（カテゴリのみ）".into(),
+            title: CATEGORY_ONLY_TITLE.into(),
             symptom: String::new(),
             steps_tried: String::new(),
             expected_behavior: String::new(),
@@ -137,7 +144,8 @@ pub struct BugReport {
 pub enum Command {
     Submit {
         policy_rev: i64,
-        consent: bool,
+        /// 未指定は同意とみなさない。断る理由を種別で分けるため、未指定のまま受け取る。
+        consent: Option<bool>,
         notice_version: String,
     },
     Approve,

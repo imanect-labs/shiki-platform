@@ -147,6 +147,70 @@ test("管理者は受信箱と詳細で、機能の要望を不具合と見分�
   await shot(page, "request-admin-detail");
 });
 
+test("遅れて届いた自動更新は、409 の案内と読み直した表示を上書きしない", async ({
+  page,
+}) => {
+  await loginReport(page);
+  let status = "pending_approval";
+  let hold = false;
+  let held = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/api\/org-admin\/bug-reports\/.+$/, async (route) => {
+    if (route.request().method() === "POST") {
+      status = "queued";
+      return route.fulfill({ status: 409, json: {} });
+    }
+    const json = {
+      report: { ...report, status },
+      submission: {
+        content,
+        content_consent: true,
+        sink_profile_id: "github",
+        sink_config_version: 1,
+        notice_version: "bug-report-v1",
+        approved_by: null,
+        rejection_reason: null,
+      },
+    };
+    if (hold) {
+      hold = false;
+      held++;
+      await gate;
+    }
+    return route.fulfill({ json });
+  });
+  await page.goto(`/admin/bug-reports/${report.id}`);
+  const approve = page.getByRole("button", { name: "承認する" });
+  await expect(approve).toBeVisible();
+  // 承認前の状態を読んだ自動更新の応答を止めておく。
+  hold = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => held).toBe(1);
+  await approve.click();
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: "別の画面で内容が更新されました" });
+  await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
+  await expect(notice).toBeVisible();
+  const late = page.waitForResponse((r) => r.url().endsWith(report.id));
+  release();
+  await (await late).finished();
+  await page.waitForTimeout(300);
+  await expect(approve).toHaveCount(0);
+  await expect(notice).toBeVisible();
+  // 次の自動更新が成功しても、操作の案内は残る。
+  const next = page.waitForResponse((r) => r.url().endsWith(report.id));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await (await next).finished();
+  await page.waitForTimeout(300);
+  await expect(notice).toBeVisible();
+  await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
+  await expect(approve).toHaveCount(0);
+});
+
 test("承認必須のON/OFFと設定の409を表示する", async ({ page }) => {
   await loginReport(page);
   let current = { ...policy };
