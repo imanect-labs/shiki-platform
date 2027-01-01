@@ -335,7 +335,8 @@ impl StorageService {
 
     // --- 内部ヘルパ ---
 
-    /// 認可 check（deny は監査して Forbidden）。
+    /// 認可 check（deny は監査して Forbidden）。書込/管理系の権限判定で、即時の剥奪の反映は不要なので低レイテンシの
+    /// 既定で問い合わせる。
     #[allow(clippy::too_many_arguments)] // check + 監査記録に必要なフィールド一式。
     pub(crate) async fn require(
         &self,
@@ -347,15 +348,35 @@ impl StorageService {
         object_id: &str,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        // 書込/管理系の権限判定。即時剥奪反映は不要なので低レイテンシ既定で問い合わせる。
+        self.require_with(
+            ctx,
+            relation,
+            object,
+            action,
+            object_type,
+            object_id,
+            Consistency::MinimizeLatency,
+            trace_id,
+        )
+        .await
+    }
+
+    /// [`Self::require`] の整合の強さを選べる版。
+    #[allow(clippy::too_many_arguments)] // check + 監査記録に必要なフィールド一式。
+    pub(crate) async fn require_with(
+        &self,
+        ctx: &AuthContext,
+        relation: Relation,
+        object: &FgaObject,
+        action: AuditAction,
+        object_type: &str,
+        object_id: &str,
+        consistency: Consistency,
+        trace_id: Option<&str>,
+    ) -> Result<(), StorageError> {
         let allowed = self
             .authz
-            .check(
-                &ctx.subject(),
-                relation,
-                object,
-                Consistency::MinimizeLatency,
-            )
+            .check(&ctx.subject(), relation, object, consistency)
             .await?;
         if !allowed {
             self.audit

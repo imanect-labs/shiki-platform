@@ -103,7 +103,7 @@ pub(super) const ORG_SUBJECT: &str = "org";
 /// 移動は中のノードの変化の行も残すので、これがその行より前に並べば（[`touch_barrier`]）、付いた後の権限で 1 回だけ届く。
 const BARRIER_SUBJECT: &str = "!";
 
-/// 親のタプルが付くのを待ってから、その下を出し直す印。中のノードの変化の行が残らないとき（同じ親への移動のやり直しで
+/// 親のタプルが付くのを待ってから、その下を出し直す印。中のノードの変化の行が残らないとき（移動のやり直しや改名で
 /// タプルを直した・確定できなかった移動を戻した・記録を始める直前の移動）に使う。
 pub(super) const MOVED_SUBJECT: &str = "*";
 
@@ -157,26 +157,6 @@ pub async fn note_editor_change(
             error.kind = crate::span_err::storage_kind(&e),
             node_id = %folder_id,
             "編集権限の変化を、フォルダの変更の記録に残せませんでした"
-        );
-    }
-}
-
-/// 移動の確定に失敗して旧親のタプルを戻したことを残す（外している間に「見えない」と読んだ人に、もう一度届ける）。
-///
-/// 移動そのものは、同じトランザクションで [`MOVED_SUBJECT`] を残す。ここは確定できなかったときだけなので、残せなければ
-/// ログに出して終える。
-pub(super) async fn note_move_undone(pool: &PgPool, ctx: &AuthContext, node_id: Uuid) {
-    let noted = async {
-        let mut tx = begin_tenant_tx(pool, ctx.tenant()).await?;
-        touch_access(&mut tx, ctx.tenant_id(), ctx.org(), node_id, MOVED_SUBJECT).await?;
-        tx.commit().await?;
-        Ok::<(), StorageError>(())
-    };
-    if let Err(e) = noted.await {
-        tracing::warn!(
-            error.kind = crate::span_err::storage_kind(&e),
-            node_id = %node_id,
-            "確定できなかった移動を、フォルダの変更の記録に残せませんでした"
         );
     }
 }

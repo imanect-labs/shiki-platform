@@ -7,6 +7,8 @@
 //! - `DELETE /trash/{id}`: 持ち主でない editor は 403（消えない）。ゴミ箱に無い・削除したフォルダの中は、
 //!   `code` を持つ 409。持ち主は 204 で、配下のファイルも見つからなくなる。
 //! - `POST /trash/empty`: 空の `cursor` は先頭から・読めない `cursor` は 400・CSRF の無い呼び出しは 403。
+//! - `DELETE`・`PATCH` の `/files/{id}`・`/folders/{id}` に付ける条件（`base_version`・`only_if_empty`）: 合わなければ
+//!   `code` を持つ 409 で何も変わらず、権限の無い人には版を返さない。読めない値は 400。
 //! - `PUT /admin/tenants/{tenant_id}/trash-retention` のハンドラ: 範囲・省略・桁溢れは 400、無いテナントは 404、
 //!   設定と監査が残る（ルートの登録と provisioner の認可は `server_tests`・`auth_flow` が確かめる）。
 //!
@@ -415,6 +417,96 @@ fn ts(v: &Value) -> DateTime<Utc> {
     )
     .unwrap()
     .with_timezone(&Utc)
+}
+
+/// 削除・移動・改名の条件（`base_version`・`only_if_empty`）を、ルータを通して確かめる。
+#[tokio::test]
+async fn drive_write_conditions_over_http() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let dir = env
+        .storage
+        .create_folder(&alice, None, "条件", None)
+        .await
+        .unwrap()
+        .id;
+    env.wait_check(
+        "alice",
+        Relation::Editor,
+        &alice.ns().folder(&dir.to_string()),
+    )
+    .await;
+    let file = env.write("alice", Some(dir), "a.txt").await;
+    let (file_path, dir_path) = (format!("/files/{file}"), format!("/folders/{dir}"));
+    let stale = |v: i64| json!({"status": 409, "title": "Conflict", "code": "version_conflict", "current_version": v});
+
+    // 改名で版が 2 になる。正しい版なら通る。
+    for (path, name) in [(&file_path, "b.txt"), (&dir_path, "条件2")] {
+        let body = json!({"name": name, "base_version": 1});
+        let (st, node) = env
+            .send(env.req("PATCH", "alice", path, Some(&body), true))
+            .await;
+        assert_eq!(
+            (st, &node["version"]),
+            (StatusCode::OK, &json!(2)),
+            "{node}"
+        );
+        // 同じ版をもう一度申告すると、改名でも移動でも 409。
+        for body in [body, json!({"parent_id": null, "base_version": 1})] {
+            let got = env
+                .send(env.req("PATCH", "alice", path, Some(&body), true))
+                .await;
+            assert_eq!(got, (StatusCode::CONFLICT, stale(2)), "{path}");
+        }
+        let got = env
+            .send(env.req(
+                "DELETE",
+                "alice",
+                &format!("{path}?base_version=1"),
+                None,
+                true,
+            ))
+            .await;
+        assert_eq!(got, (StatusCode::CONFLICT, stale(2)), "{path}");
+        // 読めない条件を黙って無視して消さない。
+        for q in ["base_version=", "base_version=x"] {
+            let (st, _) = env
+                .send(env.req("DELETE", "alice", &format!("{path}?{q}"), None, true))
+                .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{path}?{q}");
+        }
+        // bob には何も共有していない: 版が合っていても違っていても同じ 403 で、版は出ない。
+        for v in [1, 2] {
+            let (st, body) = env
+                .send(env.req(
+                    "DELETE",
+                    "bob",
+                    &format!("{path}?base_version={v}"),
+                    None,
+                    true,
+                ))
+                .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+            assert!(body.get("current_version").is_none(), "{body}");
+        }
+    }
+
+    // 中が空のときだけ: ファイルがあるうちは別の code の 409、ゴミ箱へ移した後は通る。
+    let empty_path = format!("{dir_path}?base_version=2&only_if_empty=true");
+    let got = env
+        .send(env.req("DELETE", "alice", &empty_path, None, true))
+        .await;
+    assert_eq!(
+        got,
+        (
+            StatusCode::CONFLICT,
+            json!({"status": 409, "title": "Conflict", "code": "folder_not_empty"})
+        )
+    );
+    for path in [&format!("{file_path}?base_version=2"), &empty_path] {
+        let (st, body) = env.send(env.req("DELETE", "alice", path, None, true)).await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "{path}: {body}");
+    }
 }
 
 /// 一覧・1 件の完全削除・空にするを、ルータを通して確かめる。

@@ -885,6 +885,26 @@ async fn edit_rights_inherited_after_a_move_are_delivered() {
             .unwrap();
         c.drain(&env, &env.bob, inside, 1).await;
         assert!(c.items[&file].5, "中のファイルにも届く");
+        // 改名でも、失われた親のタプルは付け直される。直ったことが中のファイルにも届く。
+        env.authz
+            .delete_tuple(&parent, Relation::Parent, &obj)
+            .await
+            .unwrap();
+        env.service.rename_file(a, file, "a2", None).await.unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert!(!c.items[&file].5, "タプルが欠けている間の権限");
+        env.service
+            .update_folder(a, top, Some("改名"), None, None)
+            .await
+            .unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert!(c.items[&file].5, "直った後の権限");
+        // タプルが欠けていない改名では、中を出し直さない。
+        env.service
+            .update_folder(a, top, Some("改名2"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(c.drain(&env, &env.bob, inside, 100).await, 1);
         assert_eq!(c.items, truth(&env, &env.bob, inside).await);
     })
     .await;

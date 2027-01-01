@@ -15,7 +15,7 @@ use authz::{
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -69,6 +69,11 @@ pub struct StorageService {
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
     /// フォルダの変化の取得（[`StorageService::folder_changes`]）を同じ人が呼べる間隔の上限（プロセス内）。
     changes_limiter: share_link_ratelimit::RedeemRateLimiter,
+    /// 親のタプルを付け替える処理（移動の全体と、改名の後の付け直し）の並行数（プロセス内）。DB の接続と行のロックを
+    /// 持ったまま OpenFGA を待つので、この処理が占有する接続をプールの半分までに絞る。この処理が押さえている行や
+    /// 監査のチェーンを待つほかの書き込み（内容の保存・削除・復元など）は、接続を持って待つが、絞らない。
+    /// 枠は DB の接続を取る前に取り、行を押さえたまま枠を待たない（枠を持つ側がその行を待つと、進まなくなる）。
+    parent_swaps: Arc<Semaphore>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -143,6 +148,7 @@ impl StorageService {
         max_upload_size: i64,
     ) -> Self {
         let audit = AuditRecorder::new(db.clone());
+        let swaps = (db.options().get_max_connections() / 2).max(1);
         StorageService {
             content: crate::blob_storage::BlobStorage::new(db.clone(), store.clone()),
             db,
@@ -158,6 +164,7 @@ impl StorageService {
                 chrono::Duration::seconds(60),
                 FOLDER_CHANGES_PER_MINUTE,
             ),
+            parent_swaps: Arc::new(Semaphore::new(swaps as usize)),
         }
     }
 
@@ -204,6 +211,7 @@ mod move_rename;
 mod node_scan;
 mod org_snapshot;
 mod org_template;
+mod placement;
 mod post_filter;
 mod proposal;
 mod purge;
@@ -252,6 +260,7 @@ pub use purge_empty::{
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
+pub use trash::FolderDeleteCondition;
 pub use workspace_io::WriteAtOutcome;
 
 fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {

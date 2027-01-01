@@ -155,12 +155,12 @@ impl From<storage::StorageError> for ApiError {
             SE::NotFound => ApiError::NotFound,
             SE::Conflict | SE::IdempotencyConflict => ApiError::Conflict,
             // 版の衝突は今の版を返す（クライアントが「最新を開く／上書き」を選べるように）。
-            SE::VersionConflict { current } => ApiError::ConflictJson(json!({
-                "status": 409,
-                "title": "Conflict",
-                "code": "version_conflict",
-                "current_version": current,
-            })),
+            SE::VersionConflict { current } => ApiError::ConflictJson(crate::error_body::to_body(
+                &crate::error_body::DriveConflictBody::version_conflict(current),
+            )),
+            SE::FolderNotEmpty => ApiError::ConflictJson(crate::error_body::to_body(
+                &crate::error_body::DriveConflictBody::folder_not_empty(),
+            )),
             SE::Locked => ApiError::ConflictJson(json!({
                 "status": 409,
                 "title": "ファイルが Office エディタで開かれています",
@@ -472,9 +472,20 @@ mod tests {
         assert!(matches!(ApiError::from(SE::Conflict), ApiError::Conflict));
         match ApiError::from(SE::VersionConflict { current: 7 }) {
             ApiError::ConflictJson(body) => {
-                assert_eq!(body["code"], "version_conflict");
-                assert_eq!(body["current_version"], 7);
+                // 本文の形を固定する（内容の更新の 409 と同じ）。
+                assert_eq!(
+                    body,
+                    json!({"status": 409, "title": "Conflict", "code": "version_conflict", "current_version": 7})
+                );
             }
+            other => panic!("unexpected: {other:?}"),
+        }
+        match ApiError::from(SE::FolderNotEmpty) {
+            // 件数などの中の情報を持たない。
+            ApiError::ConflictJson(body) => assert_eq!(
+                body,
+                json!({"status": 409, "title": "Conflict", "code": "folder_not_empty"})
+            ),
             other => panic!("unexpected: {other:?}"),
         }
         assert!(matches!(
