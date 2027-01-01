@@ -346,6 +346,7 @@ impl ChatWorker {
         let mut tools = self
             .base_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
             .await?;
+        self.push_pptx_tools(&mut tools, run, &cancel);
 
         let input_preview = history.last().map(message_preview).unwrap_or_default();
         let run_ctx = RunContext {

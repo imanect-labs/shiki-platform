@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     # 503 で返し、取り残しがスレッドプールと CPU を食い潰さないようにする（#405）。
     max_concurrent_parses: int = 2
     # 同時に走らせる見本の pptx の処理（/pptx/template/*）の上限。超えたら 503。
+    # server は 1 台あたり 4 つまでしか送らない（crates/office/src/pptx.rs の PARALLEL）。
     max_concurrent_templates: int = 4
     # 起動時にモデルを読み込んで空打ちしておく（バックグラウンド）。しないと、起動後や
     # 久しぶりの最初の検索が reranker の読み込み（torch の import を含めて十数秒）を待つ。

@@ -13,6 +13,7 @@ mod confirmed;
 mod numbers;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -159,6 +160,9 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
             "PowerPoint を作るサービスが混み合っていて、待っても順番が来ませんでした（ファイルは作っていません）。\
              サービスは動いているので、少し時間をおいて頼み直すよう利用者に伝えてください。",
         ),
+        PptxError::Stopped => {
+            ToolOutcome::error("生成が止められたので、作るのをやめました（ファイルは作っていません）。")
+        }
         PptxError::Worker(detail) => {
             tracing::warn!(kind = detail, "pptx の worker の呼び出しに失敗");
             ToolOutcome::error(
@@ -261,16 +265,24 @@ pub struct PptxCreateTool {
     sql: Arc<dyn DataSql>,
     run_id: Uuid,
     max_data_time: Duration,
+    stop: Arc<AtomicBool>,
 }
 
 impl PptxCreateTool {
-    /// `run_id` は、同じ回の中で同じ作成をやり直したときに 2 つ目を作らないために使う。
-    pub fn new(pptx: Arc<dyn PptxOps>, sql: Arc<dyn DataSql>, run_id: Uuid) -> Self {
+    /// `run_id` は、同じ回の中で同じ作成をやり直したときに 2 つ目を作らないために、`stop` は、生成が
+    /// 止められたら保存の前にやめるために使う。
+    pub fn new(
+        pptx: Arc<dyn PptxOps>,
+        sql: Arc<dyn DataSql>,
+        run_id: Uuid,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
         PptxCreateTool {
             pptx,
             sql,
             run_id,
             max_data_time: MAX_DATA_TIME,
+            stop,
         }
     }
 }
@@ -373,7 +385,8 @@ impl PptxCreateTool {
             Err(_) => {
                 return Err(ToolOutcome::error(
                     "資料の集計に時間がかかりすぎたため、やめました（ファイルは作っていません）。\
-                     SQL を軽くするか、表の数を減らしてください。",
+                     WHERE で行を絞るなど、SQL を軽くしてください。それでも終わらなければ、資料を小さく分けるか、\
+                     表の少ない見本を使うよう利用者に伝えてください。",
                 ))
             }
         }
@@ -746,6 +759,7 @@ impl Tool for PptxCreateTool {
                     parent_id: confirmed.parent_id,
                     name: &confirmed.name,
                     operation: &operation,
+                    stop: &self.stop,
                 },
                 trace_id,
             )

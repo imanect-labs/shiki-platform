@@ -18,7 +18,7 @@
 )]
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::po
 use base64::Engine as _;
 use office::pptx::{
     PptxCheck, PptxComposer, PptxContent, PptxCreate, PptxCreated, PptxError, SlotPicture,
-    SlotText, PPTX_CONTENT_TYPE,
+    SlotText, WorkerLimits, PPTX_CONTENT_TYPE, WORKER_BUSY,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::StorageService;
@@ -114,6 +114,8 @@ impl AuthzClient for ObjectAuthz {
 struct Hold {
     /// 残りの回数だけ、同時実行の上限として断る。
     busy: AtomicUsize,
+    /// 届いた要求の数。
+    received: AtomicUsize,
     started: tokio::sync::Notify,
     resume: tokio::sync::Notify,
 }
@@ -126,6 +128,7 @@ async fn mock_fill(
     let engine = base64::engine::general_purpose::STANDARD;
     let text = req["texts"][0]["text"].as_str().unwrap_or_default();
     let output = req["output"].as_bool().unwrap();
+    hold.received.fetch_add(1, SeqCst);
     if hold
         .busy
         .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
@@ -164,6 +167,7 @@ struct Env {
     authz: Arc<ObjectAuthz>,
     pptx: PptxComposer,
     hold: Arc<Hold>,
+    stop: AtomicBool,
     owner: AuthContext,
 }
 
@@ -207,6 +211,7 @@ async fn setup() -> Option<Env> {
         storage,
         authz,
         hold,
+        stop: AtomicBool::new(false),
         owner: ctx_for("alice", &format!("t-{}", Uuid::new_v4())),
     })
 }
@@ -242,6 +247,7 @@ impl Env {
             parent_id,
             name: "案内.pptx",
             operation,
+            stop: &self.stop,
         };
         self.pptx.create(who, request, None).await
     }
@@ -516,6 +522,109 @@ async fn busy_worker_is_waited_for() {
         .unwrap();
     assert_eq!(env.hold.busy.load(SeqCst), 0);
     assert_eq!(env.names().await, ["案内.pptx"]);
+}
+
+/// 混んだままなら、決まった回数で送るのをやめて、混雑として伝える。混んだ後の時間切れも同じ。
+#[tokio::test]
+async fn endless_congestion_is_reported_as_busy() {
+    let Some(mut env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content("slow", None), None)
+        .await
+        .unwrap();
+    env.hold.busy.store(100, SeqCst);
+    env.hold.received.store(0, SeqCst);
+    let made = env
+        .create(&env.owner, template, &checked, (None, None), "op")
+        .await;
+    assert!(
+        matches!(made, Err(PptxError::Worker(WORKER_BUSY))),
+        "{made:?}"
+    );
+    assert_eq!(env.hold.received.load(SeqCst), 3);
+
+    // 1 回混んだ後に枠を取れたが、処理が時間内に終わらない（混まなければ、ただの時間切れ）。
+    env.pptx = env.pptx.with_limits(WorkerLimits {
+        work: Duration::from_millis(300),
+        ..WorkerLimits::default()
+    });
+    for (busy, kind) in [(1, WORKER_BUSY), (0, "timeout")] {
+        env.hold.busy.store(busy, SeqCst);
+        let made = env
+            .create(&env.owner, template, &checked, (None, None), "op")
+            .await;
+        assert!(
+            matches!(made, Err(PptxError::Worker(k)) if k == kind),
+            "{made:?}"
+        );
+    }
+    assert!(env.names().await.is_empty());
+}
+
+/// このサーバーの中の順番は、大きな中身を送る前に待つ。
+#[tokio::test]
+async fn the_turn_is_waited_for_before_sending() {
+    let Some(mut env) = setup().await else { return };
+    env.pptx = env.pptx.with_limits(WorkerLimits {
+        wait: Duration::from_millis(300),
+        ..WorkerLimits::default()
+    });
+    let template = env.put("見本.pptx", b"PK template").await;
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content("slow", None), None)
+        .await
+        .unwrap();
+    env.hold.received.store(0, SeqCst);
+    let create = |op| env.create(&env.owner, template, &checked, (None, None), op);
+    let (a, b, c, d, late) =
+        tokio::join!(create("a"), create("b"), create("c"), create("d"), async {
+            while env.hold.received.load(SeqCst) < 4 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let late = create("late").await;
+            env.hold.resume.notify_waiters();
+            late
+        });
+    assert!(
+        matches!(late, Err(PptxError::Worker(WORKER_BUSY))),
+        "{late:?}"
+    );
+    assert!([a, b, c, d].iter().all(Result::is_ok));
+    assert_eq!(env.hold.received.load(SeqCst), 4, "待っている分は送らない");
+}
+
+/// 混雑を待つ間・作っている間に生成を止めたら、その後に枠が空いてもファイルはできない。
+#[tokio::test]
+async fn stopping_while_waiting_leaves_no_file() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    for (text, busy) in [("文", 1), ("slow", 0)] {
+        let checked = env
+            .pptx
+            .check(&env.owner, template, &content(text, None), None)
+            .await
+            .unwrap();
+        env.hold.busy.store(busy, SeqCst);
+        env.hold.received.store(0, SeqCst);
+        env.stop.store(false, SeqCst);
+        let (made, ()) = tokio::join!(
+            env.create(&env.owner, template, &checked, (None, None), "op"),
+            async {
+                while env.hold.received.load(SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                env.stop.store(true, SeqCst);
+            }
+        );
+        assert!(matches!(made, Err(PptxError::Stopped)), "{made:?}");
+        env.hold.resume.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(env.hold.received.load(SeqCst), 1, "送り直さない");
+        assert!(env.names().await.is_empty());
+    }
 }
 
 /// 絵の合計が上限を超える分は、読まずに見本の絵のままにする（1 枚分はみ出して送らない）。

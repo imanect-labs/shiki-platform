@@ -4,6 +4,7 @@
 //! できた bytes を StorageService へ新しいファイルとして保存する。worker はストレージも資料も読まない。
 //! Collabora は使わない（無い環境でも作れる）。見本も、前に作ったファイルも書き換えない。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use shiki_http_trace::TracedSend;
 use storage::{Node, OnNameTaken, StorageError, StorageService};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// PowerPoint（.pptx）の content_type。
@@ -24,8 +26,28 @@ const MAX_TEMPLATE_BYTES: i64 = 20 * 1024 * 1024;
 const MAX_PICTURE_BYTES: i64 = 10 * 1024 * 1024;
 /// 絵の合計の上限（できたファイルの上限＝worker の `max_edit_bytes` と同じ。これより多くは入らない）。
 const MAX_PICTURES_TOTAL: i64 = 20 * 1024 * 1024;
-/// worker の 1 つの処理にかける時間の上限（混んでいて送り直す分も含む）。
-const WORKER_TIMEOUT: Duration = Duration::from_mins(1);
+/// worker へ同時に送る数（worker の `max_concurrent_templates` の既定と同じ）。
+const PARALLEL: usize = 4;
+/// ほかのサーバーの分で worker がふさがっていたときに、送る回数の上限（最初の 1 回を含む）。
+const MAX_SENDS: u32 = 3;
+/// 止められたかを見る間隔。
+const STOP_POLL: Duration = Duration::from_millis(200);
+
+/// worker を待つ時間の上限。順番を待つ時間と、1 回の処理の時間は分けて数える。
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerLimits {
+    pub wait: Duration,
+    pub work: Duration,
+}
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        WorkerLimits {
+            wait: Duration::from_mins(1),
+            work: Duration::from_mins(1),
+        }
+    }
+}
 
 /// [`PptxError::Worker`] の種別のうち、止まっているのではなく混んでいるもの。
 pub const WORKER_BUSY: &str = "busy";
@@ -41,6 +63,9 @@ pub enum PptxError {
     /// worker につながらない・応答がおかしい。中身は種別だけ（文言には文書の中身が混ざりうるので持たない）。
     #[error("pptx を作るサービスのエラー: {0}")]
     Worker(&'static str),
+    /// 利用者が生成を止めた。
+    #[error("生成が止められました")]
+    Stopped,
     #[error(transparent)]
     Storage(StorageError),
 }
@@ -210,7 +235,7 @@ struct SavedFile {
     version: i64,
 }
 
-/// worker の 422 と 503（`{"detail": {"error", "detail"}}`）。
+/// worker の 422（`{"detail": {"error", "detail"}}`）。
 #[derive(Deserialize)]
 struct Refusal {
     detail: RefusalDetail,
@@ -218,8 +243,6 @@ struct Refusal {
 
 #[derive(Deserialize)]
 struct RefusalDetail {
-    #[serde(default)]
-    error: String,
     detail: String,
 }
 
@@ -236,6 +259,8 @@ pub struct PptxCreate<'a> {
     pub name: &'a str,
     /// 同じ作成をやり直したときに、2 つ目を作らずに前の結果を返すための印。
     pub operation: &'a str,
+    /// 立ったら、保存の前ならやめる。
+    pub stop: &'a AtomicBool,
 }
 
 /// できたファイル。
@@ -252,6 +277,8 @@ pub struct PptxComposer {
     http: reqwest::Client,
     worker_base_url: String,
     storage: Arc<StorageService>,
+    turns: Semaphore,
+    limits: WorkerLimits,
 }
 
 impl PptxComposer {
@@ -261,7 +288,16 @@ impl PptxComposer {
             http,
             worker_base_url: worker_base_url.trim_end_matches('/').to_string(),
             storage,
+            turns: Semaphore::new(PARALLEL),
+            limits: WorkerLimits::default(),
         }
+    }
+
+    /// 待つ時間の上限を変える（既定は [`WorkerLimits::default`]）。
+    #[must_use]
+    pub fn with_limits(mut self, limits: WorkerLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// 見本を読む（viewer）。
@@ -342,11 +378,6 @@ impl PptxComposer {
         request: PptxCreate<'_>,
         trace_id: Option<&str>,
     ) -> Result<PptxCreated, PptxError> {
-        let PptxCreate {
-            template_id,
-            content,
-            ..
-        } = request;
         let digest = storage::content_address::sha256_hex(request.operation.as_bytes());
         let key = format!("pptx-create:{digest}");
         // 保存した後、会話の記録の前に落ちた回のやり直し（2 つ目を作らない）。
@@ -362,6 +393,52 @@ impl PptxComposer {
                 notes: Vec::new(),
             });
         }
+        // 保存の前までは、止められたらすぐやめる（何も残っていない）。保存は途中で切らずに最後まで行う。
+        let built = tokio::select! {
+            biased;
+            () = stopped(request.stop) => return Err(PptxError::Stopped),
+            built = self.build(ctx, request, trace_id) => built?,
+        };
+        if request.stop.load(Ordering::Relaxed) {
+            return Err(PptxError::Stopped);
+        }
+        let (bytes, notes) = built;
+        let saved = self
+            .storage
+            .write_file_internal_idempotent(
+                ctx,
+                request.parent_id,
+                request.name,
+                &bytes,
+                PPTX_CONTENT_TYPE,
+                OnNameTaken::AddNumber,
+                &key,
+                &digest,
+                trace_id,
+            )
+            .await?;
+        let saved: SavedFile = serde_json::from_value(saved)
+            .map_err(|e| PptxError::Storage(StorageError::Integrity(e.to_string())))?;
+        Ok(PptxCreated {
+            id: saved.id,
+            name: saved.name,
+            version: saved.version,
+            notes,
+        })
+    }
+
+    /// worker に作らせ、保存してよいかを確かめる（まだ保存しない）。
+    async fn build(
+        &self,
+        ctx: &AuthContext,
+        request: PptxCreate<'_>,
+        trace_id: Option<&str>,
+    ) -> Result<(Vec<u8>, Vec<String>), PptxError> {
+        let PptxCreate {
+            template_id,
+            content,
+            ..
+        } = request;
         let (sources, filled) = self.fill(ctx, template_id, content, true, trace_id).await?;
         if sources != *request.expected {
             return Err(PptxError::Refused(
@@ -389,28 +466,7 @@ impl PptxComposer {
         for id in used {
             self.readable(ctx, id, trace_id).await?;
         }
-        let saved = self
-            .storage
-            .write_file_internal_idempotent(
-                ctx,
-                request.parent_id,
-                request.name,
-                &bytes,
-                PPTX_CONTENT_TYPE,
-                OnNameTaken::AddNumber,
-                &key,
-                &digest,
-                trace_id,
-            )
-            .await?;
-        let saved: SavedFile = serde_json::from_value(saved)
-            .map_err(|e| PptxError::Storage(StorageError::Integrity(e.to_string())))?;
-        Ok(PptxCreated {
-            id: saved.id,
-            name: saved.name,
-            version: saved.version,
-            notes: filled.notes,
-        })
+        Ok((bytes, filled.notes))
     }
 
     async fn template(
@@ -492,45 +548,37 @@ impl PptxComposer {
         }
     }
 
-    /// worker を呼ぶ。同時実行の上限で断られたら、言われた時間を待って同じ中身を送り直す
+    /// worker を呼ぶ。見本と絵を含む大きな中身なので、**送る前に**このサーバーの中で順番を待つ。
+    /// ほかのサーバーの分で worker がふさがっていたときだけ、間を空けて決まった回数まで送り直す
     /// （上限の 503 は処理を始める前に返り、worker は何も保存しないので、重ねて送っても害が無い）。
     async fn post<B: Serialize + Sync, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
     ) -> Result<R, PptxError> {
-        let deadline = tokio::time::Instant::now() + WORKER_TIMEOUT;
+        let Ok(Ok(_turn)) = tokio::time::timeout(self.limits.wait, self.turns.acquire()).await
+        else {
+            return Err(PptxError::Worker(WORKER_BUSY));
+        };
+        let mut busy = 0;
         let resp = loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let resp = self
                 .http
                 .post(format!("{}/pptx/template/{path}", self.worker_base_url))
-                .timeout(left)
+                .timeout(self.limits.work)
                 .json(body)
                 .send_traced()
                 .await
-                .map_err(|e| {
-                    PptxError::Worker(if e.is_timeout() {
-                        "timeout"
-                    } else {
-                        "unreachable"
-                    })
-                })?;
-            if resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                .map_err(|e| call_failed(&e, busy > 0))?;
+            // 混んでいるときの 503 だけが `Retry-After` を持つ。
+            let Some(wait) = retry_after(&resp) else {
                 break resp;
-            }
-            let wait = retry_after(&resp);
-            let busy = resp
-                .json::<Refusal>()
-                .await
-                .is_ok_and(|r| r.detail.error == "busy");
-            if !busy {
-                return Err(PptxError::Worker("server_error"));
-            }
-            if tokio::time::Instant::now() + wait >= deadline {
+            };
+            busy += 1;
+            if busy == MAX_SENDS {
                 return Err(PptxError::Worker(WORKER_BUSY));
             }
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(wait * busy).await;
         };
         let status = resp.status();
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
@@ -548,21 +596,35 @@ impl PptxComposer {
                 "rejected"
             }));
         }
-        resp.json()
-            .await
-            .map_err(|_| PptxError::Worker("bad_response"))
+        resp.json().await.map_err(|e| call_failed(&e, busy > 0))
     }
 }
 
-/// `Retry-After`（秒）。無い・おかしいときは 2 秒。
-fn retry_after(resp: &reqwest::Response) -> Duration {
-    let seconds = resp
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2);
-    Duration::from_secs(std::cmp::max(seconds, 1))
+/// 混んでいるという返事なら、待つ時間。
+fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    if resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?;
+    let seconds: u64 = value.to_str().ok()?.parse().ok()?;
+    Some(Duration::from_secs(seconds.clamp(1, 10)))
+}
+
+/// 送受信の失敗の種別。混んでいた後の時間切れは、止まっているのではなく混雑として伝える。
+fn call_failed(e: &reqwest::Error, was_busy: bool) -> PptxError {
+    PptxError::Worker(match (e.is_timeout(), was_busy) {
+        (true, true) => WORKER_BUSY,
+        (true, false) => "timeout",
+        (false, _) if e.is_decode() => "bad_response",
+        (false, _) => "unreachable",
+    })
+}
+
+/// 止められるまで待つ。
+async fn stopped(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        tokio::time::sleep(STOP_POLL).await;
+    }
 }
 
 /// 大きさの上限で断られたときだけ、理由を分かる言葉にする。
