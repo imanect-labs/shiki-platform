@@ -22,7 +22,19 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 （required check の `ci-ok` が pending のまま固着しないため）。
 **チェックが 0 件なら CI は起動していない**（コンフリクトか未登録）。
 
-**マージは `ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー
+**PR の入れ先で、回る量が変わる。**
+
+| 入れ先 | 回るもの | 印 |
+| --- | --- | --- |
+| `develop`（ふつうの PR）・develop への push | 軽い検査: 書式・lint・型・選んだ単体テスト・Web の lint とビルド・SDK・Quality gates・cargo-deny など。`desktop/` を変えたら Desktop も | `full-ok` は skipped |
+| `main`（急ぎの直し・前からの PR） | 変更から選んだテスト。結合テスト・カバレッジ・E2E も含む | `full-ok` が success |
+| `main`（develop をまとめる `factory/release-*`） | 全量 | `full-ok` が success |
+
+軽い検査で回らないもの: Build shiki-server・Tabular runner・Sandbox gVisor・Coverage（結合テストと常に回す脅威テストを含む）・
+Mutants・Data・compose smoke・Web E2E。**触った所の分は手元で流す。** develop 宛ての PR の base を main に変えても CI は
+回り直さないので、main を取り込んで push する。
+
+**main 宛ての PR は、`ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー
 （`merge_group`）が docs 以外の変更を含む限り全量を回す。キューで落ちたら、PR では選ばれなかったテストが
 壊れている（選択規則の漏れか flaky）ので、PR に戻って直す。
 
@@ -208,7 +220,8 @@ export KEYCLOAK_TEST_URL=http://localhost:8081
 
 CI は 2 段で判定する（#921）。
 
-- **PR**: changes ジョブ（`scripts/ci-select.py`）が選んだテスト（変更したクレート＋依存するクレート＋常に回す脅威テスト）だけを計測し、**変更した行**の 80% 以上で判定する（`scripts/ci-select.py diff-coverage`）。未達の行はカバレッジコメントと Job Summary に出る。ローカルでは CI と同じ除外（ci.yml の coverage ジョブの `COV_IGNORE`）を付けて `cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COV_IGNORE"` の後に `python3 scripts/ci-select.py diff-coverage --lcov lcov.info --ignore "$COV_IGNORE" --base "$(git merge-base origin/main HEAD)" --head HEAD`（base は merge-base。`origin/main` を直接渡すと main 側の変更が混ざる）。ファイルの移動・改名は検出して動かしただけの行は数えないが、1000 行ゲートのための**分割**は移した行が新規行として数えられる。元が 80% 未満なら分割と同じ PR でテストを足すか、分割だけの PR にして理由を書く。
+- **PR（main 宛て）**: changes ジョブ（`scripts/ci-select.py`）が選んだテスト（変更したクレート＋依存するクレート＋常に回す脅威テスト）だけを計測し、**変更した行**の 80% 以上で判定する（`scripts/ci-select.py diff-coverage`）。未達の行はカバレッジコメントと Job Summary に出る。ローカルでは CI と同じ除外（ci.yml の coverage ジョブの `COV_IGNORE`）を付けて `cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COV_IGNORE"` の後に `python3 scripts/ci-select.py diff-coverage --lcov lcov.info --ignore "$COV_IGNORE" --base "$(git merge-base origin/main HEAD)" --head HEAD`（base は merge-base。develop 宛てなら `origin/develop` との merge-base。`origin/main` を直接渡すと main 側の変更が混ざる）。ファイルの移動・改名は検出して動かしただけの行は数えないが、1000 行ゲートのための**分割**は移した行が新規行として数えられる。元が 80% 未満なら分割と同じ PR でテストを足すか、分割だけの PR にして理由を書く。
+- **develop 宛ての PR**: 計測しない。新しい `.rs` を足したら、手元で測る。
 - **main**: 全テストを計測し、**workspace 総計の行カバレッジ**を `cargo llvm-cov report --fail-under-lines 80 --ignore-filename-regex "$COV_IGNORE"` で判定する（per-crate ではない）。PR の変更行が通っても、テストの無い新規ファイルが総計を下げると main で落ちる。
 
 **最頻の落とし穴**: 新規 API ルートファイル（`crates/api/src/routes/*.rs`）はハンドラを叩く HTTP テストが無いと 0〜30% になり、**総計を 80% 未満へ引きずり落とす**。過去に複数 PR がこれで落ちている。
@@ -237,7 +250,7 @@ cargo llvm-cov report --summary-only --ignore-filename-regex '<ci.yml と同じ 
 
 ## 既知の罠
 
-- **base には remote-tracking ref（`origin/main`）を使う。ローカルの `main` はしばしば古い。**
+- **base には remote-tracking ref（`origin/develop`、main 宛てなら `origin/main`）を使う。ローカルのブランチはしばしば古い。**
   worktree では特に放置されがちで、`git diff main...HEAD` が「このブランチで追加した」ファイルを
   何千件も誤検出する（実測: ローカル `main` 基準 2427 件 / `origin/main` 基準 1 件）。
   これはゲート選択・カバレッジ注意喚起・Phase 4 の独立レビューに渡す diff の全てを狂わせる。

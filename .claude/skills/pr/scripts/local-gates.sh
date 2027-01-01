@@ -33,7 +33,8 @@ cd "$ROOT"
 # `main...HEAD` が「このブランチで追加した」ファイルを何千件も誤検出する
 # （実測: ローカル main 基準 2427 件 / origin/main 基準 1 件）。
 if [ -z "$BASE" ]; then
-  BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || true
+  # 作業の PR は develop 宛て。develop が無ければ既定のブランチ（main）。main 宛ての PR は --base main を渡す。
+  BASE=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || true
   BASE=${BASE:-origin/main}
 elif git rev-parse --verify --quiet "origin/$BASE" >/dev/null; then
   BASE="origin/$BASE"

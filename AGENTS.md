@@ -15,14 +15,16 @@
 
 ## タスク開始時
 
-**main は古いことがある。着手前に必ず最新化し、そこからブランチを切る。**
+**作業は develop から切り、PR も develop 宛てに出す。** main には、develop が1日2回まとめて入る。
+手元のブランチは古いことがあるので、着手前に必ず最新化する。
 
 ```bash
-git fetch origin main
-git switch -c <branch-name> origin/main   # 作業中のブランチは git rebase origin/main
+git fetch origin develop
+git switch -c <branch-name> origin/develop   # 作業中のブランチは git rebase origin/develop
 ```
 
-- main で直接作業しない。1 タスク = 1 ブランチ = 1 GitHub Issue（手順は `dev-workflow` スキル）。
+- `develop` が無いとき（`git ls-remote --heads origin develop` が空）は、上の `develop` を `main` と読み替える。
+- main や develop で直接作業しない。1 タスク = 1 ブランチ = 1 GitHub Issue（手順は `dev-workflow` スキル）。
 - 実装前に `docs/design-caveats.md` に該当する落とし穴（PIT-*）が無いか確認する。
 - そのタスクがどのフェーズ・どの依存に属するかを `docs/roadmap.md` で確認する。
 
@@ -96,4 +98,4 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 - `dev-workflow` — ブランチ → Issue → 実装 → PR → close の進め方
 - `architecture-invariants` — 不変条件の詳細チェックリスト
 - `pr` — PR 作成から CI・AI レビュー通過までのループ
-- `merge` — `/pr` で緑にしてからマージキューに入れ、main に入るまで見届ける
+- `merge` — `/pr` で緑にしてからマージキューに入れ、入るまで見届ける

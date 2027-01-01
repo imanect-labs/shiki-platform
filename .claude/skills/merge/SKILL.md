@@ -45,6 +45,13 @@ gh pr view --json headRefOid -q .headRefOid        # ③ ① と一致するこ�
 SHA は**値として**控える。シェル変数に入れて済ませない。Bash ツールは呼び出しごとにシェル状態が消えるので、後の Step で
 `$GREEN_SHA` が空になり、`--match-head-commit ""` は**固定なし**として通ってしまう。以降の `<GREEN_SHA>` には控えた 40 桁をそのまま書く。
 
+## develop 宛ての PR
+
+develop 宛ての PR は、キューに並べない。Step 1 と Step 2 の確認（`baseRefName` は `develop`）が済んだら、
+`factory/merge-gate` が付く入れ方（ファクトリーの案件なら［マージ］、ほかは PR に `/factory merge` とコメント）で入れる。
+「develop に入った。main にはまだ入っていない」と報告し、main に入ったとは書かない。develop を main へまとめるのは
+ファクトリーが行う（`dev-workflow` スキル）。Step 3 と Step 4 は main 宛ての PR の手順。
+
 ## Step 2 — マージ前の確認
 
 ```bash
@@ -55,7 +62,7 @@ gh pr view --json number,url,state,isDraft,baseRefName,mergeable,headRefOid,clos
 | --- | --- | --- |
 | `state` | `OPEN` | 止めて報告 |
 | `isDraft` | `false` | draft のまま出したのが意図的か human に確認する（勝手に ready にしない） |
-| `baseRefName` | `main` | スタック PR。親 PR が main に入り、この PR の base が main に付け替わるまでマージしない。親のマージは human に確認する |
+| `baseRefName` | `main` | `develop` なら下の「develop 宛ての PR」へ。ほかはスタック PR。親 PR が main に入り、この PR の base が main に付け替わるまでマージしない。親のマージは human に確認する |
 | `mergeable` | `MERGEABLE` | `CONFLICTING` なら `git fetch origin main && git rebase origin/main` → push → **Step 1 に戻る**（HEAD が変わったので緑はやり直し）。`UNKNOWN` は数十秒待って再取得 |
 | `headRefOid` | 控えた `<GREEN_SHA>` と一致 | 緑の後に push がある。Step 1 に戻る |
 | `closingIssuesReferences` | 対応 Issue がある | 本文に `Closes #<n>` が無ければ足す（`dev-workflow` の規約） |
@@ -156,10 +163,10 @@ gh api repos/{owner}/{repo}/rules/branches/main --jq '[.[] | select(.type == "me
      「この merge commit の全量テストは未確認」と報告する（緑とは書かない）。
    - **落ちたら** `selection-gap` の Issue を確認し、この PR が原因なら直す PR を出す。
 
-3. ローカルを最新化する（次のタスクは `origin/main` から切る）:
+3. ローカルを最新化する（次のタスクは `origin/develop` から切る。無ければ `origin/main`）:
 
    ```bash
-   git fetch origin main
+   git fetch origin
    ```
 
    リモートブランチの削除はリポジトリの自動削除設定に任せる。手で消すのは human に頼まれた時だけ。

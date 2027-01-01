@@ -35,7 +35,7 @@ sed -n '/正本ドキュメント/,/^## /p' CLAUDE.md | grep -oE '(docs|\.claude
 ### 2. base が動いていないか確認する
 
 ```bash
-BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
+BASE=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
 git fetch origin --quiet
 # 分岐後に正本 / 規約ファイルが動いていたら、その差分は必ず読む
 git diff --stat "$(git merge-base "$BASE" HEAD)".."$BASE" -- CLAUDE.md AGENTS.md docs/ .claude/ scripts/

@@ -11,8 +11,10 @@ on:
   # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
   merge_group:
     types: [checks_requested]
+  # develop は検品の済んだ PR を先に入れるブランチ（手順は dev-workflow スキル）。PR も push も軽い検査だけを回し、
+  # 結合テスト・カバレッジ・E2E は、1 日 2 回 develop を main へまとめる PR（factory/release-*）で全量を回す。
   push:
-    branches: [main]
+    branches: [main, develop]
     paths-ignore:
       - "docs/**"
       - "*.md"
@@ -23,7 +25,8 @@ concurrency:
   # PR は新しい push で古い run を止める。main は止めない: rust-cache を保存するのは main だけ
   # （下記 save-if）で、キャンセルされた run は保存しないため、連続 push で main のキャッシュが
   # 一度も更新されなくなる（#920）。保留中の run は GitHub が 1 本しか保たないので溜まりはしない。
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # develop はキャッシュを保存せず、最新の先端だけ見ればよいので、古い run を止める。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
 
 # 既定の GITHUB_TOKEN を最小権限に絞る（各ジョブで必要に応じて昇格する）。
 permissions:
@@ -66,6 +69,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.select.outputs.full }}
+      # develop 宛ての軽い検査か。結合テスト・カバレッジ・E2E などの重いジョブを回さない。
+      light: ${{ steps.select.outputs.light }}
       rust: ${{ steps.select.outputs.rust }}
       web: ${{ steps.select.outputs.web }}
       python: ${{ steps.select.outputs.python }}
@@ -77,6 +82,8 @@ jobs:
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
       cargo_packages: ${{ steps.select.outputs.cargo_packages }}
       always_run_tests: ${{ steps.select.outputs.always_run_tests }}
+      # rust ジョブの分け方（軽い検査で選んだテストだけを回すときは 2 つ、ほかは 3 つ）。
+      rust_matrix: ${{ steps.select.outputs.rust_matrix }}
       # E2E と coverage を shard に分ける matrix（JSON・scripts/ci_shards.py が ci/test-timings.json の所要で割り当てる）。
       e2e_matrix: ${{ steps.select.outputs.e2e_matrix }}
       coverage_matrix: ${{ steps.select.outputs.coverage_matrix }}
@@ -91,11 +98,27 @@ jobs:
       - id: select
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
           BEFORE: ${{ github.event.before }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            python3 scripts/ci-select.py select --base HEAD^1 --head HEAD
+            if [ "$BASE_REF" = "develop" ]; then
+              # develop 宛ては軽い検査だけ。重いものは、develop を main へまとめる PR で回す。
+              python3 scripts/ci-select.py select --base HEAD^1 --head HEAD --light
+            elif [ "$HEAD_REF" = "develop" ] || [[ "$HEAD_REF" == factory/release-* ]]; then
+              # develop を main へまとめる PR は全量（docs だけなら、ほかの PR と同じく重いジョブは回さない）。
+              python3 scripts/ci-select.py select --base HEAD^1 --head HEAD --full-if-changed
+            else
+              python3 scripts/ci-select.py select --base HEAD^1 --head HEAD
+            fi
+          elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/develop" ]; then
+            # PR が重なった後の develop も、軽い検査で見る。push 前の先端が取れなければ HEAD^1（squash マージ）。
+            base=HEAD^1
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
+            python3 scripts/ci-select.py select --base "$base" --head HEAD --light
           elif [ "$EVENT" = "merge_group" ]; then
             # docs 以外の変更があれば全量。base を取れなければ迷わず全量に倒す。
             if git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
@@ -119,7 +142,7 @@ jobs:
               || echo "::warning::PR としての選択を出せなかった（selection-gap は突き合わせない）"
           fi
       - name: upload PR-equivalent selection (main・マージキュー)
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref != 'refs/heads/develop'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-selection
@@ -131,7 +154,7 @@ jobs:
   # 超えた・#1460）。fmt / clippy は partition 1、ir_lint・ts-rs は partition 2 が持つ（同じキャッシュを読むので
   # ジョブを分けても依存は作り直さない）。各 partition は全テストをビルドして自分の分だけ回す（hash で割り当て）。
   rust:
-    name: "Rust (fmt / clippy / test / build) ${{ matrix.partition }}/3"
+    name: "Rust (fmt / clippy / test / build) ${{ matrix.partition }}/${{ matrix.total }}"
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -140,7 +163,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3]
+        include: ${{ fromJSON(needs.changes.outputs.rust_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # フルワークスペースの target + rust-cache 復元でランナー既定 14GB を使い切る実績
@@ -184,9 +207,9 @@ jobs:
       - name: cargo nextest run (選択したテストの partition)
         env:
           FILTER: ${{ needs.changes.outputs.nextest_filter }}
-          PARTITION: hash:${{ matrix.partition }}/3
+          PARTITION: hash:${{ matrix.partition }}/${{ matrix.total }}
         # --no-fail-fast: 落ちたテストをすべて JUnit に残す（main の selection-gap が突き合わせる）。
-        # --partition は選んだテスト（-E）をさらに 3 つに分ける。3 つの和が選んだテストの全部になる。
+        # --partition は選んだテスト（-E）をさらに分ける（軽い検査で一部だけを選んだときは 2 つ、ほかは 3 つ）。その和が選んだテストの全部になる。
         run: cargo nextest run --workspace --all-features --no-tests=warn --no-fail-fast -E "$FILTER" --partition "$PARTITION"
       - name: wait for free disk space
         wait: free-disk
@@ -402,7 +425,7 @@ jobs:
     name: Tabular runner (隔離 DuckDB・PIT-39 adversarial)
     # compose（smoke / E2E）のイメージにランナーを焼くので、compose を回すときも要る。
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.compose == 'true'
+    if: (needs.changes.outputs.rust == 'true' || needs.changes.outputs.compose == 'true') && needs.changes.outputs.light != 'true'
     # runtime-only イメージ（ubuntu:24.04）と glibc を一致させるため 24.04 固定。
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -514,7 +537,7 @@ jobs:
   sandbox-gvisor:
     name: Sandbox gVisor IT (runsc・非ブロッキング)
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.light != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true
@@ -605,7 +628,7 @@ jobs:
     # 「tabular-runner の完了を待つ」）。needs にすると coverage の開始が 4〜5 分遅れ、CI の 1 周を決めていた。
     # tabular-runner は rust の変更で必ず回る（if の条件が rust を含む）ので、待つ相手が無いことは無い。
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.light != 'true'
     runs-on: ubuntu-latest
     # 全量の 1 shard は準備＋計装ビルド＋テストで 15〜20 分（shard 1 は他の shard を待つ分が乗る）。その 2 倍程度。
     # 選択実行は、選んだテストの見積もりが大きい（storage・data など多くのクレートに依存される所を変えた）PR だけ
@@ -1027,7 +1050,7 @@ jobs:
   mutants:
     name: Mutants (変更行の変異テスト・非ブロッキング)
     needs: [changes, tabular-runner]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.light != 'true'
     runs-on: ubuntu-latest
     # 準備・計測の各ステップに上限を付けて、ジョブ自体は時間切れにならないようにする（下の注記）。
     timeout-minutes: 80
@@ -1176,7 +1199,7 @@ jobs:
     name: Data (policy_threat_it × read strategies)
     # 行述語の脅威モデル（認可）なので、Rust の変更があれば選択に関係なく回す。
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.light != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1649,6 +1672,18 @@ jobs:
             exit 1
           fi
 
+  # 軽い検査だけで終えたときは skipped、重いジョブも省かずに選んで通したときは success になる印。develop 宛ての PR の
+  # ci-ok は軽い検査だけで緑になり、あとで base を main に変えても CI は回り直さない。main へ入れる側（ファクトリー）が、
+  # 軽い結果のまま main に入れないためにこの印を見る。
+  full-ok:
+    name: full-ok
+    needs: [changes, ci-ok]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.light != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "軽い検査に省かずに通った"
+
   # main・マージキューの全量 run で落ちたテストが、その変更を PR として選んだときに選ばれていたかを突き合わせる（#922）。
   # マージキューで止まるようになってからは、ここが選択規則の漏れを拾う主な経路になる。
   # 選ばれていなければ、PR では見逃す変更（選択規則・対応表の漏れ）か flaky なので Issue にする
@@ -1657,7 +1692,7 @@ jobs:
     name: 選択漏れの検知（main）
     needs: [changes, rust, coverage, data-strategies, cargo-deny, cargo-deny-advisories, build-server, compose-smoke,
             web-e2e, tabular-runner, gen-api, web, python]
-    if: always() && github.event_name != 'pull_request' && contains(needs.*.result, 'failure')
+    if: always() && github.event_name != 'pull_request' && github.ref != 'refs/heads/develop' && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1710,7 +1745,7 @@ jobs:
   flaky-report:
     name: flaky の記録（main）
     needs: [rust, coverage, web-e2e]
-    if: always() && github.event_name == 'push'
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

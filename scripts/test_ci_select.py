@@ -496,6 +496,60 @@ class DesktopTest(unittest.TestCase):
         self.assertFalse(names & {"tauri", "wry", "tao", "shiki-desktop"})
 
 
+class LightTest(unittest.TestCase):
+    """develop 宛ての軽い検査。重いジョブを回さず、選んだ単体テストと静的な検査は回す。"""
+
+    def setUp(self):
+        self.members = ci.workspace_packages(REPO)
+        self.ci_yml = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+    def job(self, name):
+        m = re.search(rf"^  {name}:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", self.ci_yml, re.S | re.M)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def test_rust_change_keeps_unit_tests_and_drops_compose(self):
+        sel = ci.select(self.members, ["crates/yui/src/lib.rs"])
+        light = ci.lighten(sel)
+        self.assertTrue(sel["compose"])
+        self.assertFalse(light["compose"] or light["e2e_all"] or light["e2e"])
+        for key in ("rust", "web", "packages", "nextest_filter", "full"):
+            self.assertEqual(light[key], sel[key], key)
+
+    def test_rust_matrix(self):
+        self.assertEqual([m["total"] for m in ci.rust_matrix({"light": True, "full": False})], [2, 2])
+        self.assertEqual([m["partition"] for m in ci.rust_matrix({"light": True, "full": True})], [1, 2, 3])
+        self.assertEqual(len(ci.rust_matrix({"light": False, "full": False})), 3)
+
+    def test_heavy_jobs_in_ci_yml_are_skipped_when_light(self):
+        jobs = re.findall(r"^  ([a-z][a-z0-9-]*):\n    ", self.ci_yml.split("\njobs:\n")[1], re.M)
+        for name in jobs:
+            cond = re.search(r"^    if: (.*)$", self.job(name), re.M)
+            cond = cond.group(1) if cond else ""
+            # compose は軽い検査では必ず false（lighten）。ほかの条件で回るジョブは light を見ていないと回る。
+            skipped = cond == "needs.changes.outputs.compose == 'true'" or cond.endswith(
+                "&& needs.changes.outputs.light != 'true'")
+            with self.subTest(job=name):
+                self.assertEqual(skipped, name in ci.HEAVY_JOBS or name == "full-ok")
+
+    def test_changes_job_picks_the_mode_from_the_target_branch(self):
+        script = re.search(r"        run: \|\n(.*?)\n      - name:", self.job("changes"), re.S).group(1)
+        script = script.replace("python3 scripts/ci-select.py", "echo")
+
+        def run(**env):
+            base = {"PATH": "/usr/bin:/bin", "EVENT": "", "REF": "", "BASE_REF": "", "HEAD_REF": "", "BEFORE": "HEAD", "MERGE_GROUP_BASE": ""}
+            return subprocess.run(["bash", "-e", "-c", script], cwd=REPO, capture_output=True, text=True, check=True,
+                                  env={**base, **env}).stdout
+        pr = {"EVENT": "pull_request"}
+        self.assertIn("--light", run(**pr, BASE_REF="develop", HEAD_REF="x"))
+        self.assertIn("--light", run(EVENT="push", REF="refs/heads/develop"))
+        for head in ("develop", "factory/release-1"):
+            self.assertIn("--full-if-changed", run(**pr, BASE_REF="main", HEAD_REF=head))
+        # main 宛てのほかの PR と、main への push は今までどおり。
+        self.assertEqual(run(**pr, BASE_REF="main", HEAD_REF="x").split(), "select --base HEAD^1 --head HEAD".split())
+        self.assertIn("select --full\n", run(EVENT="push", REF="refs/heads/main"))
+
+
 class DepsTest(unittest.TestCase):
     """cargo-deny の advisories を回すか（依存の定義を変えた PR だけ）。外の情報で落ちる検査を関係ない PR に出さない。"""
 
