@@ -56,8 +56,10 @@ struct Shared {
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
+    pages_down: AtomicBool,
     holding: AtomicBool,
     held: Mutex<Vec<(String, Sender<bool>)>>,
+    checks: Mutex<Vec<String>>,
 }
 
 pub struct Site {
@@ -119,6 +121,11 @@ impl Site {
         self.shared.login_down.store(down, Ordering::SeqCst);
     }
 
+    /// ログインの入口は動いているが、画面は 503 を返す状態にする。
+    pub fn set_pages_down(&self, down: bool) {
+        self.shared.pages_down.store(down, Ordering::SeqCst);
+    }
+
     /// アプリ自身が出す接続の確認を、`answer` するまで待たせる。
     pub fn hold_checks(&self, holding: bool) {
         self.shared.holding.store(holding, Ordering::SeqCst);
@@ -166,13 +173,11 @@ impl Site {
     }
 
     /// 最初の画面（`/`）の中身を決める。
-    #[allow(dead_code)]
     pub fn set_home(&self, html: &str) {
         *self.shared.home.lock().unwrap() = Some(html.to_owned());
     }
 
     /// 画面が `/event` に送ってきた出来事を、画面で起きた順（`seq`）に返す。
-    #[allow(dead_code)]
     pub fn page_events(&self) -> Vec<Value> {
         let mut events = self.shared.page_events.lock().unwrap().clone();
         events.sort_by_key(|event| event["seq"].as_u64());
@@ -180,7 +185,6 @@ impl Site {
     }
 
     /// 画面が `/now` に送ってきた、いまの様子の数。
-    #[allow(dead_code)]
     pub fn page_now_count(&self) -> usize {
         self.shared.page_now.lock().unwrap().0
     }
@@ -188,7 +192,6 @@ impl Site {
     /// `seen`（ある時点の `page_now_count`）より後に測った、いちばん新しい様子。
     ///
     /// 1 つ目は、その時点より前に測って、届く途中だったかもしれない。画面は前の分が届いてから次を測るので、2 つ目からを使う。
-    #[allow(dead_code)]
     pub fn page_now_after(&self, seen: usize) -> Option<Value> {
         let now = self.shared.page_now.lock().unwrap();
         (now.0 >= seen + 2).then(|| now.1.clone())
@@ -197,6 +200,12 @@ impl Site {
     /// 受けた要求のパス（クエリなし）。
     pub fn hits(&self) -> Vec<String> {
         self.shared.hits.lock().unwrap().clone()
+    }
+
+    /// アプリ自身が出した確認のうち、`path` 宛ての数。
+    pub fn checks(&self, path: &str) -> usize {
+        let checks = self.shared.checks.lock().unwrap();
+        checks.iter().filter(|check| *check == path).count()
     }
 
     /// 受けた要求そのまま（1 行目とヘッダ）。
@@ -232,6 +241,9 @@ fn serve(stream: TcpStream, port: u16, kind: &Kind, state: &Shared) {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         // アプリ自身の確認は User-Agent を付けない。画面の要求とは分けて数える。
         let from_app = !head.to_ascii_lowercase().contains("| user-agent:");
+        if from_app {
+            state.checks.lock().unwrap().push(path.to_owned());
+        }
         let refused = from_app && state.holding.load(Ordering::SeqCst) && {
             let (sender, receiver) = channel();
             state.held.lock().unwrap().push((path.to_owned(), sender));
@@ -287,7 +299,8 @@ fn respond(
 ) -> String {
     let origin = format!("http://127.0.0.1:{port}");
     let login_down = path == "/auth/login" && state.login_down.load(Ordering::SeqCst);
-    if refused || login_down || state.unavailable.load(Ordering::SeqCst) {
+    let page_down = path != "/auth/login" && state.pages_down.load(Ordering::SeqCst);
+    if refused || login_down || page_down || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }

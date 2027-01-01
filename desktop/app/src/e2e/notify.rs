@@ -20,14 +20,15 @@ const GROUP: &str = "e2e";
 static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
 /// 送り主は、インストーラーがスタートメニューに作るショートカットの名前（identifier）で OS に伝わる。
-fn sender(app: &AppHandle) -> HSTRING {
-    HSTRING::from(app.config().identifier.as_str())
+/// このビルドが名乗っている名前（`isolate`）では、OS が送り主を見つけられない。
+fn sender() -> HSTRING {
+    HSTRING::from(super::INSTALLED_IDENTIFIER.get().map_or("", String::as_str))
 }
 
 /// 通知の一覧に残っている、この口が出した通知の名札（tag）。
-pub fn listed(app: &AppHandle) -> windows::core::Result<Vec<String>> {
+pub fn listed() -> windows::core::Result<Vec<String>> {
     let mut tags = Vec::new();
-    for toast in &ToastNotificationManager::History()?.GetHistoryWithId(&sender(app))? {
+    for toast in &ToastNotificationManager::History()?.GetHistoryWithId(&sender())? {
         if toast.Group()? == GROUP {
             tags.push(toast.Tag()?.to_string());
         }
@@ -36,12 +37,10 @@ pub fn listed(app: &AppHandle) -> windows::core::Result<Vec<String>> {
 }
 
 /// この口が出した通知を、一覧から消す。途中で落ちた前の回の分も消える。
-pub fn clear(app: &AppHandle) -> windows::core::Result<()> {
+pub fn clear() -> windows::core::Result<()> {
     /// 「要素が見つからない」。消すものが無いだけなので、失敗にしない。
     const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
-    match ToastNotificationManager::History()?
-        .RemoveGroupWithId(&HSTRING::from(GROUP), &sender(app))
-    {
+    match ToastNotificationManager::History()?.RemoveGroupWithId(&HSTRING::from(GROUP), &sender()) {
         Err(error) if error.code() == NOT_FOUND => Ok(()),
         result => result,
     }
@@ -88,7 +87,7 @@ pub fn show(app: &AppHandle, tag: &str, text: &str, path: String) -> windows::co
             Ok(())
         },
     ))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&sender(app))?.Show(&toast)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&sender())?.Show(&toast)?;
     log("notification", &format!("submitted {tag}"));
     SHOWN
         .lock()
@@ -102,9 +101,8 @@ fn open(app: &AppHandle, path: &str) {
     let Some((window, server)) = app.get_webview_window("web").zip(server) else {
         return;
     };
-    let opened = window
-        .unminimize()
-        .and_then(|()| window.set_focus())
+    // 閉じて隠れていても、しまってあっても、製品と同じ手順で前に出す。
+    let opened = crate::residency::reveal(&window)
         .map_err(|error| error.to_string())
         .and_then(|()| server.url().join(path).map_err(|error| error.to_string()))
         .and_then(|url| window.navigate(url).map_err(|error| error.to_string()));

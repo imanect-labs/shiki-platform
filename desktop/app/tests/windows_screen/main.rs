@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, unsafe_code)]
 
 mod screen;
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 #[path = "../support/mod.rs"]
 mod support;
 
