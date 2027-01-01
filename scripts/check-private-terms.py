@@ -449,6 +449,28 @@ COMMIT_LONG = {"message", "file", "author", "date", "trailer", "template", "clea
                "fixup", "squash", "pathspec-from-file"}
 
 
+PUSH_LONG = {"verbose", "quiet", "repo", "all", "branches", "mirror", "delete", "tags", "dry-run", "porcelain", "force",
+             "force-with-lease", "force-if-includes", "recurse-submodules", "thin", "receive-pack", "exec", "set-upstream",
+             "progress", "prune", "verify", "follow-tags", "signed", "atomic", "push-option", "ipv4", "ipv6"}
+# 付いていても、どのタグが送られるかを Git に聞ける指定。
+PUSH_ASKABLE = {*(f"-{c}" for c in "ufvqnd46o"), "--no-follow-tags", "--no-verify", "--no-thin", "--no-progress", "--no-signed",
+                "--no-atomic", *(f"--{name}" for name in PUSH_LONG - {"receive-pack", "exec"})}
+
+
+def full_names(args):
+    """git push の長い指定の省略形（`--tag` など）を、Git と同じく、1 つに決まるときだけ元の名前に直す。"""
+    known, out = PUSH_LONG | {f"no-{name}" for name in PUSH_LONG}, []
+    for at, a in enumerate(args):
+        if a == "--":
+            return out + list(args[at:])
+        name, eq, value = a[2:].partition("=")
+        if a.startswith("--") and name not in known:
+            found = [k for k in known if k.startswith(name)]
+            a = f"--{found[0]}{eq}{value}" if len(found) == 1 else a
+        out.append(a)
+    return out
+
+
 INDEX = "\0index"  # written の中で、索引を表す印
 
 
@@ -813,13 +835,15 @@ class HookScan:
             option = args[0].literal()
             if option == "-c" and len(args) > 1:
                 configured.append(args[1].literal() or "")
-            if option.startswith("--config-env="):
-                configured.append(option.partition("=")[2])
+            if option.startswith("--config-env"):
+                # 値は環境変数にあって決められないので、名前だけを残す。
+                setting = option.partition("=")[2] or len(args) > 1 and args[1].literal() or ""
+                configured.append(setting.partition("=")[0])
             if option == "-C" and len(args) > 1:
                 to = self.try_value(args[1], outer)
                 shell.cwd = self.path(to, shell) if to and (shell.cwd or os.path.isabs(to)) else None
             git_env = git_env or option.startswith(("--git-dir", "--work-tree", "--namespace"))
-            args = args[2:] if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else args[1:]
+            args = args[2:] if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source") else args[1:]
         sub = args[0].literal() if args else None
         if sub in ("push", "commit"):
             if self.detect:
@@ -941,7 +965,7 @@ class HookScan:
 
     def push(self, args, shell, top, configured=()):
         self.check_not_moved(top)
-        opts, plain = options(args, "o", {"push-option", "receive-pack", "exec", "repo"}, eq=False)
+        opts, plain = options(full_names(args), "o", {"push-option", "receive-pack", "exec", "repo", "recurse-submodules"}, eq=False)
         names, cwd = {o for o, _ in opts}, shell.cwd
         if self.follows_tags(opts, cwd, configured):
             names.add("--follow-tags")
@@ -978,7 +1002,9 @@ class HookScan:
             refs += [src] * (src not in ("HEAD", "@")) + [dst] * bool(dst)
             tag = resolve(src, cwd, "tag")
             if tag:
-                self.scanner.scan([("push するタグの文の", git(["cat-file", "tag", tag], cwd), "text")])
+                body = git(["cat-file", "tag", tag], cwd)
+                self.scanner.scan([("push するタグの文の", body, "text")])
+                self.scanner.scan([("push するタグの名前", body.partition("\ntag ")[2].partition("\n")[0], None)])
         if specs and not revs and not every and not names & {"--branches", "--tags", "--follow-tags"}:
             return  # 消すだけの push
         for wanted, rev, where in ((every, "--all", []), (names & {"--all", "--branches"}, "--branches", ["refs/heads"]),
@@ -995,8 +1021,11 @@ class HookScan:
             revs += followed
             refs += followed
         if tags:
-            for text in git(["for-each-ref", "--format=%(if:equals=tag)%(objecttype)%(then)%(contents)%(end)%00", *tags],
-                            cwd).split("\0"):
+            # 別の名前で送っても、タグの中には元の名前が残る。
+            fields = "".join(f"%(if:equals=tag)%(objecttype)%(then)%({f})%(end)%00" for f in ("tag", "contents"))
+            found = git(["for-each-ref", f"--format={fields}", *tags], cwd).split("\0")
+            for name, text in zip(found[::2], found[1::2]):
+                self.scanner.scan([("push するタグの名前", name.strip("\n"), None)])
                 self.scanner.scan([("push するタグの文の", text.strip("\n"), "text")])
         if {"HEAD", "@"} & set(revs):
             scan_branch(self.scanner, cwd)
@@ -1009,7 +1038,7 @@ class HookScan:
     def follows_tags(opts, cwd, configured):
         """届く注釈付きタグも送る push か。Git と同じく、設定より -c、-c より引数、その中では後のものを採る。"""
         follow = (git(["config", "--type=bool", "push.followTags"], cwd, check=False) or "").strip() == "true"
-        for setting in configured:
+        for setting in configured:  # `=` が無ければ有効。--config-env のように値が分からないときも、有効とみなす
             key, given, value = setting.partition("=")
             if not key or key.lower() == "push.followtags":
                 follow = not given or value.lower() not in ("false", "no", "off", "0", "")
@@ -1027,24 +1056,24 @@ class HookScan:
         """
         every = git(["for-each-ref", "--format=%(if:equals=tag)%(objecttype)%(then)%(refname)%(end)", "refs/tags"], cwd).split()
         names = {o for o, _ in opts}
-        repo = (plain or [v for o, v in opts if o == "--repo"] or [None])[0]
+        repo = plain[0] if plain else ([None] + [v for o, v in opts if o == "--repo"])[-1]
         # フックは、コマンドを動かしてよいか決まる前に走る。コマンドに書かれた接続先・設定・プログラムは、ここでは使わない。
-        if (not every or any(not c.lower().startswith("push.") for c in configured) or names & {"--receive-pack", "--exec"}
+        if (not every or any(not c.lower().startswith("push.") for c in configured) or names - PUSH_ASKABLE
+                # 送り先で動かすプログラムを差し替える設定は、ローカルの送り先だと手元で動く。
+                or git(["config", "--get-regexp", r"^remote\..*\.(receivepack|vcs)$"], cwd, check=False)
                 or repo is not None and repo not in git(["remote"], cwd).split("\n")):
             return every
         same = [o for o in ("--all", "--branches", "--delete", "--prune") if o in names or o == "--delete" and "-d" in names]
         try:
-            out = git(["push", "--dry-run", "--porcelain", "--no-verify", "--no-signed", "--recurse-submodules=no", "--follow-tags",
-                       *same, "--", *([repo] if repo is not None else []), *plain[1:]],
-                      cwd, check=False, env={"GIT_TERMINAL_PROMPT": "0"}, passed=(0, 1)) or ""
+            # --force は、拒否される参照があっても、終了コード 0 で全部の答えを得るため（--dry-run なので何も送らない）。
+            out = git(["push", "--dry-run", "--force", "--porcelain", "--no-verify", "--no-signed", "--recurse-submodules=no",
+                       "--follow-tags", *same, "--", *([repo] if repo is not None else []), *plain[1:]],
+                      cwd, check=False, env={"GIT_TERMINAL_PROMPT": "0"})
         except CheckError:
             return every
-        # 送り先が複数なら、その数だけ答えがそろったときだけ信じる。
-        asked = [l[3:] for l in out.split("\n") if l.startswith("To ")]
-        if not asked or repo is None and len(asked) > 1 or repo is not None and len(asked) != len(
-                git(["remote", "get-url", "--push", "--all", "--", repo], cwd).splitlines()):
+        if out is None:
             return every
-        sent = {l.split("\t")[1].partition(":")[0] for l in out.split("\n") if re.match(r"[ +*!]\t", l)}
+        sent = {l.split("\t")[1].partition(":")[0] for l in out.split("\n") if re.match(r"[ +*]\t", l)}
         return [t for t in every if t in sent]
 
     # ---- gh

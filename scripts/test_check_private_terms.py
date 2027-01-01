@@ -442,6 +442,76 @@ class CommitTest(Base):
         self.assertStops(self.bash("git push --follow-tags origin 'refs/heads/w*:refs/heads/w*'"), "push するタグの文")
         self.assertStops(self.bash("git push origin 'refs/tags/*:refs/tags/*'"), "push するタグの文")
 
+        # 当たる枝が無い push は、何も送らない。送り先が 2 つあっても同じ。
+        self.git("push", "-q", "origin", "main:refs/heads/only-there")
+        self.git("push", "-q", "origin", "--delete", "main", "x-1")
+        second = self.tmp / "second.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(second)], check=True, env=self.env)
+        self.git("push", "-q", str(second), "main:refs/heads/only-there")
+        for both in (False, True):
+            if both:
+                self.git("remote", "set-url", "--push", "origin", str(self.tmp / "origin.git"))
+                self.git("remote", "set-url", "--push", "--add", "origin", str(second))
+            for push in ("origin :", "origin 'refs/heads/none-*:refs/heads/none-*'"):
+                with self.subTest(push=push, both=both):
+                    self.assertPasses(self.bash(f"git push --follow-tags {push}"))
+
+    def test_push_options_are_read_as_git_reads_them(self):
+        fork = self.tmp / "fork.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True, env=self.env)
+        self.git("remote", "add", "fork", str(fork))
+        self.git("config", "push.default", "current")
+        self.commit("足す")
+        self.git("tag", "-a", "v1", "-m", COMPANY)
+        self.git("push", "-q", "origin", "v1")  # origin にはもう送られない
+        self.assertPasses(self.bash("git push --follow-tags origin work"))
+        for push in ("--follow-tags --repo=origin --repo=fork", "--follow-tags --repo origin --rep fork",
+                     "--follow-tags --receive=x origin work", "--follow-tags --exe x origin work",
+                     "--follow-tags --no-repo origin work", "--follow-t fork work", "--tag origin",
+                     "--follow-tags --recurse-submodules check fork work"):
+            with self.subTest(push=push):
+                self.assertStops(self.bash(f"git push {push}"), "push するタグの文")
+        for push in ("--follow-tags --repo=fork --repo=origin", "--follow-tags --recurse-submodules check origin work"):
+            with self.subTest(push=push):
+                self.assertPasses(self.bash(f"git push {push}"))
+
+    def test_settings_from_environment_variables_do_not_hide_the_push(self):
+        self.commit("足す")
+        self.git("tag", "-a", "v1", "-m", COMPANY)
+        for form in ("--config-env push.followTags=NAME", "--config-env=push.followTags=NAME", "--attr-source HEAD --config-env push.followTags=NAME"):
+            with self.subTest(form=form):  # 値は分からないので、タグを送るとみなす
+                self.assertStops(self.bash(f"git {form} push origin work"), "push するタグの文")
+                self.assertPasses(self.bash(f"git {form} push --no-follow-tags origin work"))
+        self.assertPasses(self.bash("git --config-env user.name=NAME push origin work"))
+        self.write({"a.txt": f"{COMPANY}\n"})
+        self.git("add", "-A")
+        self.assertStops(self.bash("git --config-env user.name=NAME commit -m x"), "a.txt:1")
+
+    def test_original_name_of_a_renamed_tag(self):
+        self.set_dict(DICT + "re:^HZ-tag$\n")
+        self.git("tag", "-a", "HZ-tag", "-m", "ふつう")
+        self.git("tag", "other", "HZ-tag")  # 参照の名前は違うが、タグの中の名前は HZ-tag
+        for push in ("'refs/tags/HZ-*:refs/tags/x-*'", "'refs/tags/o*:refs/tags/x*'", "refs/tags/other:refs/tags/x"):
+            with self.subTest(push=push):
+                self.assertStops(self.bash(f"git push origin {push}"), "push するタグの名前")
+
+    def test_configured_receive_programs_are_not_run(self):
+        self.commit("足す")
+        self.git("switch", "-q", "-c", "far")
+        self.commit("遠い")
+        self.git("tag", "-a", "v1", "-m", COMPANY)
+        self.git("switch", "-q", "work")
+        self.git("config", "push.default", "current")
+        program = self.tmp / "receive.sh"
+        program.write_text(f"#!/bin/sh\ntouch {self.tmp}/ran\nexec git-receive-pack \"$@\"\n")
+        program.chmod(0o755)
+        self.assertPasses(self.bash("git push --follow-tags origin work"))
+        self.git("config", "remote.origin.receivepack", str(program))
+        for push in ("--follow-tags origin work", "--follow-tags"):
+            with self.subTest(push=push):
+                self.assertStops(self.bash(f"git push {push}"), "push するタグの文")
+                self.assertFalse((self.tmp / "ran").exists())
+
     def test_asking_git_which_tags_follow_sends_nothing(self):
         self.commit("足す")
         self.git("tag", "-a", "v1", "-m", "ふつう")
