@@ -14,12 +14,18 @@ use html5ever::{Attribute, QualName};
 pub(super) struct CountingSink {
     pub doc: Document,
     created: Cell<usize>,
+    attr_bytes: Cell<usize>,
 }
 
 impl CountingSink {
     /// これまでに作った要素とコメントの数。
     pub(super) fn created(&self) -> usize {
         self.created.get()
+    }
+
+    /// これまでに作った要素の属性の値の長さの合計（バイト）。
+    pub(super) fn attr_bytes(&self) -> usize {
+        self.attr_bytes.get()
     }
 
     fn count(&self, id: NodeId) -> NodeId {
@@ -38,6 +44,8 @@ impl TreeSink for CountingSink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
+        let bytes: usize = attrs.iter().map(|a| a.value.len()).sum();
+        self.attr_bytes.set(self.attr_bytes.get() + bytes);
         self.count(self.doc.create_element(name, attrs, flags))
     }
 

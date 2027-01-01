@@ -46,11 +46,11 @@ pub(super) fn parse(html: &str) -> (Document, bool) {
 }
 
 /// [`BASE_BYTES`] に対する上限を、ページの長さに合わせて広げる。
-fn scaled(limit: usize, bytes: usize) -> usize {
+pub(super) fn scaled(limit: usize, bytes: usize) -> usize {
     limit.saturating_mul(bytes.max(BASE_BYTES)) / BASE_BYTES
 }
 
-/// 要素を `max_elements` 個まで作るか、上限より深い要素ができたら、そこで読むのをやめる。
+/// 要素を `max_elements` 個まで作るか、属性の長さの合計が上限を超えるか、上限より深い要素ができたら、そこで読むのをやめる。
 /// 解析の設定は `Document::from` と同じ。
 fn parse_limited(html: &str, max_elements: usize) -> (Document, bool) {
     let opts = ParseOpts {
@@ -60,6 +60,8 @@ fn parse_limited(html: &str, max_elements: usize) -> (Document, bool) {
         },
         ..ParseOpts::default()
     };
+    // ページに書かれた属性の合計は HTML の長さに収まる。解析器が要素を補うぶんの余裕を足す。
+    let max_attr_bytes = html.len().saturating_mul(2);
     let mut parser = parse_document(CountingSink::default(), opts);
     let mut rest = html;
     while !rest.is_empty() {
@@ -67,7 +69,10 @@ fn parse_limited(html: &str, max_elements: usize) -> (Document, bool) {
         parser.process(StrTendril::from_slice(chunk));
         rest = tail;
         let sink = &parser.tokenizer.sink.sink;
-        if !rest.is_empty() && (sink.created() >= max_elements || depth_exceeds(&sink.doc.tree)) {
+        let over = sink.created() >= max_elements
+            || sink.attr_bytes() > max_attr_bytes
+            || depth_exceeds(&sink.doc.tree);
+        if !rest.is_empty() && over {
             return (parser.finish(), true);
         }
     }
@@ -278,6 +283,23 @@ mod tests {
         assert!((490..510).contains(&doc.select("p").length()));
     }
 
+    /// 属性の長さの合計も、ページの長さに応じた上限で止める。ふつうのページの属性では止まらない。
+    #[test]
+    fn attribute_bytes_are_limited() {
+        let long = "x".repeat(1_000);
+        let (doc, full) = parse_limited(
+            &format!("<p title={long}>一</p><p title={long}>二</p>"),
+            MAX_PARSED_ELEMENTS,
+        );
+        assert!(!full);
+        assert_eq!(doc.select("p").length(), 2);
+        let html = format!("<p><b title={long}>一</p>{}", "<p>二</p>".repeat(200));
+        let (doc, full) = parse_limited(&html, MAX_PARSED_ELEMENTS);
+        assert!(full);
+        assert!(doc.html().len() < html.len() * 4);
+        assert!(doc.text().contains('一'));
+    }
+
     /// 翻訳が読む長いページでは、量の上限も長さに比例して広がる。
     #[test]
     fn volume_limits_grow_with_the_page() {
@@ -384,6 +406,13 @@ mod tests {
                     timed(&format!("{shape} {depth} {name}"), &html);
                 }
             }
+        }
+        // 相対リンクの並ぶページ（本文特定をする場合としない場合）。
+        for depth in [1, MAX_DEPTH - 2] {
+            let base = format!("<base href=\"/{}/\">", "b".repeat(BASE_BYTES / 16));
+            let open = format!("{base}{}{}", "<div>".repeat(depth), paragraph.repeat(20));
+            let html = full_size_page(&open, "<a href=\"x\">y</a> ", "");
+            timed(&format!("links {depth}"), &html);
         }
         // 表の 2 通り。
         let wide_cell = format!("<table><tr><th>{}</th></tr>", "x".repeat(BASE_BYTES / 2));

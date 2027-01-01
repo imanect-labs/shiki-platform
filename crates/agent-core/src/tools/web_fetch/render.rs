@@ -63,10 +63,16 @@ pub(super) fn render(page: &Page, opts: &RenderOpts<'_>) -> String {
     let body_budget = opts.max_chars.saturating_sub(header.chars().count()).max(1);
     let (body, notes) = body_slice(page, opts, total_chars, body_budget);
 
+    // 本文の後ろの注記は、履歴を畳むと消える。残る先頭にも、長さの決まらない URL などより前に短く書く。
+    let clipped = if page.clipped {
+        "抽出の上限で本文は途中まで・残りは読めない | "
+    } else {
+        ""
+    };
     let mut out = String::with_capacity(body.len() + header.len() + 512);
     let _ = writeln!(
         out,
-        "HTTP {} | {} | {} | {}",
+        "HTTP {} | {clipped}{} | {} | {}",
         opts.status,
         opts.content_type.unwrap_or("(Content-Type なし)"),
         opts.url,
@@ -89,14 +95,8 @@ pub(super) fn render(page: &Page, opts: &RenderOpts<'_>) -> String {
 
 /// 規模と出所の 1 行（**こちらが生成した値だけ**・封筒の外に置ける）。
 fn stats_line(page: &Page, total_chars: usize) -> String {
-    // 本文の後ろの注記は、履歴を畳むと消える。残る先頭の行にも短く書く。
-    let clipped = if page.clipped {
-        "（抽出の上限で途中まで・残りは読めない）"
-    } else {
-        ""
-    };
     format!(
-        "本文 {total_chars} 字{clipped} | {}/{}/{}",
+        "本文 {total_chars} 字 | {}/{}/{}",
         page.kind, page.extractor, page.encoding
     )
 }
@@ -252,6 +252,14 @@ mod tests {
         ] {
             assert!(head.contains(text), "{text}: {head}");
         }
+        // URL と Content-Type が長くても残る。
+        let long = format!("https://example.com/{}", "a".repeat(500));
+        let content_type = format!("text/html; x={}", "b".repeat(500));
+        let mut o = opts(&long);
+        o.content_type = Some(&content_type);
+        let out = render(&p, &o);
+        let head = &out[..out.floor_char_boundary(400)];
+        assert!(head.contains("途中まで"), "{head}");
     }
 
     #[test]

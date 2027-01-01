@@ -315,35 +315,6 @@ fn first_srcset_url(srcset: &str) -> Option<&str> {
     (!url.is_empty()).then_some(url)
 }
 
-/// リンクと画像の相対 URL を絶対 URL にする（基準は `url` と、ページの `<base href>`）。
-///
-/// ページ内リンク（`#…`）は、単体では開けないのでそのまま残す。
-pub(super) fn resolve_urls(doc: &Document, url: &str) {
-    let Ok(page) = url::Url::parse(url) else {
-        return;
-    };
-    let base = doc
-        .select("base[href]")
-        .first()
-        .attr("href")
-        .and_then(|href| page.join(href.trim()).ok())
-        .unwrap_or(page);
-    for (selector, name) in [("a[href]", "href"), ("img[src]", "src")] {
-        for node in doc.select(selector).nodes() {
-            let Some(value) = node.attr(name) else {
-                continue;
-            };
-            let value = value.trim();
-            if value.is_empty() || value.starts_with('#') {
-                continue;
-            }
-            if let Ok(absolute) = base.join(value) {
-                node.set_attr(name, absolute.as_str());
-            }
-        }
-    }
-}
-
 /// `<code>` を持たない `<pre>` を `<pre><code>` に包む（htmd がフェンスにするのはこの形だけ）。
 fn wrap_bare_pre(doc: &Document) {
     // 入れ子の内側は、外側を包むときに作り直される。先に外側だけを選ぶ。
@@ -539,45 +510,6 @@ mod tests {
         assert_eq!(promote_table_headers(layout), layout);
         let nested = "<table><tr><td><table><tr><td>x</td></tr></table></td></tr><tr><td>y</td></tr></table>";
         assert_eq!(promote_table_headers(nested), nested);
-    }
-
-    #[test]
-    fn urls_are_resolved_against_the_page_and_its_base() {
-        let resolve = |head: &str| {
-            let doc = Document::from(format!(
-                "<head>{head}</head><body><a href=\"b?q=1\"></a><a href=\" /c \"></a><a href=\"#s\"></a>\
-                 <a href=\"https://other.example/d\"></a><a href=\"mailto:a@example.com\"></a>\
-                 <img src=\"../i.png\"><img src=\"//cdn.example/j.png\"></body>"
-            ));
-            resolve_urls(&doc, "https://example.com/docs/a/");
-            let attrs = |selector: &str, name: &str| -> Vec<String> {
-                let nodes = doc.select(selector);
-                let values = nodes.nodes().iter().filter_map(|n| n.attr(name));
-                values.map(|v| v.to_string()).collect()
-            };
-            (attrs("a", "href"), attrs("img", "src"))
-        };
-        let (links, images) = resolve("");
-        assert_eq!(
-            links,
-            [
-                "https://example.com/docs/a/b?q=1",
-                "https://example.com/c",
-                "#s",
-                "https://other.example/d",
-                "mailto:a@example.com"
-            ]
-        );
-        assert_eq!(
-            images,
-            [
-                "https://example.com/docs/i.png",
-                "https://cdn.example/j.png"
-            ]
-        );
-        let (links, images) = resolve("<base href=\"/base/\">");
-        assert_eq!(links[0], "https://example.com/base/b?q=1");
-        assert_eq!(images[0], "https://example.com/i.png");
     }
 
     // ---- 抽出全体（`html_to_markdown`）を通した回帰。実ページで崩れた形を最小化したもの。

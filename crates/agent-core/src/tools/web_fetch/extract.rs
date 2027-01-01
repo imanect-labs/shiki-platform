@@ -25,6 +25,7 @@ use super::extract_code::CodeGuard;
 use super::extract_dom::{self, MathStash};
 use super::extract_limits;
 use super::extract_markdown::to_markdown;
+use super::extract_urls;
 
 /// 抽出結果。
 pub(super) struct Article {
@@ -74,10 +75,7 @@ pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
     // 隠し要素を落とした後に正規化する（隠した数式の注釈を本文へ昇格させない）。
     let math = extract_dom::prepare(&doc);
     let can_score = extract_limits::can_score(&doc, html.len());
-    if !can_score {
-        // 本文特定が行うはずだった URL の解決を、省くときはここで行う。
-        extract_dom::resolve_urls(&doc, url);
-    }
+    extract_urls::resolve(&doc, url, can_score, html.len());
     // フォールバック用に掃除済み HTML を退避する（Readability は Document を消費する）。
     let cleaned = doc.html().to_string();
 
