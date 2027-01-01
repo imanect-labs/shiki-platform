@@ -7,10 +7,14 @@ PR を止めないジョブなので、1 つも変異を試さない（baseline_
 
 比べるもの:
 - SHIKI_REQUIRE_IT を立てたステップの env（ジョブの env も含む）の名前と値。CONTROL の変数は除く
-- `docker compose up -d` に並べたサービス。同じジョブの healthy 待ちの一覧（`for svc in …`）とも比べる
-- 起動に重ねる compose ファイル（COMPOSE_FILE）。わざと片方にだけ重ねる OPTIONAL_COMPOSE は除く
+- `docker compose up -d` に並べたサービス
+- 起動に重ねる compose ファイル（COMPOSE_FILE）と、その順序（後のファイルが前を上書きする）。
+  coverage の末尾の COVERAGE_ONLY_COMPOSE だけは違ってよい
 
-起動を background にしたジョブは、テストの前に `wait:` で完了を待っているかも見る。
+ジョブごとに見るもの（起動が終わる前にテストへ進まないこと）:
+- 起動と同じステップで、起動したサービスのすべてが healthy になるのを待つ（`for svc in …`）
+- 起動を background にしたら、テストの前に条件なしの `wait`・`wait-all` で完了を待つ
+- 起動に条件や continue-on-error を付けたら、テストの側で起動の成功を条件にする
 
 接続先らしい名前だけを選ぶのではなく、制御用の変数を名指しで除く。命名の違う接続先を足しても見逃さない。
 
@@ -28,49 +32,67 @@ CONTROL = frozenset({
     "SHARD", "SHARD_TOTAL", "SHARD_ARGS", "MUTANTS_BUDGET",
 })
 # postgres を速くするだけの上書き。mutants は重ねない（理由は ci.yml の mutants の compose up）。
-OPTIONAL_COMPOSE = frozenset({"docker-compose.ci-test.yml"})
+COVERAGE_ONLY_COMPOSE = "docker-compose.ci-test.yml"
 COMPOSE_UP = re.compile(r"^\s*docker compose up -d[ \t]+(.+)$", re.MULTILINE)
 HEALTH_WAIT = re.compile(r"^\s*for svc in[ \t]+([^;\n]+)", re.MULTILINE)
 
 
-def listed_services(pattern: re.Pattern, steps: list[dict]) -> set[str]:
-    """run の中で pattern に当たる行に並んだサービス名（行の継続はつなぎ、オプションは除く）。"""
-    runs = [s.get("run", "").replace("\\\n", " ") for s in steps]
-    return {w for run in runs for args in pattern.findall(run) for w in args.split() if not w.startswith("-")}
+def script(step: dict) -> str:
+    """ステップの run。行の継続（行末の `\\`）はつなぐ。"""
+    return re.sub(r"\\\n[ \t]*", " ", step.get("run", ""))
 
 
-def compose_files(job: dict, steps: list[dict], test_at: int, name: str) -> set[str]:
-    """起動に重ねる compose ファイルを返す。background の起動をテストの前に待っていなければ ValueError。"""
-    ups = [(i, s) for i, s in enumerate(steps) if COMPOSE_UP.search(s.get("run", ""))]
-    if len(ups) != 1:
-        raise ValueError(f"{name} ジョブに `docker compose up -d <サービス…>` のステップが {len(ups)} 個あります（1 個のはず）")
-    at, up = ups[0]
-    waits = [s["wait"] for s in steps[at + 1:test_at] if "wait" in s]
-    if at > test_at or (up.get("background") and up.get("id") not in waits):
-        raise ValueError(f"{name} ジョブがサービスの起動の完了を待たずにテストを始めます（`wait: {up.get('id')}` が要る）")
-    env = {**job.get("env", {}), **up.get("env", {})}
-    return set(env.get("COMPOSE_FILE", "docker-compose.yml").split(":")) - OPTIONAL_COMPOSE
+def names(args: str) -> set[str]:
+    """コマンドの引数のうちサービス名（オプションは除く）。"""
+    return {w for w in args.split() if not w.startswith("-")}
 
 
-def read_job(workflow: dict, name: str) -> tuple[dict[str, str], set[str], set[str]]:
-    """ジョブが結合テストに渡す接続先、compose で起動するサービス、起動に重ねる compose ファイルを返す。
+def waits_for(step: dict, step_id: str | None) -> bool:
+    """background のステップの完了を、必ず待つステップか（条件付き・失敗を無視するものは数えない）。"""
+    if "if" in step or step.get("continue-on-error"):
+        return False
+    targets = step.get("wait", [])
+    return "wait-all" in step or step_id in ([targets] if isinstance(targets, str) else targets)
+
+
+def started_services(steps: list[dict], at: int, test_at: int, name: str) -> set[str]:
+    """steps[at] が起動するサービスを返す。healthy になる前にテスト（steps[test_at]）へ進み得るなら ValueError。"""
+    up, run = steps[at], script(steps[at])
+    started = COMPOSE_UP.search(run)
+    services = names(started[1])
+    waited = HEALTH_WAIT.search(run, started.end())
+    unmatched = services ^ (names(waited[1]) if waited else set())
+    if unmatched:
+        raise ValueError(f"{name} ジョブの起動するサービスと、同じステップで healthy を待つサービスが違います: "
+                         f"{', '.join(sorted(unmatched))}")
+    step_id = up.get("id")
+    if at > test_at or (up.get("background") and not any(waits_for(s, step_id) for s in steps[at + 1:test_at])):
+        raise ValueError(f"{name} ジョブがサービスの起動の完了を待たずにテストを始めます（テストの前に、条件なしの `wait: {step_id}` が要る）")
+    guard = f"steps.{step_id}.outcome == 'success'"
+    if ("if" in up or up.get("continue-on-error")) and guard not in str(steps[test_at].get("if", "")):
+        raise ValueError(f"{name} ジョブがサービスの起動に失敗してもテストを始めます（テストの if に `{guard}` が要る）")
+    return services
+
+
+def read_job(workflow: dict, name: str) -> tuple[dict[str, str], set[str], list[str]]:
+    """ジョブが結合テストに渡す接続先、compose で起動するサービス、起動に重ねる compose ファイル（順序つき）を返す。
 
     読み取れないときは ValueError（書き方が変わって何も比べないまま通るのを防ぐ）。
     """
     job = workflow.get("jobs", {}).get(name)
     if job is None:
         raise ValueError(f"{name} ジョブが見つかりません")
-    steps = job.get("steps", [])
-    tests = [i for i, s in enumerate(steps) if "SHIKI_REQUIRE_IT" in s.get("env", {})]
-    if len(tests) != 1:
-        raise ValueError(f"{name} ジョブに SHIKI_REQUIRE_IT を渡すステップが {len(tests)} 個あります（1 個のはず）")
-    env = {k: str(v) for k, v in {**job.get("env", {}), **steps[tests[0]]["env"]}.items() if k not in CONTROL}
-    files = compose_files(job, steps, tests[0], name)
-    services = listed_services(COMPOSE_UP, steps)
-    unmatched = services ^ listed_services(HEALTH_WAIT, steps)
-    if unmatched:
-        raise ValueError(f"{name} ジョブの起動するサービスと healthy を待つサービスが違います: {', '.join(sorted(unmatched))}")
-    return env, services, files
+    steps, job_env = job.get("steps", []), job.get("env", {})
+    found = {}
+    for what, at in (("SHIKI_REQUIRE_IT を渡す", [i for i, s in enumerate(steps) if "SHIKI_REQUIRE_IT" in s.get("env", {})]),
+                     ("`docker compose up -d <サービス…>` の", [i for i, s in enumerate(steps) if COMPOSE_UP.search(script(s))])):
+        if len(at) != 1:
+            raise ValueError(f"{name} ジョブに{what}ステップが {len(at)} 個あります（1 個のはず）")
+        found[what] = at[0]
+    test_at, up_at = found.values()
+    env = {k: str(v) for k, v in {**job_env, **steps[test_at]["env"]}.items() if k not in CONTROL | {"COMPOSE_FILE"}}
+    files = {**job_env, **steps[up_at].get("env", {})}.get("COMPOSE_FILE", "docker-compose.yml").split(":")
+    return env, started_services(steps, up_at, test_at, name), files
 
 
 def compare(workflow: dict) -> list[str]:
@@ -78,12 +100,15 @@ def compare(workflow: dict) -> list[str]:
     (env_a, svc_a, files_a), (env_b, svc_b, files_b) = (read_job(workflow, name) for name in JOBS)
     a, b = JOBS
     problems = []
-    for what, left, right in (("環境変数", set(env_a), set(env_b)), ("compose のサービス", svc_a, svc_b),
-                              ("compose ファイル", files_a, files_b)):
+    for what, left, right in (("環境変数", set(env_a), set(env_b)), ("compose のサービス", svc_a, svc_b)):
         problems += [f"{what} {n} が {a} にあって {b} に無い" for n in sorted(left - right)]
         problems += [f"{what} {n} が {b} にあって {a} に無い" for n in sorted(right - left)]
     problems += [f"環境変数 {n} の値が違う（{a}: {env_a[n]} / {b}: {env_b[n]}）"
                  for n in sorted(env_a.keys() & env_b.keys()) if env_a[n] != env_b[n]]
+    shared = files_a[:-1] if files_a[-1] == COVERAGE_ONLY_COMPOSE else files_a
+    if shared != files_b:
+        problems.append(f"COMPOSE_FILE が違う（{a}: {':'.join(files_a)} / {b}: {':'.join(files_b)}）。"
+                        f"違ってよいのは {a} の末尾の {COVERAGE_ONLY_COMPOSE} だけ")
     return problems
 
 
