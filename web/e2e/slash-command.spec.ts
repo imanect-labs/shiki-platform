@@ -221,6 +221,59 @@ test("コマンド宣言の無い自作スキルも / と「スキルを検索�
   expect(body.text).toBe("今週分をまとめて");
 });
 
+/// 一覧は入力欄の枠の中にあり、枠の外の要素とは z-index の数字だけでは前後が決まらない。見えているかではなく、
+/// 重なった点でいちばん手前にある要素を確かめる（toBeVisible は、文字が上に重なっていても通る）。
+test("ホームの補完の一覧は、モードの切り替えより手前に出る", async ({ page }) => {
+  await loginViaKeycloak(page);
+  let count = 1;
+  await page.route("**/api/skills/catalog*", (route) =>
+    route.fulfill({
+      json: {
+        skills: Array.from({ length: count }, (_, i) => ({
+          id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+          version: 1,
+          name: `見本のスキル ${i + 1}`,
+          description: "一覧の重なりを確かめるための見本。",
+          command: null,
+        })),
+        builtin_commands: [],
+      },
+    }),
+  );
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    // 1 件と、高さの上限を超えて一覧の中がスクロールする件数。
+    for (count of [1, 20]) {
+      await page.goto("/");
+      await page.getByLabel("メッセージを入力").fill("/");
+      await expect(page.getByTestId("slash-command-option")).toHaveCount(count, { timeout: 10_000 });
+
+      const seen = () =>
+        page.evaluate(() => {
+          const menu = document.querySelector('[data-testid="slash-command-menu"]')!;
+          const box = menu.getBoundingClientRect();
+          let overlapped = 0;
+          const inFront: string[] = [];
+          for (const el of document.querySelectorAll('[role="tab"][data-testid^="home-mode-"] > :is(span, svg)')) {
+            const r = el.getBoundingClientRect();
+            const x = r.left + r.width / 2;
+            const y = r.top + r.height / 2;
+            if (r.width === 0 || x <= box.left || x >= box.right || y <= box.top || y >= box.bottom) continue;
+            overlapped += 1;
+            const top = document.elementFromPoint(x, y);
+            if (!menu.contains(top)) inFront.push(el.closest("button")!.dataset.testid!);
+          }
+          return { overlaps: overlapped >= 3, inFront };
+        });
+      // overlaps は、重なる配置のまま確かめていることの裏取り（重ならなくなったら、この E2E は何も見ていない）。
+      // 画面に入ってくる動きが落ち着くまで待つ。
+      await expect
+        .poll(seen, { message: `幅 ${viewport.width}・候補 ${count} 件` })
+        .toEqual({ overlaps: true, inFront: [] });
+    }
+  }
+});
 
 test("候補の表示位置を合わせても一覧の祖先はスクロールしない", async ({ page }) => {
   await page.setContent(`
