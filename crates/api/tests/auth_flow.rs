@@ -1303,6 +1303,8 @@ async fn spawn_idp_with_admin() -> String {
     // 作成済みユーザーの payload（attributes 込み）。KeycloakAdmin の tenant 照合を通すため
     // POST された内容をそのまま username 検索で返す。
     let created: Arc<Mutex<Option<Value>>> = Arc::default();
+    // 消した後は返さない（撤去は、残りが無いことを確かめてから完了する）。
+    let groups_deleted: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
@@ -1324,15 +1326,21 @@ async fn spawn_idp_with_admin() -> String {
                 Json(json!([{ "id": "group-1", "name": name }]))
             }),
         )
-        .route(
-            "/admin/realms/shiki/groups/{id}",
-            delete(|Path(_id): Path<String>| async { StatusCode::NO_CONTENT }),
-        )
+        .route("/admin/realms/shiki/groups/{id}", {
+            let deleted = groups_deleted.clone();
+            delete(move |Path(_id): Path<String>| async move {
+                deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::NO_CONTENT
+            })
+        })
         // テナント修飾 group（`/tenants/<tenant>/<org>`）は親 id ＋ 名前で 1 段ずつ辿る（#811）。
         .route(
             "/admin/realms/shiki/groups/{id}/children",
             post(|| async { StatusCode::CREATED }).get(
-                |Path(id): Path<String>, Query(q): Query<Value>| async move {
+                move |Path(id): Path<String>, Query(q): Query<Value>| async move {
+                    if groups_deleted.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Json(json!([]));
+                    }
                     let name = q.get("search").and_then(Value::as_str).unwrap_or("");
                     Json(json!([{ "id": format!("{id}-{name}"), "name": name }]))
                 },
@@ -1387,7 +1395,10 @@ async fn spawn_idp_with_admin() -> String {
         })
         .route(
             "/admin/realms/shiki/users/{id}",
-            delete(|Path(_id): Path<String>| async { StatusCode::NO_CONTENT }),
+            delete(move |Path(_id): Path<String>| async move {
+                *created.lock().unwrap() = None;
+                StatusCode::NO_CONTENT
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1398,11 +1409,16 @@ async fn spawn_idp_with_admin() -> String {
 }
 
 /// SAAS.2 テナント・ライフサイクル e2e（作成→冪等再作成→保持期間設定→削除→tombstone 再利用拒否）。
-/// 実 Postgres が必要（`STORAGE_TEST_DATABASE_URL` 設定時のみ・CI の coverage ジョブで実走）。
+/// 実 Postgres・OpenFGA・RustFS・Redis が必要（撤去は全置き場所の残りを確かめてから完了する）。
 #[tokio::test]
 async fn admin_tenant_lifecycle_end_to_end() {
-    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+    let (Ok(db_url), Ok(fga_url), Ok(redis_url), Ok(s3_url)) = (
+        shiki_testenv::var("STORAGE_TEST_DATABASE_URL"),
+        shiki_testenv::var("OPENFGA_TEST_URL"),
+        shiki_testenv::var("REDIS_TEST_URL"),
+        shiki_testenv::var("STORAGE_TEST_S3_ENDPOINT"),
+    ) else {
+        eprintln!("結合テストの接続先が未設定のためスキップ");
         return;
     };
     // migration を適用しておく（他テストと共存できる冪等適用）。
@@ -1422,6 +1438,36 @@ async fn admin_tenant_lifecycle_end_to_end() {
     config.auth.tenancy = Tenancy::Multi;
     config.auth.provisioner_client_id = Some("shiki-provisioner".into());
     config.auth.provisioner_client_secret = Some("dev-secret".into());
+    config.session.redis_url = redis_url;
+    config.authz.base_url = fga_url;
+    config.authz.store_name = format!("shiki-lifecycle-it-{}", uuid::Uuid::new_v4());
+    // サーバの起動時と同じく store を用意する（撤去は無い store を作らない）。
+    authz::OpenFgaClient::connect(
+        reqwest::Client::new(),
+        &authz::OpenFgaConfig {
+            base_url: config.authz.base_url.clone(),
+            store_name: config.authz.store_name.clone(),
+        },
+        &authz::model::default_model(),
+    )
+    .await
+    .expect("OpenFGA 接続");
+    let key = |name: &str| std::env::var(name).unwrap_or_else(|_| "minioadmin".into());
+    let s3 = storage::S3Config {
+        internal_endpoint: s3_url.clone(),
+        public_endpoint: s3_url,
+        bucket: "shiki-it-blobs".into(),
+        access_key: key("STORAGE_TEST_S3_ACCESS_KEY"),
+        secret_key: key("STORAGE_TEST_S3_SECRET_KEY"),
+        region: "us-east-1".into(),
+        presign_get_ttl_secs: 60,
+        presign_put_ttl_secs: 60,
+        cors_allowed_origins: vec![],
+    };
+    storage::ObjectStore::ensure_bucket(&storage::S3ObjectStore::new(&s3))
+        .await
+        .expect("bucket");
+    config.storage.s3 = Some(s3);
     let app = build_router(state_with(config));
     let token = provisioner_token("shiki-provisioner");
     let tenant_id = format!("t{}", uuid::Uuid::new_v4().simple());

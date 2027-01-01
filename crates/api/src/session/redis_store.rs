@@ -46,6 +46,31 @@ impl RedisSessionStore {
         Ok(RedisSessionStore { conn })
     }
 
+    /// テナントのセッションの残りを数える（撤去後の確認）。
+    pub async fn count_tenant(&self, tenant_id: &str) -> Result<u64, SessionError> {
+        let pattern = format!("{KEY_PREFIX}:{}:*", escape_glob(tenant_id));
+        let mut conn = self.conn.clone();
+        // SCAN は同じキーを 2 回返すことがあるので、集合で数える。
+        let mut found = std::collections::HashSet::new();
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(500)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| SessionError::Backend(e.to_string()))?;
+            found.extend(keys);
+            if next == 0 {
+                return Ok(found.len() as u64);
+            }
+            cursor = next;
+        }
+    }
+
     /// `tenant_id` スコープのキーを組み立てる。
     fn key(tenant_id: &str, session_id: &str) -> String {
         format!("{KEY_PREFIX}:{tenant_id}:{session_id}")

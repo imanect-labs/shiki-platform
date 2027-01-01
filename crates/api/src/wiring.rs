@@ -203,6 +203,9 @@ pub(crate) fn wire_rag(
         );
     }
     let vector: Arc<dyn rag::VectorStore> = Arc::new(qdrant);
+    // 置き場所を先に作る。無いままだと、撤去後の確認が「索引が無い」と「見えていない」を区別できない。
+    std::fs::create_dir_all(&rag_cfg.index_data_dir)
+        .with_context(|| format!("全文索引の置き場所を作れません: {}", rag_cfg.index_data_dir))?;
     // 全テナント分の writer・索引を常駐させない（#816）。アイドル解放は周期タスクで回す。
     let tantivy = Arc::new(rag::TantivyFulltext::with_limits(
         &rag_cfg.index_data_dir,
@@ -320,8 +323,32 @@ pub(crate) fn build_gateway(
         health: Some(health_recorder(db)),
         health_thresholds: llm.health,
     };
-    LlmGateway::build(db.clone(), http.clone(), gateway_config)
-        .map_err(|e| anyhow::anyhow!("llm-gateway 構築に失敗: {e}"))
+    let gateway = LlmGateway::build(db.clone(), http.clone(), gateway_config)
+        .map_err(|e| anyhow::anyhow!("llm-gateway 構築に失敗: {e}"))?;
+    if gateway.langfuse_enabled() {
+        gateway.set_trace_gate(trace_gate(db));
+    }
+    Ok(gateway)
+}
+
+/// Langfuse への送信をテナント撤去と排他にする門（プロセスで 1 つ）。
+///
+/// 送信は最大 5 秒かかるので、権限の書き込みの柵とは接続プールを分ける（Langfuse が遅いときに、
+/// 権限の書き込みまで待たせない）。
+fn trace_gate(db: &sqlx::PgPool) -> Arc<dyn llm_gateway::TraceGate> {
+    static GATE: std::sync::OnceLock<Arc<api::tenant_erasure::FencedTraces>> =
+        std::sync::OnceLock::new();
+    Arc::<api::tenant_erasure::FencedTraces>::clone(GATE.get_or_init(|| {
+        Arc::new(api::tenant_erasure::FencedTraces::new(
+            storage::tenant_fence::TenantFence::connect_lazy(
+                db.connect_options()
+                    .as_ref()
+                    .clone()
+                    .application_name("shiki-trace-fence"),
+                4,
+            ),
+        ))
+    }))
 }
 
 /// ChatGPT プランの接続（`llm.chatgpt.enabled` のときだけ・#854）。
