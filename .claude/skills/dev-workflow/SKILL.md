@@ -30,7 +30,9 @@ shiki-platform の開発タスクを進める標準手順。docs/roadmap.md の�
   - **落ちたとき:** 原因の PR を直すか取り消すまで、main には入れない。直す PR も develop 宛てに出す。
   - preview と本番に載るのは main だけ。develop に入っただけの変更は、まだ載っていない。
   - main が壊れていてすぐ直すものだけは、main から切って main 宛てに出す（省かない CI が回る）。
-  - `develop` が無いとき（`git ls-remote --heads origin develop` が空）は、`develop` を `main` と読み替える。
+  - 入れ先は、まず依頼の指示（ファクトリーの指示文など）に書いてあるものに従う。指示に `main` とあれば、`develop` があっても
+    main から切って main 宛てに出す（`develop` を `main` と読み替える）。
+  - 指示が無く、`develop` も無いとき（`git ls-remote --heads origin develop` が空）も、`main` と読み替える。
 
   ブランチ名はタスク内容が分かる名前にする。
 - human から issue URL が指定されていない場合は、着手前にタスク内容を Issue 化する。

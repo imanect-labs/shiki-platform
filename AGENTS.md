@@ -23,7 +23,9 @@ git fetch origin develop
 git switch -c <branch-name> origin/develop   # 作業中のブランチは git rebase origin/develop
 ```
 
-- `develop` が無いとき（`git ls-remote --heads origin develop` が空）は、上の `develop` を `main` と読み替える。
+- 入れ先は、まず依頼の指示（ファクトリーの指示文など）に書いてあるものに従う。指示に `main` とあれば、`develop` があっても
+  main から切って main 宛てに出す（上の `develop` を `main` と読み替える）。
+- 指示が無く、`develop` も無いとき（`git ls-remote --heads origin develop` が空）も、`main` と読み替える。
 - main や develop で直接作業しない。1 タスク = 1 ブランチ = 1 GitHub Issue（手順は `dev-workflow` スキル）。
 - 実装前に `docs/design-caveats.md` に該当する落とし穴（PIT-*）が無いか確認する。
 - そのタスクがどのフェーズ・どの依存に属するかを `docs/roadmap.md` で確認する。

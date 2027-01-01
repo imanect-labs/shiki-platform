@@ -26,12 +26,12 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 
 | 入れ先 | 回るもの | 印 |
 | --- | --- | --- |
-| `develop`（ふつうの PR）・develop への push | 軽い検査: 書式・lint・型・選んだ単体テスト・Web の lint とビルド・SDK・Quality gates・cargo-deny など。`desktop/` を変えたら Desktop も | `full-ok` は skipped |
+| `develop`（ふつうの PR）・develop への push | 軽い検査: 書式・lint・型・選んだ単体テスト・認可とテナント越境のテスト（Rust を変えた PR だけ。実物の DB と OpenFGA で回す）・Web の lint とビルド・SDK・Quality gates・cargo-deny など。`desktop/` を変えたら Desktop も | `full-ok` は skipped |
 | `main`（急ぎの直し・前からの PR） | 変更から選んだテスト。結合テスト・カバレッジ・E2E も含む | `full-ok` が success |
 | `main`（develop をまとめる `factory/release-*`） | 全量 | `full-ok` が success |
 
-軽い検査で回らないもの: Build shiki-server・Tabular runner・Sandbox gVisor・Coverage（結合テストと常に回す脅威テストを含む）・
-Mutants・Data・compose smoke・Web E2E。**触った所の分は手元で流す。** develop 宛ての PR の base を main に変えても CI は
+軽い検査で回らないもの: Build shiki-server・Tabular runner・Sandbox gVisor・Coverage（認可・テナント越境のほかの結合テストを含む）・
+Mutants・compose smoke・Web E2E。**触った所の分は手元で流す。** develop 宛ての PR の base を main に変えても CI は
 回り直さないので、main を取り込んで push する。
 
 **main 宛ての PR は、`ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー

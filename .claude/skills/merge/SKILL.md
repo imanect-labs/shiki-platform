@@ -48,9 +48,10 @@ SHA は**値として**控える。シェル変数に入れて済ませない。
 ## develop 宛ての PR
 
 develop 宛ての PR は、キューに並べない。Step 1 と Step 2 の確認（`baseRefName` は `develop`）が済んだら、
-`factory/merge-gate` が付く入れ方（ファクトリーの案件なら［マージ］、ほかは PR に `/factory merge` とコメント）で入れる。
+`factory/develop-gate` が付く入れ方（ファクトリーの案件なら［マージ］、ほかは PR に `/factory merge` とコメント）で入れる。
 「develop に入った。main にはまだ入っていない」と報告し、main に入ったとは書かない。develop を main へまとめるのは
-ファクトリーが行う（`dev-workflow` スキル）。Step 3 と Step 4 は main 宛ての PR の手順。
+ファクトリーが行う（`dev-workflow` スキル）。`factory/develop-gate` は develop に入れてよい印で、main に入れてよい印
+（`factory/merge-gate`）の代わりにはならない。Step 3 と Step 4 は main 宛ての PR の手順。
 
 ## Step 2 — マージ前の確認
 
@@ -163,7 +164,7 @@ gh api repos/{owner}/{repo}/rules/branches/main --jq '[.[] | select(.type == "me
      「この merge commit の全量テストは未確認」と報告する（緑とは書かない）。
    - **落ちたら** `selection-gap` の Issue を確認し、この PR が原因なら直す PR を出す。
 
-3. ローカルを最新化する（次のタスクは `origin/develop` から切る。無ければ `origin/main`）:
+3. ローカルを最新化する（次のタスクは、指示された入れ先から切る。指示が無ければ `origin/develop`、それも無ければ `origin/main`）:
 
    ```bash
    git fetch origin

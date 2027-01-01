@@ -532,6 +532,21 @@ class LightTest(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(skipped, name in ci.HEAVY_JOBS or name == "full-ok")
 
+    def test_authz_and_tenant_tests_stay_in_light_prs(self):
+        # develop 宛ての PR では coverage が回らない。認可・越境のテストを実物の DB で回すジョブが残り、ci-ok が見ていること。
+        light_pr = "github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.light == 'true'"
+        job = self.job("authz-it")
+        self.assertIn(f"    if: {light_pr}\n", job)
+        self.assertIn('SHIKI_REQUIRE_IT: "1"', job)
+        self.assertIn("(needs.changes.outputs.light != 'true' || github.event_name == 'pull_request')", self.job("data-strategies"))
+        needs = re.search(r"needs: \[(.*?)\]", self.job("ci-ok"), re.S).group(1)
+        for name in ("authz-it", "data-strategies"):
+            self.assertIn(name, re.split(r"[,\s]+", needs))
+        tests = ci.lighten(ci.select(self.members, ["crates/yui/src/lib.rs"]))["light_tests"].split(" --test ")
+        for t in ("retenant", "storage_it", "rls_it", "tenant_it", "search_authz_it"):
+            self.assertIn(t, tests)
+        self.assertEqual(ci.always_run_errors(REPO, self.members), [])
+
     def test_changes_job_picks_the_mode_from_the_target_branch(self):
         script = re.search(r"        run: \|\n(.*?)\n      - name:", self.job("changes"), re.S).group(1)
         script = script.replace("python3 scripts/ci-select.py", "echo")

@@ -78,8 +78,8 @@ Phase 7  完了 / エスカレート   （＋ブログ価値の提案）
 - `gh auth status` がログイン済み。未ログインなら止めて `gh auth login` を依頼する。
 - `git status` / `git diff` で、作業ツリーの変更がこの PR で意図したものか確認する。
 - **`main` では作業しない。** `git rev-parse --abbrev-ref HEAD` で確認し、保護ブランチ上なら先に内容の分かるトピックブランチを切る。
-- base ブランチを決める。ふつうは `develop`（`git ls-remote --heads origin develop` が空なら `main`）。スタック PR（前段ブランチの上に積む）なら base は親ブランチ。
-- **`develop` 宛ての PR の CI は軽い検査だけ。** 結合テスト・カバレッジ・E2E・Tabular runner は回らないので、Phase 1 と Phase 2 で、触った所の分を手元で流し、結果（流せなかったものも）を PR の本文に書く。CI の緑だけで「検証済み」と言わない。
+- base ブランチを決める。依頼の指示に入れ先があればそれに従う。無ければ、ふつうは `develop`（`git ls-remote --heads origin develop` が空なら `main`）。スタック PR（前段ブランチの上に積む）なら base は親ブランチ。
+- **`develop` 宛ての PR の CI は軽い検査だけ。** 認可・テナント越境のほかの結合テスト、カバレッジ・E2E・Tabular runner は回らないので、Phase 1 と Phase 2 で、触った所の分を手元で流し、結果（流せなかったものも）を PR の本文に書く。CI の緑だけで「検証済み」と言わない。
 
 ---
 
@@ -164,7 +164,7 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 1. diff をファイルに落とす（プロンプトに意図を書かないため）:
 
    ```bash
-   # base は develop（無ければ main）。main 宛ての PR なら origin/main、スタックなら origin/<親ブランチ> を直に書く。
+   # base は develop（無ければ main）。指示で main 宛ての PR なら origin/main、スタックなら origin/<親ブランチ> を直に書く。
    # 必ず remote-tracking ref。ローカルの main は古いことが多く、
    # `main...HEAD` は無関係な数千ファイルを差分に含めてしまう。
    BASE_REF=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE_REF=${BASE_REF:-origin/main}
@@ -221,7 +221,7 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
 
    ```bash
    SCRATCH=<スクラッチパッドの絶対パス>
-   BASE=develop                   # develop が無ければ main。スタックなら親ブランチの名前
+   BASE=develop                   # 指示が main、または develop が無ければ main。スタックなら親ブランチの名前
    cat > "$SCRATCH/pr-body.md" <<'EOF'
    <何を・なぜ変えたか>
 
