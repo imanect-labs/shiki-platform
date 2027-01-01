@@ -177,7 +177,6 @@ mod tests {
         }
     }
 
-    /// 見つけた id・失敗・実行前に止まった呼び出しが 1 行ずつ残る（計画は残さない）。
     /// 参考にする場所を記録から外した検索は、引数を切り詰めても、範囲が伏せられていることが残る。
     #[test]
     fn omitted_narrowing_is_said_apart_from_the_arguments() {
@@ -191,6 +190,7 @@ mod tests {
         );
     }
 
+    /// 見つけた id・失敗・実行前に止まった呼び出しが 1 行ずつ残る（計画は残さない）。
     #[test]
     fn records_calls_results_and_unexecuted_calls() {
         let blocks = vec![

@@ -710,6 +710,11 @@ async fn earlier_unfinished_run_blocks_later_ones_until_it_ends() {
     let detail = "agent: llm error: openai 502: {\"workspace\":\"wrk_01\"} https://api.example.com";
     let before = store.get_thread(&c, thread.id, None).await.unwrap();
     assert_eq!(before.run_status, Some(chat::RunStatus::Queued));
+    sqlx::query("UPDATE generation_run SET checkpoint = '{}' WHERE run_id = $1")
+        .bind(runs[0])
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(store
         .force_fail_run(runs[0], "表示用の定型文", detail)
         .await
@@ -731,6 +736,13 @@ async fn earlier_unfinished_run_blocks_later_ones_until_it_ends() {
             .unwrap();
     assert_eq!(status, "failed");
     assert_eq!(last_error.as_deref(), Some(detail));
+    let kept: bool =
+        sqlx::query_scalar("SELECT checkpoint IS NOT NULL FROM generation_run WHERE run_id = $1")
+            .bind(runs[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!kept, "再開しない run の途中の文脈は残さない");
     // 強制失敗でも会話の更新日が進む（履歴の先頭へ上がり、「生成が終了」の根拠になる）。
     let after = store.get_thread(&c, thread.id, None).await.unwrap();
     assert!(

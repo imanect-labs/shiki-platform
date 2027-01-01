@@ -61,6 +61,25 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    /// 計画の題と、ハーネスが文脈に書き足した文（圧縮した要約・自動の連絡）を書き換える。
+    /// どれもモデルの書いた文を写していて、元の呼び出しが履歴から消えても残る。要約に写した利用者の
+    /// 発言の原文は渡さない。
+    pub fn edit_carried_text(&mut self, edit: &mut dyn FnMut(&mut String)) {
+        for task in &mut self.plan.subtasks {
+            edit(&mut task.title);
+        }
+        for block in self.messages.iter_mut().flat_map(|m| &mut m.content) {
+            let llm_gateway::Block::Text { text } = block else {
+                continue;
+            };
+            if text.starts_with(crate::compaction::SUMMARY_MARK) {
+                crate::compaction::edit_summary(text, edit);
+            } else if crate::agent_observation::is_harness_note(text) {
+                edit(text);
+            }
+        }
+    }
+
     /// 空の初期チェックポイント（履歴を起点に新規開始）。
     #[must_use]
     pub fn start(messages: Vec<Message>) -> Self {

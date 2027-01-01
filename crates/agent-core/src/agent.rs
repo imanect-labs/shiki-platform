@@ -570,7 +570,7 @@ async fn run_step(
                 usage,
                 trace_id: run.trace_id.clone(),
                 input_preview: run.input_preview.clone(),
-                output_preview: preview(&text_acc),
+                output_preview: opts.output_preview(&text_acc),
                 app_id: run.app_id,
                 source: usage_source(opts, run.app_id),
                 // step 0 がそのリクエストの最初の生成。

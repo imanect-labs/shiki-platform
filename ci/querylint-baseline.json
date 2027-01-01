@@ -1413,13 +1413,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "461a24f55489a230"
-    },
-    {
-      "path": "crates/chat/src/store/reaper.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "76f847bea4aec527"
     },
     {

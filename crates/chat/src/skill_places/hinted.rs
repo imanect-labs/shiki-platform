@@ -12,12 +12,13 @@
 //!
 //! 実際に検索した範囲と、モデルが指定した範囲は、監査（`rag.search`）に残る。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use agent_core::{document_envelope as envelope, AgentEvent, Checkpoint, ToolName};
+use agent_core::{document_envelope as envelope, AgentEvent, Checkpoint, MetaToolName, ToolName};
+use aho_corasick::{AhoCorasick, MatchKind};
 use authz::AuthContext;
-use llm_gateway::{Block, Role, SUMMARY_MARK};
+use llm_gateway::{Block, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use storage::{NodeKind, StorageService};
@@ -35,7 +36,7 @@ pub(crate) const OMITTED_KEY: &str = "_omitted";
 /// [`OMITTED_KEY`] の中身。外した後の引数だけを見ると、全体や別の範囲を探したように読めるため。
 const OMITTED_NOTE: &str =
     "スキルが参考にする場所の ID も指定していたが、記録から外した。上の引数は実際の範囲と違う。\
-     同じ範囲で探すときは、スキルの今の案内にある ID を使う";
+     同じ範囲で探すよう頼まれたら、スキルの今の案内で範囲を確かめ、確かめられなければユーザーに聞く";
 
 /// この run で案内した場所と、`skill` ツールの呼び出し（run の中で共有する）。
 #[derive(Clone, Default)]
@@ -50,10 +51,10 @@ struct State {
     calls: HashMap<String, String>,
 }
 
-/// 指定された場所。名前は、モデルに見せた形（本人に見えず、見せていなければ `None`）。
+/// 指定された場所。名前は、モデルに見せた形（本人に見えず、見せていなければ空）。途中で改名されても、見せた名前は全部持つ。
 struct Known {
     kind: NodeKind,
-    name: Option<String>,
+    names: BTreeSet<String>,
 }
 
 /// `skill` の結果に付けた案内。
@@ -76,44 +77,55 @@ pub(crate) struct Saved {
 struct SavedPlace {
     kind: String,
     id: Uuid,
-    name: Option<String>,
+    names: BTreeSet<String>,
 }
 
-/// 伏せる語。名前は長い順（短い名前が長い名前の一部を先に置き換えないように）。
-#[derive(Default)]
+/// 伏せる ID と名前。
+///
+/// 元の文を左から 1 回だけ走査し、各位置で最も長く一致した語を [`HIDDEN`] に置き換える。語を 1 つずつ順に置き換えると、
+/// 「場所」のように [`HIDDEN`] に含まれる名前が、置き換えた後の文をまた置き換え、文が際限なく伸びる。
 struct Words {
-    ids: HashSet<String>,
-    names: Vec<String>,
+    ids: HashSet<Uuid>,
+    only_ids: Option<AhoCorasick>,
+    all: Option<AhoCorasick>,
 }
 
 impl Words {
     fn new<'a>(places: impl Iterator<Item = (&'a Uuid, &'a Known)>) -> Words {
-        let mut words = Words::default();
+        Self::without(places, &HashSet::new())
+    }
+
+    /// `keep` の名前は伏せない。
+    fn without<'a>(
+        places: impl Iterator<Item = (&'a Uuid, &'a Known)>,
+        keep: &HashSet<String>,
+    ) -> Words {
+        let mut ids = HashSet::new();
+        let mut names: BTreeSet<&str> = BTreeSet::new();
         for (id, known) in places {
-            words.ids.insert(id.to_string());
-            words
-                .names
-                .extend(known.name.clone().filter(|n| !n.trim().is_empty()));
+            ids.insert(*id);
+            let shown = known.names.iter().filter(|n| !keep.contains(*n));
+            names.extend(shown.map(String::as_str).filter(|n| !n.trim().is_empty()));
         }
-        words.names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-        words
+        // ツールは、ハイフンの無い形や大文字の ID も同じ場所として受け取る。
+        let forms: Vec<String> = ids
+            .iter()
+            .flat_map(|id| [id.hyphenated().to_string(), id.simple().to_string()])
+            .collect();
+        let all = forms.iter().map(String::as_str).chain(names);
+        Words {
+            only_ids: matcher(forms.iter().map(String::as_str)),
+            all: matcher(all),
+            ids,
+        }
     }
 
     fn hide_ids(&self, text: &mut String) {
-        for id in &self.ids {
-            if text.contains(id.as_str()) {
-                *text = text.replace(id.as_str(), HIDDEN);
-            }
-        }
+        replace(self.only_ids.as_ref(), text);
     }
 
     fn hide_all(&self, text: &mut String) {
-        self.hide_ids(text);
-        for name in &self.names {
-            if text.contains(name.as_str()) {
-                *text = text.replace(name.as_str(), HIDDEN);
-            }
-        }
+        replace(self.all.as_ref(), text);
     }
 
     /// 検索の絞り込みから ID を外す。外したら [`OMITTED_KEY`] を残す。
@@ -127,7 +139,10 @@ impl Words {
                 continue;
             };
             let before = items.len();
-            items.retain(|v| !v.as_str().is_some_and(|s| self.ids.contains(s.trim())));
+            items.retain(|v| {
+                let id = v.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok());
+                !id.is_some_and(|id| self.ids.contains(&id))
+            });
             omitted |= items.len() < before;
             if items.is_empty() {
                 map.remove(key);
@@ -139,16 +154,36 @@ impl Words {
         each_text(input, &mut |s| self.hide_ids(s));
     }
 
-    /// 委譲の指示文（自由記述）から ID と名前を伏せる。決まった語が入る欄は触らない。
-    fn hide_delegation(&self, input: &mut Value) {
-        for (key, value) in input.as_object_mut().into_iter().flatten() {
-            if !matches!(key.as_str(), "role" | "stop") {
-                each_text(value, &mut |s| self.hide_all(s));
-            }
-        }
+    /// 委譲の指示文と計画（モデルの自由記述）から ID と名前を伏せる。
+    fn hide_prose(&self, input: &mut Value) {
+        each_text(input, &mut |s| self.hide_all(s));
     }
 }
 
+fn matcher<'a>(words: impl Iterator<Item = &'a str>) -> Option<AhoCorasick> {
+    let built = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .ascii_case_insensitive(true)
+        .build(words);
+    // 語の数と長さには上限があるので失敗しない。
+    built
+        .inspect_err(|e| tracing::error!(error = %e, "案内した場所の照合器を作れない"))
+        .ok()
+}
+
+/// `words` を 1 回の走査で置き換える。照合器が無ければ、伏せ損ねないように文ごと伏せる。
+fn replace(words: Option<&AhoCorasick>, text: &mut String) {
+    let Some(words) = words else {
+        *text = HIDDEN.into();
+        return;
+    };
+    if words.is_match(text.as_str()) {
+        let hidden = vec![HIDDEN; words.patterns_len()];
+        *text = words.replace_all(text, &hidden);
+    }
+}
+
+/// JSON の中の文を 1 つずつ渡す。決まった語だけが入る欄（役割・状態）は渡さない。
 fn each_text(value: &mut Value, f: &mut impl FnMut(&mut String)) {
     match value {
         Value::String(s) => f(s),
@@ -158,8 +193,10 @@ fn each_text(value: &mut Value, f: &mut impl FnMut(&mut String)) {
             }
         }
         Value::Object(map) => {
-            for v in map.values_mut() {
-                each_text(v, f);
+            for (key, v) in map {
+                if !matches!(key.as_str(), "role" | "stop" | "status") {
+                    each_text(v, f);
+                }
             }
         }
         _ => {}
@@ -177,10 +214,10 @@ impl Hinted {
         for (kind, id) in targets {
             let known = state.places.entry(*id).or_insert(Known {
                 kind: *kind,
-                name: None,
+                names: BTreeSet::new(),
             });
             if let Some(name) = names.get(id) {
-                known.name = Some(envelope::name(name));
+                known.names.insert(envelope::name(name));
             }
         }
     }
@@ -200,7 +237,7 @@ impl Hinted {
         let places = state.places.iter().map(|(id, known)| SavedPlace {
             kind: known.kind.as_str().into(),
             id: *id,
-            name: known.name.clone(),
+            names: known.names.clone(),
         });
         Saved {
             places: places.collect(),
@@ -211,12 +248,15 @@ impl Hinted {
     /// 保存した控えを戻す（再開した run が、止まる前に案内したものも外せるように）。
     pub(crate) fn restore(&self, saved: Saved) {
         let mut state = self.state();
-        for SavedPlace { kind, id, name } in saved.places {
+        for SavedPlace { kind, id, names } in saved.places {
             let Some(kind) = NodeKind::parse(&kind) else {
                 continue;
             };
-            let known = state.places.entry(id).or_insert(Known { kind, name: None });
-            known.name = known.name.take().or(name);
+            let known = state.places.entry(id).or_insert(Known {
+                kind,
+                names: BTreeSet::new(),
+            });
+            known.names.extend(names);
         }
         state.loads.extend(saved.loads);
     }
@@ -241,11 +281,20 @@ impl Hinted {
                     }
                 }
                 Some(ToolName::DocSearch) => Words::new(state.places.iter()).hide_search(input),
-                Some(ToolName::Subagent) => Words::new(state.places.iter()).hide_delegation(input),
+                Some(ToolName::Subagent) => Words::new(state.places.iter()).hide_prose(input),
+                None if MetaToolName::parse(name) == Some(MetaToolName::Plan) => {
+                    Words::new(state.places.iter()).hide_prose(input);
+                }
                 _ => {}
             },
+            AgentEvent::PlanUpdated(plan) => {
+                let words = Words::new(state.places.iter());
+                for task in &mut plan.subtasks {
+                    words.hide_all(&mut task.title);
+                }
+            }
             AgentEvent::SubagentRun { subagent } => {
-                Words::new(state.places.iter()).hide_delegation(subagent);
+                Words::new(state.places.iter()).hide_prose(subagent);
             }
             AgentEvent::ToolResult {
                 tool_call_id,
@@ -295,7 +344,7 @@ fn cut_section(content: &mut String, load: &Load) -> bool {
 }
 
 /// 再開の前に、保存した文脈の中の案内を**今の権限で**引き直す。見られなくなったものは、案内からも、過去の
-/// ツールの引数からも、文脈を縮めた要約からも外す。引けないときは全部外す。
+/// 検索・委譲・計画の引数からも、計画と要約からも外す。引けない（検索が配線されていない）ときは全部外す。
 ///
 /// 控え（[`Hinted::restore`]）を戻し、ピンの案内を付けた（[`super::attach`]）後に呼ぶ。
 pub(crate) async fn refresh_checkpoint(
@@ -304,7 +353,6 @@ pub(crate) async fn refresh_checkpoint(
     hinted: &Hinted,
     checkpoint: &mut Checkpoint,
 ) {
-    let Some(storage) = storage else { return };
     let targets: Vec<Target> = {
         let state = hinted.state();
         state.places.iter().map(|(id, k)| (k.kind, *id)).collect()
@@ -312,22 +360,25 @@ pub(crate) async fn refresh_checkpoint(
     if targets.is_empty() {
         return;
     }
-    let names = lookup(storage, ctx, targets.clone()).await;
+    let names = match storage {
+        Some(storage) => lookup(storage, ctx, targets.clone()).await,
+        None => HashMap::new(),
+    };
     rebuild(checkpoint, &hinted.state(), &names);
     hinted.remember(&targets, &names);
 }
 
 /// `names`（今見られるもの）だけで案内を組み直し、残りを過去の引数と要約から伏せる。
 fn rebuild(checkpoint: &mut Checkpoint, state: &State, names: &HashMap<Uuid, String>) {
-    let mut gone = Words::new(
-        state
-            .places
-            .iter()
-            .filter(|(id, _)| !names.contains_key(id)),
-    );
     // 同じ名前の、今も見られる場所があれば、名前は伏せない。
     let visible: HashSet<String> = names.values().map(|n| envelope::name(n)).collect();
-    gone.names.retain(|n| !visible.contains(n));
+    let gone = state
+        .places
+        .iter()
+        .filter(|(id, _)| !names.contains_key(id));
+    let gone = Words::without(gone, &visible);
+    // 計画と、ハーネスが文脈に書き足した要約・連絡（利用者の発言の原文は変えない）。
+    checkpoint.edit_carried_text(&mut |s| gone.hide_all(s));
 
     let mut calls: HashMap<String, &Load> = HashMap::new();
     for message in &mut checkpoint.messages {
@@ -340,7 +391,10 @@ fn rebuild(checkpoint: &mut Checkpoint, state: &State, names: &HashMap<Uuid, Str
                         calls.extend(load.map(|l| (id.clone(), l)));
                     }
                     Some(ToolName::DocSearch) => gone.hide_search(input),
-                    Some(ToolName::Subagent) => gone.hide_delegation(input),
+                    Some(ToolName::Subagent) => gone.hide_prose(input),
+                    None if MetaToolName::parse(name) == Some(MetaToolName::Plan) => {
+                        gone.hide_prose(input);
+                    }
                     _ => each_text(input, &mut |s| gone.hide_ids(s)),
                 },
                 Block::ToolResult {
@@ -364,8 +418,6 @@ fn rebuild(checkpoint: &mut Checkpoint, state: &State, names: &HashMap<Uuid, Str
                         gone.hide_all(content);
                     }
                 }
-                // 要約は、ID と名前を正確に写すよう頼んで書かせたもの。
-                Block::Text { text } if text.starts_with(SUMMARY_MARK) => gone.hide_all(text),
                 Block::Text { text } if role == Role::Assistant => gone.hide_ids(text),
                 _ => {}
             }
@@ -495,6 +547,79 @@ mod tests {
         assert!(!preview.contains("規程集") && !preview.contains(&folder.to_string()));
     }
 
+    /// 伏せた後の文に含まれる語と同じ名前が多くても、置き換えは重ならず、長さは元の文に比例する。
+    #[test]
+    fn names_inside_the_placeholder_do_not_multiply() {
+        let places: Vec<Place> = ["場", "所", "参考", "スキル", "場所"]
+            .iter()
+            .cycle()
+            .take(100)
+            .map(|name| Place {
+                kind: NodeKind::Folder,
+                id: Uuid::new_v4(),
+                name: (*name).into(),
+            })
+            .collect();
+        let hinted = hinted(&places, BODY);
+        assert_eq!(
+            hinted.redact("場所を調べる。参考"),
+            format!("{HIDDEN}を調べる。{HIDDEN}")
+        );
+        let long = "場所".repeat(1_000);
+        assert_eq!(hinted.redact(&long), HIDDEN.repeat(1_000));
+    }
+
+    /// ツールが同じ場所として受け取る ID の別表記も外れる。
+    #[test]
+    fn other_spellings_of_an_id_are_hidden_too() {
+        let places = places();
+        let folder = places[0].id;
+        let hinted = hinted(&places, BODY);
+        for id in [
+            folder.to_string().to_uppercase(),
+            folder.simple().to_string(),
+            folder.urn().to_string(),
+            format!(" {} ", folder.braced()),
+        ] {
+            let args = json!({ "folder_ids": [id] });
+            assert_eq!(
+                input(&hinted, call("a", "doc_search", args)),
+                json!({ OMITTED_KEY: OMITTED_NOTE })
+            );
+            let text = hinted.redact(&id).to_lowercase();
+            assert!(!text.contains(&folder.simple().to_string()), "{text}");
+            assert!(!text.contains(&folder.to_string()), "{text}");
+        }
+    }
+
+    /// 計画の題（呼び出しと、画面へ流す計画）にも残らない。状態は変えない。
+    #[test]
+    fn plans_lose_ids_and_names() {
+        let hinted = hinted(&places(), BODY);
+        let tasks = json!({ "subtasks": [{ "title": "規程集を調べる", "status": "doing" }] });
+        let seen = input(&hinted, call("p", "plan", tasks));
+        assert_eq!(seen["subtasks"][0]["status"], "doing");
+        assert_eq!(seen["subtasks"][0]["title"], format!("{HIDDEN}を調べる"));
+        let AgentEvent::PlanUpdated(plan) =
+            hinted.hide(AgentEvent::PlanUpdated(plan_of("規程集を調べる")))
+        else {
+            unreachable!()
+        };
+        assert_eq!(plan.subtasks[0].title, format!("{HIDDEN}を調べる"));
+    }
+
+    fn plan_of(title: &str) -> agent_core::Plan {
+        let task = agent_core::Subtask {
+            id: "1".into(),
+            title: title.into(),
+            status: agent_core::SubtaskStatus::Doing,
+        };
+        agent_core::Plan {
+            subtasks: vec![task],
+            revision: 1,
+        }
+    }
+
     /// 案内の節だけが外れる。書いた人の本文に同じ見出しがあっても切らない。
     #[test]
     fn only_the_generated_section_is_cut() {
@@ -622,7 +747,10 @@ mod tests {
         let hinted = hinted(&places, BODY);
         let full = with_guidance(BODY, &places);
         let middle = full.find("規程集").unwrap() - 60;
-        let summary = format!("{SUMMARY_MARK}\n規程集（{folder}）を検索した");
+        let summary = format!(
+            "{}\n規程集（{folder}）を検索した",
+            llm_gateway::SUMMARY_MARK
+        );
         let mut cp = checkpoint(vec![
             Message::text(Role::User, summary),
             tool_use("s", "skill", json!({ "name": "s" })),
@@ -642,5 +770,29 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("を検索した") && text.contains("（省略）"));
+    }
+
+    /// 途中で改名された場所は、前の名前も外れる。計画も同じ。利用者の発言の原文は変えない。
+    #[test]
+    fn renamed_places_and_plans_are_cleaned_but_user_words_are_kept() {
+        let places = places();
+        let folder = places[0].id;
+        let hinted = hinted(&places, BODY);
+        let target = [(NodeKind::Folder, folder)];
+        hinted.remember(&target, &HashMap::from([(folder, "新規程".into())]));
+        let summary = format!(
+            "{}\n規程集と新規程を見た\n\n## 利用者の発言（原文）\n- 規程集だけを使う\n\n## 現在の計画\n- 規程集",
+            llm_gateway::SUMMARY_MARK
+        );
+        let mut cp = checkpoint(vec![
+            Message::text(Role::User, summary),
+            tool_use("p", "plan", json!({ "subtasks": [{ "title": "規程集" }] })),
+        ]);
+        cp.plan = plan_of("新規程を調べる");
+        let text = resume(&hinted, &mut cp, &HashMap::new());
+        assert!(!text.contains("新規程"), "{text}");
+        assert_eq!(text.matches("規程集").count(), 1, "{text}");
+        assert!(text.contains("- 規程集だけを使う"), "{text}");
+        assert_eq!(cp.plan.subtasks[0].title, format!("{HIDDEN}を調べる"));
     }
 }

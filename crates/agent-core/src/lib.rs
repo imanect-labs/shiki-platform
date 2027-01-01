@@ -87,7 +87,7 @@ pub use event::{
 };
 pub use plan::{Plan, Subtask, SubtaskStatus};
 pub use profile::{
-    AgentOptions, AgentOutcome, AgentProfile, HarnessAids, ToolSearchOptions,
+    AgentOptions, AgentOutcome, AgentProfile, HarnessAids, PreviewFilter, ToolSearchOptions,
     DEFAULT_PARALLEL_READ_TOOLS, DEFAULT_TOOL_SEARCH_MIN_DEFERRED_TOKENS,
 };
 pub use retrieval_signal::{

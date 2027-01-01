@@ -316,6 +316,24 @@ fn previous_verbatim(prev_block: &str) -> Vec<String> {
     items
 }
 
+/// 要約ブロックを、利用者発話の原文の節を除いて書き換える。
+pub(crate) fn edit_summary(block: &mut String, edit: &mut dyn FnMut(&mut String)) {
+    let start = block.find(&format!("\n{USER_VERBATIM_HEADING}\n"));
+    let Some(start) = start else {
+        edit(block);
+        return;
+    };
+    let body = start + 1 + USER_VERBATIM_HEADING.len();
+    let end = block[body..]
+        .find("\n## ")
+        .map_or(block.len(), |at| body + at);
+    let mut before = block[..start].to_string();
+    let mut after = block[end..].to_string();
+    edit(&mut before);
+    edit(&mut after);
+    *block = format!("{before}{}{after}", &block[start..end]);
+}
+
 /// 途中の利用者発話を原文で写す（要約に任せない）。長すぎる分は削る。
 fn render_user_messages(
     previous: &[String],

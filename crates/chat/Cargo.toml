@@ -55,6 +55,8 @@ imagesize = { version = "0.15", default-features = false, features = ["png", "jp
 chrono.workspace = true
 chrono-tz = "0.10"
 uuid = { workspace = true, features = ["v4"] }
+# 案内した場所の ID と名前を、記録から 1 回の走査で外す（skill_places/hinted.rs）。
+aho-corasick.workspace = true
 # 回答の画像の出所判定（URL の正規化・#1044）。
 url.workspace = true
 # 試運転の入力の hash（台帳の鍵・try_workflow・T04）。

@@ -66,8 +66,9 @@ impl ChatStore {
         .map_err(map_db)?;
         let thread_id: Option<Uuid> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)
+            // org-sql: allow(ワーカーや reaper の内部 run_id の 1 行だけを失敗にする)
             "UPDATE generation_run SET status = 'failed', last_error = $2, \
-             lease_until = NULL, pending_approval = NULL, updated_at = now() \
+             lease_until = NULL, pending_approval = NULL, checkpoint = NULL, updated_at = now() \
              WHERE run_id = $1 RETURNING thread_id",
         )
         .bind(run_id)

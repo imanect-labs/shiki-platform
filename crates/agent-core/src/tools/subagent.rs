@@ -31,7 +31,7 @@ use llm_gateway::{LlmGateway, Message as LlmMessage, Role as LlmRole};
 use crate::agent::{run_agent, RunContext};
 use crate::approval::ApprovalPolicy;
 use crate::event::{AgentError, AgentEvent};
-use crate::profile::AgentOptions;
+use crate::profile::{AgentOptions, PreviewFilter};
 use crate::tool::{Tool, ToolError, ToolOutcome, ToolUsage};
 use crate::vocab::ToolName;
 
@@ -113,12 +113,9 @@ pub struct SubagentTool {
     /// **LLM コンテキストへは入れない**（隔離の不変条件はそのまま）。`Citation` を UI へ
     /// 伝播させているのと同じ扱いで、親が読むのは合成済み findings だけ。
     tool_events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
-    /// トレースの控えに残す依頼文の写像（既定はそのまま。記録に残さない語を呼び出し側が外す）。
+    /// トレースの控えに残す依頼文と、子の生成の写像（既定はそのまま。記録に残さない語を呼び出し側が外す）。
     preview: Option<PreviewFilter>,
 }
-
-/// 依頼文から、トレースの控えに残す文を作る。
-pub type PreviewFilter = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 impl SubagentTool {
     /// 委譲ツールを作る。`tools` は**子に渡す read-only ツール**（`subagent` を含めない）。
@@ -153,7 +150,7 @@ impl SubagentTool {
         self
     }
 
-    /// トレースの控えに残す依頼文の写像を設定する（子に渡す依頼文は変えない）。
+    /// トレースの控えに残す依頼文と、子の生成の写像を設定する（子と親に渡す文は変えない）。
     #[must_use]
     pub fn with_preview(mut self, filter: PreviewFilter) -> Self {
         self.preview = Some(filter);
@@ -193,6 +190,7 @@ impl SubagentTool {
             self.model.as_deref(),
         );
         opts.session_id.clone_from(&self.session_id);
+        opts.preview_filter.clone_from(&self.preview);
         opts
     }
 }
