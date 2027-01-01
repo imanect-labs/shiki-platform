@@ -222,7 +222,7 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     .unwrap();
     assert_eq!(actors, [RECONCILE_ACTOR]);
 
-    // 片付けが済まないうちに離れて戻った人: member を付ける前に印を付け、戻った後でも前の在籍の権限を片付ける。
+    // 片付けが済まないうちに離れて戻った人: 戻った後でも前の在籍の権限を片付ける。
     authz
         .delete_tuple(&unreadable.subject(), Relation::Member, &org)
         .await

@@ -130,10 +130,11 @@ async fn run() -> anyhow::Result<()> {
     let tenants = Arc::new(TenantStore::new(db.clone()));
     dev_seed::dev_seed(&fga, &directory, &config.auth).await?;
     // authz は AppState と StorageService で同一インスタンスを共有する（単一チョークポイント）。
+    let authz_store = fga.store_id().to_string();
     let authz: Arc<dyn AuthzClient> = Arc::new(fga);
 
     // ストレージ: backend に応じて ObjectStore を選び StorageService を構築する（wiring）。
-    let (object_store, storage) = wiring::wire_storage(&config, &db, &authz).await?;
+    let (object_store, storage) = wiring::wire_storage(&config, &db, &authz, &authz_store).await?;
     // 写しの表（0181）より前からある直接の共有を 1 回だけ埋め戻す（済んでいれば何もしない・全レプリカで 1 本）。
     storage::spawn_direct_share_backfill(db.clone(), authz.clone());
 

@@ -25,9 +25,10 @@ use authz::{
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::object_store::S3Config;
 use storage::{
-    GeneralAccessLevel, LinkGrantHolder, LinkGrantRelease, ObjectStore, S3ObjectStore, ShareLink,
-    ShareRole, ShareTarget, StorageError, StorageService,
+    GeneralAccessLevel, Joining, LinkGrantHolder, LinkGrantRelease, ObjectStore, S3ObjectStore,
+    ShareLink, ShareRole, ShareTarget, StorageError, StorageService,
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 #[path = "../../chat/tests/isolated_db/mod.rs"]
@@ -40,11 +41,16 @@ const ORG: &str = "acme";
 const PASSWORD: &str = "pw-12345";
 const ACTOR: &str = "system:test";
 
+/// 止まったことの知らせと、進む合図。
+type Gate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 /// 実 OpenFGA に流し、判定と剥奪だけを失敗させられるクライアント。
 struct Flaky {
     inner: OpenFgaClient,
     fail_check: AtomicBool,
     fail_delete: AtomicBool,
+    /// 次の member の判定を、答えを得た後で止める（止まったことを知らせ、合図を待つ）。
+    gate: Mutex<Option<Gate>>,
     /// 剥奪がいつも失敗するオブジェクト（`<object>` か `<object>#<relation>`）。
     broken: Mutex<Vec<String>>,
 }
@@ -68,7 +74,15 @@ impl AuthzClient for Flaky {
         if self.fail_check.load(Ordering::SeqCst) {
             return Err(down());
         }
-        self.inner.check(s, r, o, c).await
+        let answer = self.inner.check(s, r, o, c).await;
+        let gate = (r == Relation::Member)
+            .then(|| self.gate.lock().unwrap().take())
+            .flatten();
+        if let Some((reached, go)) = gate {
+            reached.send(()).unwrap();
+            go.await.unwrap();
+        }
+        answer
     }
     async fn write_tuple(
         &self,
@@ -150,6 +164,7 @@ async fn connect_fga() -> Option<Arc<Flaky>> {
         fail_check: AtomicBool::new(false),
         fail_delete: AtomicBool::new(false),
         broken: Mutex::default(),
+        gate: Mutex::default(),
     }))
 }
 
@@ -166,14 +181,18 @@ fn service_on(pool: &PgPool, fga: Arc<Flaky>) -> Arc<StorageService> {
         presign_put_ttl_secs: 900,
         cors_allowed_origins: vec![],
     }));
-    Arc::new(StorageService::new(
-        pool.clone(),
-        store,
-        fga,
-        Duration::from_secs(300),
-        Duration::from_secs(900),
-        1024 * 1024,
-    ))
+    let store_id = fga.inner.store_id().to_string();
+    Arc::new(
+        StorageService::new(
+            pool.clone(),
+            store,
+            fga,
+            Duration::from_secs(300),
+            Duration::from_secs(900),
+            1024 * 1024,
+        )
+        .with_authz_store(&store_id),
+    )
 }
 
 async fn setup() -> Option<Env> {
@@ -315,6 +334,21 @@ impl Env {
                 &c.ns().folder(&node.to_string()),
                 Consistency::HigherConsistency,
             )
+            .await
+            .unwrap()
+    }
+
+    async fn prepare(&self, c: &AuthContext) -> Joining {
+        self.service
+            .prepare_joining(c.tenant(), c.org(), &c.principal().id)
+            .await
+            .unwrap()
+    }
+
+    /// 掃除を頭から 1 ページ。
+    async fn sweep(&self) -> storage::FormerMemberSweep {
+        self.service
+            .sweep_link_grants_of_former_members(None, 50)
             .await
             .unwrap()
     }
@@ -485,12 +519,6 @@ async fn failures_remove_nothing_and_the_sweep_finishes_later() {
             .await
             .unwrap();
         assert_eq!((direct.revoked_nodes, direct.unconfirmed), (0, 1));
-        // このストアで member を付け直しても、前の在籍の行とは決めない。
-        let marked = wrong
-            .mark_link_grants_before_joining(bob.tenant(), ORG, "bob")
-            .await
-            .unwrap();
-        assert_eq!(marked, 0);
     }
     untouched().await;
 
@@ -757,17 +785,15 @@ async fn grants_from_before_rejoining_are_still_released() {
         env.redeem(&bob, l).await.unwrap();
     }
 
-    // 離れた直後の片付けは失敗する。次の掃除より先に戻る（member を付ける前に印を付ける）。
+    // 離れた直後の片付けは失敗する。次の掃除より先に戻る。
     env.leave(&bob).await;
     env.fga.fail_delete.store(true, Ordering::SeqCst);
     assert!(env.clean(&bob).await.is_err());
     env.fga.fail_delete.store(false, Ordering::SeqCst);
-    let marked = env
-        .service
-        .mark_link_grants_before_joining(bob.tenant(), ORG, "bob")
-        .await
-        .unwrap();
-    assert_eq!(marked, 3);
+    assert_eq!(
+        env.prepare(&bob).await,
+        Joining::Absent { prior_grants: true }
+    );
     env.join(&bob).await;
     // 戻ってから 1 本だけ解錠し直す。
     env.redeem(&bob, &first).await.unwrap();
@@ -953,4 +979,188 @@ async fn partial_tuple_failures_do_not_strand_rows() {
     assert_eq!((r.revoked_nodes, r.unconfirmed), (1, 0));
     assert_eq!(env.rows(&bob, doc).await, (0, 0));
     assert_eq!(env.via_link(&bob, doc).await, 0);
+}
+
+/// ノードのロックを握る（解錠を、member の確認の後・commit の前で止める）。
+async fn hold_node(pool: &PgPool, node: Uuid) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('share_link:' || $1, 0))")
+        .bind(node.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+async fn wait_for_lock_waiter(pool: &PgPool) {
+    for _ in 0..400 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("ロック待ちが現れない");
+}
+
+/// 離れる前に member を確かめた解錠が、戻った後に commit しても、前の在籍の付与として片付く。
+#[tokio::test]
+async fn a_redeem_checked_before_leaving_does_not_survive_rejoining() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+
+    let gate = hold_node(&env.pool, doc).await;
+    let redeem = tokio::spawn({
+        let (service, bob, token) = (env.service.clone(), bob.clone(), link.token.clone());
+        async move {
+            service
+                .redeem_share_link(&bob, &token, Some(PASSWORD), None)
+                .await
+        }
+    });
+    wait_for_lock_waiter(&env.pool).await;
+    env.leave(&bob).await;
+    // まだ commit していないので、残っている権限は見つからない。
+    assert_eq!(
+        env.prepare(&bob).await,
+        Joining::Absent {
+            prior_grants: false
+        }
+    );
+    env.join(&bob).await;
+    gate.rollback().await.unwrap();
+    redeem.await.unwrap().unwrap();
+    assert_eq!(env.via_link(&bob, doc).await, 1);
+
+    assert_eq!(env.sweep().await.revoked_nodes, 1);
+    assert_eq!(env.via_link(&bob, doc).await, 0);
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    // 戻った後の解錠は残る。
+    env.redeem(&bob, &link).await.unwrap();
+    assert_eq!(env.sweep().await.revoked_nodes, 0);
+    assert!(env.can_read(&bob, doc).await);
+}
+
+/// 遅れて終わった同期は、先に戻って解錠し直した人の権限を、前の在籍のものにしない。
+#[tokio::test]
+async fn a_late_sync_does_not_reclaim_grants_from_the_current_tenure() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = ctx(ORG, "bob");
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+
+    // 1 つ目の同期が「member でない」と読んだところで止まる。
+    let (reached_tx, reached) = oneshot::channel();
+    let (go, go_rx) = oneshot::channel();
+    *env.fga.gate.lock().unwrap() = Some((reached_tx, go_rx));
+    let late = tokio::spawn({
+        let (service, bob) = (env.service.clone(), bob.clone());
+        async move { service.prepare_joining(bob.tenant(), ORG, "bob").await }
+    });
+    reached.await.unwrap();
+    // その間に、2 つ目の同期が組織へ入れ、本人が解錠する。
+    assert!(matches!(env.prepare(&bob).await, Joining::Absent { .. }));
+    env.join(&bob).await;
+    env.redeem(&bob, &link).await.unwrap();
+    go.send(()).unwrap();
+    assert_eq!(
+        late.await.unwrap().unwrap(),
+        Joining::Absent {
+            prior_grants: false
+        }
+    );
+
+    assert_eq!(env.sweep().await.revoked_nodes, 0);
+    assert!(env.can_read(&bob, doc).await);
+    assert_eq!(env.prepare(&bob).await, Joining::AlreadyMember);
+}
+
+/// テナントの作成の API で既存の人を組織へ戻しても、前の在籍の権限は片付く。
+#[tokio::test]
+async fn provisioning_an_admin_separates_the_earlier_tenure() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+    env.redeem(&bob, &link).await.unwrap();
+    env.leave(&bob).await;
+    for _ in 0..2 {
+        // 2 回目はすでに member で、何も変わらない。
+        env.service
+            .provision_tenant_admin(TENANT, ORG, "bob", ACTOR)
+            .await
+            .unwrap();
+    }
+    assert_eq!(env.sweep().await.revoked_nodes, 1);
+    assert_eq!(env.via_link(&bob, doc).await, 0);
+    env.redeem(&bob, &link).await.unwrap();
+    assert_eq!(env.sweep().await.revoked_nodes, 0);
+}
+
+/// 別のストアにつないだサーバーは、外し始めた片付けを引き継がず、そこで付けた member の記録も正しいストアに影響しない。
+#[tokio::test]
+async fn a_server_on_another_store_neither_finishes_nor_reclaims() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let carol = env.member(ORG, "carol").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+    env.redeem(&bob, &link).await.unwrap();
+    env.redeem(&carol, &link).await.unwrap();
+    env.leave(&bob).await;
+    // 正しいストアのサーバーが、印を commit したところで止まった状態。
+    sqlx::query(
+        "UPDATE node_share_link_grant SET release_started_at = now(), release_store = $3 \
+         WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(TENANT)
+    .bind("bob")
+    .bind(env.fga.inner.store_id())
+    .execute(&env.pool)
+    .await
+    .unwrap();
+
+    let wrong = service_on(&env.pool, connect_fga().await.unwrap());
+    for c in [&bob, &carol] {
+        wrong
+            .prepare_joining(c.tenant(), ORG, &c.principal().id)
+            .await
+            .unwrap();
+    }
+    let r = wrong
+        .sweep_link_grants_of_former_members(None, 50)
+        .await
+        .unwrap();
+    assert_eq!((r.revoked_nodes, r.unconfirmed), (0, 2));
+    for c in [&bob, &carol] {
+        assert_eq!(env.rows(c, doc).await, (1, 0), "台帳を消さない");
+        assert_eq!(env.via_link(c, doc).await, 1);
+    }
+    let started: bool = sqlx::query_scalar(
+        "SELECT release_started_at IS NOT NULL FROM node_share_link_grant \
+         WHERE tenant_id = $1 AND user_id = 'bob'",
+    )
+    .bind(TENANT)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert!(started, "印も残す");
+
+    // 正しいストアのサーバーは続きを終え、在籍中の人には触れない。
+    assert_eq!(env.sweep().await.revoked_nodes, 1);
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    assert_eq!(env.rows(&carol, doc).await, (1, 0));
+    assert_eq!(env.via_link(&carol, doc).await, 1);
 }

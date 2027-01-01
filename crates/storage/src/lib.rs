@@ -68,9 +68,9 @@ pub use pool_router::PoolRouter;
 pub use service::{
     backfill_direct_shares, named_scan_sql, redo_direct_share_backfill, shared_scan_sql,
     spawn_direct_share_backfill, sync_direct_shares, DirectShareBackfill, FormerMemberSweep,
-    LinkGrantHolder, LinkGrantRelease, NodeLabel, OrgTemplate, OrgTemplateDraft, OrgTemplateKind,
-    RevertOutcome, StorageService, WriteAtOutcome, MAX_NODE_LABELS, MAX_TEMPLATE_DESCRIPTION,
-    MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK,
-    SHARED_SCAN_MAX_CHECKS,
+    Joining, LinkGrantHolder, LinkGrantRelease, NodeLabel, OrgTemplate, OrgTemplateDraft,
+    OrgTemplateKind, RevertOutcome, StorageService, WriteAtOutcome, MAX_NODE_LABELS,
+    MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS,
+    SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS,
 };
 pub use tenant::{Tenant, TenantPlacement, TenantStatus, TenantStore};

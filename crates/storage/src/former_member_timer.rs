@@ -58,6 +58,7 @@ pub fn spawn_with(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut after = None;
         let mut warned = Warned::default();
+        let mut lap = (0, None);
         loop {
             tick.tick().await;
             match service
@@ -73,12 +74,18 @@ pub fn spawn_with(
                             "組織を離れた人のリンクの権限を掃除した"
                         );
                     }
-                    if warned.due(r.unconfirmed, Instant::now()) {
-                        tracing::warn!(
-                            nodes = r.unconfirmed,
-                            sample = ?r.sample,
-                            "組織を離れた人の台帳の行が指す権限が OpenFGA にないので、行を残した（接続先のストアを確かめてください。正しければ PIT-53 の手順で行を終わらせる）"
-                        );
+                    // 知らせる数は 1 周の合計（ページごとに比べると、少ないページの残りが埋もれる）。
+                    lap.0 += r.unconfirmed;
+                    lap.1 = lap.1.or(r.sample);
+                    if r.next.is_none() {
+                        let (nodes, sample) = std::mem::take(&mut lap);
+                        if warned.due(nodes, Instant::now()) {
+                            tracing::warn!(
+                                nodes,
+                                sample = ?sample,
+                                "組織を離れた人の台帳の行が指す権限が OpenFGA にないので、行を残した（接続先のストアを確かめてください。正しければ PIT-53 の手順で行を終わらせる）"
+                            );
+                        }
                     }
                     after = r.next;
                 }

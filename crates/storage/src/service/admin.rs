@@ -28,9 +28,16 @@ impl StorageService {
         let ctx = system_ctx(tenant_id, org, actor)?;
         let subject = ctx.ns().user(admin_user_id);
         let org_obj = ctx.ns().organization(org);
-        self.authz
-            .write_tuple(&subject, Relation::Member, &org_obj)
-            .await?;
+        // 前に在籍していた人なら、そのときにリンクで得た権限をいまの在籍のものにしない（#395）。
+        if self
+            .prepare_joining(ctx.tenant(), org, admin_user_id)
+            .await?
+            != Joining::AlreadyMember
+        {
+            self.authz
+                .write_tuple(&subject, Relation::Member, &org_obj)
+                .await?;
+        }
         // 初期管理者は組織管理者（管理コンソール・#553）。admin は閲覧権に連鎖しない（PIT-65）。
         self.authz
             .write_tuple(&subject, Relation::Admin, &org_obj)

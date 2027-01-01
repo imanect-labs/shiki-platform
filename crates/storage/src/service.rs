@@ -64,6 +64,8 @@ pub struct StorageService {
     /// redeem の総当たり/Argon2 CPU DoS を抑える固定窓レート制限（#342 レビュー B-3・プロセス内）。
     /// principal / token を prefix 付き鍵で同じ器に載せる。
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
+    /// つないでいる OpenFGA のストアの識別子（渡されていなければ空）。
+    authz_store: Arc<str>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -149,7 +151,16 @@ impl StorageService {
             max_upload_size,
             expiry_notify: Arc::new(Notify::new()),
             redeem_limiter: share_link_ratelimit::RedeemRateLimiter::default(),
+            authz_store: Arc::from(""),
         }
+    }
+
+    /// つないでいる OpenFGA のストアの識別子を渡す（同じ DB を使うサーバーが、別のストアにつないでいないかを見分ける・
+    /// `share_link_departed`）。
+    #[must_use]
+    pub fn with_authz_store(mut self, store_id: &str) -> Self {
+        self.authz_store = Arc::from(store_id);
+        self
     }
 
     /// 共有リンク失効タイマ用の通知ハンドル（#342）。タイマ spawner がこれを購読し、
@@ -236,7 +247,7 @@ pub use purge_empty::{
 };
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
-pub use share_link_departed::{FormerMemberSweep, LinkGrantHolder, LinkGrantRelease};
+pub use share_link_departed::{FormerMemberSweep, Joining, LinkGrantHolder, LinkGrantRelease};
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use workspace_io::WriteAtOutcome;
 

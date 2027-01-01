@@ -482,22 +482,27 @@ async fn reconcile_records_under_its_own_actor_and_counts_failures() {
     assert!(fga.has(&me, Relation::Member, &ns.organization("acme")));
 }
 
-/// 前の在籍の権限に印を付けられない（`true` のあいだ）[`PriorLinkGrants`]。
-struct FailingMark(AtomicBool);
+/// 組織に入った時刻を残せない（`true` のあいだ）[`PriorLinkGrants`]。
+struct FailingPrepare(AtomicBool);
 
 #[async_trait]
-impl PriorLinkGrants for FailingMark {
-    async fn mark(&self, _: &TenantId, _: &str, _: &str) -> Result<u64, StorageError> {
+impl PriorLinkGrants for FailingPrepare {
+    async fn prepare(
+        &self,
+        _: &TenantId,
+        _: &str,
+        _: &str,
+    ) -> Result<storage::Joining, StorageError> {
         if self.0.load(Ordering::SeqCst) {
             return Err(StorageError::Invalid("試しの失敗".into()));
         }
-        Ok(1)
+        Ok(storage::Joining::Absent { prior_grants: true })
     }
 }
 
-/// 前の在籍の権限に印を付けられなければ member を付けない。ほかの組織の剥奪は続き、次の同期で印が付けば member も付く。
+/// 組織に入った時刻を残せなければ member を付けない。ほかの組織の剥奪は続き、次の同期で残せれば member も付く。
 #[tokio::test]
-async fn member_is_not_granted_while_prior_grants_cannot_be_marked() {
+async fn member_is_not_granted_while_joining_cannot_be_recorded() {
     let (fga, sink) = (Tuples::default(), Rows::default());
     let tenant = TenantId::parse("t").unwrap();
     let ns = Namespace::for_tenant("t");
@@ -505,7 +510,7 @@ async fn member_is_not_granted_while_prior_grants_cannot_be_marked() {
     fga.write_tuple(&me, Relation::Member, &ns.organization("old"))
         .await
         .unwrap();
-    let prior = FailingMark(AtomicBool::new(true));
+    let prior = FailingPrepare(AtomicBool::new(true));
     let principal = user("t", &["/tenants/t/acme"]);
     let sync = async || {
         sync_org_member_audited(

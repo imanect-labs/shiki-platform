@@ -216,10 +216,8 @@ async fn outbox_count(pool: &PgPool, node_id: Uuid, op: &str) -> i64 {
 /// org メンバーとして seed する（ルート作成の認可に必要）。
 /// 識別子は実行時と同じ `AuthContext::ns()` 経由で tenant 名前空間化する（SAAS.1）。
 ///
-/// 書き込み後、**`MinimizeLatency` で可視化されるまで待つ**。OpenFGA は書き込み直後の
-/// 低整合性 read に未反映を返し得るのに対し、redeem の audience 検査（`verify_redeem`）は
-/// 意図的に `MinimizeLatency` を使う（高頻度公開経路のレイテンシ優先）。待たないと
-/// 「seed 済みなのに not_org_member で Forbidden」という CI 限定のフレークになる。
+/// 書き込み後、`MinimizeLatency` で可視化されるまで待つ（OpenFGA は書き込み直後の低整合性 read に未反映を返し得る。
+/// redeem の判定は強い整合だが、`MinimizeLatency` で読むほかの経路が CI でだけ落ちないように待つ）。
 async fn seed_org_member(authz: &Arc<dyn AuthzClient>, org: &str, uid: &str) {
     let ctx = make_ctx(org, uid);
     authz

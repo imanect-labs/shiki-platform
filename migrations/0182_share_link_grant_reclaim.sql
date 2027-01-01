@@ -7,10 +7,32 @@ create index node_share_link_grant_holder_idx
     where revoked_at is null;
 
 alter table node_share_link_grant
-    -- 片付けると決めた時刻。組織へ戻った人の、前の在籍のときの行に立てる（member に戻った後でも片付ける）。
-    add column reclaim_at timestamptz,
-    -- 行が指すタプルがつないでいるストアにあると確かめ、外し始めた時刻。外した後に中断しても、次の回に行を消して
-    -- 監査を書ける（無ければ、タプルの無い行がストアの取り違えなのか外し終えた行なのかを見分けられない）。外せなければ
-    -- NULL に戻す。
-    add column release_started_at timestamptz;
--- どちらも、解錠し直すと NULL に戻る（新しい付与なので片付けない）。
+    -- 解錠のときに、組織の member かを確かめ始めた時刻。org_member_join と比べて、どの在籍のときの付与かを決める
+    -- （commit の時刻では、確かめた後に離れて戻った人の付与を、戻った後のものと取り違える）。前からある行は NULL で、
+    -- granted_at で代える。
+    add column member_checked_at timestamptz,
+    -- 行が指すタプルが、つないでいる OpenFGA のストアにあると確かめて外し始めた時刻と、そのストア。外した後に中断しても、
+    -- 同じストアにつないだサーバーが次の回に行を消して監査を書ける。外せなければ NULL に戻す。解錠し直しても NULL に戻る。
+    add column release_started_at timestamptz,
+    add column release_store text;
+
+-- 組織の member に付けた時刻（member でないと確かめる直前の時刻）。これより前に member を確かめた解錠は、前の在籍のもの。
+--
+-- - 書くのは StorageService（share_link_departed.rs の prepare_joining）だけで、member のタプルを書く前に確定する。
+-- - authz_store は、つないでいる OpenFGA のストアの識別子。別のストアにつなぐと全員が member でないように見えるので、
+--   そのときの記録を、正しいストアでの判定に使わない。
+create table org_member_join (
+    tenant_id   text        not null,
+    org         text        not null,
+    user_id     text        not null,
+    authz_store text        not null,
+    joined_at   timestamptz not null,
+    primary key (tenant_id, org, user_id, authz_store)
+);
+
+-- RLS（0114 と同じポリシー・移行モード）。
+alter table org_member_join enable row level security;
+alter table org_member_join force row level security;
+create policy shiki_tenant_isolation on org_member_join
+    using ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()))
+    with check ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()));

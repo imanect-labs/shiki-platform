@@ -9,13 +9,22 @@
 //!   分を片付ける（[`crate::former_member_timer`] から）。直後の片付けの失敗、解錠とすれ違って後から付いた権限、
 //!   この仕組みより前に離れた人を拾う。やり直しの元が台帳そのものなので、別に「やり直し待ち」を持たない。
 //!
-//! - [`StorageService::mark_link_grants_before_joining`] — 組織の member に付ける前に呼ぶ。member でない間に残っていた
-//!   行は前の在籍のものなので、片付けると決めた印（`reclaim_at`）を付ける。片付けが済まないうちに本人が戻っても、
-//!   前の権限は片付く。
+//! - [`StorageService::prepare_joining`] — 組織の member に付ける前に呼び、入った時刻（`org_member_join`）を残す。
+//!
+//! # どの在籍のときの付与か
+//!
+//! 片付けが済まないうちに本人が組織へ戻ると、いま member かどうかだけでは、前の在籍の権限を見分けられない。そこで、
+//! 解錠は member を確かめ始めた時刻（`member_checked_at`）を行に残し、member を付ける側は入った時刻を残す。入った時刻より
+//! 前に確かめた行は、前の在籍のもの。時刻はどちらも DB の時計で、確かめる**前**に取る。
+//!
+//! - 離れる前に確かめた解錠が、戻った後に commit しても、確かめた時刻が古いので片付く。
+//! - 遅れて走った別の同期が、戻った後に解錠し直した行を片付けることはない（入った時刻を、member でないと確かめる前に取る）。
+//! - 入った時刻は、つないでいる OpenFGA のストアごとに持つ（別のストアにつないだときの記録で、在籍中の人の行を片付けない）。
+//! - 戻る瞬間と重なった解錠は、前の在籍のものと見なすことがある（パスワードを入れ直せば開ける）。
 //!
 //! # 決まり
 //!
-//! - 片付けるのは、いま組織の member でない人の有効な行すべてと、member に戻った人の印の付いた行。member かを
+//! - 片付けるのは、いま組織の member でない人の有効な行すべてと、member に戻った人の前の在籍の行。member かを
 //!   OpenFGA（強い整合）で確かめられなければ何も消さない。
 //! - 台帳の行は、それが指す via_link のタプルが**つないでいるストアにある**と確かめてから消す。無ければ行を残して知らせる
 //!   （[`FormerMemberSweep::unconfirmed`]）。別のストアにつないだときに台帳だけを消すと、正しいストアに残ったタプルを
@@ -28,11 +37,12 @@
 //!
 //! # 手順（ノードごと・どちらも `lock_node` の下の 1 つの Tx）
 //!
-//! 1. 始める: 行が指すタプルがつないでいるストアにあると確かめ、外し始めた印（`release_started_at`）を付けて commit する。
+//! 1. 始める: 行が指すタプルがつないでいるストアにあると確かめ、外し始めた印（`release_started_at` とストアの
+//!    識別子 `release_store`）を付けて commit する。
 //! 2. 終える: 印の付いた行のタプルを外し、行を消し、監査を書いて commit する。タプルを外せなかった行は、印を戻して残す。
 //!
-//! 2 の途中で中断しても（commit の失敗・プロセスの停止）、印があるので、次の回に 2 から終えられる。印の付いた行は、タプルが
-//! 無くても外し終えたものとして扱う（印を付けた後・外す前に落ち、そのうえで別のストアへつなぎ替えたときだけは見分けられない）。
+//! 2 の途中で中断しても（commit の失敗・プロセスの停止）、印があるので、次の回に 2 から終えられる。終えるのは、印を
+//! 付けたのと同じストアにつないだサーバーだけ（別のストアでは、タプルが無いのが外し終えたからかを決められない）。
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -65,8 +75,8 @@ struct HolderOrg {
     tenant_id: String,
     org: String,
     user_id: String,
-    /// 片付けると決めた行がある（member でも片付ける）。
-    marked: bool,
+    /// 前の在籍の行か、外し始めた行がある（member でも片付ける）。
+    unfinished: bool,
 }
 
 /// 1 人・1 組織の片付けの結果。
@@ -78,6 +88,18 @@ pub struct LinkGrantRelease {
     pub revoked_nodes: usize,
     /// 行が指すタプルがストアに無く、行を残したノードの数（接続先の取り違え・via_link になる前の版の解錠）。
     pub unconfirmed: usize,
+}
+
+/// 組織の member に付ける準備の結果（[`StorageService::prepare_joining`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joining {
+    /// すでに member（付けない）。
+    AlreadyMember,
+    /// member でない。入った時刻を残したので、member を付けてよい。
+    Absent {
+        /// 前の在籍のときにリンクで得た権限が残っている（付けた後に片付ける）。
+        prior_grants: bool,
+    },
 }
 
 /// 掃除 1 回の結果。
@@ -108,22 +130,15 @@ enum NodeOutcome {
     Unconfirmed,
 }
 
-/// 前の在籍の行 1 つ（印を付ける候補）。
-#[derive(sqlx::FromRow)]
-struct PriorGrant {
-    link_id: Uuid,
-    node_id: Uuid,
-    kind: String,
-    role: String,
-}
-
 /// ノードの台帳の行 1 つ。
 #[derive(sqlx::FromRow)]
 struct NodeGrant {
     link_id: Uuid,
     kind: String,
     role: String,
-    marked: bool,
+    /// 前の在籍のときの付与。
+    earlier: bool,
+    /// このストアで外し始めた。
     started: bool,
 }
 
@@ -136,74 +151,67 @@ impl NodeGrant {
 }
 
 impl StorageService {
-    /// 組織の member に付ける前に、その人がその組織の文書にリンクで得ていた有効な行へ「片付ける」印を付け、付けた数を返す。
+    /// 組織の member に付ける前に呼ぶ。member でないと確かめ、入った時刻を残す。
     ///
-    /// **いま member でないと確かめた後・member を書く前に呼ぶ**（解錠は member にしかできないので、残っている行は前の
-    /// 在籍のもの）。誤りなら member を付けないこと（前の権限が、印の無いまま生き返る）。
-    pub async fn mark_link_grants_before_joining(
+    /// **member のタプルを書く経路は、必ずこれを先に通す**。誤りなら member を付けないこと（前の在籍の権限が、いまの
+    /// 在籍のものとして生き返る）。
+    pub async fn prepare_joining(
         &self,
         tenant: &TenantId,
         org: &str,
         user_id: &str,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<Joining, StorageError> {
+        // 時刻は member を確かめる前に取る（確かめた後に取ると、その間に別の同期が member を付けて本人が解錠した行まで、
+        // 前の在籍のものになる）。
+        let joined_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&self.db)
+            .await?;
+        let ns = Namespace::for_tenant(tenant);
+        let member = self
+            .authz
+            .check(
+                &ns.user(user_id),
+                Relation::Member,
+                &ns.organization(org),
+                Consistency::HigherConsistency,
+            )
+            .await?;
+        if member {
+            return Ok(Joining::AlreadyMember);
+        }
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
-        let rows: Vec<PriorGrant> = sqlx::query_as(
-            "SELECT g.link_id, g.node_id, g.kind, g.role FROM node_share_link_grant g \
-             JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
-             WHERE g.tenant_id = $1 AND g.user_id = $3 AND g.revoked_at IS NULL \
-               AND g.reclaim_at IS NULL",
+        sqlx::query(
+            "INSERT INTO org_member_join AS j (tenant_id, org, user_id, authz_store, joined_at) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (tenant_id, org, user_id, authz_store) \
+             DO UPDATE SET joined_at = GREATEST(j.joined_at, EXCLUDED.joined_at)",
         )
         .bind(tenant.as_str())
         .bind(org)
         .bind(user_id)
-        .fetch_all(&mut *tx)
+        .bind(&*self.authz_store)
+        .bind(joined_at)
+        .execute(&mut *tx)
         .await?;
-        let ns = Namespace::for_tenant(tenant);
-        let mut links = Vec::new();
-        let mut items = Vec::new();
-        for r in &rows {
-            let (Some(kind), Some(role)) = (NodeKind::parse(&r.kind), ShareRole::parse(&r.role))
-            else {
-                continue;
-            };
-            links.push(r.link_id);
-            items.push(CheckTuple {
-                subject: ns.user(user_id),
-                relation: role.relation_via_link(),
-                object: node_fga_object(&ns, kind, r.node_id),
-            });
-        }
-        if items.is_empty() {
-            return Ok(0);
-        }
-        // タプルがこのストアにある行だけに付ける。別のストアにつないでいると全員が member でないように見えるので、在籍中の
-        // 人の行に印を残さない（印は DB に残り、正しいストアへ戻した後に片付けてしまう）。
-        let held = self
-            .authz
-            .batch_check(&items, Consistency::HigherConsistency)
-            .await?;
-        let links: Vec<Uuid> = links
-            .into_iter()
-            .zip(held)
-            .filter_map(|(link, held)| held.then_some(link))
-            .collect();
-        let marked = sqlx::query(
-            "UPDATE node_share_link_grant SET reclaim_at = now() \
-             WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3) AND revoked_at IS NULL",
+        let prior_grants: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM node_share_link_grant g \
+             JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
+             WHERE g.tenant_id = $1 AND g.user_id = $3 AND g.revoked_at IS NULL \
+               AND COALESCE(g.member_checked_at, g.granted_at) < $4)",
         )
         .bind(tenant.as_str())
+        .bind(org)
         .bind(user_id)
-        .bind(links)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .bind(joined_at)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-        Ok(marked)
+        Ok(Joining::Absent { prior_grants })
     }
 
     /// 組織の member でなくなった人が、その組織の文書にリンクで得た権限を片付ける。
     ///
-    /// いま member なら、印の付いた行（前の在籍のもの）だけを片付ける。member かを確かめられなければ誤りを返し、何も
+    /// いま member なら、前の在籍の行だけを片付ける。member かを確かめられなければ誤りを返し、何も
     /// 消さない。1 つのノードの失敗では止めずに残りを片付け、最後に最初の誤りを返す（OpenFGA か DB に届かなくなったら
     /// そこで止める。残った行は次の掃除が拾う）。`actor` は監査の主体。
     #[tracing::instrument(
@@ -234,14 +242,18 @@ impl StorageService {
         let nodes: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT g.node_id FROM node_share_link_grant g \
              JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
+             LEFT JOIN org_member_join j ON j.tenant_id = $1 AND j.org = $2 \
+               AND j.user_id = $3 AND j.authz_store = $5 \
              WHERE g.tenant_id = $1 AND g.user_id = $3 AND g.revoked_at IS NULL \
-               AND (NOT $4 OR g.reclaim_at IS NOT NULL OR g.release_started_at IS NOT NULL) \
+               AND (NOT $4 OR COALESCE(g.member_checked_at, g.granted_at) < j.joined_at \
+                 OR (g.release_started_at IS NOT NULL AND g.release_store = $5)) \
              ORDER BY g.node_id",
         )
         .bind(tenant_id)
         .bind(org)
         .bind(user_id)
         .bind(member)
+        .bind(&*self.authz_store)
         .fetch_all(&mut *read)
         .await?;
         read.commit().await?;
@@ -328,16 +340,21 @@ impl StorageService {
 
     /// ノードの、その人の有効な行を押さえて読む。
     async fn lock_grants(
+        &self,
         tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
         ctx: &AuthContext,
         node_id: Uuid,
         user_id: &str,
     ) -> Result<Vec<NodeGrant>, StorageError> {
         Ok(sqlx::query_as(
-            "SELECT g.link_id, g.kind, g.role, g.reclaim_at IS NOT NULL AS marked, \
-                    g.release_started_at IS NOT NULL AS started \
+            "SELECT g.link_id, g.kind, g.role, \
+                    COALESCE(COALESCE(g.member_checked_at, g.granted_at) < j.joined_at, false) AS earlier, \
+                    (g.release_started_at IS NOT NULL \
+                      AND g.release_store IS NOT DISTINCT FROM $5) AS started \
              FROM node_share_link_grant g \
              JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
+             LEFT JOIN org_member_join j ON j.tenant_id = $1 AND j.org = $2 \
+               AND j.user_id = $4 AND j.authz_store = $5 \
              WHERE g.tenant_id = $1 AND g.node_id = $3 AND g.user_id = $4 AND g.revoked_at IS NULL \
              FOR UPDATE OF g",
         )
@@ -345,12 +362,14 @@ impl StorageService {
         .bind(ctx.org())
         .bind(node_id)
         .bind(user_id)
+        .bind(&*self.authz_store)
         .fetch_all(&mut **tx)
         .await?)
     }
 
     /// 行の「外し始めた」印を付けるか戻す。
     async fn set_release_started(
+        &self,
         tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
         ctx: &AuthContext,
         user_id: &str,
@@ -359,13 +378,15 @@ impl StorageService {
     ) -> Result<(), StorageError> {
         sqlx::query(
             "UPDATE node_share_link_grant \
-             SET release_started_at = CASE WHEN $4 THEN now() END \
+             SET release_started_at = CASE WHEN $4 THEN now() END, \
+                 release_store = CASE WHEN $4 THEN $5 END \
              WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3)",
         )
         .bind(ctx.tenant_id())
         .bind(user_id)
         .bind(links)
         .bind(started)
+        .bind(&*self.authz_store)
         .execute(&mut **tx)
         .await?;
         Ok(())
@@ -381,12 +402,12 @@ impl StorageService {
         let Some(mut tx) = self.begin_on_node(ctx, node_id).await? else {
             return Ok(false);
         };
-        let rows = Self::lock_grants(&mut tx, ctx, node_id, user_id).await?;
+        let rows = self.lock_grants(&mut tx, ctx, node_id, user_id).await?;
         // member かどうかは、ロックを取った後に確かめ直す（待っている間に組織へ戻った人の、新しい付与を消さない）。
         let member = !rows.is_empty() && self.is_org_member(ctx, user_id).await?;
         let pending: Vec<&NodeGrant> = rows
             .iter()
-            .filter(|r| !r.started && (!member || r.marked))
+            .filter(|r| !r.started && (!member || r.earlier))
             .collect();
         let Some(first) = pending.first() else {
             tx.rollback().await?;
@@ -411,7 +432,8 @@ impl StorageService {
             tx.rollback().await?;
         } else {
             let links = found.iter().map(|r| r.link_id).collect();
-            Self::set_release_started(&mut tx, ctx, user_id, links, true).await?;
+            self.set_release_started(&mut tx, ctx, user_id, links, true)
+                .await?;
             tx.commit().await?;
         }
         Ok(!missing.is_empty())
@@ -427,7 +449,7 @@ impl StorageService {
         let Some(mut tx) = self.begin_on_node(ctx, node_id).await? else {
             return Ok(false);
         };
-        let rows = Self::lock_grants(&mut tx, ctx, node_id, user_id).await?;
+        let rows = self.lock_grants(&mut tx, ctx, node_id, user_id).await?;
         // 残る行（戻った後に解錠し直したリンク）が頼る role のタプルは外さない。
         let (started, kept): (Vec<NodeGrant>, Vec<NodeGrant>) =
             rows.into_iter().partition(|r| r.started);
@@ -470,7 +492,8 @@ impl StorageService {
             .partition(|r| r.roles().iter().any(|role| stuck.contains(role)));
         if !left.is_empty() {
             let links = left.iter().map(|r| r.link_id).collect();
-            Self::set_release_started(&mut tx, ctx, user_id, links, false).await?;
+            self.set_release_started(&mut tx, ctx, user_id, links, false)
+                .await?;
         }
         if done.is_empty() {
             tx.commit().await?;
@@ -572,8 +595,8 @@ impl StorageService {
 
     /// 有効な台帳の行を持つ人を `after` の次から `limit` 人読み、いま組織の member でない人の権限を片付ける。
     ///
-    /// admin プレーン（全テナントを順に見る）。member かどうかはページごとにまとめて確かめ、member でない人と、印の付いた
-    /// 行のある人だけを片付ける（片付けの側でもロックの下で確かめ直す）。まとめた確認が失敗したら 1 件ずつに切り替える（直らない 1 件で
+    /// admin プレーン（全テナントを順に見る）。member かどうかはページごとにまとめて確かめ、member でない人と、前の在籍の
+    /// 行か外し始めた行のある人だけを片付ける（片付けの側でもロックの下で確かめ直す）。まとめた確認が失敗したら 1 件ずつに切り替える（直らない 1 件で
     /// ページ全体を止めない）。続けて [`MAX_FAILURE_STREAK`] 件失敗したら、その人の分を終えたところでその回を止め、次の回は
     /// その次の人から読む（失敗した人は次の 1 周でやり直す。まだ見ていない人と組織は飛ばさない）。
     pub async fn sweep_link_grants_of_former_members(
@@ -595,7 +618,7 @@ impl StorageService {
         .fetch_all(&mut *tx)
         .await?;
         let mut out = FormerMemberSweep::default();
-        let holders = holder_orgs(&mut tx, &page).await?;
+        let holders = holder_orgs(&mut tx, &page, &self.authz_store).await?;
         tx.commit().await?;
         if page.len() == limit {
             out.next = page.into_iter().next_back();
@@ -616,7 +639,7 @@ impl StorageService {
                 }
             }
             out.checked += 1;
-            if !h.marked
+            if !h.unfinished
                 && known
                     .as_ref()
                     .is_some_and(|members| members.get(i) == Some(&true))
@@ -685,6 +708,7 @@ impl StorageService {
 async fn holder_orgs(
     conn: &mut sqlx::PgConnection,
     page: &[LinkGrantHolder],
+    authz_store: &str,
 ) -> Result<Vec<HolderOrg>, StorageError> {
     if page.is_empty() {
         return Ok(Vec::new());
@@ -694,16 +718,22 @@ async fn holder_orgs(
     Ok(sqlx::query_as(
         // tenant-sql: allow(全テナントを順に見る掃除。ページの人の (tenant_id, user_id) の組に絞る)
         // org-sql: allow(人が開いた文書の組織を調べるので、組織は絞れない)
-        "SELECT g.tenant_id, l.org, g.user_id, bool_or(g.reclaim_at IS NOT NULL OR g.release_started_at IS NOT NULL) AS marked \
+        "SELECT g.tenant_id, l.org, g.user_id, bool_or( \
+                COALESCE(COALESCE(g.member_checked_at, g.granted_at) < j.joined_at, false) \
+                OR (g.release_started_at IS NOT NULL \
+                  AND g.release_store IS NOT DISTINCT FROM $3)) AS unfinished \
          FROM unnest($1::text[], $2::text[]) AS p(tenant_id, user_id) \
          JOIN node_share_link_grant g \
            ON g.tenant_id = p.tenant_id AND g.user_id = p.user_id AND g.revoked_at IS NULL \
          JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = g.tenant_id \
+         LEFT JOIN org_member_join j ON j.tenant_id = g.tenant_id AND j.org = l.org \
+           AND j.user_id = g.user_id AND j.authz_store = $3 \
          GROUP BY g.tenant_id, l.org, g.user_id \
          ORDER BY g.tenant_id, g.user_id, l.org",
     )
     .bind(tenants)
     .bind(users)
+    .bind(authz_store)
     .fetch_all(conn)
     .await?)
 }

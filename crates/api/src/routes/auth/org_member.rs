@@ -30,6 +30,8 @@ use authz::{
     Relation, Subject, TenantId,
 };
 
+use storage::Joining;
+
 use super::membership_audit::{AuditSink, MembershipAudit, MembershipSource};
 use crate::extract::DEFAULT_ORG;
 
@@ -42,7 +44,7 @@ pub(crate) struct OrgMemberSync {
     pub granted: bool,
     /// この同期で member を外した組織。
     pub revoked: Vec<String>,
-    /// 前の在籍のときにリンクで得た権限が残っていた（member を付ける前に、片付ける印を付けた）。
+    /// 前の在籍のときにリンクで得た権限が残っていた（member を付けた後に片付ける）。
     pub had_prior_grants: bool,
 }
 
@@ -54,29 +56,27 @@ impl OrgMemberSync {
     }
 }
 
-/// 組織の member に付ける前に、前の在籍のときにリンクで得た権限へ片付ける印を付ける口（#395）。本番は
-/// [`storage::StorageService`]。
+/// 組織の member に付ける前の準備をする口（[`storage::StorageService::prepare_joining`]・#395）。
 #[async_trait::async_trait]
 pub(crate) trait PriorLinkGrants: Send + Sync {
-    /// 印を付けた数を返す。誤りなら member を付けない（前の権限が印の無いまま生き返る）。
-    async fn mark(
+    /// member でないと確かめて、入った時刻を残す。誤りなら member を付けない（前の在籍の権限が生き返る）。
+    async fn prepare(
         &self,
         tenant: &TenantId,
         org: &str,
         user: &str,
-    ) -> Result<u64, storage::StorageError>;
+    ) -> Result<Joining, storage::StorageError>;
 }
 
 #[async_trait::async_trait]
 impl PriorLinkGrants for storage::StorageService {
-    async fn mark(
+    async fn prepare(
         &self,
         tenant: &TenantId,
         org: &str,
         user: &str,
-    ) -> Result<u64, storage::StorageError> {
-        self.mark_link_grants_before_joining(tenant, org, user)
-            .await
+    ) -> Result<Joining, storage::StorageError> {
+        self.prepare_joining(tenant, org, user).await
     }
 }
 
@@ -116,14 +116,16 @@ pub(crate) async fn sync_org_member_audited(
     out.desired = desired_org(&principal.groups, tenant, layout);
     if let Some(org) = &out.desired {
         if needs_member(authz, &subject, &ns, org).await == Some(true) {
-            match prior.mark(tenant, org, &principal.id).await {
-                Ok(marked) => {
-                    out.had_prior_grants = marked > 0;
+            match prior.prepare(tenant, org, &principal.id).await {
+                Ok(Joining::Absent { prior_grants }) => {
+                    out.had_prior_grants = prior_grants;
                     out.granted = grant(authz, &audit, &subject, &ns, org).await;
                 }
+                // 並行する同期が先に付けた。
+                Ok(Joining::AlreadyMember) => {}
                 Err(e) => {
                     tracing::warn!(%org, error.kind = e.kind(),
-                        "前の在籍のリンクの権限に印を付けられないので、組織の member を付けない（次のログイン・更新で付け直す）");
+                        "組織に入った時刻を残せないので、組織の member を付けない（次のログイン・更新で付け直す）");
                 }
             }
         }
@@ -165,8 +167,15 @@ pub(crate) struct NoPriorGrants;
 #[cfg(test)]
 #[async_trait::async_trait]
 impl PriorLinkGrants for NoPriorGrants {
-    async fn mark(&self, _: &TenantId, _: &str, _: &str) -> Result<u64, storage::StorageError> {
-        Ok(0)
+    async fn prepare(
+        &self,
+        _: &TenantId,
+        _: &str,
+        _: &str,
+    ) -> Result<Joining, storage::StorageError> {
+        Ok(Joining::Absent {
+            prior_grants: false,
+        })
     }
 }
 

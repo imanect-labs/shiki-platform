@@ -81,6 +81,8 @@ pub const RETENANT_SIDECAR_COMPLETE: &[&str] = &[
     "node_share_link_grant",
     // 直接の共有の写しも node タプルに従属する。subject はテナント名を含まないので、行の付け替えだけで足りる。
     "node_direct_share",
+    // 組織に入った時刻（共有リンクの付与の在籍の判定）。独自の FGA オブジェクトを持たない。
+    "org_member_join",
     // outbox は配送先が tenant_id を参照するだけで外部状態を持たない。
     "storage_event_outbox",
     "outbox_delivery",
