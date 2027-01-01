@@ -67,8 +67,8 @@ pub async fn summarize_conversation(
         .min(u32::try_from(effective_window / 4).unwrap_or(u32::MAX))
         .max(512);
     let prompt_budget = effective_window.saturating_sub(max_summary as usize + 1_500);
-    // 記録の書き起こし（render_transcript）が削るのはツール結果だけ。手動の圧縮で渡すのは本文の
-    // テキストなので、ここで本文も予算に収める（収めないと要約の依頼そのものが窓を溢れる）。
+    // 記録の書き起こし（render_transcript）が削るのはツール結果と作業記録だけ。手動の圧縮で渡すのは
+    // 主に本文のテキストなので、ここで本文も予算に収める（収めないと要約の依頼そのものが窓を溢れる）。
     let fixed = synthetic[..split.head_end]
         .iter()
         .map(|m| estimate_prompt_tokens(std::slice::from_ref(m)))
