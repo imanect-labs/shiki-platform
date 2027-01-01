@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from ..parse import ParseSlots
 from ..settings import get_settings
 from . import fill as filling
+from .marks import Marks
 from .model import open_template, read_page, text_capacity
 from .package import TemplateError
 
@@ -168,7 +169,8 @@ def read(req: TemplateRequest) -> ReadResponse:
     try:
         prs = open_template(data)
         total = len(prs.slides)
-        pages = [_page_info(prs, number) for number in range(1, min(total, _MAX_PAGES) + 1)]
+        marks = Marks()
+        pages = [_page_info(prs, number, marks) for number in range(1, min(total, _MAX_PAGES) + 1)]
     except TemplateError as exc:
         raise _refuse(exc.code, exc.message) from exc
     except (
@@ -190,8 +192,8 @@ def read(req: TemplateRequest) -> ReadResponse:
 _UNREADABLE = "見本を読めません。PowerPoint で開いて保存し直してください。"
 
 
-def _page_info(prs: Any, number: int) -> PageInfo:
-    page = read_page(prs, number)
+def _page_info(prs: Any, number: int, marks: Marks) -> PageInfo:
+    page = read_page(prs, number, marks)
     broken = {p.shape for p in page.problems if p.blocking}
     slots = []
     for slot in page.slots:

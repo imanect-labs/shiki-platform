@@ -93,6 +93,7 @@ impl AutonomousMode {
         /// 既存の Excel・Word の編集が承認カードで止まり、誰も押さなければ却下扱いで畳まれる。
         /// 見本からの作成（pptx.create）は含めない: 資料から引いた値と表を、資料とは見られる人の違う
         /// フォルダへ書き写すため、消しても開示は取り消せない。中身を人が見て 1 枚ごとに承認する（FR-8）。
+        /// 全自動は drive.move と同じく自動承認する。
         const VERSIONED_WRITES: [ToolName; 11] = [
             ToolName::FsWrite,
             ToolName::FsEdit,

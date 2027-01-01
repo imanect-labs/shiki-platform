@@ -5,7 +5,7 @@ from typing import Any
 
 from pptx.oxml.ns import qn
 
-from .marks import has_mark, related_have_mark
+from .marks import ALT_TEXT, Marks
 
 _PRESENTATION_ELEMENTS = (
     "p:notesMasterIdLst",
@@ -33,7 +33,7 @@ def _drop(rels: Any, unwanted: Any) -> None:
         rels.pop(rid)
 
 
-def keep_only(prs: Any, slide: Any) -> None:
+def keep_only(prs: Any, slide: Any, marks: Marks) -> None:
     """`slide` のページだけにし、見本の作り手の情報を消す。"""
     root = prs.part._element  # noqa: SLF001
     ids = root.find(qn("p:sldIdLst"))
@@ -47,7 +47,7 @@ def keep_only(prs: Any, slide: Any) -> None:
             root.remove(el)
     _drop(prs.part.rels, lambda rel: _kind(rel) not in _KEPT_PRESENTATION_RELS)
     slide._element.attrib.pop("show", None)  # noqa: SLF001
-    _drop_marked_layouts(prs, slide)
+    _drop_marked_layouts(prs, slide, marks)
     for master in prs.slide_masters:
         for part in (master.part, *(layout.part for layout in master.slide_layouts)):
             _clean_part(part)
@@ -69,18 +69,22 @@ def keep_only(prs: Any, slide: Any) -> None:
     )
 
 
-def _drop_marked_layouts(prs: Any, slide: Any) -> None:
+def _drop_marked_layouts(prs: Any, slide: Any, marks: Marks) -> None:
     """このページが使わないレイアウトとマスターのうち、`{{` の残るものを落とす。
 
     使っているものに `{{` があれば、読むときに見本の誤りとして断っている。使わないものは
     ほかのページ用なので、誤りとはせずに落とす。無いものは、ページを足すときに使えるよう残す。
     """
+
+    def marked(part: Any) -> bool:
+        return marks.own(part) or marks.related(part)
+
     used = slide.slide_layout
     for master in list(prs.slide_masters):
         mine = master.part is used.slide_master.part
-        whole = not mine and _has_mark(master.part)
+        whole = not mine and marked(master.part)
         for layout in list(master.slide_layouts):
-            if layout.part is not used.part and (whole or _has_mark(layout.part)):
+            if layout.part is not used.part and (whole or marked(layout.part)):
                 master.slide_layouts.remove(layout)
         if not mine and len(master.slide_layouts) == 0:
             for item in list(prs.part._element.find(qn("p:sldMasterIdLst"))):  # noqa: SLF001
@@ -90,15 +94,11 @@ def _drop_marked_layouts(prs: Any, slide: Any) -> None:
                     prs.part.rels.pop(rid)
 
 
-def _has_mark(part: Any) -> bool:
-    return has_mark(part._element) or related_have_mark(part)  # noqa: SLF001
-
-
 def _clean_part(part: Any) -> None:
     """ページ・レイアウト・マスターから、ほかのページへの参照と付随する情報を落とす。"""
     root = part._element  # noqa: SLF001
     for props in root.iter(qn("p:cNvPr")):
-        for name in ("descr", "title"):
+        for name in ALT_TEXT:
             if "{{" in props.get(name, ""):
                 del props.attrib[name]
     for el in list(root.iter(qn("p:custDataLst"))):

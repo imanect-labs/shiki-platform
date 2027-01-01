@@ -67,6 +67,18 @@ def test_denies_with_the_tool_name_and_records_s9():
     }
 
 
+def test_a_changed_request_with_the_same_call_id_is_decided_again():
+    """再開で中身が変わった要求は、前の送信が 400 でも、新しいハッシュで答える。"""
+    fake = ChatFake()
+    c, th, run_id = _thread(fake)
+    log = ApprovalLog()
+    handle_request(c, th, "other-run", REQ, ApprovalPolicy(), log)
+    assert log.entries[0]["error"]
+    handle_request(c, th, run_id, REQ, ApprovalPolicy(), log)
+    handle_request(c, th, run_id, {**REQ, "input_sha256": "h2"}, ApprovalPolicy(), log)
+    assert [a["input_sha256"] for a in fake.approvals][-2:] == ["h1", "h2"]
+
+
 def test_listed_tools_are_approved():
     fake = ChatFake()
     c, th, run_id = _thread(fake)

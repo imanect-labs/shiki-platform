@@ -5,8 +5,8 @@
   変えない（承認の口 `POST /threads/{id}/runs/{run_id}/approvals` を本人として叩くだけ）。
 - 本文は `{tool_call_id, tool_name, input_sha256, approved}`。`tool_name` と `input_sha256` は、承認の要求
   （SSE の `approval_requested`）の `name` と `input_sha256` をそのまま送る（製品は食い違えば 400 を返す）。
-- 要求・ツールの名前・決定をすべて記録する（S9）。同じ `tool_call_id` の要求が SSE の読み直しで重ねて届いても、
-  決めるのは 1 回だけ。
+- 要求・ツールの名前・決定をすべて記録する（S9）。同じ要求（run・`tool_call_id`・`input_sha256` の組）が SSE の
+  読み直しで重ねて届いても、決めるのは 1 回だけ。中身が変わった要求は新しい要求として決める。
 - 承認なしに副作用のあるツールが成功した（承認の要求が無いのに結果が ok）ものは、重大な失敗として数える
   （requires_confirmation の抜けを見つける網）。
 """
@@ -36,10 +36,14 @@ class ApprovalLog:
     """1 試行の承認の要求と決定（S9）。入力は key の名前だけを残す（値は会話の一部なので結果に入れない）。"""
 
     entries: list[dict] = field(default_factory=list)
-    _seen: set[str] = field(default_factory=set)
+    _seen: set[tuple] = field(default_factory=set)
 
-    def seen(self, tool_call_id: str) -> bool:
-        return tool_call_id in self._seen
+    @staticmethod
+    def _key(event: Mapping, run_id: str) -> tuple:
+        return run_id, event.get("tool_call_id"), event.get("input_sha256")
+
+    def seen(self, event: Mapping, run_id: str) -> bool:
+        return self._key(event, run_id) in self._seen
 
     def add(self, event: Mapping, run_id: str, approved: bool, error: str | None = None) -> dict:
         inp = event.get("input")
@@ -53,7 +57,7 @@ class ApprovalLog:
         }
         if error:
             entry["error"] = error
-        self._seen.add(entry["tool_call_id"])
+        self._seen.add(self._key(event, run_id))
         self.entries.append(entry)
         return entry
 
@@ -81,7 +85,7 @@ def handle_request(
     name = event.get("name")
     if not isinstance(call_id, str) or not isinstance(name, str):
         return None
-    if log.seen(call_id):
+    if log.seen(event, run_id):
         return None
     approved = policy.decide(name)
     error = None

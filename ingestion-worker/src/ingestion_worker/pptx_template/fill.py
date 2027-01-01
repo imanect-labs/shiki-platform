@@ -16,7 +16,7 @@ from . import measure
 from .clean import drop_animation_of, keep_only
 from .images import clean_images, keep_png_colour
 from .inherit import EMU_PER_PT, TextContext, text_box
-from .marks import left_in
+from .marks import Marks, left_in
 from .measure import Box
 from .model import (
     Page,
@@ -114,7 +114,8 @@ def fill(data: bytes, number: int, content: Content, output: bool, max_bytes: in
     """
     prs = open_template(data)
     content = content.cleaned()
-    page = read_page(prs, number)
+    marks = Marks()
+    page = read_page(prs, number, marks)
     if page is None:
         total = len(prs.slides)
         return Filled(
@@ -134,11 +135,11 @@ def fill(data: bytes, number: int, content: Content, output: bool, max_bytes: in
     if job.problems:
         return Filled(job.problems, job.notes, content, None, job.shown)
     drop_animation_of(page.slide, job.touched)
-    keep_only(prs, page.slide)
+    keep_only(prs, page.slide, marks)
     if left_in(prs.part.package):
-        # 読むときの検査で見つからなかった所（図形の名前など）にも残さない。
+        # 読むときの検査で見ない所（表のスタイルの名前など）にも残さない。
         message = (
-            "図形の名前や設定など、値を入れられない所に {{ }} が残っています。"
+            "表のスタイルの名前など、値を入れられない所に {{ }} が残っています。"
             "見本から消すか、ページの上のテキスト ボックスに書いてください。"
         )
         problem = _problem("", "template_error", message)

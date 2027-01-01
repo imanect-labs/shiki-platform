@@ -1054,15 +1054,14 @@ export function Conversation({
   );
 
 
-  // 承認/却下を送る（自律エージェントのブロックを解く・Task 5.6）。
+  // 承認/却下を送る（自律エージェントのブロックを解く・Task 5.6）。押されたカードの要求を受け取って送る。
+  // streamRef は表示の更新より先に次の要求へ進むので、そこから読むと、見ていない中身を承認してしまう。
   const decideApproval = React.useCallback(
-    (approved: boolean) => {
-      const s = streamRef.current;
-      if (!s?.approval || !s.runId) return;
-      const request = s.approval;
-      const runId = s.runId;
+    (runId: string, request: ApprovalRequest, approved: boolean) => {
       setError(null);
-      updateStream((prev) => (prev ? { ...prev, approvalPending: true } : prev));
+      updateStream((prev) =>
+        prev && prev.runId === runId && prev.approval === request ? { ...prev, approvalPending: true } : prev,
+      );
       void submitApproval(threadId, runId, {
         toolCallId: request.tool_call_id,
         toolName: request.name,
@@ -2093,13 +2092,14 @@ function StreamingRow({
   onOpenTasks,
 }: {
   stream: StreamState;
-  onApproval: (approved: boolean) => void;
+  onApproval: (runId: string, request: ApprovalRequest, approved: boolean) => void;
   approvalRef: (el: HTMLDivElement | null) => void;
   threadId: string;
   /// 回答内にタスクの 1 行を出すか（上のバーが無い分割ビュー。押すとタスクのシートを開く）。
   planInline: boolean;
   onOpenTasks: () => void;
 }) {
+  const { runId, approval } = stream;
   const restoring = stream.restoreUntil !== null;
   const showLoader =
     !restoring &&
@@ -2158,11 +2158,11 @@ function StreamingRow({
           ) : null}
           {waiting.atBottom && !restoring ? <StreamWaitingLine /> : null}
           {stream.budget ? <BudgetBanner {...stream.budget} /> : null}
-          {stream.approval ? (
+          {runId && approval ? (
             <ApprovalCard
-              request={stream.approval}
+              request={approval}
               pending={stream.approvalPending}
-              onDecision={onApproval}
+              onDecision={(approved) => onApproval(runId, approval, approved)}
               cardRef={approvalRef}
             />
           ) : null}

@@ -74,15 +74,20 @@ impl ChatStore {
         // よって**承認は run の actor 本人に限定**する（起案者が自分の権限使用を確認する）。
         // 監査の trace_id は承認 POST のものではなく **run の trace_id** を使う（同じ trace_id で
         // 生成〜承認の判定を突き合わせられるように・#666）。run に無い（NULL）ときだけリクエストの値。
+        //
+        // 照合から台帳・監査までを 1 つのトランザクションで、run の行を押さえたまま行う。ワーカーが承認待ちを
+        // 書き換えるのは、この決定の前か後のどちらかになる（FK の参照は妨げない強さのロック）。
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         let row: Option<RunApprovalRow> = sqlx::query_as(
             "SELECT actor, pending_approval, trace_id FROM generation_run \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4",
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 \
+             FOR NO KEY UPDATE",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
         let (pending, run_trace_id) = match row {
@@ -115,7 +120,7 @@ impl ChatStore {
             .bind(&seen_call)
             .bind(ctx.tenant_id())
             .bind(ctx.org())
-            .fetch_optional(&self.db)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| map_db(&e))?;
             if decided.is_some() {
@@ -153,7 +158,6 @@ impl ChatStore {
         let decision = if approved { "approved" } else { "rejected" };
         // 台帳の INSERT と監査を**同じトランザクション**で確定する。別々だと監査だけ失敗したときに
         // 決定だけが残り（ワーカーは台帳を読んで再開する）、再送は既決扱いで監査を補えない。
-        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         let inserted = sqlx::query(
             "INSERT INTO run_approval \
                  (run_id, org, tenant_id, tool_call_id, tool_name, decision, decided_by) \

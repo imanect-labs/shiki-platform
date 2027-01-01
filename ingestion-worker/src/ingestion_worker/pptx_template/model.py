@@ -12,7 +12,7 @@ from pptx.oxml.ns import qn
 
 from . import measure
 from .inherit import EMU_PER_PT, Placed, TextContext, text_area, text_box, walk
-from .marks import related_have_mark
+from .marks import Marks
 from .package import TemplateError, check_package
 
 VALUE = re.compile(r"\{\{\s*([^{}\n]+?)\s*\}\}")
@@ -164,8 +164,9 @@ def replace_values(p: Any, values: dict[str, str]) -> None:
 
 
 class _Reader:
-    def __init__(self, prs: Any, number: int, slide: Any) -> None:
+    def __init__(self, prs: Any, number: int, slide: Any, marks: Marks) -> None:
         self.prs = prs
+        self.marks = marks
         notes = ""
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
             notes = slide.notes_slide.notes_text_frame.text.strip()
@@ -430,9 +431,8 @@ class _Reader:
             if p not in reached
         )
         layout = slide.slide_layout
-        found = found or any(
-            related_have_mark(part) for part in (slide.part, layout.part, layout.slide_master.part)
-        )
+        parts = (slide.part, layout.part, layout.slide_master.part)
+        found = found or any(map(self.marks.related, parts))
         if found:
             self.problem(
                 "",
@@ -440,13 +440,24 @@ class _Reader:
                 "スライド マスター、SmartArt、グラフなど、値を入れられない所に {{ }} があります。"
                 "ページの上のテキスト ボックスに書いてください。",
             )
+        for name in (name for part in parts for name in self.marks.shapes(part)):
+            where = f"図形「{name}」の名前か設定" if name else "ページやレイアウトの名前か設定"
+            self.problem(
+                name,
+                "unreachable_value",
+                f"{where}に {{{{ }}}} があります。"
+                "{{ }} を消して、値は図形の中の文に書いてください。",
+            )
 
 
-def read_page(prs: Any, number: int) -> Page | None:
-    """`number`（1 から）のページを読む。無ければ None。"""
+def read_page(prs: Any, number: int, marks: Marks) -> Page | None:
+    """`number`（1 から）のページを読む。無ければ None。
+
+    `marks` は、同じ見本の続きのページを読むときに使い回す。
+    """
     if not 1 <= number <= len(prs.slides):
         return None
-    return _Reader(prs, number, prs.slides[number - 1]).read()
+    return _Reader(prs, number, prs.slides[number - 1], marks).read()
 
 
 def text_capacity(slot: Slot, part: Any) -> int:

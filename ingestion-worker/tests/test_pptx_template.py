@@ -14,6 +14,7 @@ from PIL import Image, ImageChops, ImageCms, ImageOps
 from PIL.PngImagePlugin import PngInfo
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.opc.package import Part
 from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
@@ -32,7 +33,7 @@ from pptx_samples import (
     template,
 )
 
-from ingestion_worker.pptx_template import images, measure, routes
+from ingestion_worker.pptx_template import images, marks, measure, routes
 from ingestion_worker.settings import get_settings
 
 ROWS = [["10:00", "受付"], ["10:30", "体験"], ["11:30", "交流"], ["12:00", "片付け"]]
@@ -841,12 +842,59 @@ def test_marks_in_charts_are_found(client, title):
 
 
 def test_a_mark_anywhere_else_is_refused_before_approval(client):
-    """読むときに見ない所（図形の名前）の {{ }} も、承認の前の検査で断る。"""
+    """読むときに見ない所（表のスタイルの名前）の {{ }} も、承認の前の検査で断る。"""
     prs = template()
-    shapes_of(prs.slides[0])["題"].name = "{{題}}"
-    result = fill(client, save(prs), output=False)
+    styles = prs.part.part_related_by(RT.TABLE_STYLES)
+    root = etree.fromstring(styles.blob)
+    root.append(parse_xml(f'<a:tblStyle {nsdecls("a")} styleId="{{0}}" styleName="{{{{x}}}}"/>'))
+    styles._blob = etree.tostring(root)
+    data = save(prs)
+    assert read(client, data)["pages"][0]["problems"] == []
+    result = fill(client, data, output=False)
     assert [p["code"] for p in result["problems"]] == ["template_error"]
-    assert "図形の名前" in result["problems"][0]["message"]
+    assert "表のスタイルの名前" in result["problems"][0]["message"]
+
+
+@pytest.mark.parametrize("where", ["slide", "layout", "master"])
+def test_a_mark_in_a_shape_name_is_told_when_reading(client, where):
+    """図形の名前に書いた {{ }} は、「見本を確かめて」の時点で、どの図形かを付けて返す。"""
+    prs = template()
+    slide = prs.slides[0]
+    layout = slide.slide_layout
+    owner = {"slide": slide, "layout": layout, "master": layout.slide_master}[where]
+    shape = owner.shapes[0]
+    shape.name = "{{件数}}"
+    data = save(prs)
+    problems = read(client, data)["pages"][0]["problems"]
+    assert [(p["shape"], p["code"], p["blocking"]) for p in problems] == [
+        ("{{件数}}", "unreachable_value", True)
+    ]
+    assert "図形「{{件数}}」の名前" in problems[0]["message"]
+    assert fill(client, data, output=False)["problems"][0]["code"] == "template_error"
+
+
+def test_a_mark_in_alt_text_is_not_an_error(client):
+    """代替テキストはできたファイルから消すので、{{ }} があっても誤りにしない。"""
+    prs = template()
+    shapes_of(prs.slides[0])["題"]._element.nvSpPr.cNvPr.set("descr", "{{題}}")
+    data = save(prs)
+    assert read(client, data)["pages"][0]["problems"] == []
+    out, _ = made(fill(client, data))
+    assert not [n for n, blob in parts(out).items() if b"{{" in blob]
+
+
+def test_a_shared_chart_is_searched_once(client, monkeypatch):
+    """同じレイアウトのグラフは、ページの数だけ調べ直さない。"""
+    prs = template()
+    layout = prs.slides[0].slide_layout
+    _chart_on(layout, "ふつうの題")
+    for _ in range(5):
+        prs.slides.add_slide(layout)
+    searched = []
+    real = marks.has_mark
+    monkeypatch.setattr(marks, "has_mark", lambda root: searched.append(root.tag) or real(root))
+    assert len(read(client, save(prs))["pages"]) == len(prs.slides)
+    assert len([tag for tag in searched if tag.endswith("chartSpace")]) == 1
 
 
 def _xmp(orientation: int) -> str:

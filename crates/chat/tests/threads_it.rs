@@ -2342,6 +2342,67 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
     assert_eq!(answer(again, new.clone()).await, yes);
 }
 
+/// 決定の照合とワーカーの書き換えが重なったら、書き換えを待ってから照合する。
+#[tokio::test]
+async fn a_decision_waits_for_a_request_being_replaced() {
+    let Some(pool) = setup().await else { return };
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll::new()), None)
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(&c, "重なり", false, None, None)
+        .await
+        .unwrap();
+    let run_id = store
+        .post_message(&c, thread.id, "作って", &[], None, None, false, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let run = store.claim_run(run_id, "w", 30).await.unwrap().unwrap();
+    let shown = serde_json::json!({ "n": 5 });
+    store
+        .set_pending_approval(run_id, run.fencing_token, "call_0", "pptx.create", &shown)
+        .await
+        .unwrap();
+    let sha = chat::approval_input_sha256(&shown);
+
+    let mut worker = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE generation_run SET pending_approval = \
+         jsonb_set(pending_approval, '{input_sha256}', '\"new\"') WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .execute(&mut *worker)
+    .await
+    .unwrap();
+    let submit = store.submit_approval(
+        &c,
+        thread.id,
+        run_id,
+        "call_0",
+        "pptx.create",
+        Some(&sha),
+        true,
+        None,
+    );
+    tokio::pin!(submit);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(500), &mut submit).await;
+    assert!(
+        waited.is_err(),
+        "書き換えの途中では決めない: {:?}",
+        waited.map(|r| r.is_ok())
+    );
+    worker.commit().await.unwrap();
+    let late = submit.await;
+    assert!(
+        matches!(&late, Err(ChatError::Invalid(m)) if m.contains("変わりました")),
+        "{late:?}"
+    );
+    let decided = store.poll_approval(run_id, "call_0", &shown).await.unwrap();
+    assert_eq!(decided, None);
+}
+
 /// 中身が変わった要求に、古いカードから届いた決定は受け付けず、新しい要求は承認待ちのまま残る。
 #[tokio::test]
 async fn a_decision_for_an_outdated_card_is_refused() {
