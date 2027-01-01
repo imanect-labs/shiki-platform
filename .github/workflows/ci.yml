@@ -422,7 +422,6 @@ jobs:
   # 含む workspace 除外クレートを専用ジョブでビルドし、外部パス/URL 参照・DML/DDL・
   # クォータ超過の adversarial テストを走らせる（メイン rust ジョブに DuckDB を混ぜない）。
   tabular-runner:
-    # coverage ジョブがこの名前の前方一致（"Tabular runner ("）で完了を待つ（scripts/ci-wait-jobs.sh）。変えるなら両方を直す。
     name: Tabular runner (隔離 DuckDB・PIT-39 adversarial)
     # compose（smoke / E2E）のイメージにランナーを焼くので、compose を回すときも要る。
     needs: [changes]
@@ -625,16 +624,17 @@ jobs:
     name: "Coverage (cargo-llvm-cov, gate 80%) ${{ matrix.shard }}/${{ matrix.total }}"
     # tabular の結合テスト（tabular_http_it / workflow_nodes_it の csv.*）は隔離ランナーが無いと
     # 黙ってスキップされ、CSV クエリ経路が計測にも検証にも入らない。tabular-runner の成果物を使う。
-    # needs には入れず、計装ビルドを先に進めてから、テストの直前に tabular-runner の完了を待つ（下の
-    # 「tabular-runner の完了を待つ」）。needs にすると coverage の開始が 4〜5 分遅れ、CI の 1 周を決めていた。
-    # tabular-runner は rust の変更で必ず回る（if の条件が rust を含む）ので、待つ相手が無いことは無い。
-    needs: [changes]
+    # needs で待つ。前は計装ビルドを先に進めてから、ジョブの中で tabular-runner の完了を待っていたが、実行枠が混むと
+    # 枠を持ったまま 20 分以上待つだけになり、45 分の上限に当たって落ちていた。空いているときの開始は 4〜5 分遅れる。
+    # tabular-runner は rust の変更で必ず回る（if の条件が rust を含む）ので、skipped に引きずられて飛ぶことは無い。
+    needs: [changes, tabular-runner]
     if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.light != 'true'
     runs-on: ubuntu-latest
     # 全量の 1 shard は準備＋計装ビルド＋テストで 15〜20 分（shard 1 は他の shard を待つ分が乗る）。その 2 倍程度。
     # 選択実行は、選んだテストの見積もりが大きい（storage・data など多くのクレートに依存される所を変えた）PR だけ
     # 全量と同じ形で shard に分ける（scripts/ci_shards.py の coverage_matrix）。1 ジョブのままだと 45 分に当たっていた。
-    timeout-minutes: 45
+    # shard に分けたときの shard 1 には、他の shard を待つ上限（下の「他の shard の完了を待つ」の 120 分）を足す。
+    timeout-minutes: ${{ matrix.shard == 1 && matrix.total > 1 && 165 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -714,7 +714,7 @@ jobs:
       # 過去の profraw/profdata が混入し得る。計測前に明示的に掃除して当該 run のみを反映させる。
       - name: clean stale coverage artifacts
         run: cargo llvm-cov clean --workspace
-      # 全量と、shard に分けた選択実行: 計装ビルドを、tabular-runner・compose を待つ前に済ませる。どのテストにも当たらない名前で絞って
+      # 全量と、shard に分けた選択実行: 計装ビルドを、compose を待つ前に済ませる。どのテストにも当たらない名前で絞って
       # バイナリを起こすだけにする（計測は 0 回の分しか増えない）。shard 1 は report に計装した全テストバイナリを
       # 使うので全部を、ほかの shard は担当の target だけをビルドする（どちらも同じ `--workspace` なので、下の
       # テストで作り直さない）。1 shard の選択実行（PR）はビルドとテストを今までどおり下で続けて行う。
@@ -737,13 +737,6 @@ jobs:
       # 計装ビルドを飛ばす 1 shard の選択実行でも、ここで必ず待つ（ビルドとテストは下でまとめて行う）。
       - name: wait for free disk space
         wait: free-disk
-      - name: tabular-runner の完了を待つ
-        timeout-minutes: 30
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: bash scripts/ci-wait-jobs.sh "Tabular runner (" 1
       # 隔離 DuckDB ランナー（tabular-runner の成果物）。artifact は実行ビットを落とすので付け直す。
       - name: download tabular runner binary (tabular-runner の成果物)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -910,7 +903,8 @@ jobs:
       # CI の 1 周に 10 分足される）。どれかが失敗・中断したら待たずに落とす（合算できない）。
       - name: "他の shard の完了を待つ（shard 1）"
         if: matrix.shard == 1 && matrix.total > 1
-        timeout-minutes: 30
+        # 混むと、他の shard が始まるまでに 1 時間以上かかる。中身の失敗は、ci-wait-jobs.sh がすぐに落とす
+        timeout-minutes: 120
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
