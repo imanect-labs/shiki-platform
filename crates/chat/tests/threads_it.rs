@@ -1066,8 +1066,18 @@ async fn db_approver_blocks_until_decision() {
     );
 
     // API 相当: 承認を投入する。
+    let seen = store.pending_input_sha256(&c, run_id).await.unwrap();
     let accepted = store
-        .submit_approval(&c, thread.id, run_id, "tc-1", "shell", true, None)
+        .submit_approval(
+            &c,
+            thread.id,
+            run_id,
+            "tc-1",
+            "shell",
+            seen.as_deref(),
+            true,
+            None,
+        )
         .await
         .unwrap();
     assert!(accepted, "初回決定が採用される");
@@ -1085,7 +1095,16 @@ async fn db_approver_blocks_until_decision() {
 
     // 二重決定は no-op（先勝ち）。
     let again = store
-        .submit_approval(&c, thread.id, run_id, "tc-1", "shell", false, None)
+        .submit_approval(
+            &c,
+            thread.id,
+            run_id,
+            "tc-1",
+            "shell",
+            seen.as_deref(),
+            false,
+            None,
+        )
         .await
         .unwrap();
     assert!(!again, "既決の再決定は採用されない");
@@ -1631,6 +1650,7 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
         store.pending_approval(run_id).await.unwrap(),
         Some(("tc-9".to_string(), "data_record_write".to_string()))
     );
+    let seen = store.pending_input_sha256(&c, run_id).await.unwrap();
     // 別の id への決定は記録しない（400）。
     let r = store
         .submit_approval(
@@ -1639,6 +1659,7 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
             run_id,
             "stubtool_1",
             "data_record_write",
+            seen.as_deref(),
             true,
             None,
         )
@@ -1646,7 +1667,16 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
     assert!(matches!(r, Err(chat::ChatError::Invalid(_))), "{r:?}");
     // 正しい id に別のツール名を申告した決定も記録しない（400・3 回目の検証 3-B-4）。
     let r = store
-        .submit_approval(&c, thread.id, run_id, "tc-9", "shell", true, None)
+        .submit_approval(
+            &c,
+            thread.id,
+            run_id,
+            "tc-9",
+            "shell",
+            seen.as_deref(),
+            true,
+            None,
+        )
         .await;
     assert!(matches!(r, Err(chat::ChatError::Invalid(_))), "{r:?}");
     assert_eq!(
@@ -1663,6 +1693,7 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
             run_id,
             "tc-9",
             "data_record_write",
+            seen.as_deref(),
             true,
             None
         )
@@ -2018,6 +2049,7 @@ async fn approval_decision_audit_carries_run_trace_id() {
         }
     };
 
+    let empty = chat::approval_input_sha256(&serde_json::json!({}));
     // run に trace_id がある → 承認 POST の trace_id ではなく run の trace_id が載る。
     let r1 = waiting_run("tc-a", Some("run-trace-666")).await;
     assert!(store
@@ -2027,6 +2059,7 @@ async fn approval_decision_audit_carries_run_trace_id() {
             r1,
             "tc-a",
             "shell",
+            Some(&empty),
             true,
             Some("post-trace-666")
         )
@@ -2046,6 +2079,7 @@ async fn approval_decision_audit_carries_run_trace_id() {
             r2,
             "tc-b",
             "shell",
+            Some(&empty),
             false,
             Some("post-trace-666")
         )
@@ -2120,6 +2154,7 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
         .await
         .unwrap());
 
+    let empty = chat::approval_input_sha256(&serde_json::json!({}));
     // このテナントの承認判定の監査だけを失敗させる（他のテストのテナントには効かない）。
     let suffix = tenant.replace('-', "_");
     let func = format!("fail_approval_audit_{suffix}");
@@ -2139,7 +2174,16 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     .unwrap();
 
     let r = store
-        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .submit_approval(
+            &c,
+            thread.id,
+            res.run_id,
+            "tc-x",
+            "shell",
+            Some(&empty),
+            true,
+            None,
+        )
         .await;
 
     sqlx::query(&format!("DROP TRIGGER {func} ON audit_log"))
@@ -2162,7 +2206,16 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     );
     // 再送すれば決定と監査がそろって記録される。
     assert!(store
-        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .submit_approval(
+            &c,
+            thread.id,
+            res.run_id,
+            "tc-x",
+            "shell",
+            Some(&empty),
+            true,
+            None
+        )
         .await
         .unwrap());
     let n: i64 = sqlx::query_scalar(
@@ -2227,8 +2280,25 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
             StdDuration::from_millis(max_wait),
         )
     };
-    let submit =
-        || store.submit_approval(&c, thread.id, run_id, "call_0", "pptx.create", true, None);
+    // `seen` は、画面が見せた中身。
+    let submit = |seen: serde_json::Value| {
+        let (store, c) = (&store, &c);
+        async move {
+            let sha = chat::approval_input_sha256(&seen);
+            store
+                .submit_approval(
+                    c,
+                    thread.id,
+                    run_id,
+                    "call_0",
+                    "pptx.create",
+                    Some(&sha),
+                    true,
+                    None,
+                )
+                .await
+        }
+    };
     let old = serde_json::json!({ "values": [{ "name": "件数", "value": "5" }] });
     let new = serde_json::json!({ "values": [{ "name": "件数", "value": "6" }] });
     let yes = agent_core::ApprovalDecision::Approved;
@@ -2240,7 +2310,7 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
             while ledger.pending_approval(run_id).await.unwrap().is_none() {
                 tokio::time::sleep(StdDuration::from_millis(5)).await;
             }
-            assert!(submit().await.unwrap());
+            assert!(submit(input.clone()).await.unwrap());
             std::future::pending::<()>().await;
         };
         tokio::select! {
@@ -2251,7 +2321,7 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
     let first = approver(claim().await, 20_000);
     assert_eq!(answer(first, old.clone()).await, yes);
     assert!(
-        !submit().await.unwrap(),
+        !submit(old.clone()).await.unwrap(),
         "二重に送っても、決定済みとして受ける"
     );
 
@@ -2270,4 +2340,66 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
     // 新しい中身を承認すれば進む。
     let again = approver(claim().await, 20_000);
     assert_eq!(answer(again, new.clone()).await, yes);
+}
+
+/// 中身が変わった要求に、古いカードから届いた決定は受け付けず、新しい要求は承認待ちのまま残る。
+#[tokio::test]
+async fn a_decision_for_an_outdated_card_is_refused() {
+    let Some(pool) = setup().await else { return };
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let store = ChatStore::connect(pool, Arc::new(AllowAll::new()), None)
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(&c, "古いカード", false, None, None)
+        .await
+        .unwrap();
+    let run_id = store
+        .post_message(&c, thread.id, "作って", &[], None, None, false, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let run = store.claim_run(run_id, "w", 30).await.unwrap().unwrap();
+    let shown = serde_json::json!({ "values": [{ "name": "件数", "value": "5" }] });
+    let asked = serde_json::json!({ "values": [{ "name": "件数", "value": "6" }] });
+    store
+        .set_pending_approval(run_id, run.fencing_token, "call_0", "pptx.create", &asked)
+        .await
+        .unwrap();
+    // `seen` は、画面が見せた中身。送らないのは、更新の前から開いていた画面。
+    let submit = |seen: Option<&serde_json::Value>| {
+        let (store, c) = (&store, &c);
+        let sha = seen.map(chat::approval_input_sha256);
+        async move {
+            store
+                .submit_approval(
+                    c,
+                    thread.id,
+                    run_id,
+                    "call_0",
+                    "pptx.create",
+                    sha.as_deref(),
+                    true,
+                    None,
+                )
+                .await
+        }
+    };
+    for stale in [Some(&shown), None] {
+        let late = submit(stale).await;
+        assert!(
+            matches!(&late, Err(ChatError::Invalid(m)) if m.contains("変わりました")),
+            "{late:?}"
+        );
+    }
+    for input in [&shown, &asked] {
+        let decided = store.poll_approval(run_id, "call_0", input).await.unwrap();
+        assert_eq!(decided, None);
+    }
+    assert!(store.pending_approval(run_id).await.unwrap().is_some());
+    assert!(submit(Some(&asked)).await.unwrap());
+    assert_eq!(
+        store.poll_approval(run_id, "call_0", &asked).await.unwrap(),
+        Some(true)
+    );
 }

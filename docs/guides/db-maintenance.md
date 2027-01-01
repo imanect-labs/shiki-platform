@@ -435,4 +435,6 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 - 更新は、古い server を全部止めてから新しい server を起動する（1 台の構成なら、ふつうの入れ替えでよい）
 - 混ぜて入れ替えたときは、入れ替えが終わった後に、承認待ちの会話の画面を再読み込みして承認を押し直す
 - 更新の前から承認待ちだった実行は、新しい server が引き継いで承認を求め直す
+- 承認の送信（`POST /threads/{id}/runs/{run_id}/approvals`）は、画面が見せた中身のハッシュ（`input_sha256`）を要る。
+  更新の前から開いていた画面は、再読み込みすると承認できる
 - 切り戻しも同じ。古い server は新しい形の決定を読まないので、承認を求め直す

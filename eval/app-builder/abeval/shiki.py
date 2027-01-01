@@ -508,12 +508,24 @@ class ShikiClient:
                 return
 
     def approve(
-        self, thread_id: str, run_id: str, *, tool_call_id: str, tool_name: str, approved: bool
+        self,
+        thread_id: str,
+        run_id: str,
+        *,
+        tool_call_id: str,
+        tool_name: str,
+        approved: bool,
+        input_sha256: str | None = None,
     ) -> None:
         self.request(
             "POST",
             f"/threads/{thread_id}/runs/{run_id}/approvals",
-            json_body={"tool_call_id": tool_call_id, "tool_name": tool_name, "approved": approved},
+            json_body={
+                "tool_call_id": tool_call_id,
+                "tool_name": tool_name,
+                "input_sha256": input_sha256,
+                "approved": approved,
+            },
             ok=(204,),
         )
 

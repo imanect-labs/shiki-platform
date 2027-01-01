@@ -141,6 +141,7 @@ pub(super) fn to_stream_kind(event: &AgentEvent) -> StreamEventKind {
             tool_call_id: tool_call_id.clone(),
             name: name.clone(),
             input: input.clone(),
+            input_sha256: crate::store::approval_input_sha256(input),
             reason: reason.clone(),
         },
         AgentEvent::ApprovalResolved {

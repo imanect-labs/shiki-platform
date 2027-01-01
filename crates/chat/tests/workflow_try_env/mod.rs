@@ -396,9 +396,19 @@ impl Env {
     /// 生成が承認待ちになるのを待って、`who` が承認する（ツール呼び出しの id を返す）。
     pub async fn approve(&self, who: &AuthContext, thread_id: Uuid, run_id: Uuid) -> String {
         let call_id = wait_approval(&self.pool, run_id).await;
+        let seen = self.chat.pending_input_sha256(who, run_id).await.unwrap();
         assert!(self
             .chat
-            .submit_approval(who, thread_id, run_id, &call_id, "try_workflow", true, None)
+            .submit_approval(
+                who,
+                thread_id,
+                run_id,
+                &call_id,
+                "try_workflow",
+                seen.as_deref(),
+                true,
+                None
+            )
             .await
             .unwrap());
         call_id

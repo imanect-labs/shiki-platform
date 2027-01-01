@@ -141,6 +141,9 @@ pub enum StreamEventKind {
         tool_call_id: String,
         name: String,
         input: serde_json::Value,
+        /// `input` のハッシュ。承認の送信に付けて返し、画面が見せた中身への決定であることを示す。
+        #[serde(default)]
+        input_sha256: String,
         reason: String,
     },
     /// 承認結果（許可/却下・Task 5.6）。

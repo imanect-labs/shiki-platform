@@ -3,8 +3,8 @@
 - 既定で却下する。承認するのは `eval.toml` の `[mode_b] approve_tools` に載ったツールだけ（いまは空。D-10 の
   試運転のツールが入ったら足す）。ハーネスはテスト用の利用者（dev seed の alice など）で動き、製品の認可は
   変えない（承認の口 `POST /threads/{id}/runs/{run_id}/approvals` を本人として叩くだけ）。
-- 本文は `{tool_call_id, tool_name, approved}`。`tool_name` は承認の要求（SSE の `approval_requested`）の
-  `name` をそのまま送る（製品は要求と食い違えば 400 を返す）。
+- 本文は `{tool_call_id, tool_name, input_sha256, approved}`。`tool_name` と `input_sha256` は、承認の要求
+  （SSE の `approval_requested`）の `name` と `input_sha256` をそのまま送る（製品は食い違えば 400 を返す）。
 - 要求・ツールの名前・決定をすべて記録する（S9）。同じ `tool_call_id` の要求が SSE の読み直しで重ねて届いても、
   決めるのは 1 回だけ。
 - 承認なしに副作用のあるツールが成功した（承認の要求が無いのに結果が ok）ものは、重大な失敗として数える
@@ -86,7 +86,14 @@ def handle_request(
     approved = policy.decide(name)
     error = None
     try:
-        client.approve(thread_id, run_id, tool_call_id=call_id, tool_name=name, approved=approved)
+        client.approve(
+            thread_id,
+            run_id,
+            tool_call_id=call_id,
+            tool_name=name,
+            approved=approved,
+            input_sha256=event.get("input_sha256"),
+        )
     except ShikiError as e:
         # 先勝ち（既に決まっている）・run の取り違えなど。決めたことと誤りの両方を残す。
         error = f"{e.status}: {e.body[:200]}"

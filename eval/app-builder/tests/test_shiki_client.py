@@ -316,13 +316,25 @@ def test_stream_reads_events_and_approve(fake):
         )
         evs = list(c.stream(th["id"]))
         assert [e["data"]["type"] for e in evs] == ["approval_requested", "done"]
-        c.approve(th["id"], "r1", tool_call_id="t1", tool_name="data_record_write", approved=False)
+        c.approve(
+            th["id"],
+            "r1",
+            tool_call_id="t1",
+            tool_name="data_record_write",
+            approved=False,
+            input_sha256="h1",
+        )
         c.cancel_chat_run(th["id"], "r1")
     stream_req = fake.requests_to(f"/threads/{th['id']}/stream")[0]
     assert stream_req.url.params["last_event_id"] == "0"
     assert "x-csrf-token" not in stream_req.headers
     assert fake.threads[th["id"]]["approvals"] == [
-        {"tool_call_id": "t1", "tool_name": "data_record_write", "approved": False}
+        {
+            "tool_call_id": "t1",
+            "tool_name": "data_record_write",
+            "input_sha256": "h1",
+            "approved": False,
+        }
     ]
 
 

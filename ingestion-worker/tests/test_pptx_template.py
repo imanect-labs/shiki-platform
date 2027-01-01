@@ -786,6 +786,105 @@ def test_marked_unused_master_is_dropped(client):
     assert "会社名".encode() not in b"".join(files.values())
 
 
+def _chart_on(holder, title: list[str]) -> None:
+    """埋め込みの無いグラフ（データは持たない）を付ける。`title` は、書式で分かれた文字列。"""
+    runs = "".join(f"<a:r><a:rPr b='{i % 2}'/><a:t>{t}</a:t></a:r>" for i, t in enumerate(title))
+    blob = (
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+        f"{nsdecls('a')}><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p>{runs}</a:p></c:rich>"
+        "</c:tx></c:title><c:plotArea/></c:chart></c:chartSpace>"
+    ).encode()
+    number = len([p for p in holder.part.package.iter_parts() if "/charts/" in p.partname])
+    chart = Part(
+        PackURI(f"/ppt/charts/chart{number + 1}.xml"),
+        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+        holder.part.package,
+        blob,
+    )
+    rid = holder.part.relate_to(
+        chart, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+    )
+    holder.shapes._spTree.append(
+        parse_xml(
+            f'<p:graphicFrame {nsdecls("p", "a")} {R}><p:nvGraphicFramePr>'
+            f'<p:cNvPr id="{900 + number}" name="グラフ"/><p:cNvGraphicFramePr/><p:nvPr/>'
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+            '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+            f'r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>'
+        )
+    )
+
+
+@pytest.mark.parametrize("title", [["{{年度}}"], ["{", "{年度}}"]])
+def test_marks_in_charts_are_found(client, title):
+    """グラフの題の {{ }} も、使うページ・レイアウト・マスターなら断り、使わないものなら落とす。"""
+    for pick in (
+        lambda prs: prs.slides[0],
+        lambda prs: prs.slides[0].slide_layout,
+        lambda prs: prs.slide_master,
+    ):
+        prs = template()
+        _chart_on(pick(prs), title)
+        data = save(prs)
+        problems = read(client, data)["pages"][0]["problems"]
+        assert [(p["code"], p["blocking"]) for p in problems] == [("unreachable_value", True)]
+        assert fill(client, data, output=False)["problems"][0]["code"] == "template_error"
+
+    prs = template()
+    _chart_on(prs.slide_layouts[0], title)
+    add_master(prs, "ふつうの文")
+    _chart_on(prs.slide_masters[1], title)
+    out, done = made(fill(client, save(prs)))
+    assert len(done.slide_masters) == 1 and len(done.slide_layouts) == 10
+    assert not [name for name in parts(out) if "/charts/" in name]
+
+
+def test_a_mark_anywhere_else_is_refused_before_approval(client):
+    """読むときに見ない所（図形の名前）の {{ }} も、承認の前の検査で断る。"""
+    prs = template()
+    shapes_of(prs.slides[0])["題"].name = "{{題}}"
+    result = fill(client, save(prs), output=False)
+    assert [p["code"] for p in result["problems"]] == ["template_error"]
+    assert "図形の名前" in result["problems"][0]["message"]
+
+
+def _xmp(orientation: int) -> str:
+    return (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf='
+        '"http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:tiff='
+        f'"http://ns.adobe.com/tiff/1.0/" tiff:Orientation="{orientation}" '
+        'creator="SECRET"/></rdf:RDF></x:xmpmeta>'
+    )
+
+
+@pytest.mark.parametrize("kind", ["JPEG", "PNG"])
+def test_orientation_only_in_xmp_is_kept(client, kind):
+    """向きが XMP にだけある絵も、XMP を落とした後に同じ向きで見える。"""
+    image = Image.new("RGB", (80, 40), "red")
+    out = io.BytesIO()
+    if kind == "JPEG":
+        image.save(out, "JPEG")
+        body = b"http://ns.adobe.com/xap/1.0/\0" + _xmp(6).encode()
+        data = out.getvalue()
+        data = data[:2] + b"\xff\xe1" + (len(body) + 2).to_bytes(2, "big") + body + data[2:]
+    else:
+        info = PngInfo()
+        info.add_itxt("XML:com.adobe.xmp", _xmp(6), zip=True)
+        image.save(out, "PNG", pnginfo=info)
+        data = out.getvalue()
+    prs = template()
+    kept = prs.slides[0].shapes.add_picture(io.BytesIO(data), Mm(120), Mm(110), Mm(20), Mm(40))
+    kept.name = "飾り"
+    picture = {"slot": "picture", "data_base64": b64(data)}
+    file, done = made(fill(client, save(prs), pictures=[picture]))
+    for name in ("飾り", "絵:picture"):
+        blob = shapes_of(done.slides[0])[name].image.blob
+        assert b"xmp" not in blob.lower() and b"SECRET" not in blob
+        with Image.open(io.BytesIO(blob)) as after:
+            assert ImageOps.exif_transpose(after).size == (40, 80), name
+
+
 def test_padded_jpeg_is_scanned_quickly_enough():
     """区切りに見える並びで埋めた画像も、1 バイトずつは見ない（正規表現の 1 回の検索で進む）。"""
     out = io.BytesIO()

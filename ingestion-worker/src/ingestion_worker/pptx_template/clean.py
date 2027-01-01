@@ -5,6 +5,8 @@ from typing import Any
 
 from pptx.oxml.ns import qn
 
+from .marks import has_mark, related_have_mark
+
 _PRESENTATION_ELEMENTS = (
     "p:notesMasterIdLst",
     "p:handoutMasterIdLst",
@@ -89,16 +91,7 @@ def _drop_marked_layouts(prs: Any, slide: Any) -> None:
 
 
 def _has_mark(part: Any) -> bool:
-    root = part._element  # noqa: SLF001
-    return (
-        any("{{" in "".join(t.text or "" for t in p.iter(qn("a:t"))) for p in root.iter(qn("a:p")))
-        or any("{{" in value for el in root.iter() for value in el.attrib.values())
-        or any(
-            b"{{" in rel.target_part.blob
-            for rel in part.rels.values()
-            if not rel.is_external and ("diagram" in rel.reltype or _kind(rel) == "chart")
-        )
-    )
+    return has_mark(part._element) or related_have_mark(part)  # noqa: SLF001
 
 
 def _clean_part(part: Any) -> None:

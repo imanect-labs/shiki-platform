@@ -12,6 +12,7 @@ from pptx.oxml.ns import qn
 
 from . import measure
 from .inherit import EMU_PER_PT, Placed, TextContext, text_area, text_box, walk
+from .marks import related_have_mark
 from .package import TemplateError, check_package
 
 VALUE = re.compile(r"\{\{\s*([^{}\n]+?)\s*\}\}")
@@ -428,10 +429,9 @@ class _Reader:
             for p in root.iter(qn("a:p"))
             if p not in reached
         )
+        layout = slide.slide_layout
         found = found or any(
-            b"{{" in rel.target_part.blob
-            for rel in slide.part.rels.values()
-            if not rel.is_external and ("diagram" in rel.reltype or rel.reltype.endswith("/chart"))
+            related_have_mark(part) for part in (slide.part, layout.part, layout.slide_master.part)
         )
         if found:
             self.problem(

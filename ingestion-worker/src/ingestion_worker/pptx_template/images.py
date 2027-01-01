@@ -21,8 +21,19 @@ _PNG_KEPT = {
 
 
 _PNG_COLOUR = (b"gAMA", b"cHRM", b"sRGB", b"cICP")
+# 向きの印がありうる部品。
+_PNG_TEXT = (b"eXIf", b"iTXt", b"tEXt", b"zTXt")
 # 画素の並びの中で、次の区切りの始まり（`FF 00` と RSTn は画素の一部）。
 _JPEG_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7]", re.DOTALL)
+
+
+def _one_pixel() -> bytes:
+    out = io.BytesIO()
+    Image.new("L", (1, 1)).save(out, "PNG")
+    return out.getvalue()
+
+
+_ONE_PIXEL = _one_pixel()
 
 
 def clean_images(prs: Any) -> list[str]:
@@ -52,28 +63,34 @@ def strip(blob: bytes) -> bytes | None:
 
 
 def _strip_png(blob: bytes) -> bytes:
-    chunks = list(_png_chunks(blob))
-    exif = next((raw[8:-4] for kind, raw in chunks if kind == b"eXIf"), b"")
-    turned = _only_orientation(exif)
+    turned = _only_orientation(_png_information(blob), "PNG")
     out = bytearray(_PNG_HEAD)
-    for kind, raw in chunks:
+    view = memoryview(blob)  # 画素の部品を写さずに見る
+    for kind, at, end in _png_chunks(blob):
         if kind in _PNG_KEPT:
-            out += raw
+            out += view[at:end]
         if kind == b"IHDR" and turned:
             out += _png_chunk(b"eXIf", turned.removeprefix(b"Exif\0\0"))
     return bytes(out)
 
 
-def _png_chunks(blob: bytes) -> Iterator[tuple[bytes, bytes]]:
-    """部品の種類と中身（長さと検査の値も含む）を、終わりの印まで順に返す。後ろに足された物は返さない。"""
+def _png_chunks(blob: bytes) -> Iterator[tuple[bytes, int, int]]:
+    """部品の種類と範囲を、終わりの印まで順に返す。後ろに足された物は返さない。"""
     at, kind = len(_PNG_HEAD), b""
     while kind != b"IEND":
         size, kind = int.from_bytes(blob[at : at + 4], "big"), blob[at + 4 : at + 8]
         end = at + 12 + size
         if len(kind) != 4 or end > len(blob):
             raise ValueError("png")
-        yield kind, blob[at:end]
+        yield kind, at, end
         at = end
+
+
+def _png_information(blob: bytes) -> bytes:
+    """付随する情報だけを持つ 1 画素の PNG（画素を展開せずに、向きの印を読むため）。"""
+    kept = b"".join(blob[at:end] for kind, at, end in _png_chunks(blob) if kind in _PNG_TEXT)
+    head = len(_PNG_HEAD) + 25  # 印と IHDR
+    return _ONE_PIXEL[:head] + kept + _ONE_PIXEL[head:]
 
 
 def _png_chunk(kind: bytes, body: bytes) -> bytes:
@@ -83,14 +100,16 @@ def _png_chunk(kind: bytes, body: bytes) -> bytes:
 
 def keep_png_colour(original: bytes, saved: bytes) -> bytes:
     """画素を並べ直して保存した PNG に、元の色の見え方の指定を戻す（保存では引き継がれない）。"""
-    colour = b"".join(raw for kind, raw in _png_chunks(original) if kind in _PNG_COLOUR)
+    colour = b"".join(
+        original[at:end] for kind, at, end in _png_chunks(original) if kind in _PNG_COLOUR
+    )
     head = len(_PNG_HEAD) + 25  # 印と IHDR
     return saved[:head] + colour + saved[head:]
 
 
 def _strip_jpeg(blob: bytes) -> bytes:
     out, at = bytearray(b"\xff\xd8"), 2
-    turned = _orientation(blob)
+    turned = _only_orientation(blob, "JPEG", "MPO")
     if turned is not None:
         out += b"\xff\xe1" + (len(turned) + 2).to_bytes(2, "big") + turned
     while True:
@@ -129,23 +148,14 @@ def _needed(marker: int, body: bytes) -> bool:
     )
 
 
-def _orientation(blob: bytes) -> bytes | None:
-    """JPEG の、向きの印だけを持つ EXIF（まっすぐなら None）。"""
+def _only_orientation(blob: bytes, *formats: str) -> bytes | None:
+    """向きの印だけを持つ EXIF（まっすぐなら None）。印は EXIF にも XMP にもありうる。"""
     try:
-        with Image.open(io.BytesIO(blob), formats=["JPEG", "MPO"]) as image:
-            return _only_orientation(image.info.get("exif", b""))
-    except Exception:  # 読めない EXIF は無いものとして扱う（どのみち落とす）。
-        return None
-
-
-def _only_orientation(raw: bytes) -> bytes | None:
-    if not raw:
-        return None
-    exif = Image.Exif()
-    try:
-        exif.load(raw)
-        value = exif.get(_ORIENTATION, 1)
-    except Exception:
+        with Image.open(io.BytesIO(blob), formats=formats) as image:
+            if "PNG" in formats:
+                image.load()
+            value = image.getexif().get(_ORIENTATION, 1)
+    except Exception:  # 読めない情報は無いものとして扱う（どのみち落とす）。
         return None
     if value not in range(2, 9):
         return None

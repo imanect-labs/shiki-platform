@@ -631,6 +631,11 @@ fn approval(input: serde_json::Value) -> StreamEventKind {
     StreamEventKind::ApprovalRequested {
         tool_call_id: "t2".into(),
         name: "pptx.create".into(),
+        input_sha256: if input.get("withheld").is_some() {
+            String::new()
+        } else {
+            chat::approval_input_sha256(&input)
+        },
         input,
         reason: String::new(),
     }

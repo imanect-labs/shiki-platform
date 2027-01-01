@@ -15,6 +15,7 @@ from fake_chat import ChatFake, RunScript
 
 REQ = {
     "type": "approval_requested",
+    "input_sha256": "h1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請", "op": "create", "data": {"title": "x"}},
@@ -49,6 +50,7 @@ def test_denies_with_the_tool_name_and_records_s9():
             "run_id": run_id,
             "tool_call_id": "tc1",
             "tool_name": "data_record_write",
+            "input_sha256": "h1",
             "approved": False,
         }
     ]

@@ -103,8 +103,9 @@ pub use skill_catalog::{
 pub use skill_draft_tool::SaveSkillTool;
 pub use slide_tool::{SaveSlideTool, SlideEditTool, SlideReadTool};
 pub use store::{
-    BranchTarget, ChatStore, ClaimedRun, CurrentRun, MessageFeedback, PostResult, RunContext,
-    ThreadOrigin, YuiActionRequest, YuiAppDraft, CHAT_GENERATION_QUEUE, FEEDBACK_CATEGORIES,
+    approval_input_sha256, BranchTarget, ChatStore, ClaimedRun, CurrentRun, MessageFeedback,
+    PostResult, RunContext, ThreadOrigin, YuiActionRequest, YuiAppDraft, CHAT_GENERATION_QUEUE,
+    FEEDBACK_CATEGORIES,
 };
 pub use worker::{
     parse_timezone, with_yui_guide, ChatWorker, TryWaitLimits, WorkerConfig, WorkerDeps,

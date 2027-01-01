@@ -70,7 +70,7 @@ function Card({ input }: { input: unknown }) {
   if (decided) return <p className="text-[13px]">{decided}</p>;
   return (
     <ApprovalCard
-      request={{ tool_call_id: "gallery", name: "pptx.create", input, reason: "" }}
+      request={{ tool_call_id: "gallery", name: "pptx.create", input, input_sha256: "", reason: "" }}
       pending={false}
       onDecision={(approved) => setDecided(approved ? "承認しました" : "却下しました")}
     />

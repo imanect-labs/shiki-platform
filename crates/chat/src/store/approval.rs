@@ -37,7 +37,9 @@ fn ledger_key(tool_call_id: &str, input_sha256: &str) -> String {
     format!("{tool_call_id}#{input_sha256}")
 }
 
-fn input_sha256(input: &serde_json::Value) -> String {
+/// 承認を求める入力のハッシュ（SSE の承認要求・承認待ちの記録・台帳の鍵で同じ値を使う）。
+#[must_use]
+pub fn approval_input_sha256(input: &serde_json::Value) -> String {
     storage::content_address::sha256_hex(input.to_string().as_bytes())
 }
 
@@ -54,6 +56,8 @@ impl ChatStore {
         run_id: Uuid,
         tool_call_id: &str,
         claimed_tool_name: &str,
+        // 画面が見せた中身のハッシュ（SSE の承認要求の `input_sha256`）。
+        seen_input: Option<&str>,
         approved: bool,
         trace_id: Option<&str>,
     ) -> Result<bool, ChatError> {
@@ -95,23 +99,20 @@ impl ChatStore {
             .filter(|p| p.get("tool_call_id").and_then(|v| v.as_str()) == Some(tool_call_id))
             .and_then(|p| {
                 let text = |key: &str| p.get(key).and_then(|v| v.as_str());
-                // 入力のハッシュが無いのは、前の版のワーカーが出した要求。
-                let key = text("input_sha256").map_or_else(
-                    || tool_call_id.to_string(),
-                    |sha| ledger_key(tool_call_id, sha),
-                );
-                Some((text("tool_name")?.to_string(), key))
+                Some((text("tool_name")?.to_string(), text("input_sha256")))
             });
-        let Some((tool_name, decided_call)) = asked else {
+        let seen_call = seen_input.map_or_else(
+            || tool_call_id.to_string(),
+            |sha| ledger_key(tool_call_id, sha),
+        );
+        let Some((tool_name, asked_input)) = asked else {
             // 先勝ちで既に決定済み（承認待ちが消えた直後の二重送信）は no-op として受ける。
             let decided: Option<String> = sqlx::query_scalar(
                 "SELECT decision FROM run_approval \
-                  WHERE run_id = $1 AND tenant_id = $3 AND org = $4 \
-                    AND (tool_call_id = $2 OR starts_with(tool_call_id, $2 || '#')) \
-                  LIMIT 1",
+                  WHERE run_id = $1 AND tool_call_id = $2 AND tenant_id = $3 AND org = $4",
             )
             .bind(run_id)
-            .bind(tool_call_id)
+            .bind(&seen_call)
             .bind(ctx.tenant_id())
             .bind(ctx.org())
             .fetch_optional(&self.db)
@@ -134,6 +135,20 @@ impl ChatStore {
                     .into(),
             ));
         }
+        // 画面が見せた中身と、いま承認を待つ中身が違う決定は記録しない（run が再開して中身が変わった後に、古い
+        // カードから届いたもの）。台帳の鍵も見せた中身から作るので、この後に要求が変わっても新しい中身には効かない。
+        // ハッシュの無い要求は、前の版のワーカーが出したもの。
+        let decided_call = match asked_input {
+            Some(asked) if seen_input != Some(asked) => {
+                tracing::info!(%run_id, "承認の対象の中身が、画面の見せたものと違う（400）");
+                return Err(ChatError::Invalid(
+                    "承認を求めている中身が変わりました。新しく表示された内容を確かめてください"
+                        .into(),
+                ));
+            }
+            Some(_) => seen_call,
+            None => tool_call_id.to_string(),
+        };
         let tool_name = tool_name.as_str();
         let decision = if approved { "approved" } else { "rejected" };
         // 台帳の INSERT と監査を**同じトランザクション**で確定する。別々だと監査だけ失敗したときに
@@ -170,7 +185,7 @@ impl ChatStore {
                     "tool_call_id": tool_call_id,
                     "tool_name": tool_name,
                     // 同じ ID の呼び出しでも、どの中身への決定かを台帳と突き合わせられるようにする。
-                    "input_sha256": pending.as_ref().and_then(|p| p.get("input_sha256")),
+                    "input_sha256": asked_input,
                     "decision": decision,
                     "accepted": inserted.rows_affected() == 1,
                 }),
@@ -196,7 +211,7 @@ impl ChatStore {
             "SELECT decision FROM run_approval WHERE run_id = $1 AND tool_call_id = $2",
         )
         .bind(run_id)
-        .bind(ledger_key(tool_call_id, &input_sha256(input)))
+        .bind(ledger_key(tool_call_id, &approval_input_sha256(input)))
         .fetch_optional(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
@@ -222,7 +237,7 @@ impl ChatStore {
         .bind(sqlx::types::Json(json!({
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
-            "input_sha256": input_sha256(input),
+            "input_sha256": approval_input_sha256(input),
             "requested_at": chrono::Utc::now(),
         })))
         .execute(&self.db)
@@ -267,6 +282,25 @@ impl ChatStore {
             let name = j.0.get("tool_name")?.as_str()?.to_string();
             Some((id, name))
         }))
+    }
+
+    /// 承認待ちの入力のハッシュ（テスト用。画面は SSE の承認要求から受け取る）。
+    pub async fn pending_input_sha256(
+        &self,
+        ctx: &AuthContext,
+        run_id: Uuid,
+    ) -> Result<Option<String>, ChatError> {
+        let sha: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT pending_approval->>'input_sha256' FROM generation_run \
+              WHERE run_id = $1 AND tenant_id = $2 AND org = $3",
+        )
+        .bind(run_id)
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|e| map_db(&e))?;
+        Ok(sha.flatten())
     }
 
     /// run の status を fencing 一致時のみ更新する（waiting_approval ⇄ running）。

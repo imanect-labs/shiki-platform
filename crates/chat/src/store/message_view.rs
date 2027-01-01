@@ -355,10 +355,14 @@ impl ChatStore {
                     StreamEventKind::ToolResult { content, .. } if !is_actor => content.clear(),
                     // 検査で確定した承認の中身には、実行者の権限で資料から引いた値と表が入る。結果と同じく、
                     // 実行者以外には出さない（PIT-86 の実装時の注意）。
-                    StreamEventKind::ApprovalRequested { name, input, .. }
-                        if !is_actor && agent_core::ToolName::PptxCreate.as_str() == name =>
-                    {
+                    StreamEventKind::ApprovalRequested {
+                        name,
+                        input,
+                        input_sha256,
+                        ..
+                    } if !is_actor && agent_core::ToolName::PptxCreate.as_str() == name => {
                         *input = serde_json::json!({ "withheld": true });
+                        input_sha256.clear();
                     }
                     _ => {}
                 }
