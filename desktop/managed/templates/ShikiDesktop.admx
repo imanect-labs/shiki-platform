@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shiki Desktop のグループポリシー。読むコードは desktop/managed（docs/desktop/update.md）。 -->
+<policyDefinitions xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <policyNamespaces>
+    <target prefix="shikidesktop" namespace="Imanect.Policies.ShikiDesktop" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_ShikiDesktop" displayName="$(string.SUPPORTED_ShikiDesktop)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="ShikiDesktop" displayName="$(string.ShikiDesktop)" />
+  </categories>
+  <policies>
+    <policy name="ServerAddress" class="Both" displayName="$(string.ServerAddress)" explainText="$(string.ServerAddress_Explain)" presentation="$(presentation.ServerAddress)" key="SOFTWARE\Policies\Imanect\Shiki Desktop">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <elements>
+        <text id="ServerAddress" valueName="ServerAddress" required="true" />
+      </elements>
+    </policy>
+    <policy name="AllowConnect" class="Both" displayName="$(string.AllowConnect)" explainText="$(string.AllowConnect_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowConnect">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowSync" class="Both" displayName="$(string.AllowSync)" explainText="$(string.AllowSync_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowSync">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowImport" class="Both" displayName="$(string.AllowImport)" explainText="$(string.AllowImport_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowImport">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowOnDemand" class="Both" displayName="$(string.AllowOnDemand)" explainText="$(string.AllowOnDemand_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowOnDemand">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowExternalLaunchers" class="Both" displayName="$(string.AllowExternalLaunchers)" explainText="$(string.AllowExternalLaunchers_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowExternalLaunchers">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowBrowserOperation" class="Both" displayName="$(string.AllowBrowserOperation)" explainText="$(string.AllowBrowserOperation_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowBrowserOperation">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AllowCodeExecution" class="Both" displayName="$(string.AllowCodeExecution)" explainText="$(string.AllowCodeExecution_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AllowCodeExecution">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="AutoUpdate" class="Both" displayName="$(string.AutoUpdate)" explainText="$(string.AutoUpdate_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="AutoUpdate">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="ClosedNetwork" class="Both" displayName="$(string.ClosedNetwork)" explainText="$(string.ClosedNetwork_Explain)" key="SOFTWARE\Policies\Imanect\Shiki Desktop" valueName="ClosedNetwork">
+      <parentCategory ref="ShikiDesktop" />
+      <supportedOn ref="SUPPORTED_ShikiDesktop" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

@@ -1,0 +1,31 @@
+[package]
+name = "shiki-desktop-update"
+description = "Shiki Desktop の更新の決まり（何を受け付けるか・いつ確かめて入れるか）。窓も常駐の処理も持たない"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+shiki-desktop-managed = { path = "../managed" }
+flate2 = "1"
+minisign-verify = "0.3"
+plist = "1"
+# アプリ本体と同じ TLS（OS の証明書の置き場所と proxy を使う）。
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "macos-system-configuration"] }
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+url.workspace = true
+
+[dev-dependencies]
+# テストの中でだけ使い捨ての鍵を作って署名する。
+minisign = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <displayName>Shiki Desktop</displayName>
+  <description>Shiki Desktop の設定</description>
+  <resources>
+    <stringTable>
+      <string id="ShikiDesktop">Shiki Desktop</string>
+      <string id="SUPPORTED_ShikiDesktop">Shiki Desktop が入った Windows</string>
+      <string id="ServerAddress">接続先のサーバー</string>
+      <string id="ServerAddress_Explain">接続する Shiki のアドレスです（https://）。指定すると、利用者は変えられません。使えない形なら、どこにも接続しません。</string>
+      <string id="AllowConnect">「つなぐ」を許可する</string>
+      <string id="AllowConnect_Explain">PC のフォルダを動かさずに、AI と本人がその場で読み書きする機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowSync">同期を許可する</string>
+      <string id="AllowSync_Explain">Drive のフォルダと PC のフォルダに同じ内容を持つ機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowImport">取り込みを許可する</string>
+      <string id="AllowImport_Explain">画面の範囲や選択中のテキストを、本人の操作で会話へ渡す機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowOnDemand">オンデマンド表示を許可する</string>
+      <string id="AllowOnDemand_Explain">Drive 全体をエクスプローラーに普通のフォルダとして見せる機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowExternalLaunchers">外部ランチャーとの連携を許可する</string>
+      <string id="AllowExternalLaunchers_Explain">他のランチャーや右クリックから Shiki を呼び出す機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowBrowserOperation">ブラウザ操作を許可する</string>
+      <string id="AllowBrowserOperation_Explain">本人が引き渡したブラウザのタブを、AI が読み、操作する機能です。有効または未構成にすると、利用者が使うかどうかを選べます。無効にすると使えません。</string>
+      <string id="AllowCodeExecution">コード実行を許可する</string>
+      <string id="AllowCodeExecution_Explain">PC 上の隔離環境でコマンドを動かす機能です。有効にすると、利用者が自分で有効にしたときに動きます。未構成なら、サーバーが許可していて、利用者が有効にしたときだけ動きます。無効にすると使えません。</string>
+      <string id="AutoUpdate">自動更新</string>
+      <string id="AutoUpdate_Explain">有効にすると自動で更新し、利用者は止められません。無効にすると更新の確認をしません（配布は管理者が行います）。未構成なら利用者が選びます。</string>
+      <string id="ClosedNetwork">閉域として動かす</string>
+      <string id="ClosedNetwork_Explain">有効にすると、更新の確認とダウンロードをしません。閉域の PC で使います。</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="ServerAddress">
+        <textBox refId="ServerAddress">
+          <label>アドレス</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>
