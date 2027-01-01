@@ -135,8 +135,9 @@ pub(super) fn unknown_port_message(node: &Node, port: &str, ports: &[String]) ->
         _ => "",
     };
     format!(
-        "ノード {} に出口 '{port}' はありません（使える出口: {list}）{hint}",
-        node.id
+        "ノード {} に出口 '{}' はありません（使える出口: {list}）{hint}",
+        shorten(&node.id),
+        shorten(port)
     )
 }
 

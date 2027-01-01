@@ -1,16 +1,16 @@
 //! JSON の一括取込の本文（`{ rows: [{ key?, data }], index_mode?, abort_on_invalid? }`）の読み方。
 //!
 //! 本文は元のバイト列のまま持ち、行は位置だけを覚える。値に広げるのは使うときに 1 行ずつで、1 行の大きさは
-//! [`MAX_BULK_ROW_BYTES`] まで（広げながら数え、超えたらその行を広げるのを止める）。
+//! [`MAX_BULK_ROW_BYTES`] まで（ステージングへ送るときと同じ判定）。広げる途中の大きさにも上限がある。
 
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
-use super::rows::{row_too_large, too_many_rows};
+use super::rows::{exceeds_row_limit, row_too_large, too_many_rows};
 use super::{BulkImportOptions, BulkIndexMode, BulkUpsertRow, MAX_BULK_ROWS, MAX_BULK_ROW_BYTES};
 use crate::DataError;
 
@@ -158,17 +158,43 @@ impl<'de> Deserialize<'de> for CheckedRows {
 #[derive(Deserialize)]
 struct RawRows<'a>(#[serde(borrow)] Vec<&'a RawValue>);
 
-/// 1 行の値（`None` は大きすぎて広げるのを止めたもの）。
+/// 1 行の値を広げる途中に持ってよい大きさ（直列化したバイト数）。
+///
+/// 同じキーを重ねて書いた行は後のものだけが残るので、広げ終えた行の上限（[`exceeds_row_limit`]・ステージングへ
+/// 送るときと同じ判定）とは別に数える。
+const MAX_OPEN_ROW_BYTES: usize = 2 * MAX_BULK_ROW_BYTES;
+
+/// 1 行の値（`None` は上限を超えたもの）。
 struct RowData(Option<Value>);
 
 impl<'de> Deserialize<'de> for RowData {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let mut left = MAX_BULK_ROW_BYTES;
-        Bounded { left: &mut left }.deserialize(d).map(RowData)
+        let mut left = MAX_OPEN_ROW_BYTES;
+        let data = Bounded { left: &mut left }.deserialize(d)?;
+        Ok(RowData(
+            data.filter(|v| !exceeds_row_limit(serialized_len(v))),
+        ))
     }
 }
 
-/// 直列化した大きさの下限を数えながら [`Value`] に広げる（同じキーを重ねて書いた分も数える）。残りが無くなったら、後ろは読むだけにして `None`。
+/// JSON に直列化したときのバイト数（文字列は作らない）。
+fn serialized_len<T: serde::Serialize + ?Sized>(v: &T) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    // 書き込みは失敗しない。万一直列化できなければ上限を超えたものとして扱う。
+    serde_json::to_writer(&mut n, v).map_or(usize::MAX, |()| n.0)
+}
+
+/// 直列化した大きさを数えながら [`Value`] に広げる。残りが無くなったら、後ろは読むだけにして `None`。
 struct Bounded<'a> {
     left: &'a mut usize,
 }
@@ -184,8 +210,9 @@ impl Bounded<'_> {
         }
     }
 
-    fn leaf(mut self, bytes: usize, v: impl FnOnce() -> Value) -> Option<Value> {
-        self.take(bytes).then(v)
+    fn leaf(mut self, v: impl Into<Value>) -> Option<Value> {
+        let v = v.into();
+        self.take(serialized_len(&v)).then_some(v)
     }
 }
 
@@ -204,27 +231,29 @@ impl<'de> Visitor<'de> for Bounded<'_> {
     }
 
     fn visit_unit<E>(self) -> Result<Option<Value>, E> {
-        Ok(self.leaf(4, || Value::Null))
+        Ok(self.leaf(Value::Null))
     }
 
     fn visit_bool<E>(self, v: bool) -> Result<Option<Value>, E> {
-        Ok(self.leaf(4, || Value::Bool(v)))
+        Ok(self.leaf(v))
     }
 
     fn visit_i64<E>(self, v: i64) -> Result<Option<Value>, E> {
-        Ok(self.leaf(1, || Value::from(v)))
+        Ok(self.leaf(v))
     }
 
     fn visit_u64<E>(self, v: u64) -> Result<Option<Value>, E> {
-        Ok(self.leaf(1, || Value::from(v)))
+        Ok(self.leaf(v))
     }
 
     fn visit_f64<E>(self, v: f64) -> Result<Option<Value>, E> {
-        Ok(self.leaf(1, || Number::from_f64(v).map_or(Value::Null, Value::Number)))
+        Ok(self.leaf(v))
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Option<Value>, E> {
-        Ok(self.leaf(v.len() + 2, || Value::String(v.to_string())))
+    fn visit_str<E>(mut self, v: &str) -> Result<Option<Value>, E> {
+        Ok(self
+            .take(serialized_len(v))
+            .then(|| Value::String(v.to_string())))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Option<Value>, A::Error> {
@@ -253,8 +282,12 @@ impl<'de> Visitor<'de> for Bounded<'_> {
             let Some(key) = map.next_key::<String>()? else {
                 return Ok(Some(Value::Object(out)));
             };
-            // 引用符とコロンの 3 文字と、2 つ目からの区切り。
-            ok = self.take(key.len() + 3 + usize::from(!out.is_empty()));
+            // 同じキーは後のものが残る。先の値は捨て、その分を戻す。
+            if let Some(old) = out.remove(&key) {
+                *self.left += serialized_len(&old) + serialized_len(key.as_str()) + 1;
+            }
+            // コロンと、2 つ目からの区切り。
+            ok = self.take(serialized_len(key.as_str()) + 1 + usize::from(!out.is_empty()));
             if !ok {
                 map.next_value::<IgnoredAny>()?;
                 break;
@@ -365,6 +398,53 @@ mod tests {
             .collect();
         let (rows, _) = parse(&json!({ "rows": [{ "data": over }] }));
         assert!(rows.check_limits().is_err());
+    }
+
+    /// 大きさは、ステージングへ送る文字列と同じに数える（エスケープ・桁の多い数・真偽値・非 ASCII の文字）。
+    #[test]
+    fn row_size_matches_the_serialized_row() {
+        for unit in [
+            json!("\n"),
+            json!("\u{1}"),
+            json!("\"\\"),
+            json!("名"),
+            json!(u64::MAX),
+            json!(-1.25e-7),
+            json!(false),
+            json!(null),
+            json!({ "k\n": [] }),
+        ] {
+            // 上限に届くまで並べ、残りを文字で埋めて上限ちょうどにする。
+            let with = |n: usize, pad: usize| json!({ "a": vec![&unit; n], "p": "x".repeat(pad) });
+            let n =
+                (MAX_BULK_ROW_BYTES - with(0, 0).to_string().len()) / (unit.to_string().len() + 1);
+            let pad = MAX_BULK_ROW_BYTES - with(n, 0).to_string().len();
+            let at = with(n, pad);
+            assert_eq!(at.to_string().len(), MAX_BULK_ROW_BYTES, "{unit}");
+            let (rows, _) = parse(&json!({ "rows": [{ "data": at }] }));
+            rows.check_limits().unwrap();
+            assert_eq!(rows.row(0).unwrap().data, at, "{unit}");
+            let (rows, _) = parse(&json!({ "rows": [{ "data": with(n, pad + 1) }] }));
+            assert!(rows.check_limits().is_err(), "{unit}");
+        }
+    }
+
+    /// 同じキーを重ねて書いた行は、残る値だけで大きさを決める。
+    #[test]
+    fn repeated_keys_count_once() {
+        let text = "x".repeat(MAX_BULK_ROW_BYTES - "{\"a\":\"\"}".len());
+        let row = |last: &str| {
+            let body = format!(
+                "{{\"rows\":[{{\"data\":{{\"a\":\"{text}\",\"a\":\"{text}\",\"a\":\"{last}\"}}}}]}}"
+            );
+            BulkJsonRows::parse(body.into_bytes()).unwrap().0
+        };
+        for last in ["", text.as_str()] {
+            let rows = row(last);
+            rows.check_limits().unwrap();
+            assert_eq!(rows.row(0).unwrap().data, json!({ "a": last }));
+        }
+        assert!(row(&format!("{text}x")).check_limits().is_err());
     }
 
     /// 行の数は上限ちょうどまで読め、1 行超えたら断る。

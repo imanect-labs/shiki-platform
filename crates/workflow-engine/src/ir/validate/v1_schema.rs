@@ -98,7 +98,7 @@ fn collect(value: &Value) -> Vec<ValidationError> {
             e.get("from").and_then(Value::as_str),
             e.get("to").and_then(Value::as_str),
         ) {
-            (Some(from), Some(to)) => Some(format!("{from} -> {to}")),
+            (Some(from), Some(to)) => Some(super::lengths::edge_label(from, to)),
             _ => None,
         };
         for f in faults_within::<Edge>(e, MAX_PER_PART, &mut budget) {

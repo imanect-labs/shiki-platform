@@ -61,7 +61,7 @@ use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use self::rows::{row_too_large, too_many_rows, ImportRows};
+use self::rows::{exceeds_row_limit, row_too_large, too_many_rows, ImportRows};
 use crate::model::TableKeys;
 use crate::store::DataStore;
 use crate::{map_db, DataError};
@@ -397,7 +397,7 @@ impl CopyRows {
             ));
         }
         let payload = row.data.to_string();
-        if payload.len() > MAX_BULK_ROW_BYTES {
+        if exceeds_row_limit(payload.len()) {
             return Err(row_too_large(row_no));
         }
         let buf = &mut self.buf;

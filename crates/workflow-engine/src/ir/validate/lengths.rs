@@ -14,6 +14,54 @@ pub(super) fn shorten(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// 線の名前（`from -> to`）。
+pub(super) fn edge_label(from: &str, to: &str) -> String {
+    format!("{} -> {}", shorten(from), shorten(to))
+}
+
+/// 位置の長さの上限（バイト）。
+const MAX_PATH_BYTES: usize = 1024;
+
+/// IR の中の位置（JSON Pointer）。
+///
+/// [`MAX_PATH_BYTES`] を超える子へは下りず、その親に留まる（それより下の位置も、すべてその親で言う）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Pointer {
+    text: String,
+    stopped: bool,
+}
+
+impl Pointer {
+    /// `text` から始める（書いたままの JSON Pointer）。
+    pub(super) fn new(text: impl Into<String>) -> Self {
+        Pointer {
+            text: text.into(),
+            stopped: false,
+        }
+    }
+
+    /// 子の位置（`~` と `/` をエスケープする）。
+    pub(super) fn child(&self, key: &str) -> Self {
+        // エスケープで増えるのは `~` と `/` の 1 文字につき 1 バイト。
+        let escaped = key.len() + key.matches(['~', '/']).count();
+        if self.stopped || self.text.len() + 1 + escaped > MAX_PATH_BYTES {
+            return Pointer {
+                text: self.text.clone(),
+                stopped: true,
+            };
+        }
+        Pointer::new(format!(
+            "{}/{}",
+            self.text,
+            key.replace('~', "~0").replace('/', "~1")
+        ))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
 /// ノード id と parent の長さの上限（バイト・超えたらこの誤りだけを返す。形の決まりの 64 文字は V2 が確かめる）。
 const MAX_NODE_ID_BYTES: usize = 1024;
 
@@ -43,6 +91,99 @@ mod tests {
     use super::super::{validate, Catalog};
     use super::*;
     use serde_json::json;
+
+    /// 位置は上限の長さちょうどまで下りる（長さはエスケープした後で数える）。
+    #[test]
+    fn positions_are_limited_in_length() {
+        let root = Pointer::new("/p");
+        assert_eq!(root.child("a/b~c").child("0").as_str(), "/p/a~1b~0c/0");
+        for (unit, escaped) in [("k", "k"), ("/", "~1"), ("~", "~0")] {
+            let n = (MAX_PATH_BYTES - "/p/".len()) / escaped.len();
+            let at = root.child(&unit.repeat(n));
+            assert_eq!(at.as_str(), format!("/p/{}", escaped.repeat(n)));
+            assert_eq!(root.child(&unit.repeat(n + 1)).as_str(), "/p");
+        }
+    }
+
+    /// 下りられなかった位置より下は、短い名前でも同じ親に留まる。
+    #[test]
+    fn positions_stay_at_the_parent_after_the_limit() {
+        let over = Pointer::new("/p").child(&"k".repeat(MAX_PATH_BYTES));
+        assert_eq!(over.child("title").child("0").as_str(), "/p");
+    }
+
+    /// 検証（値の参照・差し込み・条件）と警告（入力の参照・差し込み）の位置が、どれも上限で親に留まる。
+    #[test]
+    fn every_walk_stays_at_the_parent_after_the_limit() {
+        let long = "k".repeat(MAX_PATH_BYTES);
+        let bad = json!({ "$from": "nope" });
+        let cmp = json!({ "cmp": { "left": bad, "op": "eq", "right": 1 } });
+        let input = json!({
+            "title": "x",
+            long: {
+                "title": bad,
+                "t": { "$template": "{a", "vars": {} },
+                "v": { "$template": "{title}", "vars": { "title": bad } },
+                "i": { "$from": "input", "path": "/none" },
+                "condition": { "all": [cmp] }
+            }
+        });
+        let ir = json!({
+            "ir_version": 1, "name": "wf", "edges": [],
+            "input_schema": { "type": "object", "properties": {} },
+            "nodes": [{ "id": "s", "type": "script.run", "params": {
+                "source": { "inline": "function main(i) { return i; }" }, "input": input } }]
+        });
+        let errs = validate(&ir, &Catalog::default()).unwrap_err();
+        assert_eq!(errs.len(), 3, "{errs:?}");
+        let parsed = WorkflowIr::from_json(&ir).unwrap();
+        let warned = super::super::save_warnings(&parsed, &Catalog::default());
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        for e in errs.iter().chain(&warned) {
+            assert_eq!(e.path.as_deref(), Some("/params/input"), "{e:?}");
+        }
+    }
+
+    /// 線の誤りは、長い名前を縮め、何本目の線かを位置で言う。
+    #[test]
+    fn edge_errors_limit_names_and_point_at_the_edge() {
+        let long = "x".repeat(MAX_SHOWN_CHARS + 1);
+        let ir = |edge: serde_json::Value| {
+            json!({ "ir_version": 1, "name": "wf",
+                "nodes": [{ "id": "a", "type": "control.join", "params": {} },
+                          { "id": "b", "type": "control.join", "params": {} }],
+                "edges": [{ "from": "a", "to": "b" }, edge] })
+        };
+        for (edge, code, at) in [
+            (
+                json!({ "from": long, "to": "b" }),
+                "ir.bad_edge_ref",
+                "/edges/1",
+            ),
+            (
+                json!({ "from": "a", "to": long }),
+                "ir.bad_edge_ref",
+                "/edges/1",
+            ),
+            (
+                json!({ "from": "a", "to": "b", "from_port": long }),
+                "ir.unknown_port",
+                "/edges/1/from_port",
+            ),
+            (
+                json!({ "from": long, "to": "b", "extra": 1 }),
+                "ir.schema_violation",
+                "/edges/1/extra",
+            ),
+        ] {
+            let errs = validate(&ir(edge), &Catalog::default()).unwrap_err();
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert_eq!(errs[0].code, code);
+            assert_eq!(errs[0].path.as_deref(), Some(at));
+            let shown = serde_json::to_string(&errs[0]).unwrap();
+            assert!(!shown.contains(&long), "{shown}");
+        }
+    }
 
     /// ノード id は、形の決まりを超えたものも、長さの上限を超えたものも `ir.bad_node_id` で断る。
     #[test]

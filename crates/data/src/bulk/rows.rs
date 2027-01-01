@@ -1,9 +1,8 @@
-//! 一括取込の行の渡し方（値の行・JSON の本文のままの行）と、本文を読む前の確かめ。
+//! 一括取込の行の渡し方（値の行・JSON の本文のままの行）。
 
 use std::borrow::Cow;
 
-use authz::{AuthContext, Relation};
-use storage::audit::AuditAction;
+use authz::AuthContext;
 use uuid::Uuid;
 
 use super::{BulkImportOptions, BulkJsonRows, BulkUpsertRow, MAX_BULK_ROWS, MAX_BULK_ROW_BYTES};
@@ -59,6 +58,11 @@ pub(super) fn too_many_rows() -> DataError {
     DataError::Invalid(format!("1 回に取り込める行は {MAX_BULK_ROWS} 行までです"))
 }
 
+/// 1 行の大きさ（JSON に直列化した `bytes` バイト）が上限を超えるか。
+pub(super) fn exceeds_row_limit(bytes: usize) -> bool {
+    bytes > MAX_BULK_ROW_BYTES
+}
+
 /// 1 行の大きさの上限の誤り（`row_no` は 1 始まり）。
 pub(super) fn row_too_large(row_no: usize) -> DataError {
     DataError::Invalid(format!(
@@ -67,26 +71,6 @@ pub(super) fn row_too_large(row_no: usize) -> DataError {
 }
 
 impl DataStore {
-    /// 一括取込を始めてよいか（editor・テーブルがあるか）を、本文を読む前に確かめる。
-    ///
-    /// 開始（[`Self::start_bulk_import_json`] など）も同じことを確かめ直す。
-    pub async fn authorize_bulk_import(
-        &self,
-        ctx: &AuthContext,
-        table_id: Uuid,
-        trace_id: Option<&str>,
-    ) -> Result<(), DataError> {
-        self.require(
-            ctx,
-            table_id,
-            Relation::Editor,
-            AuditAction::DataRecordBulkImport,
-            trace_id,
-        )
-        .await?;
-        self.fetch_live(ctx, table_id).await.map(|_| ())
-    }
-
     /// JSON の本文の行で一括取込を始める（editor・規則は [`Self::start_bulk_import`] と同じ）。取込 ID を返す。
     pub async fn start_bulk_import_json(
         &self,

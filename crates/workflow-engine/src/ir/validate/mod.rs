@@ -307,7 +307,7 @@ pub fn validate(
             "ir.bad_name",
             format!(
                 "name は ^[a-z][a-z0-9-]{{0,63}}$ に一致する必要があります: {}",
-                ir.name
+                shorten(&ir.name)
             ),
         ));
     }

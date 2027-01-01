@@ -775,6 +775,18 @@ async fn bulk_import_limits_the_size_of_a_json_row() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
     let m = b["message"].as_str().unwrap();
     assert!(m.starts_with("2 行目が大きすぎます"), "{m}");
+    // 大きさは、エスケープした後の文字で数える（検査の順は変わらない）。
+    let text = "\n".repeat((data::MAX_BULK_ROW_BYTES - empty) / 2 + 1);
+    let escaped = json!({ "rows": [{ "data": { "nope": 1 } }, { "data": { "title": text } }] });
+    let (s, b) = send(&env, post_json("alice", &base, &escaped)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(
+        b["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 行目が大きすぎます"),
+        "{b}"
+    );
     // 知らない列を含む行は、ほかの行が正しくても全体を断る。
     let unknown = json!({ "rows": [{ "data": { "title": "a" } }, { "data": { "nope": 1 } }] });
     let (s, b) = send(&env, post_json("alice", &base, &unknown)).await;

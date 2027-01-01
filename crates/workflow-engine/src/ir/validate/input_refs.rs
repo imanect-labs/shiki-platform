@@ -13,7 +13,8 @@
 
 use serde_json::Value;
 
-use super::template::{child, template_var_ref};
+use super::lengths::Pointer;
+use super::template::template_var_ref;
 use super::ValidationError;
 use crate::ir::expr::FromRef;
 use crate::ir::WorkflowIr;
@@ -32,7 +33,7 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
     let mut out = Vec::new();
     for node in &ir.nodes {
         let mut found = Vec::new();
-        refs(&node.params, "/params", &mut found);
+        refs(&node.params, &Pointer::new("/params"), &mut found);
         for (at, from) in found {
             let Some(pointer) = from.path.as_deref() else {
                 continue;
@@ -51,7 +52,7 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
                         ),
                     )
                     .at_node(&node.id)
-                    .at_path(at),
+                    .at_path(at.as_str()),
                 );
             }
         }
@@ -61,14 +62,14 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
 
 /// 値の中の入力の参照（`$from: input`）と、その位置。`$template` の vars・条件の値・入れ子のリテラルの中も見る
 /// （実行時の解決と同じ範囲）。
-fn refs(value: &Value, path: &str, out: &mut Vec<(String, FromRef)>) {
+fn refs(value: &Value, path: &Pointer, out: &mut Vec<(Pointer, FromRef)>) {
     match value {
         Value::Object(map) => {
             if map.contains_key("$from") {
                 // 形の崩れた参照は V5 が誤りにする。
                 if let Ok(from) = serde_json::from_value::<FromRef>(value.clone()) {
                     if from.from == "input" {
-                        out.push((path.to_string(), from));
+                        out.push((path.clone(), from));
                     }
                 }
                 return;
@@ -78,9 +79,9 @@ fn refs(value: &Value, path: &str, out: &mut Vec<(String, FromRef)>) {
                 map.contains_key("$template"),
                 map.get("vars").and_then(Value::as_object),
             ) {
-                let vars_path = child(path, "vars");
+                let vars_path = path.child("vars");
                 for (k, v) in vars {
-                    let at = child(&vars_path, k);
+                    let at = vars_path.child(k);
                     match template_var_ref(v) {
                         Some((from, _)) if from.from == "input" => out.push((at, from)),
                         Some(_) => {}
@@ -90,12 +91,12 @@ fn refs(value: &Value, path: &str, out: &mut Vec<(String, FromRef)>) {
                 return;
             }
             for (k, v) in map {
-                refs(v, &child(path, k), out);
+                refs(v, &path.child(k), out);
             }
         }
         Value::Array(items) => {
             for (i, v) in items.iter().enumerate() {
-                refs(v, &child(path, &i.to_string()), out);
+                refs(v, &path.child(&i.to_string()), out);
             }
         }
         _ => {}
