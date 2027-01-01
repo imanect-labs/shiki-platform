@@ -45,6 +45,7 @@ crates = [
 [none]
 crates = [
     "shiki-desktop-index",
+    "shiki-desktop-sync",
     "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",
