@@ -17,6 +17,8 @@ export type SharedThreadList = {
   loadMore: () => void;
   /// 失敗した取得をもう一度行う（先頭の失敗は先頭から、続きの失敗は失敗したところから）。
   retry: () => void;
+  /// 表示中の一覧が長く、1 回の取り直しでは確かめきれなかった（新しい共有や外れた共有が反映されていないことがある）。
+  outdated: boolean;
 };
 
 /// 1 回に頼む件数（初めの表示・続き）と、サーバーが 1 回に返す上限。
@@ -56,22 +58,14 @@ function keyOf(t: SharedThread): string {
   return `${seconds}.${fraction.padEnd(9, "0")}|${t.id}`;
 }
 
-/// 途中まで照合した取り直し: `cursor` から続け、`seen`（キー）までは確かめ終えている（null はまだ 1 件も見ていない）。
-type Sweep = { cursor: string; seen: string | null };
+type Snapshot = { threads: SharedThread[]; cursor: string | null };
 
-type Resync = {
-  threads: SharedThread[];
-  /// 表示中の行をすべて確かめ終えたときの続きの位置。まだなら undefined（今の続きの位置を使い続ける）。
-  cursor: string | null | undefined;
-  sweep: Sweep | null;
-};
-
-/// 表示中の一覧 `have` を、サーバーの今の一覧と照合する（往復は [`MAX_REQUESTS`] 回まで・失敗は例外）。
+/// 表示中の一覧 `have` の範囲を、先頭から飛ばさずに読み直す（失敗は例外）。往復は [`MAX_REQUESTS`] 回まで。
 ///
-/// 上限で止まると、そこから後ろの行は「外れた」のか「まだ見ていない」のか分からない。見ていない範囲の行は残し、次の回に
-/// `sweep` から続ける。毎回、先に先頭のページも読む: 照合の途中で更新されて上へ移った会話を、外れたものと取り違えず、
-/// 新しい更新もすぐ出すため。
-async function resync(have: SharedThread[], sweep: Sweep | null, signal: AbortSignal): Promise<Resync> {
+/// 表示中の行をすべて過ぎるか末尾に着けば、読んだ分がそのまま新しい一覧になる。上限までに着かなければ null を返す:
+/// 途中までの結果では、残りの行が「外れた」のか「まだ見ていない」のか分からず、回をまたいで継ぎ足すと、間に変わった分を
+/// 取り違える。`have` が 0 件なら、1 件見つかるか上限に着いたところまで（0 件でも続きの位置は新しくなる）。
+async function reread(have: SharedThread[], signal: AbortSignal): Promise<Snapshot | null> {
   const limit = Math.min(MAX_LIMIT, Math.max(PAGE, have.length));
   const found = new Map<string, SharedThread>();
   const take = (items: SharedThread[]) => {
@@ -79,35 +73,30 @@ async function resync(have: SharedThread[], sweep: Sweep | null, signal: AbortSi
       const known = found.get(t.id);
       if (!known || keyOf(known) < keyOf(t)) found.set(t.id, t);
     }
-    return items.length > 0 ? keyOf(items[items.length - 1]) : null;
   };
-
-  const top = await listSharedThreads({ cursor: null, limit, signal });
-  const topEnd = take(top.threads);
-  const from = sweep && top.nextCursor ? sweep : { cursor: top.nextCursor, seen: topEnd };
-  let next = from.cursor;
-  let seen = from.seen;
-  /// まだ確かめていない行（新しい順の並びで `seen` より後ろ）。
-  const pending = () => have.filter((t) => !found.has(t.id) && (seen === null || keyOf(t) < seen));
-  for (let n = 1; n < MAX_REQUESTS && next && pending().length > 0; n += 1) {
+  let next: string | null = null;
+  let seen: string | null = null;
+  const reached = () =>
+    have.length === 0
+      ? found.size > 0
+      : have.every((t) => found.has(t.id) || (seen !== null && keyOf(t) >= seen));
+  let requests = 0;
+  do {
     const page = await listSharedThreads({ cursor: next, limit, signal });
-    seen = take(page.threads) ?? seen;
+    requests += 1;
+    take(page.threads);
+    if (page.threads.length > 0) seen = keyOf(page.threads[page.threads.length - 1]);
     next = page.nextCursor;
+    // 表示中の行があるときは、最後の 1 往復を下の確かめ直しに残す。
+  } while (next && !reached() && requests < MAX_REQUESTS - (have.length > 0 ? 1 : 0));
+  if (next && !reached() && have.length > 0) return null;
+  // 何往復かする間に更新された会話は、読み終えた先頭側へ移って見つからないことがある。外れたと決める前に先頭を読み直す。
+  if (requests > 1 && have.some((t) => !found.has(t.id))) {
+    take((await listSharedThreads({ cursor: null, limit, signal })).threads);
   }
-
-  const rest = next ? pending() : [];
-  // 今回見た範囲に無かった行は外れている。前の回までに確かめた範囲（先頭のページと今回の始まりの間）の行は残す。
-  const checkedBefore = have.filter((t) => {
-    if (found.has(t.id) || from.seen === null) return false;
-    return keyOf(t) >= from.seen && (topEnd === null || keyOf(t) < topEnd);
-  });
-  const threads = [...found.values(), ...checkedBefore, ...rest].sort((a, b) => (keyOf(a) < keyOf(b) ? 1 : -1));
-  const done = rest.length === 0 && (next === null || threads.length > 0);
   return {
-    threads,
-    cursor: done ? next : undefined,
-    // 1 件も無い一覧では、背後で探し続けない（「さらに読み込む」で探す）。
-    sweep: !done && next && have.length > 0 ? { cursor: next, seen } : null,
+    threads: [...found.values()].sort((a, b) => (keyOf(a) < keyOf(b) ? 1 : -1)),
+    cursor: next,
   };
 }
 
@@ -115,13 +104,15 @@ async function resync(have: SharedThread[], sweep: Sweep | null, signal: AbortSi
 ///
 /// PC のサイドバーは画面を移っても残るので、会話の更新の通知（自分が投稿した等）と、タブが表に戻ったとき（ほかの人の
 /// 共有の付け外し）に取り直す。古い会話が新しく共有されたり、後ろの会話の共有が外れたりするので、先頭だけでなく表示中の範囲を
-/// 照合する（[`resync`]）。1 回で終わらなければ、間隔を空けて続きから照合する。取り直しの間と失敗したときは、表示中の一覧を残す。
+/// 読み直して、一覧と続きの位置をまとめて替える（[`reread`]）。読み直しきれないほど長いときは表示中の一覧を残し、`outdated` で
+/// 知らせる。取り直しの間と失敗したときも、表示中の一覧を残す。
 export function useSharedThreads(): SharedThreadList {
   const [threads, setThreads] = React.useState<SharedThread[]>([]);
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<"loading" | "more" | "idle">("loading");
   const [error, setError] = React.useState<"first" | "more" | null>(null);
   const [stalled, setStalled] = React.useState(false);
+  const [outdated, setOutdated] = React.useState(false);
   // 取得の関数が読む今の値（同時に飛ばすのは 1 本だけなので、取得の間に変わらない）。
   const now = React.useRef<{ threads: SharedThread[]; cursor: string | null }>({ threads: [], cursor: null });
   const busy = React.useRef<false | "first" | "more">(false);
@@ -129,9 +120,7 @@ export function useSharedThreads(): SharedThreadList {
   const queued = React.useRef<false | "first" | "more">(false);
   const loaded = React.useRef(false);
   const refreshedAt = React.useRef(-Infinity);
-  const sweep = React.useRef<Sweep | null>(null);
-  /// 取り直しを頼む（最短の間隔を守る）。
-  const refreshSoon = React.useRef<() => void>(() => {});
+  const outdatedRef = React.useRef(false);
   const abort = React.useRef<AbortController | null>(null);
 
   const load = React.useCallback(async (part: "first" | "more") => {
@@ -154,22 +143,23 @@ export function useSharedThreads(): SharedThreadList {
     };
     if (part === "first" && loaded.current) {
       refreshedAt.current = performance.now();
-      let got: Resync | null = null;
+      let got: Snapshot | null = null;
+      let failed = false;
       try {
-        got = await resync(have, sweep.current, signal);
+        got = await reread(have, signal);
       } catch {
-        /* 下で失敗として出す（照合は次に先頭からやり直す） */
+        failed = true;
       }
       if (signal.aborted) return;
       busy.current = false;
-      sweep.current = got?.sweep ?? null;
       if (got) {
-        const at = got.cursor === undefined ? now.current.cursor : got.cursor;
-        show(got.threads, at);
-        if (at === null || (have.length === 0 && got.threads.length > 0)) setStalled(false);
+        show(got.threads, got.cursor);
+        setStalled(got.cursor !== null && got.threads.length === 0);
+      } else if (!failed) {
+        outdatedRef.current = true;
+        setOutdated(true);
       }
-      // 続きの失敗は、続きが残っているあいだだけ残す。
-      setError((e) => (got ? (e === "more" && now.current.cursor !== null ? e : null) : "first"));
+      setError((e) => (failed ? "first" : got ? null : e === "first" ? null : e));
     } else {
       setStatus(part === "first" ? "loading" : "more");
       const got = await read(from, signal);
@@ -189,7 +179,6 @@ export function useSharedThreads(): SharedThreadList {
     const then = queued.current;
     queued.current = false;
     if (then) void load(then);
-    else if (sweep.current) refreshSoon.current();
   }, []);
 
   React.useEffect(() => {
@@ -200,13 +189,14 @@ export function useSharedThreads(): SharedThreadList {
     queued.current = false;
     loaded.current = false;
     refreshedAt.current = -Infinity;
-    sweep.current = null;
+    outdatedRef.current = false;
     void load("first");
 
     let timer: number | undefined;
     const refresh = () => {
       // 裏のタブでは頼まない（表に戻ったときに取り直す）。
-      if (document.visibilityState !== "visible" || timer !== undefined) return;
+      // 読み直しきれない一覧では、利用者が読み直すまで同じ結果なので頼まない。
+      if (document.visibilityState !== "visible" || timer !== undefined || outdatedRef.current) return;
       const wait = refreshedAt.current + REFRESH_INTERVAL_MS - performance.now();
       if (wait <= 0) {
         void load("first");
@@ -217,7 +207,6 @@ export function useSharedThreads(): SharedThreadList {
         refresh();
       }, wait);
     };
-    refreshSoon.current = refresh;
     const unsubscribe = subscribeThreadsChanged(refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -240,5 +229,6 @@ export function useSharedThreads(): SharedThreadList {
     stalled,
     loadMore,
     retry,
+    outdated,
   };
 }
