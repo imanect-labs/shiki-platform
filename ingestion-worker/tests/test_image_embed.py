@@ -4,16 +4,21 @@
 実モデルの確認は末尾の slow（WORKER_MODEL_TESTS=1）。
 """
 
+import array
 import asyncio
 import base64
+import fcntl
 import io
 import os
+import queue
 import signal
 import struct
 import subprocess
+import termios
 import threading
 import time
 import zlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import anyio.to_thread
@@ -574,40 +579,80 @@ def test_decoder_limits_stop_only_that_image(
     assert _post(image_client, _PNG).status_code == 200
 
 
-def _replace_child(monkeypatch, script: str) -> list[subprocess.Popen]:
+def _replace_child(monkeypatch, script: str) -> None:
     """展開の子プロセスを、別の振る舞いをする Python に差し替える。"""
-    children: list[subprocess.Popen] = []
     original = subprocess.Popen
 
     def replaced(args, **kwargs):
-        children.append(original([args[0], "-c", f"import os, signal, sys; {script}"], **kwargs))
-        return children[-1]
+        return original([args[0], "-c", f"import os, signal; {script}"], **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", replaced)
-    return children
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "signal.pause()",
-        # 出力が詰まったまま止まらない。後始末が出力を待つと、ここで永久に戻らない。
-        "[sys.stdout.buffer.write(b'y' * 10**6) for _ in iter(int, 1)]",
-        # 孫プロセスが出力の口を握ったまま残る。
-        "os.fork(); signal.alarm(20); signal.pause()",
-    ],
-    ids=["silent", "flooding", "grandchild"],
-)
+def _wait_until(condition: Callable[[], object], what: str) -> None:
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline, f"{what}にならない"
+        time.sleep(0.01)
+
+
+def _unread_bytes(pipe) -> int:
+    size = array.array("i", [0])
+    fcntl.ioctl(pipe, termios.FIONREAD, size)
+    return size[0]
+
+
+@pytest.mark.parametrize("state", ["silent", "full_pipe", "grandchild"])
 def test_timed_out_child_is_killed_and_the_slot_returns(
-    image_client, image_env, script: str
+    image_client, image_env, tmp_path, state: str
 ) -> None:
-    image_env.setenv("IMAGE_STEP_TIMEOUT_SECONDS", "0.5")
+    """子が狙った状態に入ったことを確かめてから時間切れにし、後始末が終わって枠が戻ることを見る。
+
+    - silent: 何も出力せずに止まっている
+    - full_pipe: 出力が読まれないままパイプ（64 KiB）に詰まっている
+    - grandchild: 孫プロセスが出力の口を握っている（子を kill しても、口は閉じない）
+    """
+    ready = tmp_path / "ready"
+    report = f"open({str(ready)!r} + '.tmp', 'w').write(str(os.getpid()))"
+    report += f"; os.rename({str(ready)!r} + '.tmp', {str(ready)!r})"
+    script = {
+        "silent": f"{report}; signal.pause()",
+        "full_pipe": "os.write(1, b'y' * 10**6)",
+        "grandchild": f"os.fork() and signal.pause(); signal.alarm(120); {report}; signal.pause()",
+    }[state]
+    children: list[subprocess.Popen] = []
+
+    class Child(subprocess.Popen):
+        def __init__(self, args, **kwargs) -> None:
+            super().__init__([args[0], "-c", f"import os, signal; {script}"], **kwargs)
+            children.append(self)
+
+        def communicate(self, input=None, timeout=None):
+            # ここから時間を計り始めるので、子の起動が遅くても状態に入る前に時間切れにならない。
+            if state == "full_pipe":
+                _wait_until(lambda: _unread_bytes(self.stdout) >= 65536, "パイプが一杯")
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            _wait_until(ready.exists, "子の準備ができた状態")
+            return super().communicate(input, timeout)
+
+    image_env.setenv("IMAGE_STEP_TIMEOUT_SECONDS", "0.2")
     get_settings.cache_clear()
+    replies: queue.Queue = queue.Queue()
     with pytest.MonkeyPatch.context() as patch:
-        children = _replace_child(patch, script)
-        started = time.monotonic()
-        assert _error(_post(image_client, _PNG)) == (503, "image_decode_stalled")
-        assert time.monotonic() - started < 10
+        patch.setattr(subprocess, "Popen", Child)
+        request = threading.Thread(
+            target=lambda: replies.put(_post(image_client, _PNG)), daemon=True
+        )
+        request.start()
+        try:
+            # 後始末が止まったときに、テストごと固まらないよう期限を切って待つ。
+            reply = replies.get(timeout=40)
+        except queue.Empty:
+            pytest.fail("時間切れの後始末が終わらない")
+        finally:
+            if state == "grandchild" and ready.exists():
+                os.kill(int(ready.read_text()), signal.SIGKILL)
+    assert _error(reply) == (503, "image_decode_stalled")
     assert [c.returncode for c in children] == [-signal.SIGKILL]
     image_env.delenv("IMAGE_STEP_TIMEOUT_SECONDS")
     get_settings.cache_clear()
