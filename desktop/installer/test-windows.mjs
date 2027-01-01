@@ -179,6 +179,17 @@ function assertRemoved(dir, shortcuts) {
   for (const file of markers) assert.ok(existsSync(file), `利用者のデータが消えています: ${file}`);
 }
 
+/** 片付けは失敗しても msiexec が成功を返すので、落ちたときは、その部分の記録を出す。 */
+function withCleanupLog(check) {
+  try {
+    check();
+  } catch (error) {
+    const lines = readFileSync(path.join(work, 'msi.log'), 'utf16le').split(/\r?\n/);
+    console.error(lines.filter((line) => /Shiki\w*Autostart|WixQuietExec/.test(line)).join('\n'));
+    throw error;
+  }
+}
+
 const signed = process.argv.includes('--signed');
 function assertSigned(paths) {
   if (!signed) return;
@@ -264,7 +275,7 @@ machineCheck(newer);
 step('MSI: 消す（データは残る）');
 seedData();
 msiOk('/x', next.msi);
-assertRemoved(machineDir, machineShortcuts);
+withCleanupLog(() => assertRemoved(machineDir, machineShortcuts));
 step('MSI: ほかの場所を指すログイン時の起動は残す');
 msiOk('/i', current.msi);
 enableAutostart(userExe);
