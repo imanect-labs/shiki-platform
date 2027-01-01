@@ -35,7 +35,7 @@ struct RedeemRow {
 struct RedeemCandidate {
     link_id: Uuid,
     node_id: Uuid,
-    /// member を確かめ始めた時刻（どの在籍のときの付与かを決める・`share_link_departed`）。
+    /// member を確かめ始めた時刻（片付ける行を選ぶ・`share_link_departed`）。
     member_checked_at: DateTime<Utc>,
     /// `verify_password` を通した PHC 文字列。ロック下で同一性を再確認する。
     password_hash: String,
@@ -285,7 +285,7 @@ impl StorageService {
                         &ctx.subject(),
                         Relation::Member,
                         &ctx.ns().organization(&row.org),
-                        // 離れた直後の古い読みで通さない（通すと、在籍していない間の付与になる）。
+                        // 判定は強い整合で読む（書いた直後の変更も見る）。
                         Consistency::HigherConsistency,
                     )
                     .await?;

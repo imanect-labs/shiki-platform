@@ -1,5 +1,5 @@
 //! 定期の照合で組織から外れた人の、パスワード付き共有リンクで付いた権限が片付くこと（#395・PIT-53）を確かめる。
-//! 片付けの後は、文書を開くほかの経路（Office・共同編集）の権限の確認も断る。
+//! 片付けが、文書を開くどの経路にも効くことも見る。
 //!
 //! 実 Postgres と OpenFGA が要る（`STORAGE_TEST_DATABASE_URL`・`OPENFGA_TEST_URL`）。Keycloak は試しのもの（誰もグループを
 //! 持たない）。ログインとセッションの更新からの片付けは `tests/auth_flow.rs`・`tests/http.rs` が見る。
@@ -87,7 +87,7 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
             .await
             .unwrap();
     }
-    // 解錠の判定は低い整合で読むので、見えるまで待つ。
+    // 低い整合で読む経路からも見えるまで待つ。
     for _ in 0..200 {
         if authz
             .check(
@@ -222,7 +222,7 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     .unwrap();
     assert_eq!(actors, [RECONCILE_ACTOR]);
 
-    // 片付けが済まないうちに離れて戻った人: 戻った後でも前の在籍の権限を片付ける。
+    // ログインの同期は、入った時刻より前の権限を片付ける。
     authz
         .delete_tuple(&unreadable.subject(), Relation::Member, &org)
         .await

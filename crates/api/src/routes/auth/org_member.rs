@@ -44,22 +44,22 @@ pub(crate) struct OrgMemberSync {
     pub granted: bool,
     /// この同期で member を外した組織。
     pub revoked: Vec<String>,
-    /// 前の在籍のときにリンクで得た権限が残っていた（member を付けた後に片付ける）。
+    /// 入った時刻より前の、リンクで得た権限がある（member を付けた後に片付ける）。
     pub had_prior_grants: bool,
 }
 
 impl OrgMemberSync {
-    /// リンクで得た権限を片付ける組織（外した組織と、前の在籍の権限が残っていた組織）。
+    /// リンクで得た権限を片付ける組織（外した組織と、入った時刻より前の権限がある組織）。
     pub(crate) fn orgs_to_release(&self) -> Vec<String> {
-        let rejoined = self.desired.iter().filter(|_| self.had_prior_grants);
-        self.revoked.iter().chain(rejoined).cloned().collect()
+        let joined = self.desired.iter().filter(|_| self.had_prior_grants);
+        self.revoked.iter().chain(joined).cloned().collect()
     }
 }
 
 /// 組織の member に付ける前の準備をする口（[`storage::StorageService::prepare_joining`]・#395）。
 #[async_trait::async_trait]
 pub(crate) trait PriorLinkGrants: Send + Sync {
-    /// member でないと確かめて、入った時刻を残す。誤りなら member を付けない（前の在籍の権限が生き返る）。
+    /// member でないと確かめて、入った時刻を残す。誤りなら member を付けない。
     async fn prepare(
         &self,
         tenant: &TenantId,
@@ -160,7 +160,7 @@ pub(crate) async fn sync_org_member(
     .await
 }
 
-/// 前の在籍の権限を持たない試し用の [`PriorLinkGrants`]。
+/// 入った時刻より前の権限を持たない試し用の [`PriorLinkGrants`]。
 #[cfg(test)]
 pub(crate) struct NoPriorGrants;
 

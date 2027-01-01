@@ -28,7 +28,7 @@ impl StorageService {
         let ctx = system_ctx(tenant_id, org, actor)?;
         let subject = ctx.ns().user(admin_user_id);
         let org_obj = ctx.ns().organization(org);
-        // 前に在籍していた人なら、そのときにリンクで得た権限をいまの在籍のものにしない（#395）。
+        // 入った時刻を先に残す（#395・member を付ける経路の決まり）。
         if self
             .prepare_joining(ctx.tenant(), org, admin_user_id)
             .await?

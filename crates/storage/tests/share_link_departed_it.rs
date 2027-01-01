@@ -227,7 +227,7 @@ fn ctx(org: &str, uid: &str) -> AuthContext {
 }
 
 impl Env {
-    /// 組織に入れる（redeem の判定は `MinimizeLatency` なので、見えるまで待つ）。
+    /// 組織に入れる（低い整合で読む経路からも見えるまで待つ）。
     async fn join(&self, c: &AuthContext) {
         let org = c.ns().organization(c.org());
         self.fga
@@ -770,9 +770,9 @@ async fn persistent_failures_do_not_starve_the_rest() {
     }
 }
 
-/// 片付けが済まないうちに組織へ戻っても、前の在籍の権限は片付く。戻ってから解錠し直したリンクの権限は残る。
+/// いま member の人でも、入った時刻より前の付与は片付く。入った時刻より後の解錠は残る。
 #[tokio::test]
-async fn grants_from_before_rejoining_are_still_released() {
+async fn grants_from_before_the_join_time_are_released() {
     let Some(env) = setup().await else { return };
     let owner = env.member(ORG, "owner").await;
     let bob = env.member(ORG, "bob").await;
@@ -785,7 +785,7 @@ async fn grants_from_before_rejoining_are_still_released() {
         env.redeem(&bob, l).await.unwrap();
     }
 
-    // 離れた直後の片付けは失敗する。次の掃除より先に戻る。
+    // 直後の片付けは失敗させて、掃除に任せる。
     env.leave(&bob).await;
     env.fga.fail_delete.store(true, Ordering::SeqCst);
     assert!(env.clean(&bob).await.is_err());
@@ -795,7 +795,7 @@ async fn grants_from_before_rejoining_are_still_released() {
         Joining::Absent { prior_grants: true }
     );
     env.join(&bob).await;
-    // 戻ってから 1 本だけ解錠し直す。
+    // 1 本だけ解錠し直す。
     env.redeem(&bob, &first).await.unwrap();
 
     let r = env
@@ -818,7 +818,7 @@ async fn grants_from_before_rejoining_are_still_released() {
     assert_eq!((r.revoked_nodes, r.failed, r.unconfirmed), (0, 0, 0));
 }
 
-/// 片付けで行が消えた後の owner の個別取消も残り、戻った本人は解錠し直せない。
+/// 片付けで行が消えた後の owner の個別取消も残り、本人は解錠し直せない。
 #[tokio::test]
 async fn owner_revocation_after_the_cleanup_is_durable() {
     let Some(env) = setup().await else { return };
@@ -826,10 +826,23 @@ async fn owner_revocation_after_the_cleanup_is_durable() {
     let bob = env.member(ORG, "bob").await;
     let doc = env.folder(&owner, "doc").await;
     let link = env.link(&owner, doc, ShareRole::Viewer).await;
+    let other = env.link(&owner, doc, ShareRole::Viewer).await;
     env.redeem(&bob, &link).await.unwrap();
     env.leave(&bob).await;
     assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 1);
     assert_eq!(env.rows(&bob, doc).await, (0, 0));
+
+    // 解錠したことの無い人・リンクへの取消は、今までどおり何も残さない（後から解錠できる）。
+    let carol = env.member(ORG, "carol").await;
+    for (link_id, user) in [(link.link_id, "carol"), (other.link_id, "bob")] {
+        env.service
+            .revoke_share_link_grant(&owner, link_id, user, None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(env.rows(&carol, doc).await, (0, 0));
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    env.redeem(&carol, &link).await.unwrap();
 
     for _ in 0..2 {
         env.service
@@ -889,7 +902,7 @@ async fn interrupted_cleanup_finishes_and_legacy_grants_are_kept() {
         assert_eq!(env.via_link(&bob, doc).await, 0, "タプルは外れている");
         assert_eq!(env.rows(&bob, doc).await, (2, 0), "行は次の回まで残る");
     }
-    // 中断したまま組織へ戻っても、次の掃除が終える。
+    // 中断した分は、いま member でも次の掃除が終える。
     env.join(&bob).await;
     let r = env
         .service
@@ -1009,9 +1022,9 @@ async fn wait_for_lock_waiter(pool: &PgPool) {
     panic!("ロック待ちが現れない");
 }
 
-/// 離れる前に member を確かめた解錠が、戻った後に commit しても、前の在籍の付与として片付く。
+/// 解錠は、commit した時刻ではなく member を確かめた時刻で判定する。
 #[tokio::test]
-async fn a_redeem_checked_before_leaving_does_not_survive_rejoining() {
+async fn a_redeem_is_judged_by_when_membership_was_checked() {
     let Some(env) = setup().await else { return };
     let owner = env.member(ORG, "owner").await;
     let bob = env.member(ORG, "bob").await;
@@ -1044,15 +1057,15 @@ async fn a_redeem_checked_before_leaving_does_not_survive_rejoining() {
     assert_eq!(env.sweep().await.revoked_nodes, 1);
     assert_eq!(env.via_link(&bob, doc).await, 0);
     assert_eq!(env.rows(&bob, doc).await, (0, 0));
-    // 戻った後の解錠は残る。
+    // 入った時刻より後の解錠は残る。
     env.redeem(&bob, &link).await.unwrap();
     assert_eq!(env.sweep().await.revoked_nodes, 0);
     assert!(env.can_read(&bob, doc).await);
 }
 
-/// 遅れて終わった同期は、先に戻って解錠し直した人の権限を、前の在籍のものにしない。
+/// 遅れて終わった同期があっても、新しい解錠は片付けない。
 #[tokio::test]
-async fn a_late_sync_does_not_reclaim_grants_from_the_current_tenure() {
+async fn a_late_sync_keeps_newer_grants() {
     let Some(env) = setup().await else { return };
     let owner = env.member(ORG, "owner").await;
     let bob = ctx(ORG, "bob");
@@ -1085,9 +1098,9 @@ async fn a_late_sync_does_not_reclaim_grants_from_the_current_tenure() {
     assert_eq!(env.prepare(&bob).await, Joining::AlreadyMember);
 }
 
-/// テナントの作成の API で既存の人を組織へ戻しても、前の在籍の権限は片付く。
+/// テナントの作成の API も、member を付ける前に入った時刻を残す。
 #[tokio::test]
-async fn provisioning_an_admin_separates_the_earlier_tenure() {
+async fn provisioning_an_admin_records_the_join_time() {
     let Some(env) = setup().await else { return };
     let owner = env.member(ORG, "owner").await;
     let bob = env.member(ORG, "bob").await;

@@ -80,6 +80,8 @@ const MAX_BATCH: usize = 1_000;
 /// 前の回から間隔のこの割合が経っていれば、その回を進める（各サーバーのタイマーは前の回の始まりより少し遅れて
 /// 鳴るので、間隔ちょうどで比べると 1 台のサーバーでも 1 回おきに飛ばしてしまう）。
 pub const INTERVAL_SLACK: f64 = 0.9;
+/// 片付けを待つ回の数の上限（あふれた回の分は、storage の定期の掃除が台帳から見つける）。
+const LEFT_QUEUE: usize = 4;
 /// Keycloak に届くかを確かめ直す、続いた失敗の人数。
 pub const MAX_FAILURE_STREAK: usize = 3;
 /// ロールの claim の元になる利用者の属性（`deploy/keycloak/README.md` の User Profile・shiki-web のマッパー）。
@@ -201,7 +203,7 @@ pub fn spawn(mut deps: ReconcileDeps, config: &MembershipReconcileConfig) {
     let interval = Duration::from_secs(config.interval_secs).max(MIN_INTERVAL);
     deps.interval = interval;
     // 片付けは 1 本のタスクで順に進める（照合を待たせない・回が重なっても並列に増えない）。
-    let (left_tx, mut left_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<LeftOrgs>>();
+    let (left_tx, mut left_rx) = tokio::sync::mpsc::channel::<Vec<LeftOrgs>>(LEFT_QUEUE);
     let storage = Arc::clone(&deps.storage);
     tokio::spawn(async move {
         while let Some(left) = left_rx.recv().await {
@@ -218,9 +220,9 @@ pub fn spawn(mut deps: ReconcileDeps, config: &MembershipReconcileConfig) {
             let mut result = run_once(&deps).await;
             if let Ok(Some(r)) = &mut result {
                 let left = std::mem::take(&mut r.left);
-                if !left.is_empty() && left_tx.send(left).is_err() {
+                if !left.is_empty() && left_tx.try_send(left).is_err() {
                     tracing::warn!(
-                        "照合: リンクの権限の片付けのタスクが止まっています（定期の掃除が拾う）"
+                        "照合: リンクの権限の片付けが追いつかないか止まっているので、この回の分は定期の掃除に任せます"
                     );
                 }
             }

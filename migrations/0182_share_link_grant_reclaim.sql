@@ -7,16 +7,15 @@ create index node_share_link_grant_holder_idx
     where revoked_at is null;
 
 alter table node_share_link_grant
-    -- 解錠のときに、組織の member かを確かめ始めた時刻。org_member_join と比べて、どの在籍のときの付与かを決める
-    -- （commit の時刻では、確かめた後に離れて戻った人の付与を、戻った後のものと取り違える）。前からある行は NULL で、
-    -- granted_at で代える。
+    -- 解錠のときに、組織の member かを確かめ始めた時刻。org_member_join と比べて、片付ける行を選ぶ。
+    -- 前からある行は NULL で、granted_at で代える。
     add column member_checked_at timestamptz,
     -- 行が指すタプルが、つないでいる OpenFGA のストアにあると確かめて外し始めた時刻と、そのストア。外した後に中断しても、
     -- 同じストアにつないだサーバーが次の回に行を消して監査を書ける。解錠し直すと NULL に戻る。
     add column release_started_at timestamptz,
     add column release_store text;
 
--- 組織の member に付けた時刻（member でないと確かめる直前の時刻）。これより前に member を確かめた解錠は、前の在籍のもの。
+-- 組織の member に付けた時刻（member でないと確かめる直前の時刻）。これより前に member を確かめた解錠は片付ける。
 --
 -- - 書くのは StorageService（share_link_departed.rs の prepare_joining）だけで、member のタプルを書く前に確定する。
 -- - authz_store は、つないでいる OpenFGA のストアの識別子。別のストアにつなぐと全員が member でないように見えるので、

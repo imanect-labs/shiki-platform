@@ -11,22 +11,18 @@
 //!
 //! - [`StorageService::prepare_joining`] — 組織の member に付ける前に呼び、入った時刻（`org_member_join`）を残す。
 //!
-//! # どの在籍のときの付与か
+//! # 入った時刻
 //!
-//! 片付けが済まないうちに本人が組織へ戻ると、いま member かどうかだけでは、前の在籍の権限を見分けられない。そこで、
-//! 解錠は member を確かめ始めた時刻（`member_checked_at`）を行に残し、member を付ける側は入った時刻を残す。入った時刻より
-//! 前に確かめた行は、前の在籍のもの。時刻はどちらも DB の時計で、確かめる**前**に取る。
+//! 解錠は、member を確かめ始めた時刻（`member_checked_at`）を行に残す。member を付ける側は、先に入った時刻を残す。
+//! いま member の人で片付けるのは、入った時刻より前に確かめた行だけ。
 //!
-//! - 離れる前に確かめた解錠が、戻った後に commit しても、確かめた時刻が古いので片付く。
-//! - 遅れて走った別の同期が、戻った後に解錠し直した行を片付けることはない（入った時刻を、member でないと確かめる前に取る）。
-//! - 入った時刻は、つないでいる OpenFGA のストアごとに持つ（別のストアにつないだときの記録で、在籍中の人の行を片付けない）。
-//! - 同じ人の同期がいくつも重なり、止まっていた同期の member の書き込みが、離れた直後に届いたときは見分けられない。その
-//!   member は所属グループに無いので、次の同期・照合で外れ、そのときに片付く。
-//! - 戻る瞬間と重なった解錠は、前の在籍のものと見なすことがある（パスワードを入れ直せば開ける）。
+//! - 時刻はどちらも DB の時計で、member を確かめる**前**に取る（commit の順や、同期の終わる順に左右されない）。
+//! - 入った時刻は、つないでいる OpenFGA のストアごとに持つ（別のストアにつないだときの記録を判定に使わない）。
+//! - 入った時刻とほぼ同時の解錠は、片付けることがある（パスワードを入れ直せば開ける）。
 //!
 //! # 決まり
 //!
-//! - 片付けるのは、いま組織の member でない人の有効な行すべてと、member に戻った人の前の在籍の行。member かを
+//! - 片付けるのは、いま組織の member でない人の有効な行すべてと、member の人の、入った時刻より前に確かめた行。member かを
 //!   OpenFGA（強い整合）で確かめられなければ何も消さない。
 //! - 台帳の行は、それが指す via_link のタプルが**つないでいるストアにある**と確かめてから消す。無ければ行を残して知らせる
 //!   （[`FormerMemberSweep::unconfirmed`]）。別のストアにつないだときに台帳だけを消すと、正しいストアに残ったタプルを
@@ -59,7 +55,7 @@ const SWEEP_ACTOR: &str = "system:share-link-departed-sweep";
 /// テナントを横断するトランザクションの目的（`application_name` に載る）。
 const SWEEP_PURPOSE: &str = "share-link-departed";
 /// 監査の metadata の理由。
-const REASON: &str = "left_organization";
+pub(super) const REASON: &str = "left_organization";
 /// 1 人の片付けで同時に進めるノードの数（1 つにつき DB の接続を 1 本使う）。
 const NODE_CONCURRENCY: usize = 4;
 /// 続けて失敗したら、掃除ならその回を止め、1 人の片付けなら届くかを確かめる数（OpenFGA や DB に届かないときに 1 ページ分の失敗を重ねない）。
@@ -78,7 +74,7 @@ struct HolderOrg {
     tenant_id: String,
     org: String,
     user_id: String,
-    /// 前の在籍の行か、外し始めた行がある（member でも片付ける）。
+    /// 入った時刻より前に確かめた行か、外し始めた行がある（member でも片付ける）。
     unfinished: bool,
 }
 
@@ -100,7 +96,7 @@ pub enum Joining {
     AlreadyMember,
     /// member でない。入った時刻を残したので、member を付けてよい。
     Absent {
-        /// 前の在籍のときにリンクで得た権限が残っている（付けた後に片付ける）。
+        /// 入った時刻より前に確かめた行がある（付けた後に片付ける）。
         prior_grants: bool,
     },
 }
@@ -139,7 +135,7 @@ struct NodeGrant {
     link_id: Uuid,
     kind: String,
     role: String,
-    /// 前の在籍のときの付与。
+    /// 入った時刻より前に確かめた。
     earlier: bool,
     /// このストアで外し始めた。
     started: bool,
@@ -156,16 +152,15 @@ impl NodeGrant {
 impl StorageService {
     /// 組織の member に付ける前に呼ぶ。member でないと確かめ、入った時刻を残す。
     ///
-    /// **member のタプルを書く経路は、必ずこれを先に通す**。誤りなら member を付けないこと（前の在籍の権限が、いまの
-    /// 在籍のものとして生き返る）。
+    /// **member のタプルを書く経路は、必ずこれを先に通す**。誤りなら member を付けないこと（入った時刻が
+    /// 無いと、片付ける行を選べない）。
     pub async fn prepare_joining(
         &self,
         tenant: &TenantId,
         org: &str,
         user_id: &str,
     ) -> Result<Joining, StorageError> {
-        // 時刻は member を確かめる前に取る（確かめた後に取ると、その間に別の同期が member を付けて本人が解錠した行まで、
-        // 前の在籍のものになる）。
+        // 時刻は member を確かめる前に取る（確かめた後に取ると、その間の新しい解錠まで片付ける）。
         let joined_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&self.db)
             .await?;
@@ -214,7 +209,7 @@ impl StorageService {
 
     /// 組織の member でなくなった人が、その組織の文書にリンクで得た権限を片付ける。
     ///
-    /// いま member なら、前の在籍の行だけを片付ける。member かを確かめられなければ誤りを返し、何も
+    /// いま member なら、入った時刻より前に確かめた行だけを片付ける。member かを確かめられなければ誤りを返し、何も
     /// 消さない。1 つのノードの失敗では止めずに残りを片付け、最後に最初の誤りを返す（OpenFGA か DB に届かなくなったら
     /// そこで止める。残った行は次の掃除が拾う）。`actor` は監査の主体。
     #[tracing::instrument(
@@ -403,7 +398,7 @@ impl StorageService {
             return Ok(false);
         };
         let rows = self.lock_grants(&mut tx, ctx, node_id, user_id).await?;
-        // member かどうかは、ロックを取った後に確かめ直す（待っている間に組織へ戻った人の、新しい付与を消さない）。
+        // member かどうかは、ロックを取った後に確かめ直す（待っている間に変わっていれば、新しい付与を消さない）。
         let member = !rows.is_empty() && self.is_org_member(ctx, user_id).await?;
         let pending: Vec<&NodeGrant> = rows
             .iter()
@@ -450,7 +445,7 @@ impl StorageService {
             return Ok(false);
         };
         let rows = self.lock_grants(&mut tx, ctx, node_id, user_id).await?;
-        // 残る行（戻った後に解錠し直したリンク）が頼る role のタプルは外さない。
+        // 残る行（入った時刻より後の解錠）が頼る role のタプルは外さない。
         let (started, kept): (Vec<NodeGrant>, Vec<NodeGrant>) =
             rows.into_iter().partition(|r| r.started);
         let Some(first) = started.first() else {
@@ -592,8 +587,8 @@ impl StorageService {
 
     /// 有効な台帳の行を持つ人を `after` の次から `limit` 人読み、いま組織の member でない人の権限を片付ける。
     ///
-    /// admin プレーン（全テナントを順に見る）。member かどうかはページごとにまとめて確かめ、member でない人と、前の在籍の
-    /// 行か外し始めた行のある人だけを片付ける（片付けの側でもロックの下で確かめ直す）。まとめた確認が失敗したら 1 件ずつに切り替える（直らない 1 件で
+    /// admin プレーン（全テナントを順に見る）。member かどうかはページごとにまとめて確かめ、member でない人と、入った時刻
+    /// より前に確かめた行か外し始めた行のある人だけを片付ける（片付けの側でもロックの下で確かめ直す）。まとめた確認が失敗したら 1 件ずつに切り替える（直らない 1 件で
     /// ページ全体を止めない）。続けて [`MAX_FAILURE_STREAK`] 件失敗したら、その人の分を終えたところでその回を止め、次の回は
     /// その次の人から読む（失敗した人は次の 1 周でやり直す。まだ見ていない人と組織は飛ばさない）。
     pub async fn sweep_link_grants_of_former_members(

@@ -223,9 +223,9 @@ pub async fn list_share_link_grants(
     Ok(Json(grants))
 }
 
-/// 特定 user の redeem を個別に取り消す（owner 権限・#375）。既に取消済みの付与は冪等成功（204）。
-/// 取消は **durable**（deny 台帳）で、対象ユーザーは同じ URL＋パスワードでもこのリンクからは再解錠できない。
-/// 有効なパスワード付きリンクなら、まだ解錠していない user にも効き、以後の解錠を断つ（取消を戻す操作は無い）。
+/// 特定 user の redeem を個別に取り消す（owner 権限・#375）。存在しない/既に取消済みの付与は
+/// 冪等成功（204）。取消は **durable**（deny 台帳）で、対象ユーザーは同じ URL＋パスワードでもこのリンクからは再解錠できない。
+/// 組織を離れて付与が片付いた user にも効く（以後の解錠を断つ）。
 #[utoipa::path(
     delete,
     path = "/share-links/{link_id}/grants/{user_id}",

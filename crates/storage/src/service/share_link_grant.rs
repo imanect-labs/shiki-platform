@@ -51,8 +51,8 @@ impl StorageService {
     /// redeem 側の条件付き upsert が revoked 行を復活させないため一律 `Forbidden` になる（#375）。
     /// 明示共有（viewer/editor）は別 relation なので決して剥奪されない（#366 B-2）。
     ///
-    /// まだ解錠していないか、片付けで行が消えた user でも、有効なリンクなら取消済みの行を残す（以後は解錠できない）。
-    /// 既に取消済みの grant は冪等成功。リンクが無い／別テナントは存在秘匿の `Forbidden`。
+    /// 組織を離れた人の片付けが行を消した user にも、有効なリンクなら取消済みの行を残す（以後は解錠できない）。
+    /// 存在しない／既に取消済みの grant は冪等成功。リンクが無い／別テナントは存在秘匿の `Forbidden`。
     #[tracing::instrument(
         name = "storage.revoke_share_link_grant",
         skip_all,
@@ -96,9 +96,9 @@ impl StorageService {
                 .bind(ctx.tenant_id())
                 .fetch_optional(&mut *tx)
                 .await?;
-                // live な行が無くても、組織を離れた人の片付け（`share_link_departed`）が先に行を消していることがある。有効な
-                // リンクなら取消済みの行を作る（戻った本人が解錠し直せない・取消は行の有無に依らず durable）。すでに
-                // 取消済みなら 0 行で、そのまま冪等成功。
+                // live な行が無くても、組織を離れた人の片付け（`share_link_departed`）が先に行を消していることがある。その
+                // ときは取消済みの行を作る（取消は片付けとの順に依らず durable）。解錠していない人・取消済みの人は 0 行で、
+                // そのまま冪等成功。
                 let grole = if let Some(role) = grole {
                     role
                 } else if let Some(role) =
@@ -315,7 +315,10 @@ impl StorageService {
     }
 }
 
-/// 有効なリンクに、取消済みの台帳の行を作る（作ったら、その role）。行がすでにあるか、リンクが有効でなければ `None`。
+/// 片付け（`share_link_departed`）が行を消した人に、取消済みの台帳の行を作る（作ったら、その role）。
+///
+/// 片付けが消したかは、同じトランザクションで残した監査の行で確かめる（解錠したことの無い人には作らない）。行が
+/// すでにあるか、リンクが有効でなければ `None`。
 async fn insert_denied_grant(
     conn: &mut sqlx::PgConnection,
     ctx: &AuthContext,
@@ -331,6 +334,13 @@ async fn insert_denied_grant(
          WHERE link_id = $1 AND tenant_id = $3 AND org = $4 \
            AND password_hash IS NOT NULL \
            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) \
+           AND EXISTS (SELECT 1 FROM audit_log a \
+             WHERE a.tenant_id = $3 AND a.org = $4 \
+               AND a.object_type = node_share_link.kind \
+               AND a.object_id = node_share_link.node_id::text \
+               AND a.action = $5 AND a.metadata ->> 'reason' = $6 \
+               AND a.metadata ->> 'user_id' = $2 \
+               AND a.metadata -> 'link_ids' @> to_jsonb($1::text)) \
          ON CONFLICT (link_id, user_id) DO NOTHING \
          RETURNING role",
     )
@@ -338,6 +348,8 @@ async fn insert_denied_grant(
     .bind(user_id)
     .bind(ctx.tenant_id())
     .bind(ctx.org())
+    .bind(AuditAction::NodeShareLinkGrantRevoke.as_str())
+    .bind(super::share_link_departed::REASON)
     .fetch_optional(conn)
     .await?)
 }
