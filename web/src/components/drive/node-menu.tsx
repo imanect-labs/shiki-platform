@@ -187,7 +187,7 @@ export function NodeActionsMenu({
                 <SheetTitle className="line-clamp-2 break-all text-[15px] leading-snug">
                   {node.name}
                 </SheetTitle>
-                <SheetDescription className="mt-1 truncate text-[12.5px]">
+                <SheetDescription className="mt-1 line-clamp-2 text-[12.5px]">
                   {nodeMetaParts(node).join("・")}
                 </SheetDescription>
               </div>

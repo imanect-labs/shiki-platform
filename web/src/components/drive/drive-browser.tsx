@@ -249,6 +249,24 @@ export function DriveBrowser() {
     },
     [searching, folderId, revealNode, reloadList],
   );
+  // 共有を変えた行の状態だけを取り直す（読み込み済みの行と表示位置は動かさない）。取り直せなかったら空欄にし、
+  // 変える前の状態を出し続けない。名前の検索の結果には共有の状態が無いので、取り直さない。
+  // 共有ダイアログを開いたフォルダ（操作が終わったとき、変えた対象がフォルダかを、いまの一覧に無くても見分ける）。
+  const shareDialogFolders = React.useRef(new Set<string>());
+  const refreshShareStateNow = (nodeId: string) => {
+    if (searching) return;
+    const listed = list.refreshItem(nodeId, (n) => n.id, (n) => ({ ...n, share_state: undefined }));
+    if (listed || !folderId || !shareDialogFolders.current.has(nodeId)) return;
+    // フォルダの共有を変え、応答を待つ間にその中を開いた。中のものが受け継ぐ共有が変わるので、一覧を読み直す
+    // （パンくずがまだこのフォルダのものでなければ、中かどうか分からないので読み直す）。ファイルの共有は中のものに
+    // 及ばないので、ここには来ない（無関係な一覧の続きを捨てない）。
+    const crumbsReady = crumbs.at(-1)?.id === folderId;
+    if (!crumbsReady || crumbs.some((c) => c.id === nodeId)) list.reload();
+  };
+  // 操作の間に検索・フォルダが変わっても、操作が終わった時点の一覧に反映する。
+  const refreshShareStateRef = React.useRef(refreshShareStateNow);
+  refreshShareStateRef.current = refreshShareStateNow;
+  const refreshShareState = React.useCallback((nodeId: string) => refreshShareStateRef.current(nodeId), []);
   const uploader = useDriveUploads({
     folderId,
     onChanged: (saved) => (saved.length > 0 ? reveal(saved[0]) : list.reload()),
@@ -367,6 +385,7 @@ export function DriveBrowser() {
         router.push(`/file/${node.id}/chunks`);
         break;
       default:
+        if (action === "share" && node.kind === "folder") shareDialogFolders.current.add(node.id);
         setActiveNode(node);
         setDialog(action);
     }
@@ -752,6 +771,7 @@ export function DriveBrowser() {
         open={dialog === "share"}
         onOpenChange={(o) => (o ? null : closeDialog())}
         node={activeNode}
+        onChanged={refreshShareState}
       />
 
       <PublishTemplateDialog
