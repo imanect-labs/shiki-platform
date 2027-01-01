@@ -17,13 +17,14 @@ import numpy as np
 import torch
 
 from common import (
+    DIMENSIONS,
     SPEED_LOG,
-    check_vectors,
     dtype_for,
     embedding_path,
     load_gemma,
     load_manifest,
     load_queries,
+    normalize,
     open_image,
 )
 
@@ -52,17 +53,29 @@ def gemma_encoders(device: str, tokens: int):
 
 
 def pin_clip_dependencies() -> None:
-    """配布元のコードは版を渡せないので、取り寄せる関数の側で CLIP_DEPENDENCIES の版に決める。"""
-    from transformers.utils import hub
+    """CLIP_DEPENDENCIES の版を手元にそろえ、名前で読みに行く処理をそのフォルダーに向ける。
 
-    download = hub.hf_hub_download
+    配布元のコードには版を渡せない。取り寄せる関数だけに版を渡しても、手元に別の版があると
+    そちらが使われることがあるので、フォルダーを直接読ませる。
+    """
+    from huggingface_hub import snapshot_download
+    from transformers import PretrainedConfig, PreTrainedTokenizerBase
 
-    def pinned(repo_id, *args, **kwargs):
-        if repo_id in CLIP_DEPENDENCIES:
-            kwargs["revision"] = CLIP_DEPENDENCIES[repo_id]
-        return download(repo_id, *args, **kwargs)
+    folders = {
+        name: snapshot_download(name, revision=revision, allow_patterns=["*.json", "*.model"])
+        for name, revision in CLIP_DEPENDENCIES.items()
+    }
 
-    hub.hf_hub_download = pinned
+    def redirect(cls) -> None:
+        original = cls.from_pretrained.__func__
+
+        def from_pretrained(klass, name, *args, **kwargs):
+            return original(klass, folders.get(str(name), name), *args, **kwargs)
+
+        cls.from_pretrained = classmethod(from_pretrained)
+
+    redirect(PretrainedConfig)
+    redirect(PreTrainedTokenizerBase)
 
 
 def clip_encoders(device: str):
@@ -144,8 +157,9 @@ def main() -> None:
     images, image_seconds = measure(encode_image, files, open_image)
     questions = load_queries()
     queries, query_seconds = measure(encode_query, [query["query"] for query in questions])
-    check_vectors(images, files, "画像")
-    check_vectors(queries, [query["id"] for query in questions], "問い")
+    for dim in DIMENSIONS[args.model]:
+        normalize(images, dim, files, "画像")
+        normalize(queries, dim, [query["id"] for query in questions], "問い")
     if args.limit is None:
         np.savez(embedding_path(tag), I=images, T=queries)
 

@@ -12,6 +12,8 @@ SPEED_LOG = ROOT / "set" / "speed.jsonl"
 
 GEMMA = "google/embeddinggemma-2"
 GEMMA_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
+# 採点に使う次元。EmbeddingGemma 2 は、先頭だけを切り出しても使える。
+DIMENSIONS = {"eg2": (768, 256), "clip": (512,)}
 RURI = "cl-nagoya/ruri-v3-30m"
 RURI_REVISION = "24899e5de370b56d179604a007c0d727bf144504"
 
@@ -28,29 +30,35 @@ def embedding_path(tag: str) -> pathlib.Path:
     return ROOT / "set" / f"emb_{tag}.npz"
 
 
-def check_vectors(vectors: np.ndarray, names: list[str], kind: str) -> None:
-    """NaN・無限大・長さ 0 の埋め込みがあれば、どれかを示して止める。"""
-    lengths = np.linalg.norm(vectors, axis=1)
+def normalize(vectors: np.ndarray, dim: int, names: list[str], kind: str) -> np.ndarray:
+    """先頭の dim 次元を取り出し、長さを 1 にそろえて返す。
+
+    NaN・無限大や、長さ 0 でそろえられないものがあれば、どれかを示して止める。
+    """
     if len(vectors) != len(names):
         raise SystemExit(f"{kind}の埋め込みが {len(vectors)} 件で、{len(names)} 件と合わない")
-    broken = [name for name, n in zip(names, lengths, strict=True) if not np.isfinite(n) or n == 0]
+    used = vectors[:, :dim]
+    with np.errstate(all="ignore"):
+        unit = used / np.linalg.norm(used, axis=1, keepdims=True)
+        valid = np.isclose(np.linalg.norm(unit, axis=1), 1)
+    broken = [name for name, ok in zip(names, valid, strict=True) if not ok]
     if broken:
         raise SystemExit(
-            f"{kind}の埋め込みが壊れている（{len(broken)} 件）: {', '.join(broken[:10])}"
+            f"{kind}の埋め込み（{dim} 次元）が壊れている（{len(broken)} 件）: {', '.join(broken[:10])}"
         )
+    return unit
 
 
-def load_embeddings(tag: str) -> tuple[np.ndarray, np.ndarray]:
-    """保存した埋め込みを（画像, 問い）で返す。壊れていれば止める。"""
+def load_embeddings(tag: str, dim: int) -> tuple[np.ndarray, np.ndarray]:
+    """保存した埋め込みの先頭 dim 次元を、長さをそろえて（画像, 問い）で返す。"""
     with np.load(embedding_path(tag)) as saved:
         images, queries = saved["I"], saved["T"]
-    check_vectors(images, [entry["file"] for entry in load_manifest()], f"{tag} の画像")
-    check_vectors(queries, [query["id"] for query in load_queries()], f"{tag} の問い")
-    return images, queries
-
-
-def normalize(vectors: np.ndarray) -> np.ndarray:
-    return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+    files = [entry["file"] for entry in load_manifest()]
+    ids = [query["id"] for query in load_queries()]
+    return (
+        normalize(images, dim, files, f"{tag} の画像"),
+        normalize(queries, dim, ids, f"{tag} の問い"),
+    )
 
 
 def open_image(name: str):

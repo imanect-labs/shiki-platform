@@ -7,7 +7,8 @@
 
 「問いだけ」「画像だけ」「両方」を --seconds 秒ずつ測る。
 問いは --interval 秒ごとに届くものとし、前の問いが終わっていなければ待たせる。
-画像は決まった数枚を同じ順で繰り返す。場面ごとにプロセスを作り直し、準備の 1 枚のあと、先頭から始める。
+画像は種類ごとに 2 枚、計 6 枚を同じ順で繰り返す。場面ごとにプロセスを作り直す。
+両方の準備が済んでから開始の時刻を決めて同時に始め、同じ締切までに終わった件数だけを数える。
 """
 
 import argparse
@@ -24,21 +25,38 @@ import torch
 from common import RURI, RURI_REVISION, dtype_for, load_gemma, load_manifest, open_image
 
 READY = "ready"
-IMAGE_COUNT = 6
+PER_KIND = 2
+# 両方の側が開始の時刻を受け取ってから始まるまでの余裕（秒）。
+LEAD = 0.5
+
+
+def sample_files() -> list[str]:
+    """写真・イラスト・図から、一覧の中ほどの PER_KIND 枚ずつを、種類が交互になる順で返す。"""
+    groups = []
+    for kind in ("photo", "illustration", "diagram"):
+        files = [entry["file"] for entry in load_manifest() if entry["kind"] == kind]
+        groups.append([files[len(files) * n // (PER_KIND + 1)] for n in range(1, PER_KIND + 1)])
+    return [file for group in zip(*groups, strict=True) for file in group]
+
+
+def wait_until(moment: float) -> None:
+    time.sleep(max(0.0, moment - time.monotonic()))
 
 
 def run_images(device: str, threads: int, tokens: int) -> None:
-    """画像を 1 枚ずつ、止められるまで埋め込みにする。1 枚終わるごとに時刻を出す。"""
+    """画像を 1 枚ずつ、止められるまで埋め込みにする。1 枚終わるごとに時刻を出す。
+
+    時刻は time.monotonic()。Linux では、別のプロセスとも同じ時計になる。
+    """
     torch.set_num_threads(threads)
     model = load_gemma(device, tokens)
-    manifest = load_manifest()
-    # 種類ごとに並んだ一覧から等間隔に取り、写真・イラスト・図を混ぜる。
-    files = [entry["file"] for entry in manifest[:: len(manifest) // IMAGE_COUNT][:IMAGE_COUNT]]
+    files = sample_files()
     model.encode([open_image(files[0])], show_progress_bar=False)
     print(READY, flush=True)
+    wait_until(float(sys.stdin.readline()))
     for file in itertools.cycle(files):
         model.encode([open_image(file)], show_progress_bar=False)
-        print(time.time(), flush=True)
+        print(time.monotonic(), flush=True)
 
 
 class ImageProcess:
@@ -53,7 +71,9 @@ class ImageProcess:
             *("--tokens", str(args.tokens)),
         ]
         self.finished: list[float] = []
-        self.process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
         for line in self.process.stdout:
             if line.strip() == READY:
                 break
@@ -72,6 +92,10 @@ class ImageProcess:
         for line in self.process.stdout:
             self.finished.append(float(line))
 
+    def start_at(self, moment: float) -> None:
+        self.process.stdin.write(f"{moment!r}\n")
+        self.process.stdin.flush()
+
     def rate(self, start: float, end: float) -> str:
         if self.process.poll() is not None:
             sys.exit(
@@ -81,26 +105,36 @@ class ImageProcess:
         return f"画像 {count / (end - start):.2f} 枚/秒（{count} 枚）"
 
 
-def measure_queries(model, seconds: float, interval: float) -> str:
-    """計算の時間と、届いてから答えが出るまでの時間（待ちを含む）を分けて出す。"""
-    model.encode(["検索クエリ: 段ボール"])
+def arrival_times(seconds: float, interval: float) -> list[float]:
+    """始めてから何秒後に問いが届くか。締切より前に届くものを、すべて入れる。"""
+    times = (number * interval for number in itertools.count())
+    return list(itertools.takewhile(lambda offset: offset < seconds, times))
+
+
+def measure_queries(model, begin: float, seconds: float, interval: float) -> str:
+    """締切までに答えた問いの、計算の時間と、届いてからの時間（待ちを含む）を出す。"""
     computed, answered = [], []
-    begin = time.perf_counter()
-    for number in range(int(seconds / interval)):
-        arrival = begin + number * interval
-        time.sleep(max(0.0, arrival - time.perf_counter()))
-        start = time.perf_counter()
-        if start - begin >= seconds:
+    arrivals = arrival_times(seconds, interval)
+    for offset in arrivals:
+        arrival = begin + offset
+        wait_until(arrival)
+        start = time.monotonic()
+        if start >= begin + seconds:
             break
         model.encode(["検索クエリ: 倉庫の写真"])
-        end = time.perf_counter()
+        end = time.monotonic()
+        if end > begin + seconds:
+            break
         computed.append(1000 * (end - start))
         answered.append(1000 * (end - arrival))
+    wait_until(begin + seconds)
+    if not computed:
+        return "問い 締切までに 1 件も答えられなかった"
     texts = [
         f"{name} {np.median(values):.1f} / {np.quantile(values, 0.95):.1f} ms"
         for name, values in (("計算", computed), ("待ちを含む", answered))
     ]
-    return f"問い（中央値 / p95）{'・'.join(texts)}（届いた {int(seconds / interval)} 件のうち {len(computed)} 件を処理）"
+    return f"問い（中央値 / p95）{'・'.join(texts)}（届いた {len(arrivals)} 件のうち {len(computed)} 件に締切までに答えた）"
 
 
 def main() -> None:
@@ -136,15 +170,21 @@ def main() -> None:
         device=args.text_device,
         model_kwargs={"dtype": dtype_for(args.text_device)},
     )
-    print("問いだけ:", measure_queries(model, args.seconds, args.interval), flush=True)
+    warm_up = ["検索クエリ: 段ボール"]
+    model.encode(warm_up)
+    begin = time.monotonic() + LEAD
+    print("問いだけ:", measure_queries(model, begin, args.seconds, args.interval), flush=True)
     with ImageProcess(args) as images:
-        start = time.time()
-        time.sleep(args.seconds)
-        print("画像だけ:", images.rate(start, time.time()), flush=True)
+        begin = time.monotonic() + LEAD
+        images.start_at(begin)
+        wait_until(begin + args.seconds)
+        print("画像だけ:", images.rate(begin, begin + args.seconds), flush=True)
     with ImageProcess(args) as images:
-        start = time.time()
-        queries = measure_queries(model, args.seconds, args.interval)
-        print("両方:", f"{queries}、{images.rate(start, time.time())}", flush=True)
+        model.encode(warm_up)
+        begin = time.monotonic() + LEAD
+        images.start_at(begin)
+        queries = measure_queries(model, begin, args.seconds, args.interval)
+        print("両方:", f"{queries}、{images.rate(begin, begin + args.seconds)}", flush=True)
 
 
 if __name__ == "__main__":

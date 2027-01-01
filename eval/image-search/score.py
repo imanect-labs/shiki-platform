@@ -19,7 +19,6 @@ from common import (
     load_embeddings,
     load_manifest,
     load_queries,
-    normalize,
 )
 
 # （埋め込みの名前, 次元, 表での呼び名）
@@ -40,9 +39,8 @@ def score(tag: str, dim: int) -> list[dict]:
     """問いごとに、正解がいちばん上に出た順位と、点の様子を返す。"""
     files = [entry["file"] for entry in load_manifest()]
     index = {file: i for i, file in enumerate(files)}
-    images, queries = load_embeddings(tag)
-    # 768 次元の先頭だけを使うときも、長さをそろえ直す。
-    similarity = normalize(queries[:, :dim]) @ normalize(images[:, :dim]).T
+    images, queries = load_embeddings(tag, dim)
+    similarity = queries @ images.T
     rows = []
     for query, scores in zip(load_queries(), similarity, strict=True):
         order = np.argsort(-scores)
