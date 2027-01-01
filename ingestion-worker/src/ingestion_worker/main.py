@@ -19,6 +19,7 @@ from opentelemetry.trace import TracerProvider
 
 from . import edit, embed, parse, rerank
 from .model_registry import get_registry
+from .models import go_offline, require_local_models
 from .security import log_security_posture, require_worker_token
 from .settings import get_settings
 from .telemetry import setup_tracing
@@ -26,7 +27,12 @@ from .telemetry import setup_tracing
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    if get_settings().warmup_models:
+    settings = get_settings()
+    if settings.models_dir:
+        # 事前に置いたモデルだけを使う。足りなければ、最初の利用まで気付かないより先に起動を止める。
+        require_local_models(settings.models_dir, settings.embed_model, settings.rerank_model)
+        go_offline()
+    if settings.warmup_models:
         threading.Thread(target=get_registry().warmup, name="model-warmup", daemon=True).start()
     yield
 

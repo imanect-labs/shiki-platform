@@ -17,6 +17,8 @@ import {
 import * as syncProtocol from "y-protocols/sync";
 import type * as Y from "yjs";
 
+import { publicConfig } from "@/lib/runtime-config";
+
 /// y-protocols のトップレベルメッセージ種別。
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -78,11 +80,11 @@ export class CollabProvider {
 
   private url(): string {
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    // 既定は BFF 同一オリジン（/api → shiki-server の rewrite が WS も中継する）。
+    // 既定は BFF 同一オリジン（/api → middleware が WS も shiki-server へ中継する）。
     // 中継できない構成向けに NEXT_PUBLIC_COLLAB_WS_ORIGIN で直結先を上書きできる。
-    const override = process.env.NEXT_PUBLIC_COLLAB_WS_ORIGIN;
+    const override = publicConfig().collabWsOrigin;
     if (override) {
-      const base = override.replace(/^http/, "ws").replace(/\/$/, "");
+      const base = override.replace(/^http/, "ws");
       return `${base}/collab/docs/${this.nodeId}/ws`;
     }
     return `${proto}://${window.location.host}/api/collab/docs/${this.nodeId}/ws`;

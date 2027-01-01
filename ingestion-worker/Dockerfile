@@ -4,7 +4,7 @@
 #   * torch/torchvision は CPU ホイール（pyproject の pytorch-cpu index 固定）。
 #   * ML モデル（埋め込み/reranker/Docling レイアウト）はイメージに焼かず、実行時に
 #     HF_HOME（compose の hf-cache volume）へダウンロード・キャッシュする。
-#     エアギャップ環境では volume を事前配布して同じ構造で動かせる。
+#     外につながらない環境では、事前に置いたモデルを MODELS_DIR で渡す（README.md「使うモデルの固定」）。
 #   * OCR は Tesseract CLI（jpn/jpn_vert）。distro パッケージで日本語モデルごと入る。
 
 FROM python:3.12-slim

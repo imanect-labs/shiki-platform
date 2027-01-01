@@ -1,0 +1,141 @@
+{
+  "models": [
+    {
+      "role": "embedding",
+      "repo_id": "cl-nagoya/ruri-v3-30m",
+      "revision": "24899e5de370b56d179604a007c0d727bf144504",
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "path": "1_Pooling/config.json",
+          "size": 296,
+          "sha256": "38d3f4705824ec41c63a0b14e19870d59c7e16eac9c0aac3378be1ce548bc313"
+        },
+        {
+          "path": "config.json",
+          "size": 1323,
+          "sha256": "3230a8666ce50d245a0e68f5bff4682c419c541f1212ba001a497f327fb7a9e5"
+        },
+        {
+          "path": "config_sentence_transformers.json",
+          "size": 205,
+          "sha256": "da3bacc571a0581d71730e3962684164415dcaeccfde1273b1163702e93f7dd0"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 146828152,
+          "sha256": "e94155e342cbfc33280c345c6e2912905fb5de6e1a3adeb938f395aafd2f8832"
+        },
+        {
+          "path": "modules.json",
+          "size": 229,
+          "sha256": "8f4b264b80206c830bebbdcae377e137925650a433b689343a63bdc9b3145460"
+        },
+        {
+          "path": "sentence_bert_config.json",
+          "size": 54,
+          "sha256": "eb9b44b13c0f52a3b3685c3b1cbdea1ba8b04bea123b98f61610048940776eb1"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "size": 968,
+          "sha256": "30bf8256f9a1eb3287af2a9b7940465e29a38aad4a459a3e773bb3a14bd34c0f"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 6724873,
+          "sha256": "0a94ac9a0a02c067bdef25b72ae9f4ee33f48f552e55988d444f6d25eeb1d062"
+        },
+        {
+          "path": "tokenizer.model",
+          "size": 1831879,
+          "sha256": "008293028e1a9d9a1038d9b63d989a2319797dfeaa03f171093a57b33a3a8277"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 3779,
+          "sha256": "34004511993472f15c7202074284c57788c161fb6567de164b8e0c0266f155e4"
+        }
+      ]
+    },
+    {
+      "role": "reranker",
+      "repo_id": "hotchpotch/japanese-reranker-cross-encoder-xsmall-v1",
+      "revision": "8547ac84ae5aee35387aad7000b379bd1b968dc6",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "config.json",
+          "size": 786,
+          "sha256": "3b87b9a897901e8feb3ebe85ab295e28774dba9f2613fcaed442967b1422ea37"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 427989732,
+          "sha256": "a8acf0f4cef05d7bfcfbc29f979d781f2429b708432956b8367bea1f279108a5"
+        },
+        {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "size": 964,
+          "sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 17082922,
+          "sha256": "c564888dbafbfebcc7a62d2f4049afe83e6fb5acd50a97082a84407c77ddd8ff"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 1200,
+          "sha256": "7dcd2dcb4e28b04d671ff828727c816c1417c5330480d6ddb90af14a723ceb5f"
+        }
+      ]
+    },
+    {
+      "role": "layout",
+      "repo_id": "docling-project/docling-layout-heron",
+      "revision": "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "path": "config.json",
+          "size": 3268,
+          "sha256": "fdea30805ce2f5666b147fca941dcdd27ad468e27d6ed21902207d3da056a97d"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 171658996,
+          "sha256": "00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 444,
+          "sha256": "cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1"
+        }
+      ]
+    },
+    {
+      "role": "table-structure",
+      "repo_id": "docling-project/docling-models",
+      "revision": "fc0f2d45e2218ea24bce5045f58a389aed16dc23",
+      "license": "CDLA-Permissive-2.0 AND Apache-2.0",
+      "files": [
+        {
+          "path": "model_artifacts/tableformer/accurate/tableformer_accurate.safetensors",
+          "size": 212758388,
+          "sha256": "2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9"
+        },
+        {
+          "path": "model_artifacts/tableformer/accurate/tm_config.json",
+          "size": 7060,
+          "sha256": "984e122ceb8ccf84d84c9d2882f6f2302a44b4f1e577babd6289892c36f3cffd"
+        }
+      ]
+    }
+  ]
+}

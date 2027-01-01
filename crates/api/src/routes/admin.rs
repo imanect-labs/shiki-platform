@@ -16,7 +16,6 @@ use axum::{
     response::Response,
     Json,
 };
-use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -153,7 +152,7 @@ pub async fn create_tenant(
     kc.ensure_org_group(&req.tenant_id, &org)
         .await
         .map_err(|e| ApiError::Internal(format!("keycloak group: {e}")))?;
-    let temp_password = generate_temp_password();
+    let temp_password = crate::initial_admin::temp_password();
     let (admin_user_id, issued_password) = kc
         .ensure_tenant_admin(
             &req.tenant_id,
@@ -604,15 +603,6 @@ fn reject_unless_multi_tenant(auth: &AuthConfig) -> Result<(), ApiError> {
         "code": "tenancy_single",
         "message": "auth.tenancy=single ではテナントを作成・削除できません（SaaS は auth.tenancy=multi を設定してください）",
     })))
-}
-
-/// 一時パスワードを生成する（24 文字英数）。初回ログインで変更必須（UPDATE_PASSWORD）。
-fn generate_temp_password() -> String {
-    rand::thread_rng()
-        .sample_iter(&Alphanumeric)
-        .take(24)
-        .map(char::from)
-        .collect()
 }
 
 #[cfg(test)]

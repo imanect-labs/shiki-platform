@@ -28,7 +28,7 @@ pub struct AuthConfig {
     /// BFF（confidential client）の client_secret。BFF はサーバ側でのみ保持する。
     pub client_secret: Option<String>,
     /// OIDC code フローのブラウザ向け redirect_uri（callback の登録 URL）。
-    /// 既定はローカル開発の `http://localhost:3000/auth/callback`（Next rewrites で同一オリジン）。
+    /// 既定はローカル開発の `http://localhost:3000/auth/callback`（web の中継で同一オリジン）。
     pub redirect_uri: String,
     /// ログアウト後のブラウザ向けリダイレクト先。既定 `http://localhost:3000/`。
     pub post_logout_redirect_uri: String,

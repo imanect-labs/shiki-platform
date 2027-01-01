@@ -24,6 +24,7 @@ pub mod error;
 pub mod error_body;
 pub mod extract;
 pub mod health;
+pub mod initial_admin;
 pub mod insights;
 pub mod keycloak_account;
 pub mod keycloak_admin;

@@ -28,28 +28,6 @@ RUN set -eu; \
       [ -s "$f" ] || { echo "ERROR: $f が無い。先に \`pnpm gen:api\` を実行してからビルドすること。" >&2; exit 1; }; \
     done
 
-# **BACKEND_ORIGIN はビルド時に routes-manifest.json へ焼き込まれる**
-# （next.config.mjs の rewrites() 経由）。実行時に渡しても効かない。
-# k8s ではクラスタ内 DNS を指す。
-ARG BACKEND_ORIGIN=http://localhost:8080
-ENV BACKEND_ORIGIN=${BACKEND_ORIGIN}
-
-# **NEXT_PUBLIC_* もビルド時にバンドルへ焼き込まれる。** これらはブラウザ側の
-# コードが読む値で、実行時の env では直せない。未指定だと
-#   miniapp-b1-api.ts  → http://localhost:8091 / :8090
-#   miniapp-oauth.ts   → http://localhost:8081/realms/shiki
-# にフォールバックし、**閲覧者の端末の localhost** を見に行くので B1 ミニアプリと
-# スライドエディタと OIDC が非ローカル環境で動かない（ビルド済みイメージの
-# .next/static/chunks に localhost:8081/8090/8091 が実際に入っていることを確認した）。
-ARG NEXT_PUBLIC_GATEWAY_ORIGIN=http://localhost:8090
-ARG NEXT_PUBLIC_B1_ORIGIN=http://localhost:8091
-ARG NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8081/realms/shiki
-ARG NEXT_PUBLIC_COLLAB_WS_ORIGIN=
-ENV NEXT_PUBLIC_GATEWAY_ORIGIN=${NEXT_PUBLIC_GATEWAY_ORIGIN} \
-    NEXT_PUBLIC_B1_ORIGIN=${NEXT_PUBLIC_B1_ORIGIN} \
-    NEXT_PUBLIC_OIDC_ISSUER=${NEXT_PUBLIC_OIDC_ISSUER} \
-    NEXT_PUBLIC_COLLAB_WS_ORIGIN=${NEXT_PUBLIC_COLLAB_WS_ORIGIN}
-
 # このイメージのコミット。画面のエラーの記録の `release` に載る（src/lib/web-error.ts）。未指定なら載らない。
 ARG SHIKI_BUILD_COMMIT=
 ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT}
@@ -75,6 +53,23 @@ COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 # エラーの記録の位置を元の行に戻す対応表（src/lib/source-position.ts）。**`.next/static` の下に置かない**（公開される）。
 COPY --from=builder --chown=node:node /app/.next/source-maps ./.next/source-maps
+# **接続先は起動時の環境変数で決まる**（src/lib/runtime-config.ts・src/middleware.ts）。同じイメージを、ホスト名の違う
+# 環境でそのまま使える。下の ARG は、環境変数を渡さずに起動したときの既定値で、JS のバンドルには入らない。
+#   BACKEND_ORIGIN                … shiki-server（サーバー側の中継先。k8s ではクラスタ内 DNS）
+#   NEXT_PUBLIC_GATEWAY_ORIGIN    … ゲートウェイ。ここから下はブラウザが直接つなぐ公開の宛先
+#   NEXT_PUBLIC_B1_ORIGIN         … B1 ミニアプリとスライドエディタの配信
+#   NEXT_PUBLIC_OIDC_ISSUER       … Keycloak realm の issuer
+#   NEXT_PUBLIC_COLLAB_WS_ORIGIN  … 共同編集の WebSocket の直結先（空なら web が中継する）
+ARG BACKEND_ORIGIN=http://localhost:8080
+ARG NEXT_PUBLIC_GATEWAY_ORIGIN=http://localhost:8090
+ARG NEXT_PUBLIC_B1_ORIGIN=http://localhost:8091
+ARG NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8081/realms/shiki
+ARG NEXT_PUBLIC_COLLAB_WS_ORIGIN=
+ENV BACKEND_ORIGIN=${BACKEND_ORIGIN} \
+    NEXT_PUBLIC_GATEWAY_ORIGIN=${NEXT_PUBLIC_GATEWAY_ORIGIN} \
+    NEXT_PUBLIC_B1_ORIGIN=${NEXT_PUBLIC_B1_ORIGIN} \
+    NEXT_PUBLIC_OIDC_ISSUER=${NEXT_PUBLIC_OIDC_ISSUER} \
+    NEXT_PUBLIC_COLLAB_WS_ORIGIN=${NEXT_PUBLIC_COLLAB_WS_ORIGIN}
 # web/public は存在しないので COPY しない（作ったら足すこと。無い状態で COPY すると
 # ビルドが失敗する）。
 

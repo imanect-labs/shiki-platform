@@ -8,7 +8,7 @@ SaaS のテナント作成・削除・名前空間移行の運用手順。実装
 - `auth.provisioner_client_id` / `auth.provisioner_client_secret` が設定されていること
   （未設定なら `/admin/*` はルート自体が存在しない＝fail-closed）。
 - `auth.tenancy=multi` であること（`SHIKI__AUTH__TENANCY=multi`）。single のままテナント作成を呼ぶと
-  409 `tenancy_single` で拒否される（single は全ユーザーを固定テナントに解決するため、作ったテナントに誰も入れない・#808）。
+  409 `tenancy_single` で拒否される（1 社専有の最初の管理者は、下の「最初の管理者を作る」。single は全ユーザーを固定テナントに解決するため、作ったテナントに誰も入れない・#808）。
   single＋provisioner 設定時は起動ログに warn が出る。
 - provisioner は Keycloak の confidential client（service account 有効・realm-management ロール
   `manage-users` / `manage-realm` / `query-*` 付与・audience `shiki-api`）。dev は realm import 済み。
@@ -47,6 +47,32 @@ curl -s -X POST "$SHIKI/admin/tenants" \
   で付与するまで、誰も監査ログを読めない。
 - Keycloak の org group は **`/tenants/<tenant_id>/<org>`** に作られ、初期 admin はそこへ入る（#811）。
   realm は全テナント共用なので、group をテナントで修飾して同じ org slug の別テナントと共有させない。
+
+## 最初の管理者を作る（1 社専有・shiki-admin initial-admin）
+
+`auth.tenancy=single` では `POST /admin/tenants` を使えない（409）。組織は設定の `auth.tenant_id` に 1 つだけあるので、
+その組織の管理者だけを作る。サーバーと同じ設定で、同じコンテナから実行する。
+
+```bash
+shiki-admin initial-admin --email admin@example.com
+# 管理者: admin@example.com（tenant=default org=default user=...）
+# 権限: member・admin・audit_viewer を付けました
+# 一時パスワード: ...
+```
+
+- 前提は、サーバーが一度起動して migration が済んでいることと、provisioner の設定（`auth.provisioner_client_id` / `_secret`）。
+- Keycloak に利用者と組織のグループ（`/tenants/<tenant_id>/<org>`）を作り、`member`・`admin`（管理コンソール）・
+  `audit_viewer`（監査ログ）を付ける。
+- 何度実行しても同じ結果になる。一時パスワードをまだ変えていない人には発行し直し、自分のパスワードを決めた人の
+  ものは変えない。一時パスワードは標準出力にだけ出る。
+- `--org` を省くと `default`（所属グループから組織が決まらない利用者が入る組織と同じ名前）。
+- **後から足す利用者も、Keycloak で `/tenants/<tenant_id>/<org>` のグループに入れる。** ログインで組織の `member` が付くのは、
+  グループから組織が決まる人だけ（`deploy/keycloak/README.md`）。
+- 監査に `org.initial_admin.grant` として残り、ハッシュチェーンに連結する。記録できなければ、付けた権限を外す。
+  実行者（`--actor`）の扱いは下の `audit-viewer` と同じ。
+- 組織の管理者を後から足すときにも使える。すでに Keycloak にいる利用者は、組織のグループに入れて権限を付ける（パスワードは
+  変えない）。別の組織のグループが優先されてログイン先が変わる人は、権限を付けずに断る。
+- `auth.tenancy=multi` では断る。
 
 ## 監査閲覧者の付与・剥奪（shiki-admin audit-viewer）
 

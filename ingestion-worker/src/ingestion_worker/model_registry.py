@@ -1,6 +1,6 @@
 """モデルの遅延ロード・シングルトン。
 
-初回リクエスト（またはバックグラウンドの warmup）で HF Hub からダウンロードし
+初回リクエスト（またはバックグラウンドの warmup）で HF Hub から一覧の版をダウンロードし
 （`HF_HOME` の volume にキャッシュ）、以降はプロセス内で使い回す。テストは
 `set_registry_for_tests` で全体をフェイクに差し替えられる。
 """
@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Protocol
 
+from .models import local_path, locked_revision
 from .settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -25,12 +26,22 @@ class RerankModel(Protocol):
     def predict(self, pairs: list[tuple[str, str]]) -> list[float]: ...
 
 
+def _source(model_id: str) -> dict[str, str | bool | None]:
+    """モデルの読み込み元。`MODELS_DIR` があればその中だけ、無ければ Hub の固定した版。"""
+    if models_dir := get_settings().models_dir:
+        return {
+            "model_name_or_path": str(local_path(models_dir, model_id)),
+            "local_files_only": True,
+        }
+    return {"model_name_or_path": model_id, "revision": locked_revision(model_id)}
+
+
 class _SentenceTransformerEmbedding:
     def __init__(self, model_id: str) -> None:
         # import は遅延させる（テストでフェイク注入時に torch を要求しない）。
         from sentence_transformers import SentenceTransformer
 
-        self._model = SentenceTransformer(model_id, device="cpu")
+        self._model = SentenceTransformer(**_source(model_id), device="cpu")
 
     def encode(self, texts: list[str]) -> list[list[float]]:
         # cosine 類似で使うため正規化して返す（Qdrant 側 distance=Cosine と対）。
@@ -47,7 +58,7 @@ class _CrossEncoderReranker:
     def __init__(self, model_id: str) -> None:
         from sentence_transformers import CrossEncoder
 
-        self._model = CrossEncoder(model_id, device="cpu", max_length=512)
+        self._model = CrossEncoder(**_source(model_id), device="cpu", max_length=512)
 
     def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
         # 順位付けに使うため活性化関数は問わない（単調変換は順序を変えない）。

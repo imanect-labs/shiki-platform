@@ -7,6 +7,11 @@ import type { Instrumentation } from "next";
 /// OTLP の宛先が空なら OTel のコード（サーバ側の約 300KB のチャンク）を読み込みもしない。
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // 設定漏れがあると、全 API と認証が localhost へ静かに流れて失敗する。単一ホスト構成では既定値が正なので、
+    // 止めずに知らせるだけにする。
+    if (process.env.BACKEND_ORIGIN === undefined && process.env.NODE_ENV === "production") {
+      console.warn("[web] BACKEND_ORIGIN が未設定です。http://localhost:8080 を使います（単一ホスト以外では必ず設定してください）。");
+    }
     // 空白だけの値は未設定として扱う。トレース専用の宛先が空白だけなら、共通の宛先に任せる
     // （@vercel/otel は専用の値を先に読むので、空白のまま残すと共通の宛先が使われない）。
     if (!process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim()) delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
