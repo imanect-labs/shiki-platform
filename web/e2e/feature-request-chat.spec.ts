@@ -18,6 +18,8 @@ type Fake = {
   visible: boolean;
   destination: boolean;
   submits: string[];
+  /** まだ何も送っていない会話として開く。 */
+  fresh?: boolean;
   /** 次の送信で起こすこと（accepted: 受け付けた後に通信が切れる・lost: 届かない・rejected: 上限）。 */
   nextSubmit?: "accepted" | "lost" | "rejected";
 };
@@ -36,6 +38,19 @@ async function open(page: Page, change: Partial<Fake> = {}): Promise<Fake> {
     const path = new URL(route.request().url()).pathname;
     if (path.includes("/help-cases/"))
       return route.fulfill({ json: { id: "c", guidance_message_id: "a", hit_count: 0, resolution: "unknown", report_intent: false, report_id: null } });
+    // 送ったばかりの回答（読み直しの無い、生成直後の行）。
+    if (path.endsWith("/messages") && route.request().method() === "POST")
+      return route.fulfill({ json: { run_id: "r", user_message_id: "u", assistant_message_id: "a" } });
+    if (path.endsWith("/stream"))
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: [
+          { type: "token", text: "今の Shiki ではできません。" },
+          { type: "feature_request_draft", report_id: id },
+          { type: "done", message_id: "a" },
+        ].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
+      });
+    if (path.endsWith("/messages") && fake.fresh) return route.fulfill({ json: { messages: [], active_run_id: null } });
     if (path.endsWith("/messages"))
       return route.fulfill({
         json: {
@@ -136,6 +151,18 @@ test("要望フォーム: キーボードだけで直して、確かめて、送
   await page.reload();
   await expect(page.getByText("要望を受け付けました")).toBeVisible();
   await expect(check(page)).toHaveCount(0);
+});
+
+test("要望フォーム: 送ったその場の回答で、読み込み直さなくても出て送れる", async ({ page }) => {
+  const fake = await open(page, { fresh: true });
+  await page.getByLabel("メッセージを入力").fill("FAX で送って");
+  await page.getByRole("button", { name: "送信", exact: true }).click();
+  await expect(page.getByLabel("欲しい機能をひとことで")).toHaveValue(draftContent.title);
+  await consent(page).click();
+  await check(page).click();
+  await send(page).click();
+  await expect(page.getByText("要望を受け付けました")).toBeVisible();
+  expect(fake.submits).toHaveLength(1);
 });
 
 test("要望フォーム: 断られた理由を欄の近くに出し、書いた内容を消さない", async ({ page }) => {

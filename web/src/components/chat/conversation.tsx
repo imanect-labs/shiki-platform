@@ -2007,7 +2007,7 @@ const AssistantRow = React.memo(function AssistantRow({
           ))}
           {/* 要望のフォームを出した回答では、解決の確認と不具合のカードを重ねない。 */}
           {featureRequestId ? (
-            <FeatureRequestCard key={featureRequestId} reportId={featureRequestId} ready={!opening && provisional !== "reloading"} />
+            <FeatureRequestCard key={featureRequestId} reportId={featureRequestId} />
           ) : null}
           {blocks.map((b, i) => b.type === "help_case_ref" && featureRequestId ? null : b.type === "help_case_ref" ? <HelpResolutionCard key={`help-${i}`} threadId={threadId} caseId={b.case_id} /> : b.type === "bug_report_draft" ? <BugReportDraftCard key={`bug-${i}`} reportId={b.report_id} /> : null)}
           {noteRefs.map((b, i) => (
