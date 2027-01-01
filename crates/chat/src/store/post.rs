@@ -96,7 +96,7 @@ impl ChatStore {
     ///
     /// `edit_of` が無ければ表示中の枝の葉に続ける。あれば編集元と同じ親に新しい発話を置く
     /// （編集元とその続きは消さずに別の枝として残る）。どちらでも新しい応答が表示中の枝になる。
-    #[allow(clippy::too_many_arguments)] // 発話の全構成要素（呼び出し元は api 1 箇所）。
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 発話の全構成要素（呼び出し元は api 1 箇所）。
     pub async fn post_message_on_branch(
         &self,
         ctx: &AuthContext,
