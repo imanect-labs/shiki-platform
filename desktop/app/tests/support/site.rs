@@ -52,8 +52,10 @@ struct Shared {
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
+    pages_down: AtomicBool,
     holding: AtomicBool,
     held: Mutex<Vec<(String, Sender<bool>)>>,
+    checks: Mutex<Vec<String>>,
 }
 
 pub struct Site {
@@ -115,6 +117,11 @@ impl Site {
         self.shared.login_down.store(down, Ordering::SeqCst);
     }
 
+    /// ログインの入口は動いているが、画面は 503 を返す状態にする。
+    pub fn set_pages_down(&self, down: bool) {
+        self.shared.pages_down.store(down, Ordering::SeqCst);
+    }
+
     /// アプリ自身が出す接続の確認を、`answer` するまで待たせる。
     pub fn hold_checks(&self, holding: bool) {
         self.shared.holding.store(holding, Ordering::SeqCst);
@@ -166,6 +173,12 @@ impl Site {
         self.shared.hits.lock().unwrap().clone()
     }
 
+    /// アプリ自身が出した確認のうち、`path` 宛ての数。
+    pub fn checks(&self, path: &str) -> usize {
+        let checks = self.shared.checks.lock().unwrap();
+        checks.iter().filter(|check| *check == path).count()
+    }
+
     /// 受けた要求そのまま（1 行目とヘッダ）。
     pub fn requests(&self) -> Vec<String> {
         self.shared.requests.lock().unwrap().clone()
@@ -199,6 +212,9 @@ fn serve(stream: TcpStream, port: u16, kind: &Kind, state: &Shared) {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         // アプリ自身の確認は User-Agent を付けない。画面の要求とは分けて数える。
         let from_app = !head.to_ascii_lowercase().contains("| user-agent:");
+        if from_app {
+            state.checks.lock().unwrap().push(path.to_owned());
+        }
         let refused = from_app && state.holding.load(Ordering::SeqCst) && {
             let (sender, receiver) = channel();
             state.held.lock().unwrap().push((path.to_owned(), sender));
@@ -254,7 +270,8 @@ fn respond(
 ) -> String {
     let origin = format!("http://127.0.0.1:{port}");
     let login_down = path == "/auth/login" && state.login_down.load(Ordering::SeqCst);
-    if refused || login_down || state.unavailable.load(Ordering::SeqCst) {
+    let page_down = path != "/auth/login" && state.pages_down.load(Ordering::SeqCst);
+    if refused || login_down || page_down || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }
