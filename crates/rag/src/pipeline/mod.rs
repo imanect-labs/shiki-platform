@@ -2,7 +2,8 @@
 //!
 //! storage の outbox（Task 1.8）→ jobq（`rag_ingest` キュー）→ consumer
 //! （parse → chunk → embed → Qdrant/Tantivy/rag_chunk）の配線。取り込みの記録が無いファイルのまとめての
-//! 取り込み（[`backfill`]・D-126）も、リーダーが outbox へ少しずつ積む。
+//! 取り込み（[`backfill`]・D-126）も、リーダーが outbox へ少しずつ積む。索引の作り直しと突き合わせ（[`index_run`]）も
+//! リーダーが進める。
 //!
 //! # リーダー選出（advisory lock）
 //!
@@ -13,8 +14,10 @@
 
 pub mod backfill;
 pub mod consumer;
+pub mod index_run;
 pub mod indexer;
 pub mod job_state;
+mod node_lock;
 pub mod relay;
 mod streak;
 mod text_source;
@@ -138,6 +141,7 @@ async fn run_as_leader(
         relay: relay_streak,
         consume: consume_streak,
         backfill: backfill_streak,
+        index_run: index_run_streak,
     } = streaks;
     let relay_deps = Arc::clone(deps);
     let consume_deps = Arc::clone(deps);
@@ -174,6 +178,18 @@ async fn run_as_leader(
         }
     };
 
+    // 索引の作り直しと突き合わせ。1 文書・1 ページずつ進め、取り込みと検索に埋め込みの余力を残す。
+    let index_run_deps = Arc::clone(deps);
+    let index_run_loop = async move {
+        loop {
+            let result = index_run::step_once(&index_run_deps).await;
+            index_run_streak.observe(&result);
+            if !matches!(result, Ok(index_run::StepOutcome::Advanced)) {
+                tokio::time::sleep(index_run::IDLE).await;
+            }
+        }
+    };
+
     // どれも無限ループ。ロック接続の死活を監視し、切れたら返ってリーダー再選出へ。
     // 接続が生きたまま抜ける経路（select の他アーム完了）ではロック解放のため接続を返す。
     let health_loop = async move {
@@ -196,6 +212,7 @@ async fn run_as_leader(
         () = relay_loop => None,
         () = consume_loop => None,
         () = backfill_loop => None,
+        () = index_run_loop => None,
         conn = health_loop => conn,
     };
     // 接続がまだ生きている経路では advisory lock を明示解放する（sqlx は pool 返却時に

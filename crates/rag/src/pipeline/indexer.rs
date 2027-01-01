@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::job_state::{begin_job, finish_job};
 use super::text_source::{is_text_type, text_for_worker, TextForWorker};
-use super::{IngestMessage, PipelineDeps};
+use super::{node_lock, IngestMessage, PipelineDeps};
 use crate::chunker::{chunk_document, ChunkParams};
 use crate::embedding::EmbedInput;
 use crate::error::RagError;
@@ -316,6 +316,8 @@ async fn index_node(
     // 差替え: rag_chunk（正本）→ Qdrant → Tantivy。
     // 途中失敗はジョブ再試行で全段やり直し（決定的 ID により冪等）。
     // 版の解析品質（#44）はチャンクと同じトランザクションで書く（片方だけ残さない）。
+    // 索引の作り直しと同じ文書を同時に書かない。
+    let _guard = node_lock::lock(message.node_id).await;
     let quality = VersionQuality::new(parsed.quality, &chunks, chunk_params.max_leaf_chars);
     let signals = quality.signals();
     store::replace_chunks_with_quality(
@@ -463,6 +465,7 @@ async fn retag_node(
         return Ok(IndexOutcome::Skipped("not-indexable"));
     }
 
+    let _guard = node_lock::lock(message.node_id).await;
     let authz_tags = compute_authz_tags(deps, ctx, message.node_id).await?;
     store::update_tags(&deps.pool, ctx, message.node_id, &authz_tags).await?;
     deps.vector
@@ -497,6 +500,7 @@ async fn remove_node(
             return Ok(IndexOutcome::Skipped("superseded"));
         }
     }
+    let _guard = node_lock::lock(message.node_id).await;
     deps.vector.delete_node(ctx, message.node_id).await?;
     let deps2 = Arc::clone(deps);
     let ctx2 = ctx.clone();
@@ -509,7 +513,7 @@ async fn remove_node(
 }
 
 /// authz_tags = file 自身 ＋ 祖先フォルダ群（名前空間化のまま・PIT-1 (b)）。
-async fn compute_authz_tags(
+pub(super) async fn compute_authz_tags(
     deps: &Arc<PipelineDeps>,
     ctx: &AuthContext,
     node_id: Uuid,
@@ -527,7 +531,7 @@ async fn compute_authz_tags(
 }
 
 /// Tantivy 差替え（同期 API のため spawn_blocking）。
-async fn replace_fulltext(
+pub(super) async fn replace_fulltext(
     deps: &Arc<PipelineDeps>,
     ctx: &AuthContext,
     node_id: Uuid,

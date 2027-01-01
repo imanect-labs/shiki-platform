@@ -499,8 +499,13 @@ pub async fn purge_tenant(conn: &mut PgConnection, tenant_id: &str) -> Result<u6
     // まとめての取り込みの進み具合（D-126）。
     let backfills = sqlx::query("delete from rag_backfill where tenant_id = $1")
         .bind(tenant_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    let index_runs = sqlx::query("delete from rag_index_run where tenant_id = $1")
+        .bind(tenant_id)
         .execute(conn)
         .await?
         .rows_affected();
-    Ok(chunks + blocks + quality + jobs + backfills)
+    Ok(chunks + blocks + quality + jobs + backfills + index_runs)
 }
