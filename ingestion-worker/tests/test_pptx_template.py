@@ -873,6 +873,28 @@ def test_a_mark_in_a_shape_name_is_told_when_reading(client, where):
     assert fill(client, data, output=False)["problems"][0]["code"] == "template_error"
 
 
+def test_a_mistake_in_a_shared_layout_is_told_once(client):
+    """共有するレイアウトの誤りは 1 回だけ返し、使うページをまとめて示す。どのページも作れない。"""
+    prs = template()
+    layout = prs.slides[0].slide_layout
+    layout.shapes[0].name = "{{件数}}"
+    layout.shapes[1].text_frame.text = "{{日付}}"
+    for _ in range(2):
+        prs.slides.add_slide(layout)
+    last = len(prs.slides)
+    shapes_of(prs.slides[0])["題"].name = "{{題}}"
+    data = save(prs)
+    users = [n for n, s in enumerate(prs.slides, 1) if s.slide_layout.part is layout.part]
+    pages = read(client, data)["pages"]
+    first = pages[users[0] - 1]["problems"]
+    assert sorted(p["shape"] for p in first) == ["", "{{件数}}", "{{題}}"]
+    together = f"（{'・'.join(map(str, users))} ページに共通）"
+    assert [together in p["message"] for p in first if p["shape"] != "{{題}}"] == [True, True]
+    assert all(page["problems"] == [] for page in pages[1:])
+    refused = fill(client, data, output=False, page=last)["problems"]
+    assert {p["code"] for p in refused} == {"template_error"}
+
+
 def test_a_mark_in_alt_text_is_not_an_error(client):
     """代替テキストはできたファイルから消すので、{{ }} があっても誤りにしない。"""
     prs = template()

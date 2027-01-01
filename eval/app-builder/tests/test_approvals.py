@@ -79,6 +79,21 @@ def test_a_changed_request_with_the_same_call_id_is_decided_again():
     assert [a["input_sha256"] for a in fake.approvals][-2:] == ["h1", "h2"]
 
 
+def test_the_same_input_for_another_tool_is_decided_again():
+    """同じ ID・同じ中身のままツールだけが変わった要求には、もう一度答える。"""
+    sent = []
+
+    class Client:
+        def approve(self, thread_id, run_id, **decision):
+            sent.append((decision["tool_name"], decision["approved"]))
+
+    log = ApprovalLog()
+    policy = ApprovalPolicy(frozenset({"fs_append"}))
+    for name in ("fs_append", "fs_write", "fs_append"):
+        handle_request(Client(), "th", "run", {**REQ, "name": name}, policy, log)
+    assert sent == [("fs_append", True), ("fs_write", False)]
+
+
 def test_listed_tools_are_approved():
     fake = ChatFake()
     c, th, run_id = _thread(fake)

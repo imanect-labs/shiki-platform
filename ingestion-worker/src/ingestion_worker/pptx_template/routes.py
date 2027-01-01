@@ -15,7 +15,7 @@ from ..parse import ParseSlots
 from ..settings import get_settings
 from . import fill as filling
 from .marks import Marks
-from .model import open_template, read_page, text_capacity
+from .model import Page, Problem, open_template, read_page, text_capacity
 from .package import TemplateError
 
 logger = logging.getLogger(__name__)
@@ -170,7 +170,10 @@ def read(req: TemplateRequest) -> ReadResponse:
         prs = open_template(data)
         total = len(prs.slides)
         marks = Marks()
-        pages = [_page_info(prs, number, marks) for number in range(1, min(total, _MAX_PAGES) + 1)]
+        numbers = range(1, min(total, _MAX_PAGES) + 1)
+        found = [read_page(prs, number, marks) for number in numbers]
+        problems = _told_once([problem for page in found for problem in page.problems])
+        pages = [_page_info(page, problems.get(page.number, [])) for page in found]
     except TemplateError as exc:
         raise _refuse(exc.code, exc.message) from exc
     except (
@@ -192,8 +195,28 @@ def read(req: TemplateRequest) -> ReadResponse:
 _UNREADABLE = "見本を読めません。PowerPoint で開いて保存し直してください。"
 
 
-def _page_info(prs: Any, number: int, marks: Marks) -> PageInfo:
-    page = read_page(prs, number, marks)
+def _told_once(problems: list[Problem]) -> dict[int, list[ProblemInfo]]:
+    """ページごとの誤り。共有するレイアウトやマスターの誤りは、最初のページで 1 回だけ知らせる。"""
+    pages: dict[tuple, list[int]] = {}
+    for p in problems:
+        pages.setdefault((p.shared or p.page, p.shape, p.code, p.message), []).append(p.page)
+    told: dict[int, list[ProblemInfo]] = {}
+    for p in problems:
+        same = pages[p.shared or p.page, p.shape, p.code, p.message]
+        if p.page != same[0]:
+            continue
+        message = p.message
+        if len(same) > 1:
+            message += f"（{'・'.join(map(str, same))} ページに共通）"
+        told.setdefault(p.page, []).append(
+            ProblemInfo(
+                page=p.page, shape=p.shape, code=p.code, message=message, blocking=p.blocking
+            )
+        )
+    return told
+
+
+def _page_info(page: Page, problems: list[ProblemInfo]) -> PageInfo:
     broken = {p.shape for p in page.problems if p.blocking}
     slots = []
     for slot in page.slots:
@@ -205,11 +228,11 @@ def _page_info(prs: Any, number: int, marks: Marks) -> PageInfo:
                 info.columns, info.max_rows = filling.table_info(slot, page.slide.part)
         slots.append(info)
     return PageInfo(
-        page=number,
+        page=page.number,
         usage=page.usage,
         slots=slots,
         values=[ValueInfo(name=n, used_in=" ／ ".join(c)) for n, c in page.values.items()],
-        problems=[ProblemInfo(**vars(p)) for p in page.problems],
+        problems=problems,
     )
 
 

@@ -533,8 +533,8 @@ flowchart LR
   `tenant.allow_autonomous_bypass=false` の org キャップで禁止可・違反は明示エラー/警告でクランプ）。
   モード→`ApprovalPolicy` の写像は `crates/chat/src/autonomous.rs` に集約。read-only（web_search/web_fetch/
   doc_search/doc_read）はどのモードでも止まらない。**skill はモードを緩められない**（Task 6.9 不変条件維持）。
-  承認は、利用者が見た入力のハッシュに結び付ける（台帳の鍵 = 呼び出しの ID ＋ハッシュ）。run が再開して中身が
-  変わったら求め直す。
+  承認は、利用者が見たツールと入力のハッシュに結び付ける（台帳の鍵 = 呼び出しの ID ＋ツール名＋ハッシュ）。run が
+  再開してツールか中身が変わったら求め直す。
   実行中の緩和は **run の actor 本人による設定のみ有効**（共有スレッドの別編集者が他人の権限の run の承認を
   緩められない・confused-deputy 防御）。
 - **共有した会話のツール結果と生成中の配信（#386・D-214）**:

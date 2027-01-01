@@ -2198,7 +2198,7 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     assert!(r.is_err(), "監査の失敗は承認 API の失敗になる: {r:?}");
     assert_eq!(
         store
-            .poll_approval(res.run_id, "tc-x", &serde_json::json!({}))
+            .poll_approval(res.run_id, "tc-x", "shell", &serde_json::json!({}))
             .await
             .unwrap(),
         None,
@@ -2327,7 +2327,10 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
 
     // 再起動: 同じ ID で、同じ中身ならそのまま続け、違う中身なら決定を待つ（誰も答えなければ却下）。
     assert_eq!(
-        store.poll_approval(run_id, "call_0", &new).await.unwrap(),
+        store
+            .poll_approval(run_id, "call_0", "pptx.create", &new)
+            .await
+            .unwrap(),
         None,
         "変わった中身への決定は、まだ無い"
     );
@@ -2340,6 +2343,118 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
     // 新しい中身を承認すれば進む。
     let again = approver(claim().await, 20_000);
     assert_eq!(answer(again, new.clone()).await, yes);
+}
+
+/// 同じ ID・同じ中身のままツールだけが変わったら、前のツールへの承認は使わない。
+#[tokio::test]
+async fn an_approval_is_not_reused_for_another_tool() {
+    let Some(pool) = setup().await else { return };
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let store = ChatStore::connect(pool, Arc::new(AllowAll::new()), None)
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(&c, "ツールの入れ替わり", false, None, None)
+        .await
+        .unwrap();
+    let run_id = store
+        .post_message(&c, thread.id, "書いて", &[], None, None, false, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let run = store.claim_run(run_id, "w", 30).await.unwrap().unwrap();
+    let input = serde_json::json!({ "name": "memo.md", "content": "追記" });
+    let sha = chat::approval_input_sha256(&input);
+    let (store, c, input, sha) = (&store, &c, &input, sha.as_str());
+    let ask = |tool: &'static str| async move {
+        store
+            .set_pending_approval(run_id, run.fencing_token, "call_0", tool, input)
+            .await
+            .unwrap();
+    };
+    let submit = |tool: &'static str, approved: bool| async move {
+        store
+            .submit_approval(
+                c,
+                thread.id,
+                run_id,
+                "call_0",
+                tool,
+                Some(sha),
+                approved,
+                None,
+            )
+            .await
+    };
+    let decided = |tool: &'static str| async move {
+        store
+            .poll_approval(run_id, "call_0", tool, input)
+            .await
+            .unwrap()
+    };
+
+    ask("fs_append").await;
+    assert!(submit("fs_append", true).await.unwrap());
+    assert_eq!(decided("fs_append").await, Some(true));
+    assert_eq!(decided("fs_write").await, None, "追記への承認は効かない");
+
+    // 入れ替わったツールには、前の決定と別に答えられる。前のカードからの決定は受け付けない。
+    ask("fs_write").await;
+    assert!(submit("fs_append", true).await.is_err());
+    assert!(submit("fs_write", false).await.unwrap(), "重複とみなさない");
+    assert_eq!(decided("fs_write").await, Some(false));
+    assert_eq!(decided("fs_append").await, Some(true));
+
+    // 承認待ちが消えた後の二重送信も、ツールごとに見分ける。
+    store
+        .clear_pending_approval(run_id, run.fencing_token)
+        .await
+        .unwrap();
+    assert!(!submit("fs_append", true).await.unwrap());
+    assert!(submit("fs_delete", true).await.is_err());
+}
+
+/// 前の版が出した（ハッシュの無い）承認の要求への決定は、記録せずに断る。
+#[tokio::test]
+async fn a_decision_for_a_request_from_the_previous_version_is_refused() {
+    let Some(pool) = setup().await else { return };
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll::new()), None)
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(&c, "更新の前", false, None, None)
+        .await
+        .unwrap();
+    let run_id = store
+        .post_message(&c, thread.id, "作って", &[], None, None, false, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    sqlx::query("UPDATE generation_run SET pending_approval = $2 WHERE run_id = $1")
+        .bind(run_id)
+        .bind(serde_json::json!({ "tool_call_id": "call_0", "tool_name": "fs_write" }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let sha = chat::approval_input_sha256(&serde_json::json!({}));
+    for seen in [None, Some(sha.as_str())] {
+        let late = store
+            .submit_approval(
+                &c, thread.id, run_id, "call_0", "fs_write", seen, true, None,
+            )
+            .await;
+        assert!(
+            matches!(&late, Err(ChatError::Invalid(m)) if m.contains("求め直す")),
+            "{late:?}"
+        );
+    }
+    let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM run_approval WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 0);
 }
 
 /// 決定の照合とワーカーの書き換えが重なったら、書き換えを待ってから照合する。
@@ -2399,7 +2514,10 @@ async fn a_decision_waits_for_a_request_being_replaced() {
         matches!(&late, Err(ChatError::Invalid(m)) if m.contains("変わりました")),
         "{late:?}"
     );
-    let decided = store.poll_approval(run_id, "call_0", &shown).await.unwrap();
+    let decided = store
+        .poll_approval(run_id, "call_0", "pptx.create", &shown)
+        .await
+        .unwrap();
     assert_eq!(decided, None);
 }
 
@@ -2454,13 +2572,19 @@ async fn a_decision_for_an_outdated_card_is_refused() {
         );
     }
     for input in [&shown, &asked] {
-        let decided = store.poll_approval(run_id, "call_0", input).await.unwrap();
+        let decided = store
+            .poll_approval(run_id, "call_0", "pptx.create", input)
+            .await
+            .unwrap();
         assert_eq!(decided, None);
     }
     assert!(store.pending_approval(run_id).await.unwrap().is_some());
     assert!(submit(Some(&asked)).await.unwrap());
     assert_eq!(
-        store.poll_approval(run_id, "call_0", &asked).await.unwrap(),
+        store
+            .poll_approval(run_id, "call_0", "pptx.create", &asked)
+            .await
+            .unwrap(),
         Some(true)
     );
 }

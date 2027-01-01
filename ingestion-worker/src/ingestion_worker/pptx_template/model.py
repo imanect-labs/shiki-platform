@@ -36,6 +36,8 @@ class Problem:
     code: str
     message: str
     blocking: bool = True
+    # いくつものページで使うレイアウトやマスターの誤りなら、その部品の名前。
+    shared: str = ""
 
 
 @dataclass
@@ -172,8 +174,10 @@ class _Reader:
             notes = slide.notes_slide.notes_text_frame.text.strip()
         self.page = Page(number, slide, notes[:_MAX_NOTE])
 
-    def problem(self, shape: str, code: str, message: str, blocking: bool = True) -> None:
-        found = Problem(self.page.number, shape, code, message, blocking)
+    def problem(
+        self, shape: str, code: str, message: str, blocking: bool = True, shared: str = ""
+    ) -> None:
+        found = Problem(self.page.number, shape, code, message, blocking, shared)
         if found not in self.page.problems:
             self.page.problems.append(found)
 
@@ -419,35 +423,36 @@ class _Reader:
             for ctx in text_contexts(placed, slide.part)
             for p in ctx.body.iter(qn("a:p"))
         }
-        roots = [
-            slide._element,
-            slide.slide_layout._element,
-            slide.slide_layout.slide_master._element,
-        ]  # noqa: SLF001
-        found = any(
-            "{{" in "".join(t.text or "" for t in p.iter(qn("a:t")))
-            for root in roots
-            for p in root.iter(qn("a:p"))
-            if p not in reached
-        )
         layout = slide.slide_layout
         parts = (slide.part, layout.part, layout.slide_master.part)
-        found = found or any(map(self.marks.related, parts))
-        if found:
+        shared = {part: str(part.partname) for part in parts[1:]}
+
+        def unreachable(part: Any) -> bool:
+            return self.marks.related(part) or any(
+                "{{" in "".join(t.text or "" for t in p.iter(qn("a:t")))
+                for p in part._element.iter(qn("a:p"))  # noqa: SLF001
+                if p not in reached
+            )
+
+        found = next(filter(unreachable, parts), None)
+        if found is not None:
             self.problem(
                 "",
                 "unreachable_value",
                 "スライド マスター、SmartArt、グラフなど、値を入れられない所に {{ }} があります。"
                 "ページの上のテキスト ボックスに書いてください。",
+                shared=shared.get(found, ""),
             )
-        for name in (name for part in parts for name in self.marks.shapes(part)):
-            where = f"図形「{name}」の名前か設定" if name else "ページやレイアウトの名前か設定"
-            self.problem(
-                name,
-                "unreachable_value",
-                f"{where}に {{{{ }}}} があります。"
-                "{{ }} を消して、値は図形の中の文に書いてください。",
-            )
+        for part in parts:
+            for name in self.marks.shapes(part):
+                where = f"図形「{name}」の名前か設定" if name else "ページやレイアウトの名前か設定"
+                self.problem(
+                    name,
+                    "unreachable_value",
+                    f"{where}に {{{{ }}}} があります。"
+                    "{{ }} を消して、値は図形の中の文に書いてください。",
+                    shared=shared.get(part, ""),
+                )
 
 
 def read_page(prs: Any, number: int, marks: Marks) -> Page | None:

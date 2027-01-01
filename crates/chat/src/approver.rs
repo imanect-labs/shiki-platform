@@ -316,7 +316,7 @@ impl Approver for DbApprover {
             // 決定が入っていれば適用する。
             if let Ok(Some(approved)) = self
                 .store
-                .poll_approval(self.run_id, tool_call_id, input)
+                .poll_approval(self.run_id, tool_call_id, name, input)
                 .await
             {
                 self.resume_running().await;

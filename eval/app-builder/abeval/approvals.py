@@ -5,8 +5,8 @@
   変えない（承認の口 `POST /threads/{id}/runs/{run_id}/approvals` を本人として叩くだけ）。
 - 本文は `{tool_call_id, tool_name, input_sha256, approved}`。`tool_name` と `input_sha256` は、承認の要求
   （SSE の `approval_requested`）の `name` と `input_sha256` をそのまま送る（製品は食い違えば 400 を返す）。
-- 要求・ツールの名前・決定をすべて記録する（S9）。同じ要求（run・`tool_call_id`・`input_sha256` の組）が SSE の
-  読み直しで重ねて届いても、決めるのは 1 回だけ。中身が変わった要求は新しい要求として決める。
+- 要求・ツールの名前・決定をすべて記録する（S9）。同じ要求（run・`tool_call_id`・ツール名・`input_sha256` の組）が SSE の
+  読み直しで重ねて届いても、決めるのは 1 回だけ。ツールか中身が変わった要求は新しい要求として決める。
 - 承認なしに副作用のあるツールが成功した（承認の要求が無いのに結果が ok）ものは、重大な失敗として数える
   （requires_confirmation の抜けを見つける網）。
 """
@@ -40,7 +40,7 @@ class ApprovalLog:
 
     @staticmethod
     def _key(event: Mapping, run_id: str) -> tuple:
-        return run_id, event.get("tool_call_id"), event.get("input_sha256")
+        return run_id, event.get("tool_call_id"), event.get("name"), event.get("input_sha256")
 
     def seen(self, event: Mapping, run_id: str) -> bool:
         return self._key(event, run_id) in self._seen

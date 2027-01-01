@@ -32,9 +32,10 @@ fn map_db(e: &sqlx::Error) -> ChatError {
 ///
 /// 呼び出しの ID だけでは、run が再開して同じ ID の呼び出しの中身が変わったとき（資料の集計が新しい値に
 /// なったなど）に、前の中身への承認がそのまま使われる。利用者が見た入力のハッシュを鍵に含め、中身が違えば
-/// 決定の無い要求として承認を求め直す。
-fn ledger_key(tool_call_id: &str, input_sha256: &str) -> String {
-    format!("{tool_call_id}#{input_sha256}")
+/// 決定の無い要求として承認を求め直す。ツール名も含める。同じ ID・同じ入力のままツールだけが変わったとき
+/// （追記が全文の書き換えになったなど）に、別の操作への承認を使わせないため。
+fn ledger_key(tool_call_id: &str, tool_name: &str, input_sha256: &str) -> String {
+    format!("{tool_call_id}#{tool_name}#{input_sha256}")
 }
 
 /// 承認を求める入力のハッシュ（SSE の承認要求・承認待ちの記録・台帳の鍵で同じ値を使う）。
@@ -106,10 +107,7 @@ impl ChatStore {
                 let text = |key: &str| p.get(key).and_then(|v| v.as_str());
                 Some((text("tool_name")?.to_string(), text("input_sha256")))
             });
-        let seen_call = seen_input.map_or_else(
-            || tool_call_id.to_string(),
-            |sha| ledger_key(tool_call_id, sha),
-        );
+        let seen_call = seen_input.map(|sha| ledger_key(tool_call_id, claimed_tool_name, sha));
         let Some((tool_name, asked_input)) = asked else {
             // 先勝ちで既に決定済み（承認待ちが消えた直後の二重送信）は no-op として受ける。
             let decided: Option<String> = sqlx::query_scalar(
@@ -142,17 +140,19 @@ impl ChatStore {
         }
         // 画面が見せた中身と、いま承認を待つ中身が違う決定は記録しない（run が再開して中身が変わった後に、古い
         // カードから届いたもの）。台帳の鍵も見せた中身から作るので、この後に要求が変わっても新しい中身には効かない。
-        // ハッシュの無い要求は、前の版のワーカーが出したもの。
-        let decided_call = match asked_input {
-            Some(asked) if seen_input != Some(asked) => {
-                tracing::info!(%run_id, "承認の対象の中身が、画面の見せたものと違う（400）");
-                return Err(ChatError::Invalid(
-                    "承認を求めている中身が変わりました。新しく表示された内容を確かめてください"
-                        .into(),
-                ));
-            }
-            Some(_) => seen_call,
-            None => tool_call_id.to_string(),
+        let Some(asked_input) = asked_input else {
+            // ハッシュの無い要求は、前の版のワーカーが出したもの。記録しても、引き継いだワーカーは読まない。
+            tracing::info!(%run_id, "前の版が出した承認の要求への決定（400）");
+            return Err(ChatError::Invalid(
+                "システムの更新の前に出た承認の要求です。まもなく承認を求め直すので、新しく表示された内容を確かめてください"
+                    .into(),
+            ));
+        };
+        let Some(decided_call) = seen_call.filter(|_| seen_input == Some(asked_input)) else {
+            tracing::info!(%run_id, "承認の対象の中身が、画面の見せたものと違う（400）");
+            return Err(ChatError::Invalid(
+                "承認を求めている中身が変わりました。新しく表示された内容を確かめてください".into(),
+            ));
         };
         let tool_name = tool_name.as_str();
         let decision = if approved { "approved" } else { "rejected" };
@@ -203,11 +203,12 @@ impl ChatStore {
     }
 
     /// あるツール呼び出しの決定を引く（待機中ワーカーのポーリング用・`Some(approved)`）。
-    /// 決定は、利用者が見た `input` へのものだけを返す（[`ledger_key`]）。
+    /// 決定は、利用者が見たツールと `input` へのものだけを返す（[`ledger_key`]）。
     pub async fn poll_approval(
         &self,
         run_id: Uuid,
         tool_call_id: &str,
+        tool_name: &str,
         input: &serde_json::Value,
     ) -> Result<Option<bool>, ChatError> {
         let d: Option<String> = sqlx::query_scalar(
@@ -215,7 +216,11 @@ impl ChatStore {
             "SELECT decision FROM run_approval WHERE run_id = $1 AND tool_call_id = $2",
         )
         .bind(run_id)
-        .bind(ledger_key(tool_call_id, &approval_input_sha256(input)))
+        .bind(ledger_key(
+            tool_call_id,
+            tool_name,
+            &approval_input_sha256(input),
+        ))
         .fetch_optional(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
