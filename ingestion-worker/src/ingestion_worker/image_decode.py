@@ -13,12 +13,12 @@ CPU 時間とメモリに上限を付ける。1 枚が壊れていても、worke
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
 import signal
 import struct
+import subprocess
 import sys
 import zlib
 from dataclasses import dataclass
@@ -80,8 +80,12 @@ def sniff_format(data: bytes) -> str | None:
     return None
 
 
-async def decode_image(data: bytes, limits: DecodeLimits) -> Image:
-    """画像を子プロセスで展開し、向きを直した RGB の画像を返す。"""
+def decode_image(data: bytes, limits: DecodeLimits) -> Image:
+    """画像を子プロセスで展開し、向きを直した RGB の画像を返す（終わるまでスレッドを塞ぐ）。
+
+    asyncio の子プロセスは使わない。時間切れで読むのをやめた後に出力が詰まっていると、kill しても
+    `wait()` が戻らず、画像の枠が二度と空かなくなる。`subprocess.run` は kill の後、出力を待たない。
+    """
     from PIL import Image
 
     if not data:
@@ -93,33 +97,30 @@ async def decode_image(data: bytes, limits: DecodeLimits) -> Image:
         )
     args = [image_format, limits.max_side, limits.max_pixels]
     args += [limits.cpu_seconds, limits.memory_bytes]
-    process = await asyncio.create_subprocess_exec(
-        # -I: 環境変数やカレントディレクトリから余計なコードを読み込まない。
-        *(sys.executable, "-I", "-m", "ingestion_worker.image_decode", *map(str, args)),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        # 共有トークンなど、親の環境変数を渡さない。
-        env={"PATH": os.defpath},
-    )
     try:
-        async with asyncio.timeout(limits.timeout_seconds):
-            output, stderr = await process.communicate(data)
-    except TimeoutError as exc:
+        process = subprocess.run(
+            # -I: 環境変数やカレントディレクトリから余計なコードを読み込まない。
+            [sys.executable, "-I", "-m", "ingestion_worker.image_decode", *map(str, args)],
+            input=data,
+            capture_output=True,
+            timeout=limits.timeout_seconds,
+            check=False,
+            # 共有トークンなど、親の環境変数を渡さない。
+            env={"PATH": os.defpath},
+        )
+    except subprocess.TimeoutExpired as exc:
         raise ImageDecodeUnavailableError(
             "image_decode_stalled", "画像の展開が時間内に終わりませんでした"
         ) from exc
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
 
     if process.returncode == -signal.SIGXCPU:
         raise ImageRejectedError("image_decode_timeout", "画像の展開に時間がかかりすぎます")
-    header, _, pixels = output.partition(b"\n")
+    header, _, pixels = process.stdout.partition(b"\n")
     if process.returncode != 0 or not header:
         logger.warning(
-            "画像の展開の子プロセスが異常終了: code=%s stderr=%r", process.returncode, stderr[-500:]
+            "画像の展開の子プロセスが異常終了: code=%s stderr=%r",
+            process.returncode,
+            process.stderr[-500:],
         )
         if process.returncode in _CRASHES:
             raise ImageRejectedError("invalid_image", _BROKEN_DETAIL)

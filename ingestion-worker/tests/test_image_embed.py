@@ -10,7 +10,9 @@ import io
 import os
 import signal
 import struct
+import subprocess
 import threading
+import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -572,19 +574,44 @@ def test_decoder_limits_stop_only_that_image(
     assert _post(image_client, _PNG).status_code == 200
 
 
-def test_wall_clock_timeout_kills_the_child(monkeypatch) -> None:
-    children = []
-    original = asyncio.create_subprocess_exec
+def _replace_child(monkeypatch, script: str) -> list[subprocess.Popen]:
+    """展開の子プロセスを、別の振る舞いをする Python に差し替える。"""
+    children: list[subprocess.Popen] = []
+    original = subprocess.Popen
 
-    async def spy(*args, **kwargs):
-        children.append(await original(*args, **kwargs))
+    def replaced(args, **kwargs):
+        children.append(original([args[0], "-c", f"import os, signal, sys; {script}"], **kwargs))
         return children[-1]
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    limits = image_decode.DecodeLimits(1000, 10**6, 5, 10**9, 0.001)
-    with pytest.raises(image_decode.ImageDecodeUnavailableError):
-        asyncio.run(image_decode.decode_image(_PNG, limits))
+    monkeypatch.setattr(subprocess, "Popen", replaced)
+    return children
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "signal.pause()",
+        # 出力が詰まったまま止まらない。後始末が出力を待つと、ここで永久に戻らない。
+        "[sys.stdout.buffer.write(b'y' * 10**6) for _ in iter(int, 1)]",
+        # 孫プロセスが出力の口を握ったまま残る。
+        "os.fork(); signal.alarm(20); signal.pause()",
+    ],
+    ids=["silent", "flooding", "grandchild"],
+)
+def test_timed_out_child_is_killed_and_the_slot_returns(
+    image_client, image_env, script: str
+) -> None:
+    image_env.setenv("IMAGE_STEP_TIMEOUT_SECONDS", "0.5")
+    get_settings.cache_clear()
+    with pytest.MonkeyPatch.context() as patch:
+        children = _replace_child(patch, script)
+        started = time.monotonic()
+        assert _error(_post(image_client, _PNG)) == (503, "image_decode_stalled")
+        assert time.monotonic() - started < 10
     assert [c.returncode for c in children] == [-signal.SIGKILL]
+    image_env.delenv("IMAGE_STEP_TIMEOUT_SECONDS")
+    get_settings.cache_clear()
+    assert _post(image_client, _PNG).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -598,12 +625,7 @@ def test_wall_clock_timeout_kills_the_child(monkeypatch) -> None:
 def test_abnormal_exit_blames_the_image_only_for_crashes(
     image_client, monkeypatch, script: str, expected: tuple[int, str]
 ) -> None:
-    original = asyncio.create_subprocess_exec
-
-    async def replaced(python, *_args, **kwargs):
-        return await original(python, "-c", f"import os, signal; {script}", **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", replaced)
+    _replace_child(monkeypatch, script)
     assert _error(_post(image_client, _PNG)) == expected
 
 
@@ -617,15 +639,15 @@ def test_wall_clock_timeout_is_retryable(image_client, image_env) -> None:
 
 def test_child_gets_neither_the_token_nor_the_parent_environment(image_env, monkeypatch) -> None:
     seen: dict = {}
-    original = asyncio.create_subprocess_exec
+    original = subprocess.Popen
 
-    async def spy(*args, **kwargs):
+    def spy(*args, **kwargs):
         seen.update(kwargs["env"])
-        return await original(*args, **kwargs)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(subprocess, "Popen", spy)
     limits = image_decode.DecodeLimits(1000, 10**6, 5, 10**9, 30)
-    asyncio.run(image_decode.decode_image(_PNG, limits))
+    image_decode.decode_image(_PNG, limits)
     assert set(seen) == {"PATH"}
 
 

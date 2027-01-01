@@ -7,6 +7,8 @@
 失敗は 2 種類に分けて返す。
 - 422: その画像が処理できない（種類違い・壊れている・大きすぎる）。送り直しても直らない
 - 503: いまは処理できない（混んでいる・時間切れ・モデルが読めない）。後で送り直せる
+
+ほかに、本文を読む前の関門（request_guard.py）が 401・413・408 を返す（408 は後で送り直せる）。
 """
 
 from __future__ import annotations
@@ -166,8 +168,8 @@ async def _embed_image(req: EmbedImageRequest, settings: Settings) -> EmbedImage
             memory_bytes=settings.image_decode_memory_bytes,
             timeout_seconds=settings.image_step_timeout_seconds,
         )
-        image = await decode_image(data, limits)
-        # 読み込みと推論は重い同期処理なので、スレッドで行いイベントループを止めない。
+        # 展開の待ちも推論も同期処理なので、スレッドで行いイベントループを止めない。
+        image = await asyncio.to_thread(decode_image, data, limits)
         vector = await asyncio.to_thread(lambda: _model().encode_image(image))
         span.set_attribute("worker.dimension", len(vector))
     return _response(vector, settings)
