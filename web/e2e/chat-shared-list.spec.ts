@@ -73,15 +73,6 @@ test("共有された会話が相手の履歴の「共有」に出て、開け�
   await expect(viewRow.getByRole("link")).toHaveAttribute("aria-current", "page");
   if (SHOTS) await bob.screenshot({ path: `${SHOTS}/shared-threads-pc.png` });
 
-  // 開いたままでも、タブが表に戻ると、あとから増えた共有が出る。
-  const laterTitle = uniqueName("あとから共有した会話");
-  const laterId = await createThread(page, laterTitle);
-  await setShare(page, "POST", laterId, { type: "user", id: bobId }, "viewer");
-  await bob.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  // 直前に取り直していると、次は最短の間隔（30 秒）の後になる。
-  await expect(bob.getByRole("listitem").filter({ hasText: laterTitle })).toBeVisible({ timeout: 40_000 });
-  await expect(bob.getByRole("listitem").filter({ hasText: viewTitle })).toBeVisible();
-
   // スマホのドロワでも同じ一覧が出て、横にはみ出さない。
   const phoneCtx = await browser.newContext({
     storageState: await bobCtx.storageState(),
@@ -107,13 +98,23 @@ test("共有された会話が相手の履歴の「共有」に出て、開け�
   await expect(phone).toHaveURL(new RegExp(`/c/${viewId}$`), { timeout: 30_000 });
   await expect(drawer).toHaveCount(0);
 
-  // 外すと、読み直したときに消える（選んだ種類は覚えている）。
+  // 共有を外し、別の会話を共有する。種類を選び直すと一覧を読み直し、外した会話は消えて新しい会話が出る。
+  const laterTitle = uniqueName("あとから共有した会話");
+  const laterId = await createThread(page, laterTitle);
   await setShare(page, "DELETE", viewId, { type: "user", id: bobId }, "viewer");
+  await setShare(page, "POST", laterId, { type: "user", id: bobId }, "viewer");
+  await bob.getByRole("tab", { name: "すべて" }).click();
+  await bob.getByRole("tab", { name: "共有された会話" }).click();
+  const list = bob.getByRole("listitem");
+  await expect(list.filter({ hasText: laterTitle })).toBeVisible();
+  await expect(list.filter({ hasText: editTitle })).toBeVisible();
+  await expect(list.filter({ hasText: viewTitle })).toHaveCount(0);
+
+  // 画面を読み直しても同じ（選んだ種類は覚えている）。
   await bob.goto("/");
-  await expect(bob.getByRole("listitem").filter({ hasText: editTitle })).toBeVisible({ timeout: 20_000 });
+  await expect(list.filter({ hasText: editTitle })).toBeVisible({ timeout: 20_000 });
   await expect(bob.getByText(viewTitle)).toHaveCount(0);
 });
-
 test("共有された会話を読み込めないときは、失敗ともう一度読み込む操作を出す（#649）", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginViaKeycloak(page);
@@ -177,99 +178,12 @@ test("続きの読み込みに失敗しても、読み込み済みの会話は�
   await expect(alert).toHaveCount(0);
 });
 
-test("続きまで読み込んだ後に表へ戻ると、途中に増えた共有が出て、外れた共有が消える（#649）", async ({ page }) => {
+test("短いページや 0 件のページに続きが付いても、見つかるまで続けて頼み、止まったら押して探せる（#649）", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginViaKeycloak(page);
+  // 見られる会話が上限に届いた人への応答: 1 往復で候補を 10 ずつ見て、見える会話だけを返す（続きの位置は見た所まで）。
   const base = Date.now();
-  // n 分前に更新された会話（一覧は新しい順）。続きの位置は「最後に返した n」。
-  let shared = Array.from({ length: 50 }, (_, i) => (i + 1) * 2);
-  await page.route(LIST, (route) => {
-    const q = new URL(route.request().url()).searchParams;
-    const after = Number(q.get("cursor")?.slice(1) ?? 0);
-    const limit = Number(q.get("limit"));
-    const rest = shared.filter((n) => n > after).sort((a, b) => a - b);
-    const got = rest.slice(0, limit);
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        items: got.map((n) => ({
-          id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-          title: `共有の会話 ${n} 番`,
-          owner_name: "Alice",
-          my_role: "viewer",
-          updated_at: new Date(base - n * 60_000).toISOString(),
-        })),
-        next_cursor: rest.length > limit ? `c${got[got.length - 1]}` : null,
-      }),
-    });
-  });
-  await page.goto("/");
-  await page.getByRole("tab", { name: "共有された会話" }).click();
-  await page.getByText("共有の会話 60 番").scrollIntoViewIfNeeded();
-  await expect(page.getByText("共有の会話 100 番")).toHaveCount(1);
-
-  shared = [...shared.filter((n) => n !== 90), 81];
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByText("共有の会話 81 番")).toHaveCount(1);
-  await expect(page.getByText("共有の会話 90 番")).toHaveCount(0);
-  await expect(page.getByText("共有の会話 100 番")).toHaveCount(1);
-});
-
-test("取り直しに失敗しても表示中の一覧は残り、失敗ともう一度読み込む操作が出る。続けては頼まない（#649）", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginViaKeycloak(page);
-  let failing = false;
-  let title = "取り直す前の題名";
-  let asked = 0;
-  await page.route(LIST, (route) => {
-    asked += 1;
-    if (failing) return route.fulfill({ status: 500, contentType: "application/json", body: '{"status":500}' });
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        items: [
-          {
-            id: "00000000-0000-4000-8000-000000000001",
-            title,
-            owner_name: "Alice",
-            my_role: "viewer",
-            updated_at: new Date().toISOString(),
-          },
-        ],
-        next_cursor: null,
-      }),
-    });
-  });
-  await page.goto("/");
-  await page.getByRole("tab", { name: "共有された会話" }).click();
-  await expect(page.getByText("取り直す前の題名")).toBeVisible();
-
-  failing = true;
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  const alert = page.getByRole("alert").filter({ hasText: "一覧を更新できませんでした。" });
-  await expect(alert).toBeVisible();
-  await expect(page.getByText("取り直す前の題名")).toBeVisible();
-
-  failing = false;
-  title = "取り直した後の題名";
-  await alert.getByRole("button", { name: "もう一度読み込む" }).click();
-  await expect(page.getByText("取り直した後の題名")).toBeVisible();
-  await expect(alert).toHaveCount(0);
-
-  // タブを続けて行き来しても、最短の間隔が過ぎるまでは頼まない。
-  const before = asked;
-  await page.evaluate(() => {
-    for (let i = 0; i < 5; i += 1) document.dispatchEvent(new Event("visibilitychange"));
-  });
-  await page.waitForTimeout(1_500);
-  expect(asked).toBe(before);
-});
-
-/// 見られる会話が上限に届いた人への応答: 1 往復で候補を 10 ずつ見て、見える会話だけを返す（続きの位置は見た所まで）。
-async function serveSparse(page: Page, visible: () => number[], candidates: number) {
-  const base = Date.now();
+  const visible = [3, 58, 155];
   const asked: number[] = [];
   await page.route(LIST, (route) => {
     const from = Number(new URL(route.request().url()).searchParams.get("cursor")?.slice(1) ?? 0);
@@ -279,9 +193,8 @@ async function serveSparse(page: Page, visible: () => number[], candidates: numb
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        items: visible()
+        items: visible
           .filter((n) => n > from && n <= to)
-          .sort((a, b) => a - b)
           .map((n) => ({
             id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
             title: `共有の会話 ${n} 番`,
@@ -289,113 +202,26 @@ async function serveSparse(page: Page, visible: () => number[], candidates: numb
             my_role: "viewer",
             updated_at: new Date(base - n * 60_000).toISOString(),
           })),
-        next_cursor: to < candidates ? `c${to}` : null,
+        next_cursor: to < 160 ? `c${to}` : null,
       }),
     });
   });
-  return asked;
-}
-
-const OUTDATED = "新しい共有や外された共有が、反映されていないことがあります。";
-
-test("取り直しで確かめきれないときは一覧を変えずに知らせ、「最新の一覧にする」で読み直せる（#649）", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginViaKeycloak(page);
-  let visible = [3, 58, 70];
-  const asked = await serveSparse(page, () => visible, 200);
   const row = (n: number) => page.getByText(`共有の会話 ${n} 番`, { exact: true });
   await page.goto("/");
   await page.getByRole("tab", { name: "共有された会話" }).click();
-  // 3 番は初めの 5 往復、58・70 番は次の 5 往復で見つかる。その次は 0 件なので「さらに読み込む」で止まる。
-  await expect(row(70)).toHaveCount(1);
+  // 3 番は初めの 5 往復、58 番は次の 5 往復で見つかる。その次の 5 往復は 0 件なので、そこで止まる。
   await expect(page.getByText("続きはまだ見つかっていません。")).toBeVisible();
-  await expect(page.getByText(OUTDATED)).toHaveCount(0);
+  for (const n of [3, 58]) await expect(row(n)).toHaveCount(1);
+  expect(Math.max(...asked)).toBe(140);
 
-  // 先頭から上限まで読んでも 70 番に届かない: 途中までの結果で消したり足したりせず、古いかもしれないと言う。
-  visible = [1, 3, 55, 70];
+  // タブを行き来しても、止まった一覧は勝手に読み始めない。
   const before = asked.length;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByText(OUTDATED)).toBeVisible();
-  for (const n of [3, 58, 70]) await expect(row(n)).toHaveCount(1);
-  for (const n of [1, 55]) await expect(row(n)).toHaveCount(0);
-  expect(asked.length - before).toBeLessThanOrEqual(5);
+  await page.waitForTimeout(1_000);
+  expect(asked.length).toBe(before);
 
-  await page.getByRole("button", { name: "最新の一覧にする" }).click();
-  for (const n of [1, 3, 55, 70]) await expect(row(n)).toHaveCount(1);
-  await expect(row(58)).toHaveCount(0);
-  await expect(page.getByText(OUTDATED)).toHaveCount(0);
-});
-
-test("1 件も無いまま止まった一覧でも、表に戻ると新しく共有された古い会話が出る（#649）", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginViaKeycloak(page);
-  let visible: number[] = [];
-  const asked = await serveSparse(page, () => visible, 200);
-  await page.goto("/");
-  await page.getByRole("tab", { name: "共有された会話" }).click();
-  await expect(page.getByText("まだ見つかっていません。")).toBeVisible();
-
-  // まだ無ければ 5 往復で止まり、「さらに読み込む」はその続きから始まる。
-  visible = [55];
-  const before = asked.length;
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect.poll(() => asked.length).toBe(before + 5);
   await page.getByRole("button", { name: "さらに読み込む" }).click();
-  await expect(page.getByText("共有の会話 55 番")).toHaveCount(1);
-  expect(asked[before + 5]).toBe(50);
-});
-
-test("1 件も無い一覧の取り直しは、初めの 5 往復の中に増えた共有を見つける（#649）", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginViaKeycloak(page);
-  let visible: number[] = [];
-  await serveSparse(page, () => visible, 200);
-  await page.goto("/");
-  await page.getByRole("tab", { name: "共有された会話" }).click();
-  await expect(page.getByText("まだ見つかっていません。")).toBeVisible();
-  visible = [25];
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByText("共有の会話 25 番")).toHaveCount(1);
-});
-
-test("読み込み済みがとても多いときも、取り直しで一覧は短くならず、古いかもしれないと知らせる（#649）", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginViaKeycloak(page);
-  const base = Date.now();
-  let shared = Array.from({ length: 560 }, (_, i) => i + 1);
-  let bulk = true;
-  await page.route(LIST, (route) => {
-    const q = new URL(route.request().url()).searchParams;
-    const after = Number(q.get("cursor")?.slice(1) ?? 0);
-    const rest = shared.filter((n) => n > after);
-    // 画面が初めに読むときだけ 1 回で多く返し、下までスクロールする手間を省く。
-    const got = rest.slice(0, bulk ? 560 : Number(q.get("limit")));
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        items: got.map((n) => ({
-          id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-          title: `共有の会話 ${n} 番`,
-          owner_name: "Alice",
-          my_role: "viewer",
-          updated_at: new Date(base - n * 60_000).toISOString(),
-        })),
-        next_cursor: rest.length > got.length ? `c${got[got.length - 1]}` : null,
-      }),
-    });
-  });
-  const rows = page.getByText(/^共有の会話 \d+ 番$/);
-  await page.goto("/");
-  await page.getByRole("tab", { name: "共有された会話" }).click();
-  await expect(rows).toHaveCount(560);
-
-  bulk = false;
-  shared = shared.filter((n) => n !== 150 && n !== 540);
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByText(OUTDATED)).toBeVisible();
-  await expect(rows).toHaveCount(560);
-  bulk = true;
-  await page.getByRole("button", { name: "最新の一覧にする" }).click();
-  await expect(rows).toHaveCount(558);
+  for (const n of [3, 58, 155]) await expect(row(n)).toHaveCount(1);
+  await expect(page.getByText("続きはまだ見つかっていません。")).toHaveCount(0);
+  await expect(page.getByText("共有された会話はありません。")).toHaveCount(0);
 });

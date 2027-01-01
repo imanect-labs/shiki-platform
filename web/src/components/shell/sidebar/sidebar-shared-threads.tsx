@@ -99,24 +99,16 @@ function Notice({
   );
 }
 
-/// 自分に共有された会話の一覧（履歴の種類「共有」・#649）。
+/// 自分に共有された会話の一覧（履歴の種類「共有」・#649）。選ぶたびに読む。
 ///
 /// 直前の読み込みで 1 件も見つからないまま続きだけがあるときは、背後で読み続けずに「さらに読み込む」を出す
 /// （ドライブの「共有済み」と同じ）。
-export function SharedThreads(props: { activeId: string | null; onNavigate?: () => void }) {
-  // 「最新の一覧にする」は部品ごと作り直す（読みかけの続きの結果が、新しい一覧に混ざらない）。
-  const [generation, setGeneration] = React.useState(0);
-  return <SharedThreadsList key={generation} {...props} onReload={() => setGeneration((n) => n + 1)} />;
-}
-
-function SharedThreadsList({
+export function SharedThreads({
   activeId,
   onNavigate,
-  onReload,
 }: {
   activeId: string | null;
   onNavigate?: () => void;
-  onReload: () => void;
 }) {
   const list = useSharedThreads();
   const sentinelRef = useInfiniteSentinel(
@@ -138,26 +130,6 @@ function SharedThreadsList({
   }
   return (
     <>
-      {/* 取り直しの失敗は、長い一覧の下に隠れないように先頭に出す。 */}
-      {list.error === "first" ? (
-        <Notice
-          alert
-          message={
-            list.threads.length === 0
-              ? "共有された会話を読み込めませんでした。"
-              : "一覧を更新できませんでした。"
-          }
-          action="もう一度読み込む"
-          onAction={list.retry}
-        />
-      ) : null}
-      {list.outdated && list.error !== "first" ? (
-        <Notice
-          message="新しい共有や外された共有が、反映されていないことがあります。"
-          action="最新の一覧にする"
-          onAction={onReload}
-        />
-      ) : null}
       {groupThreadsByDate(list.threads).map((group) => (
         <div key={group.label} className="mb-1">
           <GroupLabel>{group.label}</GroupLabel>
@@ -173,13 +145,16 @@ function SharedThreadsList({
           </ul>
         </div>
       ))}
-      {list.error === "more" ? (
+      {list.error ? (
         <Notice
           alert
-          message="続きを読み込めませんでした。"
+          message={
+            list.threads.length === 0
+              ? "共有された会話を読み込めませんでした。"
+              : "続きを読み込めませんでした。"
+          }
           action="もう一度読み込む"
-          busy={list.loadingMore}
-          onAction={list.retry}
+          onAction={list.loadMore}
         />
       ) : list.stalled ? (
         <Notice
