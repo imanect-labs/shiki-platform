@@ -1,4 +1,4 @@
--- GET /me/notifications の差分取得に使う関数と部分索引。
+-- GET /me/notifications の差分取得に使う関数と、業務の承認の待ち始めの列（索引は 0184）。
 --
 -- 時刻で続きを引くと、先に始まって後から確定した Tx の行（時刻は Tx の開始）を取りこぼす。そこで続きの位置を
 -- DB のスナップショット（pg_current_snapshot）で持ち、「前の位置では見えず、今の位置では見える」行だけを返す。
@@ -20,23 +20,10 @@ create function shiki_committed_between(row_xid xid, after pg_snapshot, upto pg_
     return pg_visible_in_snapshot(shiki_full_xid(row_xid, upto), upto)
         and not pg_visible_in_snapshot(shiki_full_xid(row_xid, upto), after);
 
--- 実行の失敗を、失敗のたびに 1 行だけ積まれる run.failed から、起きた順に引く（積むだけの表・失敗の分だけの部分索引）。
-create index if not exists run_event_failed_idx
-    on run_event (tenant_id, created_at, run_id)
-    where kind = 'run.failed';
-
--- 承認待ちの記録がある run を本人ごとに引く（ワーカーの待ち直しで状態が running に戻っている間も拾う）。
-create index if not exists generation_run_pending_actor_idx
-    on generation_run (tenant_id, actor)
-    where pending_approval is not null;
-
--- 本人が頼んだ回答のうち、終わったものを終わった順に引く（止めた回答は知らせないので載せない）。
--- updated_at を索引に入れるので、run のステップごとの保存（checkpoint）は HOT 更新でなくなる。ハートビートは索引の
--- ある lease_until を書くのでもともと HOT ではなく、増える分はステップの数だけなので受け入れる。
--- 大規模な既存 DB では、デプロイ前に手で先に作る（docs/guides/db-maintenance.md §1）。
-create index if not exists generation_run_finished_actor_idx
-    on generation_run (tenant_id, actor, updated_at)
-    where status in ('done', 'failed');
+-- 列の追加は ACCESS EXCLUSIVE ロックを取る。バックアップなどの長い読み取りの後ろで待ち続けないよう、5 秒で打ち切る
+-- （起動時の migration が失敗するだけで、再起動で再試行される）。索引と同じトランザクションにしないのは、この待ちの間、
+-- 索引の対象表（run_event・generation_run）への書き込みまで止めないため。
+set local lock_timeout = '5s';
 
 -- 業務の承認の、その回の待ち始め。担当者の行は待つたびに入れ直すので、行の作成時刻がそのまま待ち始めになる
 -- （台帳の created_at は、再実行で待ち直しても最初の回のまま）。

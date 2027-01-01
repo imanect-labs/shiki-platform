@@ -2,7 +2,7 @@
 //!
 //! 時刻（`now()` は Tx の開始）で続きを引くと、先に始まって後から確定した行が続きの位置より前に現れて抜ける。
 //! スナップショットなら「前の位置では見えず、今の位置では見える」で確定の順に依らず判定できる。SQL の側は
-//! `shiki_committed_between(行の xmin, 前::pg_snapshot, 今::pg_snapshot)`（migration 0182）。
+//! `shiki_committed_between(行の xmin, 前::pg_snapshot, 今::pg_snapshot)`（migration 0183）。
 //!
 //! 使える行の条件: できごとの後に書き換えない行であること（書き換えると xmin が進み、もう一度範囲に入る）。
 
@@ -215,7 +215,7 @@ mod tests {
         tx.rollback().await.unwrap();
     }
 
-    /// 別のロールの Tx は開始時刻が読めない。動いている間は下限を置かず、終われば戻る。
+    /// 別のロールの Tx は開始時刻が読めない。動いている間は下限を置かない。
     #[tokio::test]
     async fn an_unreadable_transaction_removes_the_floor() {
         let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
@@ -250,6 +250,33 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+    }
+
+    /// 索引を先に作ってあれば、索引の migration は対象表への書き込みを止めない（SHARE ロックを取らない）。
+    #[tokio::test]
+    async fn the_index_migration_takes_no_lock_when_the_indexes_exist() {
+        let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return;
+        };
+        let db = PgPool::connect(&url).await.unwrap();
+        sqlx::migrate!("../../migrations").run(&db).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/0184_me_notifications_indexes.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let locked: Vec<String> = sqlx::query_scalar(
+            "SELECT relation::regclass::text FROM pg_locks \
+             WHERE pid = pg_backend_pid() AND locktype = 'relation' AND mode = 'ShareLock'",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert!(locked.is_empty(), "{locked:?}");
+        tx.rollback().await.unwrap();
     }
 
     #[test]
