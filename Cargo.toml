@@ -232,8 +232,6 @@ shiki-websearch = { path = "crates/websearch" }
 shiki-web-access = { path = "crates/web-access" }
 shiki-browser = { path = "crates/browser" }
 
-# 多数の語を 1 回の走査で置き換える（案内した場所の伏せ字）
-aho-corasick = "1"
 # URL 解析（web ツールの入力検証・SSRF 系ホスト拒否）
 url = "2"
 # 公開サフィックス一覧（登録可能ドメイン＝eTLD+1）。エージェントブラウザの cookie の Domain 属性の検証と

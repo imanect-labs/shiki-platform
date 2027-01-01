@@ -5477,7 +5477,6 @@ dependencies = [
 name = "shiki-chat"
 version = "0.0.0"
 dependencies = [
- "aho-corasick",
  "async-trait",
  "base64",
  "chrono",

@@ -16,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_core::{document_envelope as envelope, AgentEvent, Checkpoint, MetaToolName, ToolName};
-use aho_corasick::{AhoCorasick, MatchKind};
 use authz::AuthContext;
 use llm_gateway::{Block, Role};
 use serde::{Deserialize, Serialize};
@@ -86,8 +85,8 @@ struct SavedPlace {
 /// 「場所」のように [`HIDDEN`] に含まれる名前が、置き換えた後の文をまた置き換え、文が際限なく伸びる。
 struct Words {
     ids: HashSet<Uuid>,
-    only_ids: Option<AhoCorasick>,
-    all: Option<AhoCorasick>,
+    only_ids: Matcher,
+    all: Matcher,
 }
 
 impl Words {
@@ -114,18 +113,18 @@ impl Words {
             .collect();
         let all = forms.iter().map(String::as_str).chain(names);
         Words {
-            only_ids: matcher(forms.iter().map(String::as_str)),
-            all: matcher(all),
+            only_ids: Matcher::new(forms.iter().map(String::as_str)),
+            all: Matcher::new(all),
             ids,
         }
     }
 
     fn hide_ids(&self, text: &mut String) {
-        replace(self.only_ids.as_ref(), text);
+        self.only_ids.replace(text);
     }
 
     fn hide_all(&self, text: &mut String) {
-        replace(self.all.as_ref(), text);
+        self.all.replace(text);
     }
 
     /// 検索の絞り込みから ID を外す。外したら [`OMITTED_KEY`] を残す。
@@ -160,26 +159,52 @@ impl Words {
     }
 }
 
-fn matcher<'a>(words: impl Iterator<Item = &'a str>) -> Option<AhoCorasick> {
-    let built = AhoCorasick::builder()
-        .match_kind(MatchKind::LeftmostLongest)
-        .ascii_case_insensitive(true)
-        .build(words);
-    // 語の数と長さには上限があるので失敗しない。
-    built
-        .inspect_err(|e| tracing::error!(error = %e, "案内した場所の照合器を作れない"))
-        .ok()
-}
+/// 語の集まり（先頭のバイトごと・長い順）。英字の大文字と小文字は区別しない。
+#[derive(Default)]
+struct Matcher(HashMap<u8, Vec<String>>);
 
-/// `words` を 1 回の走査で置き換える。照合器が無ければ、伏せ損ねないように文ごと伏せる。
-fn replace(words: Option<&AhoCorasick>, text: &mut String) {
-    let Some(words) = words else {
-        *text = HIDDEN.into();
-        return;
-    };
-    if words.is_match(text.as_str()) {
-        let hidden = vec![HIDDEN; words.patterns_len()];
-        *text = words.replace_all(text, &hidden);
+impl Matcher {
+    fn new<'a>(words: impl Iterator<Item = &'a str>) -> Matcher {
+        let mut by_first: HashMap<u8, Vec<String>> = HashMap::new();
+        for word in words {
+            if let Some(first) = word.bytes().next() {
+                let words = by_first.entry(first.to_ascii_lowercase()).or_default();
+                words.push(word.to_string());
+            }
+        }
+        for words in by_first.values_mut() {
+            words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+        }
+        Matcher(by_first)
+    }
+
+    /// `text` の先頭に一致する、最も長い語の長さ。
+    fn at(&self, text: &str) -> Option<usize> {
+        let first = text.bytes().next()?.to_ascii_lowercase();
+        let hit = self.0.get(&first)?.iter().find(|w| {
+            text.get(..w.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(w))
+        });
+        hit.map(String::len)
+    }
+
+    fn replace(&self, text: &mut String) {
+        let mut out = String::new();
+        let (mut copied, mut at) = (0, 0);
+        while let Some(c) = text[at..].chars().next() {
+            if let Some(len) = self.at(&text[at..]) {
+                out.push_str(&text[copied..at]);
+                out.push_str(HIDDEN);
+                at += len;
+                copied = at;
+            } else {
+                at += c.len_utf8();
+            }
+        }
+        if copied > 0 {
+            out.push_str(&text[copied..]);
+            *text = out;
+        }
     }
 }
 
