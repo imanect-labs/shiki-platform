@@ -1,7 +1,8 @@
 //! 窓を開く・移動を見張る。
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use shiki_desktop_policy::{Decision, Policy};
 #[cfg(not(windows))]
@@ -9,24 +10,62 @@ use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
 
-use crate::state::{AppState, Check, Screen};
-use crate::{external, probe};
+use crate::state::{AppState, Check, Screen, Setup};
+use crate::{external, geometry, probe, residency};
 
-const SETUP: &str = "setup";
-const WEB: &str = "web";
+pub const SETUP: &str = "setup";
+pub const WEB: &str = "web";
 /// Web の画面から開いた窓。発表者の画面・印刷・アプリの許可など、同時に使うのは数枚。
 const MAX_CHILD_WINDOWS: usize = 10;
+/// 前の接続先の窓が片付くのを待つ長さ。
+const CLOSING: Duration = Duration::from_secs(10);
+/// 隠した同梱画面の描画が止まるのを待つ長さ。
+#[cfg(target_os = "macos")]
+const SETTLING: Duration = Duration::from_millis(500);
 
 fn blank() -> WebviewUrl {
     // `about:blank` は必ず読めるが、型の上では失敗しうるので同梱画面の URL に倒す（権限は付かない）。
     Url::parse("about:blank").map_or_else(|_| WebviewUrl::default(), WebviewUrl::External)
 }
 
+/// 主スレッドで行う。同梱画面を隠す・捨てる・開き直すは、どれもここを通して順番に行い、途中に割り込ませない。
+fn on_main(
+    app: &AppHandle,
+    act: impl FnOnce(&AppHandle) -> tauri::Result<()> + Send + 'static,
+) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = act(&handle) {
+            eprintln!("同梱画面を扱えませんでした: {error}");
+        }
+    })
+}
+
 /// 同梱画面を、今の状態で開き直す。
 pub fn show_setup(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(SETUP) {
+    on_main(app, open_setup)
+}
+
+/// 主スレッドで呼び、窓を作れたかを受け取る。
+pub fn open_setup(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(feature = "e2e")]
+    crate::e2e::may_open_window()?;
+    let existing = app.get_webview_window(SETUP);
+    {
+        let state = app.state::<AppState>();
+        let mut state = state.lock();
+        match state.setup {
+            Setup::Closing { .. } if existing.is_some() => {
+                // もう捨てている。片付いてから開く（下の Destroyed）。
+                state.setup = Setup::Closing { reopen: true };
+                return Ok(());
+            }
+            _ => state.setup = Setup::Kept,
+        }
+    }
+    if let Some(window) = existing {
         window.eval("location.reload()")?;
-        return window.set_focus();
+        return residency::bring(&window);
     }
     let builder = WebviewWindowBuilder::new(app, SETUP, WebviewUrl::App("index.html".into()))
         .title("Shiki")
@@ -39,9 +78,49 @@ pub fn show_setup(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(feature = "e2e")]
     let builder = crate::e2e::configure(builder);
     let window = builder.build()?;
+    let handle = app.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { .. } => {
+            let state = handle.state::<AppState>();
+            let mut state = state.lock();
+            // 途中で閉じられたら、つなぐのもやめる。後から窓が出てこないように。
+            // 自分で閉じるときは、その後に頼まれた接続を巻き込まない。
+            if !matches!(state.setup, Setup::Closing { .. }) {
+                state.restart_connection();
+                state.setup = Setup::Closing { reopen: false };
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            let last = {
+                let state = handle.state::<AppState>();
+                let mut state = state.lock();
+                std::mem::replace(&mut state.setup, Setup::Kept)
+            };
+            if last == (Setup::Closing { reopen: true }) {
+                let app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = show_setup(&app) {
+                        eprintln!("同梱画面を開けませんでした: {error}");
+                    }
+                });
+            }
+        }
+        _ => {}
+    });
+    trim_context_menu(&window)?;
     #[cfg(not(target_os = "macos"))]
     window.hide_menu()?;
     window.set_focus()
+}
+
+fn trim_context_menu(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(windows)]
+    window.with_webview(|webview| crate::context_menu::trim(&webview))?;
+    #[cfg(target_os = "macos")]
+    window.with_webview(|webview| crate::macos::trim_context_menu(&webview))?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = window;
+    Ok(())
 }
 
 fn is_bundled(url: &Url) -> bool {
@@ -63,7 +142,7 @@ pub enum Opening {
     Retry(BTreeMap<String, Url>),
 }
 
-/// 確認の済んだ Shiki を Web の窓で開き、同梱画面を閉じる。
+/// 確認の済んだ Shiki を Web の窓で開き、同梱画面を閉じる。主スレッドからは呼ばない（窓の後片付けを待つため）。
 pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
     let Some(server) = app.state::<AppState>().server() else {
         return Ok(());
@@ -74,6 +153,8 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
             for window in child_windows(app) {
                 window.close()?;
             }
+            // 使い回すと、次の画面が届くまで前の Shiki が見えてしまう。
+            discard_web(app)?;
             BTreeMap::from([(WEB.to_owned(), home.clone())])
         }
         Opening::Home => BTreeMap::from([(WEB.to_owned(), home.clone())]),
@@ -91,16 +172,16 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
             if let Some(target) = target {
                 window.navigate(target)?;
             }
-            window.set_focus()?;
+            residency::reveal(&window)?;
         }
         None => {
             let builder = guard(app, WEB)
                 .title("Shiki")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(400.0, 480.0)
-                .center();
-            let window = builder.build()?;
+                .min_inner_size(geometry::MIN_SIZE.0, geometry::MIN_SIZE.1);
+            let window = geometry::build(app, builder)?;
             finish(&window)?;
+            app.state::<AppState>().lock().hiding = false;
+            window.set_focus()?;
             // 見張りをすべて付け終えてから読み込みを始める。
             window.navigate(target.unwrap_or(home))?;
         }
@@ -109,10 +190,73 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
         // 開いているあいだに、別の窓が止まった。案内を閉じずに出し直す。
         return show_setup(app);
     }
-    match app.get_webview_window(SETUP) {
-        Some(setup) => setup.close(),
-        None => Ok(()),
-    }
+    close_setup(app)
+}
+
+/// 同梱画面を閉じる。
+///
+/// macOS では、起動して本体の窓に替わるころに WebKit の中で落ちることが、まれにある
+/// （`RemoteLayerTreeDrawingAreaProxy::commitLayerTree`。docs/desktop/webview-poc.md §4）。描いている最中の画面を
+/// 捨てないよう、先に隠して描画を止めさせ、少し後に捨てる。
+#[cfg(target_os = "macos")]
+pub fn close_setup(app: &AppHandle) -> tauri::Result<()> {
+    on_main(app, |app| {
+        let Some(setup) = app.get_webview_window(SETUP) else {
+            return Ok(());
+        };
+        let plan = {
+            let state = app.state::<AppState>();
+            let mut state = state.lock();
+            state.next_check += 1;
+            state.setup = Setup::Leaving(state.next_check);
+            state.setup
+        };
+        setup.hide()?;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(SETTLING).await;
+            let discarded = on_main(&app, move |app| {
+                // 待っているあいだに開き直されていたら、この予定はもう無い。
+                if app.state::<AppState>().lock().setup == plan {
+                    discard_setup(app)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = discarded {
+                eprintln!("同梱画面を閉じられませんでした: {error}");
+            }
+        });
+        Ok(())
+    })
+}
+
+/// 同梱画面を閉じる。
+#[cfg(not(target_os = "macos"))]
+pub fn close_setup(app: &AppHandle) -> tauri::Result<()> {
+    on_main(app, discard_setup)
+}
+
+/// 閉じる知らせは後から届く。それまでに開き直されても使い回さないよう、先に印を付ける。
+fn discard_setup(app: &AppHandle) -> tauri::Result<()> {
+    let Some(setup) = app.get_webview_window(SETUP) else {
+        return Ok(());
+    };
+    app.state::<AppState>().lock().setup = Setup::Closing { reopen: false };
+    setup.close()
+}
+
+/// 本体の窓を捨て、片付くまで待つ。
+fn discard_web(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(WEB) else {
+        return Ok(());
+    };
+    geometry::remember(app);
+    let (sender, receiver) = channel();
+    app.state::<AppState>().lock().web_closed = Some(sender);
+    window.destroy()?;
+    receiver
+        .recv_timeout(CLOSING)
+        .map_err(|_| std::io::Error::other("前の画面を閉じられませんでした").into())
 }
 
 pub fn edit_address(app: &AppHandle) -> tauri::Result<()> {
@@ -122,6 +266,7 @@ pub fn edit_address(app: &AppHandle) -> tauri::Result<()> {
         state.restart_connection();
         state.screen = Screen::Edit;
     }
+    residency::unhide(app)?;
     show_setup(app)
 }
 
@@ -148,7 +293,7 @@ fn child_windows(app: &AppHandle) -> Vec<WebviewWindow> {
     windows
 }
 
-type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
+pub type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
 
 /// Web を映すすべての窓に、同じ見張りを付ける。
 fn guard<'a>(app: &'a AppHandle, label: &str) -> Builder<'a> {
@@ -192,13 +337,34 @@ fn guard<'a>(app: &'a AppHandle, label: &str) -> Builder<'a> {
 /// 窓ができた後の仕上げ。
 fn finish(window: &WebviewWindow) -> tauri::Result<()> {
     let (app, label) = (window.app_handle().clone(), window.label().to_owned());
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            app.state::<AppState>().lock().forget(&label);
+    let main = label == WEB;
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Destroyed => {
             #[cfg(target_os = "macos")]
             crate::macos::forget(&label);
+            let closed = {
+                let state = app.state::<AppState>();
+                let mut state = state.lock();
+                state.forget(&label);
+                main.then(|| state.web_closed.take()).flatten()
+            };
+            if let Some(closed) = closed {
+                // 待ちきれずに去っていたら、知らせなくてよい。
+                closed.send(()).ok();
+            }
         }
+        tauri::WindowEvent::CloseRequested { api, .. } if main => {
+            api.prevent_close();
+            if let Some(web) = app.get_webview_window(WEB) {
+                residency::hide(&app, &web);
+            }
+        }
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) if main => {
+            geometry::changed(&app);
+        }
+        _ => {}
     });
+    trim_context_menu(window)?;
     #[cfg(target_os = "macos")]
     {
         let label = window.label().to_owned();
@@ -235,7 +401,7 @@ fn admit(decision: Decision, url: &Url) -> bool {
 fn allow_navigation(app: &AppHandle, label: &str, url: &Url) -> bool {
     let allowed = admit(decide(app, |policy| policy.decide(url)), url);
     if allowed {
-        watch(app, label, url);
+        watch(app, label, url, false);
     }
     allowed
 }
@@ -290,10 +456,15 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
 ///
 /// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で応答できるかを見る。
 /// 確認は窓ごとに 1 つだけ進め、窓が次の画面（認証サーバーを含む）へ進むか閉じたら、結果を待たずにやめる。
-fn watch(app: &AppHandle, label: &str, url: &Url) {
+///
+/// `shown` は、もう出ている画面を確かめるとき（開き直したとき）。
+fn watch(app: &AppHandle, label: &str, url: &Url, shown: bool) {
     let state = app.state::<AppState>();
     let mut state = state.lock();
     state.forget(label);
+    if label == WEB {
+        state.unanswered = false;
+    }
     let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
         return;
     };
@@ -310,9 +481,27 @@ fn watch(app: &AppHandle, label: &str, url: &Url) {
             report(&app, label, url, number, result);
         }
     });
-    state
-        .checks
-        .insert(label.to_owned(), Check { number, task });
+    state.checks.insert(
+        label.to_owned(),
+        Check {
+            number,
+            shown,
+            task,
+        },
+    );
+}
+
+/// 隠していた本体の窓を開いた。止まっていれば知らせるが、出ている画面と書きかけには触らない。
+pub fn check_shown(app: &AppHandle) {
+    if app.state::<AppState>().lock().checks.contains_key(WEB) {
+        // 読み込みの途中。その確認が知らせる。
+        return;
+    }
+    let Some(server) = app.state::<AppState>().server() else {
+        return;
+    };
+    // 出ているのが認証サーバーの画面でも、確かめるのは Shiki。
+    watch(app, WEB, server.url(), true);
 }
 
 /// 確認の結果を受け取る。
@@ -323,21 +512,27 @@ fn report(
     number: u64,
     result: Result<(), probe::Failure>,
 ) {
-    let connecting = {
+    let quiet = {
         let state = app.state::<AppState>();
         let mut state = state.lock();
         // やめる合図と行き違いで届いた、古い結果。
         if state.checks.get(&label).map(|check| check.number) != Some(number) {
             return;
         }
-        state.checks.remove(&label);
+        let shown = state.checks.remove(&label).is_some_and(|check| check.shown);
         let Err(failure) = result else { return };
         state.screen = Screen::Lost(failure.message);
-        state.resume.insert(label, url);
-        state.connecting
+        // 隠している窓のことで、いきなり窓を出さない。開いたときに知らせる（residency::open）。
+        let hidden = label == WEB && state.hiding;
+        if shown {
+            state.unanswered = true;
+        } else {
+            state.resume.insert(label, url);
+        }
+        // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
+        hidden || state.connecting
     };
-    // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
-    if connecting {
+    if quiet {
         return;
     }
     if let Err(error) = show_setup(app) {
