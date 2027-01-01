@@ -1,8 +1,10 @@
 //! 案内した場所（ID と名前）を、モデルの外の記録に残さない。
 //!
 //! 案内は**その発話をした本人が、そのとき見られるもの**なので、後から読む相手や時点では正しくない。
-//! - 画面へのイベントと保存するメッセージ: [`Hinted::hide`] が、ツールの引数に入った案内の ID を伏せ、`skill` ツールの
-//!   結果から案内の節を外す。保存した中身は、共有の相手・分岐のコピー・次の発話の作業記録がそのまま読む。
+//! - 画面へのイベントと保存するメッセージ: [`Hinted::hide`] が、案内をそのまま写す所（検索の絞り込みと、委譲の
+//!   指示文）から ID を外し、`skill` ツールの結果から案内の節を外す。保存した中身は、共有の相手・分岐のコピー・次の発話の
+//!   作業記録がそのまま読む。
+//!   読む・編集する・移動するファイルの ID と、承認の要求は変えない。承認する人が対象を確かめられなくなるため。
 //! - 再開に使うチェックポイント: [`refresh_checkpoint`] が、モデルへ渡す前に今の権限で引き直す。
 //!
 //! 実際に検索した範囲と、モデルが指定した範囲は、監査（`rag.search`）に残る。
@@ -50,9 +52,13 @@ impl Hinted {
                 if name == ToolName::Skill.as_str() {
                     state.skill_calls.insert(id.clone());
                 }
-                mask(input, &state.ids);
+                if [ToolName::DocSearch, ToolName::Subagent]
+                    .iter()
+                    .any(|t| name == t.as_str())
+                {
+                    mask(input, &state.ids);
+                }
             }
-            AgentEvent::ApprovalRequested { input, .. } => mask(input, &state.ids),
             AgentEvent::SubagentRun { subagent } => mask(subagent, &state.ids),
             AgentEvent::ToolResult {
                 tool_call_id,
@@ -67,7 +73,8 @@ impl Hinted {
     }
 }
 
-/// JSON の中の文字列から `ids` を伏せる（委譲の指示文のように、文の途中に書かれたものも）。
+/// JSON の中の文字列から `ids` を伏せる（委譲の指示文のように、文の途中に書かれたものも）。ID の配列からは要素ごと
+/// 外す（代わりの文を残すと、次の発話でモデルが ID として写す）。
 fn mask(value: &mut Value, ids: &HashSet<String>) {
     match value {
         Value::String(s) => {
@@ -77,7 +84,12 @@ fn mask(value: &mut Value, ids: &HashSet<String>) {
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| mask(v, ids)),
+        Value::Array(items) => {
+            items.retain(|v| !v.as_str().is_some_and(|s| ids.contains(s)));
+            for v in items {
+                mask(v, ids);
+            }
+        }
         Value::Object(map) => map.values_mut().for_each(|v| mask(v, ids)),
         _ => {}
     }
@@ -234,7 +246,7 @@ mod tests {
         let args = json!({ "query": "旅費", "folder_ids": [folder, other] });
         assert_eq!(
             input(call("a", "doc_search", args)),
-            json!({ "query": "旅費", "folder_ids": [HIDDEN, other] })
+            json!({ "query": "旅費", "folder_ids": [other] })
         );
         let objective = json!({ "objective": format!("{folder} を調べる") });
         assert_eq!(
@@ -246,6 +258,37 @@ mod tests {
         // ほかのツールの結果は、同じ見出しがあっても切らない（文書の本文かもしれない）。
         let doc = loaded(&places);
         assert_eq!(content(result("a", &doc)), doc);
+    }
+
+    /// 参考にするファイルを編集・移動するとき、承認する人と作業の一覧は対象の ID から名前を引く。
+    #[test]
+    fn operation_targets_and_approvals_keep_their_ids() {
+        let places = places();
+        let (folder, file) = (places[0].id, places[1].id);
+        let hinted = Hinted::default();
+        hinted.remember(places.iter().map(|p| p.id));
+        for (name, input) in [
+            ("doc_read", json!({ "file_id": file })),
+            ("csv.write", json!({ "parent_id": folder })),
+            (
+                "office.excel_edit",
+                json!({ "node_id": file, "summary": "3 行目を消す" }),
+            ),
+            (
+                "drive.move",
+                json!({ "node_id": file, "destination_folder_id": folder }),
+            ),
+        ] {
+            let approval = AgentEvent::ApprovalRequested {
+                tool_call_id: "a".into(),
+                name: name.into(),
+                input: input.clone(),
+                reason: String::new(),
+            };
+            for event in [call("a", name, input), approval] {
+                assert_eq!(hinted.hide(event.clone()), event);
+            }
+        }
     }
 
     #[test]
