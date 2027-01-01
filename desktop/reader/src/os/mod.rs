@@ -50,14 +50,6 @@ pub(crate) trait Backend: Sized + 'static {
         None
     }
 
-    /// `open` した窓を読み終えた。`complete` は、最後まで読めたか。
-    fn finished(&mut self, _complete: bool) {}
-
-    /// 次の仕事が来るまでの間に、次に速く読むための調べものを少しだけ進める。もう無ければ `false`。
-    fn idle(&mut self) -> bool {
-        false
-    }
-
     /// 前に読んだ部品の、今の状態。
     fn refresh(&mut self, handle: &Self::Handle, depth: Depth) -> Result<Raw, StepError>;
 

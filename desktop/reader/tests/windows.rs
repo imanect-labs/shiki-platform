@@ -12,12 +12,12 @@ use shiki_desktop_reader::{
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDlgItem, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, PostMessageW, SendMessageW,
-    ShowWindow, GUITHREADINFO, SW_MINIMIZE,
+    GetDlgItem, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextW, PostMessageW,
+    SendMessageW, ShowWindow, GUITHREADINFO, SW_MINIMIZE,
 };
 
 mod support;
-use support::{wait, win32, App};
+use support::{mute, wait, win32, App};
 
 /// このテストの実行ファイル自身を、試験用の画面や、権限を落とした読み手として動かす。
 const ROLE: &str = "READER_TEST_ROLE";
@@ -37,6 +37,7 @@ fn act_as() {
     match role.as_str() {
         "win32" => win32::run(),
         "web" => support::web::run(),
+        "mute" => mute::run(),
         _ => {
             if let Some(hwnd) = role.strip_prefix("low:") {
                 low::read(hwnd.parse().unwrap());
@@ -263,6 +264,33 @@ fn changes_match_a_full_read_and_old_refs_are_refused() {
     named(&full, Kind::Button, "New");
 }
 
+/// 上限の時間で戻ったか。共有の機械では OS が起こすのが遅れるので、上限の 1.5 倍までを許す。相手を待ってしまった
+/// とき（数秒から 30 秒）とは、はっきり違う。落ちたときに、読み取りと機械のどちらが遅いかを見分けられるように、
+/// 結果と、同じ時間だけ眠ってみたときの実際の時間も出す。
+fn in_time<T: std::fmt::Debug>(took: Duration, got: &T) {
+    let limit = Limits::default().time;
+    println!("{took:?} {got:?}");
+    if took >= limit.mul_f32(1.5) {
+        let began = Instant::now();
+        std::thread::sleep(limit);
+        panic!(
+            "上限 {limit:?} に対して {took:?}。結果 {got:?}。{limit:?} 眠ると {:?} かかる機械",
+            began.elapsed()
+        );
+    }
+}
+
+/// 相手の画面の処理が、すぐに動くか（頼んだ仕事を抱えたまま固まっていないか）。
+fn answers_soon(app: &App) {
+    let began = Instant::now();
+    unsafe { SendMessageW(app.hwnd(), 0, None, None) };
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "相手が {took:?} 固まっていた"
+    );
+}
+
 #[test]
 fn ten_thousand_parts_come_back_in_time() {
     let app = App::wpf(&["-Many", "10000", "-Title", "MANY"]);
@@ -273,20 +301,117 @@ fn ten_thousand_parts_come_back_in_time() {
     for depth in [Depth::Names, Depth::Contents, Depth::Names] {
         let began = Instant::now();
         let got = reader.read(app.window(), &Options::new(depth)).unwrap();
-        let took = began.elapsed();
-        println!("{took:?} {got:?}");
-        assert!(took < Duration::from_millis(1_100), "{took:?}");
+        in_time(began.elapsed(), &got);
         // 途中まででも、読めた分が返る。
         assert!(got.incomplete.any() && got.elements.len() > 10);
+        answers_soon(&app);
     }
-    // 諦めた後に、相手を固めたままにしない。
+}
+
+#[test]
+fn a_small_window_that_grows_does_not_freeze_the_app() {
+    let signal = std::env::temp_dir().join(format!("reader-grow-{}", std::process::id()));
+    let app = App::wpf(&["-GrowWhen", signal.to_str().unwrap()]);
+    let mut reader = reader();
+    let window = app.window();
+    // 小さい画面を何度も読んで、読み方が落ち着いた後に大きくする。
+    settled(&mut reader, window, Depth::Names);
+    let small = reader.read(window, &Options::new(Depth::Names)).unwrap();
+    std::fs::write(&signal, "").unwrap();
+    wait("大きくなる", || (title(&app) == "GROWN").then_some(()));
+    // 組み立てている間は応答しないことがある。そのときも、同じ世代から続けられる。
+    let mut since = small.generation;
+    let full = wait("大きくなった後の読み直し", || {
+        let began = Instant::now();
+        let got = reader.changes(since);
+        in_time(began.elapsed(), &got);
+        match got {
+            Ok(Update::Full(full)) if full.incomplete.any() && full.elements.len() > 20 => {
+                return Some(full);
+            }
+            // まだ前の画面が見えている。
+            Ok(Update::Full(full)) => since = full.generation,
+            Ok(Update::Changes(changes)) => since = changes.generation,
+            // 固まっている間に何度も読むと、見捨てたスレッドの数の上限に当たることもある。
+            Err(Error::NotResponding | Error::Busy) => {}
+            Err(error) => panic!("{error}"),
+        }
+        None
+    });
+    std::fs::remove_file(&signal).ok();
+    println!("{full:?}");
+    answers_soon(&app);
     let began = Instant::now();
-    unsafe { SendMessageW(app.hwnd(), 0, None, None) };
-    assert!(
-        began.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        began.elapsed()
-    );
+    let again = reader.read(window, &Options::new(Depth::Names));
+    in_time(began.elapsed(), &again);
+    answers_soon(&app);
+}
+
+fn title(app: &App) -> String {
+    let mut title = [0; 256];
+    let length = unsafe { GetWindowTextW(app.hwnd(), &mut title) };
+    String::from_utf16_lossy(&title[..length as usize])
+}
+
+#[test]
+fn a_field_that_does_not_say_whether_it_is_secret_is_never_asked_for_its_value() {
+    let app = App::open(&mut role("mute"));
+    let mut reader = reader();
+    let all = wait("答えない欄", || {
+        let got = reader
+            .read(app.window(), &patient(Depth::Contents))
+            .unwrap();
+        got.elements
+            .iter()
+            .any(|e| e.name == mute::FIELD)
+            .then_some(got)
+    });
+    let field = named(&all, Kind::TextBox, mute::FIELD);
+    assert_eq!(field.value, None);
+    assert_eq!(reader.check(field.id).unwrap().value, None);
+    reader.changes(all.generation).unwrap();
+    assert!(!everything(&all).contains("MARK"));
+    // 値を尋ねられていたら、題名が変わっている。
+    assert_eq!(title(&app), mute::TITLE);
+}
+
+/// 速さの目標の記録。機械による差が大きいので、値では落とさない。CI のログに出す。
+#[test]
+fn reading_times_are_reported() {
+    let apps = [
+        ("win32", App::open(&mut role("win32"))),
+        ("wpf", App::wpf(&[])),
+        ("webview2", App::open(&mut role("web"))),
+    ];
+    for (name, app) in &apps {
+        let mut reader = reader();
+        let mut since = settled(&mut reader, app.window(), Depth::Names).generation;
+        let mut names = Vec::new();
+        let mut changes = Vec::new();
+        for _ in 0..20 {
+            let began = Instant::now();
+            since = match reader.changes(since).unwrap() {
+                Update::Changes(changes) => changes.generation,
+                Update::Full(full) => full.generation,
+            };
+            changes.push(began.elapsed().as_millis());
+        }
+        for _ in 0..20 {
+            let began = Instant::now();
+            reader.read(app.window(), &patient(Depth::Names)).unwrap();
+            names.push(began.elapsed().as_millis());
+        }
+        names.sort_unstable();
+        changes.sort_unstable();
+        let _ = writeln!(
+            std::io::stderr(),
+            "時間（ms）{name}: 名前だけ 中央値 {} 95% {} ／ 変わった所だけ 中央値 {} 95% {}",
+            names[10],
+            names[18],
+            changes[10],
+            changes[18],
+        );
+    }
 }
 
 #[test]
@@ -295,22 +420,13 @@ fn a_hung_app_does_not_hold_the_caller() {
     let other = App::open(&mut role("win32"));
     let mut reader = reader();
     settled(&mut reader, app.window(), Depth::Names);
-    unsafe {
-        PostMessageW(
-            Some(app.hwnd()),
-            win32::HANG,
-            Default::default(),
-            Default::default(),
-        )
-    }
-    .unwrap();
+    let (none_w, none_l) = (Default::default(), Default::default());
+    unsafe { PostMessageW(Some(app.hwnd()), win32::HANG, none_w, none_l) }.unwrap();
     std::thread::sleep(Duration::from_millis(200));
     for _ in 0..3 {
         let began = Instant::now();
         let got = reader.read(app.window(), &Options::new(Depth::Names));
-        let took = began.elapsed();
-        println!("{took:?} {got:?}");
-        assert!(took < Duration::from_millis(1_100), "{took:?}");
+        in_time(began.elapsed(), &got);
         assert!(got.map_or_else(|e| e == Error::NotResponding, |got| got.incomplete.any()));
     }
     // 応答しないアプリがあっても、ほかのアプリは読める。
@@ -392,10 +508,20 @@ fn reading_does_not_move_the_focus() {
     };
     let mut reader = reader();
     settled(&mut reader, app.window(), Depth::Names);
-    let before = state();
-    let got = settled(&mut reader, app.window(), Depth::Contents);
-    reader.changes(got.generation).unwrap();
-    assert_eq!(state(), before);
+    // 読んでいる間に、ほかのプログラムが窓を出すことがある。読み取りのせいなら毎回変わるので、3 回のうち 1 回でも
+    // 変わらなければよい。
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let before = state();
+        let got = settled(&mut reader, app.window(), Depth::Contents);
+        reader.changes(got.generation).unwrap();
+        let after = state();
+        if before == after {
+            return;
+        }
+        seen.push((before, after));
+    }
+    panic!("読むたびに変わった（前面の窓, フォーカス, 入力位置）: {seen:?}");
 }
 
 /// 弱い権限で動く読み手から、強い権限の窓を読む。

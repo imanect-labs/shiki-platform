@@ -18,6 +18,9 @@ const TWO_LISTS: u64 = 4;
 const CLOSED: u64 = 5;
 const HANGS_INSIDE: u64 = 6;
 const HANGS_AT_THE_END: u64 = 7;
+/// 1 回だけ、途中で固まるか、隠れる窓。その後はふつうに読める。
+const HANGS_ONCE: u64 = 8;
+const HIDES_ONCE: u64 = 9;
 /// 100 からは、読むたびに 1 つずつ増える窓。
 const GROWS: u64 = 100;
 
@@ -27,6 +30,8 @@ const HANG: Duration = Duration::from_secs(3);
 /// 相手を待ってしまったとき（2.5 秒以上）とは、はっきり離す。
 const PROMPT: Duration = Duration::from_secs(1);
 
+static HUNG: AtomicUsize = AtomicUsize::new(0);
+static OPENED: AtomicUsize = AtomicUsize::new(0);
 static RESUMED: AtomicUsize = AtomicUsize::new(0);
 static READS: AtomicUsize = AtomicUsize::new(0);
 
@@ -60,6 +65,9 @@ impl Backend for Fake {
         match self.window {
             CLOSED => return Err(Error::WindowClosed),
             HANGS_AT_ONCE => std::thread::sleep(HANG),
+            HIDES_ONCE if OPENED.fetch_add(1, Ordering::Relaxed) == 1 => {
+                return Err(Error::NotVisible);
+            }
             GROWS => drop(READS.fetch_add(1, Ordering::Relaxed)),
             _ => {}
         }
@@ -84,7 +92,13 @@ impl Backend for Fake {
                 RESUMED.fetch_add(1, Ordering::Relaxed);
                 next.clear();
             }
-            HANGS_AT_THE_END => next.clear(),
+            HANGS_AT_THE_END | HIDES_ONCE => next.clear(),
+            HANGS_ONCE if n == 1 => {
+                if HUNG.fetch_add(1, Ordering::Relaxed) == 0 {
+                    std::thread::sleep(HANG);
+                }
+                next.clear();
+            }
             TWO_LISTS if n == 0 => next.push(Next::Inside(0, 1_000_000)),
             GROWS if n >= READS.load(Ordering::Relaxed) => next.clear(),
             _ => {}
@@ -128,10 +142,28 @@ fn options(time: u64) -> Options {
     }
 }
 
+/// 固まる試験が同時に走ると、見捨ててよいスレッドの数に当たる。そのときは空くのを待つ。
+fn when_free<T>(mut run: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match run() {
+            Err(Error::Busy) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn read(core: &mut Core<Fake>, window: u64, time: u64) -> (Result<Snapshot, Error>, Duration) {
-    let began = Instant::now();
-    let result = core.read(Window::fake(window), options(time));
-    (result, began.elapsed())
+    let mut took = Duration::ZERO;
+    let result = when_free(|| {
+        let began = Instant::now();
+        let result = core.read(Window::fake(window), options(time));
+        took = began.elapsed();
+        result
+    });
+    (result, took)
 }
 
 #[test]
@@ -198,6 +230,36 @@ fn an_app_that_stops_at_the_last_question_still_gives_what_was_read() {
     assert!(took < PROMPT, "{took:?}");
     assert_eq!(got.elements.len(), 1);
     assert!(got.incomplete.time);
+}
+
+#[test]
+fn a_generation_cut_by_the_time_limit_can_be_continued() {
+    let mut core = Core::<Fake>::new(Blocklist::default());
+    let cut = read(&mut core, HANGS_ONCE, 200).0.unwrap();
+    assert!(cut.incomplete.time);
+    let Update::Full(full) = when_free(|| core.changes(cut.generation)).unwrap() else {
+        panic!("差分が返った");
+    };
+    assert!(!full.incomplete.any());
+    assert_eq!(full.elements.len(), 2);
+    // そこからは、ふつうに差分が取れる。前の世代はもう使えない。
+    assert!(matches!(
+        core.changes(full.generation),
+        Ok(Update::Changes(changes)) if changes.is_empty()
+    ));
+    assert_eq!(core.changes(cut.generation), Err(Error::Stale));
+}
+
+#[test]
+fn a_passing_failure_keeps_the_last_generation() {
+    let mut core = Core::<Fake>::new(Blocklist::default());
+    let held = read(&mut core, HIDES_ONCE, 5_000).0.unwrap();
+    assert_eq!(core.changes(held.generation), Err(Error::NotVisible));
+    assert!(core.check(held.elements[0].id).is_ok());
+    assert!(matches!(
+        core.changes(held.generation),
+        Ok(Update::Changes(changes)) if changes.is_empty()
+    ));
 }
 
 #[test]

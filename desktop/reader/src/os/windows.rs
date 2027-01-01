@@ -1,10 +1,8 @@
 //! Windows（UI Automation）。
 //!
-//! 部品を 1 つずつ尋ねると、そのたびに相手のアプリとの往復が要る。窓の全部を 1 回でまとめて取る方が速いが、
-//! こちらが時間切れで諦めても、相手は頼まれた分を最後まで作り続ける。部品が 1 万個ある画面では、相手のアプリが
-//! 20 秒ほど固まる（測った値は docs/desktop/ui-reader.md）。
-//!
-//! そこで、初めて読む窓は 1 つずつ読み、最後まで読めて部品が少ないと分かった窓だけ、次からまとめて取る。
+//! 部品は 1 つずつ尋ねる。窓の全部を 1 回でまとめて取る口（`TreeScope_Subtree`）の方が速いが、使わない。こちらが
+//! 時間切れで諦めても、相手は頼まれた分を最後まで作り続け、部品が 1 万個ある画面では相手のアプリが 20 秒ほど固まる。
+//! 前に小さかった窓が今も小さいかは、頼んでみるまで分からない（測った値は docs/desktop/ui-reader.md）。
 //!
 //! # `unsafe` について
 //! `windows` クレートは、Win32 と COM の関数をすべて `unsafe` として出している。ここで呼ぶものは、
@@ -44,8 +42,9 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetAncestor, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
-    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, GA_ROOT,
+    FindWindowExW, GetAncestor, GetClassNameW, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, ES_PASSWORD,
+    GA_ROOT, GWL_STYLE,
 };
 
 use crate::snapshot::{Actions, Checked, Kind, Rect};
@@ -55,12 +54,6 @@ use crate::{BlockReason, Blocklist, Depth, Error, Window};
 
 mod events;
 
-/// 前に読んだときの部品がこの数以下の窓だけ、まとめて取る。
-const BULK_NODES: usize = 400;
-/// 覚えておく窓の数。
-const KNOWN_WINDOWS: usize = 32;
-/// 残り時間のうち、まとめて取る試みに使ってよい割合。残りは、1 つずつ読む形のために取っておく。
-const BULK_SHARE: f32 = 0.45;
 /// 文と値を読む長さ。返すときの上限（`tree`）より少し長く取り、切れたことが分かるようにする。
 const TEXT_CHARS: i32 = 2_100;
 
@@ -88,8 +81,6 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
 ];
 
 pub(crate) enum Cursor {
-    /// 中を全部まとめて。
-    All(IUIAutomationElement),
     /// 最初の子。
     First(IUIAutomationElement),
     /// 次の兄弟（と、その順番）。
@@ -98,16 +89,8 @@ pub(crate) enum Cursor {
 
 /// 深さごとに、尋ね方を 1 度だけ作っておく。
 struct Plan {
-    all: IUIAutomationCacheRequest,
     one: IUIAutomationCacheRequest,
     walker: IUIAutomationTreeWalker,
-}
-
-/// まとめて取ると相手に作らせてしまう部品を、返さなかった中身も含めて数える途中。
-struct Tally {
-    key: (Window, Depth),
-    seen: usize,
-    left: Vec<Cursor>,
 }
 
 pub(crate) struct Backend {
@@ -118,13 +101,7 @@ pub(crate) struct Backend {
     blocked: Blocklist,
     /// 部品の持ち主のプロセスごとの、読んでよいかの答え。
     owners: HashMap<i32, Result<(), Error>>,
-    /// 窓ごとの、まとめて取ってよいか。分からない窓は入っていない。
-    small: HashMap<(Window, Depth), bool>,
-    window: Option<(Window, HWND)>,
-    /// 今の読み取りで受け取った部品の数と、中を読まなかった部品。
-    seen: usize,
-    unread: Vec<IUIAutomationElement>,
-    tally: Option<Tally>,
+    window: Option<HWND>,
 }
 
 impl super::Backend for Backend {
@@ -140,11 +117,7 @@ impl super::Backend for Backend {
             depth: Depth::Names,
             blocked: Blocklist::default(),
             owners: HashMap::new(),
-            small: HashMap::new(),
             window: None,
-            seen: 0,
-            unread: Vec::new(),
-            tally: None,
         })
     }
 
@@ -159,86 +132,18 @@ impl super::Backend for Backend {
         self.depth = depth;
         self.blocked = blocked.clone();
         self.owners.clear();
-        self.patience(deadline, 1.0);
+        self.patience(deadline);
         let root = unsafe { self.uia.ElementFromHandle(hwnd) }.map_err(|e| match failure(&e) {
             StepError::Gone => Error::WindowClosed,
             StepError::TimedOut => Error::NotResponding,
             StepError::Fatal(error) => error,
         })?;
-        self.window = Some((window, hwnd));
-        self.seen = 0;
-        self.unread.clear();
-        if self
-            .tally
-            .as_ref()
-            .is_some_and(|t| t.key != (window, depth))
-        {
-            self.tally = None;
-        }
-        let cursor = if self.small.get(&(window, depth)) == Some(&true) {
-            Cursor::All(root)
-        } else {
-            Cursor::First(root)
-        };
-        Ok((title(hwnd), cursor))
+        self.window = Some(hwnd);
+        Ok((title(hwnd), Cursor::First(root)))
     }
 
     fn title(&mut self) -> Option<String> {
-        self.window.map(|(_, hwnd)| title(hwnd))
-    }
-
-    fn finished(&mut self, complete: bool) {
-        let Some((window, _)) = self.window else {
-            return;
-        };
-        let key = (window, self.depth);
-        let unread = std::mem::take(&mut self.unread);
-        if self.seen > BULK_NODES {
-            self.remember(key, false);
-        } else if complete && !self.small.contains_key(&key) && self.tally.is_none() {
-            // 返さなかった一覧や文書の中は、まだ数えていない。手の空いたときに数えてから決める。
-            self.tally = Some(Tally {
-                key,
-                seen: self.seen,
-                left: unread.into_iter().map(Cursor::First).collect(),
-            });
-        }
-    }
-
-    fn idle(&mut self) -> bool {
-        let Some(mut tally) = self.tally.take() else {
-            return false;
-        };
-        let Some(cursor) = tally.left.pop() else {
-            self.remember(tally.key, true);
-            return false;
-        };
-        self.patience(Instant::now() + Duration::from_millis(200), 1.0);
-        let Plan { walker, one, .. } = match tally.key.1 {
-            Depth::Names => &self.names,
-            Depth::Contents => &self.contents,
-        };
-        let found = match &cursor {
-            Cursor::First(from) => unsafe { walker.GetFirstChildElementBuildCache(from, one) },
-            Cursor::Next(from, _) => unsafe { walker.GetNextSiblingElementBuildCache(from, one) },
-            Cursor::All(_) => return false,
-        };
-        match present(found) {
-            Ok(Some(element)) => {
-                tally.seen += 1;
-                tally.left.push(Cursor::Next(element.clone(), 0));
-                tally.left.push(Cursor::First(element));
-            }
-            Ok(None) | Err(StepError::Gone) => {}
-            // 数えきれない窓は、大きいものとして扱う。
-            Err(_) => tally.seen = usize::MAX,
-        }
-        if tally.seen > BULK_NODES {
-            self.remember(tally.key, false);
-            return false;
-        }
-        self.tally = Some(tally);
-        true
+        self.window.map(title)
     }
 
     fn step(
@@ -246,39 +151,14 @@ impl super::Backend for Backend {
         cursor: Cursor,
         deadline: Instant,
     ) -> Result<Batch<IUIAutomationElement, Cursor>, StepError> {
+        self.patience(deadline);
+        let Plan { walker, one } = self.plan();
         let (found, order) = match cursor {
-            Cursor::All(root) => {
-                self.patience(deadline, BULK_SHARE);
-                let whole = unsafe { root.BuildUpdatedCache(&self.plan().all) };
-                return match whole.map_err(|e| failure(&e)) {
-                    Ok(whole) => {
-                        self.patience(deadline, 1.0);
-                        self.flatten(&whole, deadline)
-                    }
-                    Err(StepError::TimedOut) => {
-                        // 前より大きくなったのかもしれない。この窓は、もうまとめて取らない。
-                        if let Some((window, _)) = self.window {
-                            self.remember((window, self.depth), false);
-                        }
-                        Ok(Batch {
-                            nodes: Vec::new(),
-                            next: vec![Next::Beside(Cursor::First(root))],
-                            late: false,
-                            missing: false,
-                        })
-                    }
-                    Err(error) => Err(error),
-                };
-            }
             Cursor::First(parent) => {
-                self.patience(deadline, 1.0);
-                let Plan { walker, one, .. } = self.plan();
                 let found = unsafe { walker.GetFirstChildElementBuildCache(&parent, one) };
                 (found, 0)
             }
             Cursor::Next(before, order) => {
-                self.patience(deadline, 1.0);
-                let Plan { walker, one, .. } = self.plan();
                 let found = unsafe { walker.GetNextSiblingElementBuildCache(&before, one) };
                 (found, order)
             }
@@ -296,13 +176,10 @@ impl super::Backend for Backend {
         batch
             .next
             .push(Next::Beside(Cursor::Next(element.clone(), order + 1)));
-        self.seen += 1;
         if self.enters(&raw) {
             batch
                 .next
                 .push(Next::Inside(0, Cursor::First(element.clone())));
-        } else if self.seen <= BULK_NODES {
-            self.unread.push(element.clone());
         }
         batch.nodes.push(Node {
             parent: None,
@@ -316,7 +193,7 @@ impl super::Backend for Backend {
     fn refresh(&mut self, handle: &IUIAutomationElement, depth: Depth) -> Result<Raw, StepError> {
         self.depth = depth;
         let deadline = Instant::now() + Duration::from_millis(500);
-        self.patience(deadline, 1.0);
+        self.patience(deadline);
         let element = unsafe { handle.BuildUpdatedCache(&self.plan().one) };
         self.describe(&element.map_err(|e| failure(&e))?, deadline, &mut false)
     }
@@ -340,11 +217,9 @@ impl Backend {
         }
     }
 
-    /// 相手の応答を待つ時間を、残り時間の `share` にする。
-    fn patience(&self, deadline: Instant, share: f32) {
-        let left = deadline
-            .saturating_duration_since(Instant::now())
-            .mul_f32(share);
+    /// 相手の応答を待つ時間を、残り時間にする。
+    fn patience(&self, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
         let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(10);
         // 設定できなくても、呼ぶ側は自分の時計で戻る。
         unsafe {
@@ -353,56 +228,9 @@ impl Backend {
         }
     }
 
-    fn remember(&mut self, key: (Window, Depth), small: bool) {
-        if self.small.len() >= KNOWN_WINDOWS {
-            self.small.clear();
-        }
-        self.small.insert(key, small);
-        self.tally = None;
-    }
-
     /// 中を読む意味があるか。「名前だけ」で中を返さないものと、パスワードの欄の中は、読まない。
     fn enters(&self, raw: &Raw) -> bool {
         raw.kind != Kind::Password && (self.depth == Depth::Contents || !raw.content)
-    }
-
-    /// まとめて取った木を、親が先に来る並びにする。相手が作る木なので、再帰はしない。
-    fn flatten(
-        &mut self,
-        root: &IUIAutomationElement,
-        deadline: Instant,
-    ) -> Result<Batch<IUIAutomationElement, Cursor>, StepError> {
-        let mut batch = Batch {
-            nodes: Vec::new(),
-            next: Vec::new(),
-            late: false,
-            missing: false,
-        };
-        // （親, 部品, 中を返すか）。返さない中身も、相手に作らせた数として数える。
-        let mut waiting = vec![(None, root.clone(), true)];
-        while let Some((parent, element, wanted)) = waiting.pop() {
-            let Some(children) = present(unsafe { element.GetCachedChildren() })? else {
-                continue;
-            };
-            let count = unsafe { children.Length() }.map_err(|e| failure(&e))?;
-            for n in 0..count {
-                let child = unsafe { children.GetElement(n) }.map_err(|e| failure(&e))?;
-                self.seen += 1;
-                if !wanted {
-                    waiting.push((None, child, false));
-                    continue;
-                }
-                let raw = self.describe(&child, deadline, &mut batch.late)?;
-                waiting.push((Some(batch.nodes.len()), child.clone(), self.enters(&raw)));
-                batch.nodes.push(Node {
-                    parent,
-                    order: usize::try_from(n).unwrap_or_default(),
-                    raw,
-                    handle: child,
-                });
-            }
-        }
-        Ok(batch)
     }
 
     fn describe(
@@ -418,10 +246,9 @@ impl Backend {
         if grid && kind != Kind::ColumnHeader {
             kind = Kind::Cell;
         }
-        // 分からないときは、パスワードの欄として扱う。
-        let password =
-            unsafe { element.CachedIsPassword() }.map_or(kind == Kind::TextBox, |b| b.into());
-        if password {
+        // 既定の値（「パスワードではない」）で埋めさせず、相手が答えたかどうかを見る。
+        let secret = flag(element, UIA_IsPasswordPropertyId);
+        if secret == Some(true) {
             kind = Kind::Password;
         }
         let content = match kind {
@@ -445,7 +272,9 @@ impl Backend {
         let has_value = matches!(kind, Kind::TextBox | Kind::ComboBox | Kind::Slider)
             || (kind == Kind::Document && content);
         let mut value = None;
-        if self.depth == Depth::Contents && has_value && !offscreen {
+        // ふつうの欄だと確かめられたときだけ、値を尋ねる。つまみは文字を入れる欄ではない。
+        let plain = || kind == Kind::Slider || secret == Some(false) || is_plain_win32(element);
+        if self.depth == Depth::Contents && has_value && !offscreen && plain() {
             if Instant::now() < deadline {
                 value = if kind == Kind::Slider {
                     number_of(element, late).or_else(|| text_of(element, kind, late))
@@ -524,18 +353,13 @@ fn plan(uia: &IUIAutomation2, depth: Depth) -> windows::core::Result<Plan> {
                 filter = uia.CreateAndCondition(&filter, &uia.CreateNotCondition(&is)?)?;
             }
         }
-        let request = |scope| -> windows::core::Result<_> {
-            let request = uia.CreateCacheRequest()?;
-            for property in PROPERTIES {
-                request.AddProperty(*property)?;
-            }
-            request.SetTreeFilter(&filter)?;
-            request.SetTreeScope(scope)?;
-            Ok(request)
-        };
+        let one = uia.CreateCacheRequest()?;
+        for property in PROPERTIES {
+            one.AddProperty(*property)?;
+        }
+        one.SetTreeScope(TreeScope_Element)?;
         Ok(Plan {
-            all: request(TreeScope_Subtree)?,
-            one: request(TreeScope_Element)?,
+            one,
             walker: uia.CreateTreeWalker(&filter)?,
         })
     }
@@ -683,7 +507,25 @@ fn is_web(element: &IUIAutomationElement, late: &mut bool) -> bool {
     }
 }
 
-/// 入力欄の値か、文書の文。パスワードの欄では呼ばない。
+/// 昔からの Win32 の入力欄で、伏せ字の印が付いていないか。パスワードかどうかに答えない欄を、ここで確かめる。
+fn is_plain_win32(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        let Ok(hwnd) = element.CurrentNativeWindowHandle() else {
+            return false;
+        };
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let mut class = [0; 64];
+        let length = GetClassNameW(hwnd, &mut class);
+        let class = wide(&class, length).to_lowercase();
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        class == "combobox"
+            || ((class == "edit" || class.starts_with("richedit")) && style & ES_PASSWORD == 0)
+    }
+}
+
+/// 入力欄の値か、文書の文。ふつうの欄だと確かめた後でだけ呼ぶ。
 fn text_of(element: &IUIAutomationElement, kind: Kind, late: &mut bool) -> Option<String> {
     unsafe {
         if matches!(kind, Kind::TextBox | Kind::Document) {

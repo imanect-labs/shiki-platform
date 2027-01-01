@@ -50,6 +50,27 @@ const ATTRIBUTES: [&str; 12] = [
     "AXChildren",
 ];
 
+/// 相手の応答を待つ時間（秒）。
+///
+/// AX では、プロセス全体の待ち時間も決められるが、使わない。同時に動くほかの読み取りや監視、アプリのほかの所の
+/// 待ち時間まで変えてしまう。部品（の取っ手）1 つずつに決める。
+#[derive(Clone, Copy)]
+struct Wait(f32);
+
+impl Wait {
+    fn until(deadline: Instant) -> Self {
+        let left = deadline.saturating_duration_since(Instant::now());
+        // 0 は「全体の設定に従う」の意味なので避ける。
+        Self(left.as_secs_f32().max(0.01))
+    }
+
+    /// この取っ手で尋ねるときの待ち時間を決める。相手には問い合わせない。
+    fn hold(self, element: &AXUIElement) {
+        // 決められなくても、呼ぶ側は自分の時計で戻る。
+        let _ = unsafe { element.set_messaging_timeout(self.0) };
+    }
+}
+
 type Kids = CFRetained<CFArray<CFType>>;
 
 /// 子の並びと、次に読む番号。
@@ -69,7 +90,8 @@ pub(crate) enum Parent {
 
 pub(crate) struct Backend {
     attributes: CFRetained<CFArray<CFString>>,
-    system: CFRetained<AXUIElement>,
+    /// 相手の応答を待つ時間。尋ねる部品ごとに設定する（下の `hold`）。
+    wait: Wait,
     depth: Depth,
     window: Option<Window>,
     element: Option<CFRetained<AXUIElement>>,
@@ -90,7 +112,7 @@ impl super::Backend for Backend {
         let names: Vec<_> = ATTRIBUTES.map(CFString::from_static_str).into();
         Ok(Self {
             attributes: CFArray::from_retained_objects(&names),
-            system: unsafe { AXUIElement::new_system_wide() },
+            wait: Wait::until(Instant::now()),
             depth: Depth::Names,
             window: None,
             element: None,
@@ -113,15 +135,15 @@ impl super::Backend for Backend {
         deadline: Instant,
     ) -> Result<(String, Cursor), Error> {
         permitted()?;
-        self.patience(deadline);
-        let (_, element, frame) = find(window, blocked)?;
+        self.wait = Wait::until(deadline);
+        let (_, element, frame) = find(window, blocked, self.wait)?;
         self.depth = depth;
         self.frame = frame;
         self.window = Some(window);
         self.blocked = blocked.clone();
         self.owners.clear();
-        let title = string(&element, "AXTitle").map_err(fatal)?;
-        let kids = attribute(&element, "AXChildren")
+        let title = string(&element, "AXTitle", self.wait).map_err(fatal)?;
+        let kids = attribute(&element, "AXChildren", self.wait)
             .map_err(fatal)?
             .and_then(list)
             .unwrap_or_else(CFArray::empty);
@@ -135,7 +157,8 @@ impl super::Backend for Backend {
     }
 
     fn title(&mut self) -> Option<String> {
-        string(self.element.as_ref()?, "AXTitle").ok().flatten()
+        let element = self.element.as_ref()?;
+        string(element, "AXTitle", self.wait).ok().flatten()
     }
 
     fn step(
@@ -156,7 +179,7 @@ impl super::Backend for Backend {
         let Some(element) = kids.get(order) else {
             return Ok(batch);
         };
-        self.patience(deadline);
+        self.wait = Wait::until(deadline);
         batch.next.push(Next::Beside(Cursor {
             kids,
             at: order + 1,
@@ -190,7 +213,7 @@ impl super::Backend for Backend {
 
     fn refresh(&mut self, handle: &Self::Handle, depth: Depth) -> Result<Raw, StepError> {
         self.depth = depth;
-        self.patience(Instant::now() + Duration::from_millis(500));
+        self.wait = Wait::until(Instant::now() + Duration::from_millis(500));
         // 窓が動いたり、しまわれたりしているかもしれない。
         let window = self.window.ok_or(StepError::Gone)?;
         self.frame = information(window)
@@ -211,16 +234,6 @@ impl super::Backend for Backend {
 }
 
 impl Backend {
-    /// 相手の応答を待つ時間を、残り時間にする（このプロセスの AX の呼び出し全部に効く）。
-    fn patience(&self, deadline: Instant) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        // 0 は「既定に戻す」の意味なので避ける。設定できなくても、呼ぶ側は自分の時計で戻る。
-        let _ = unsafe {
-            self.system
-                .set_messaging_timeout(left.as_secs_f32().max(0.01))
-        };
-    }
-
     /// 窓の中に、別のプロセスの部品が埋め込まれていることがある。
     fn owner(&mut self, element: &AXUIElement) -> Result<(), Error> {
         let mut pid = 0;
@@ -241,6 +254,7 @@ impl Backend {
         parent: Parent,
     ) -> Result<(Raw, Option<Cursor>), StepError> {
         self.owner(element).map_err(StepError::Fatal)?;
+        self.wait.hold(element);
         let mut out = std::ptr::null();
         check(unsafe {
             element.copy_multiple_attribute_values(
@@ -297,20 +311,24 @@ impl Backend {
             if name.is_none() {
                 // Finder のアイコンは、ファイルの名前を別の項目に持つ（絵は「中身も」でだけ返す）。
                 name = if role == "AXImage" {
-                    string(element, "AXFilename")?
+                    string(element, "AXFilename", self.wait)?
                 } else {
-                    label(element)?
+                    label(element, self.wait)?
                 };
             }
-            // 値を尋ねるのは、値が状態を表すものと、「中身も」のときの入力欄と文だけ。パスワードの欄では尋ねない。
+            // 値を尋ねるのは、値が状態を表すものと、「中身も」のときの入力欄と文だけ。入力欄では、ふつうの欄だと
+            // 確かめられたときだけ尋ねる。
             let state = matches!(kind, Kind::Checkbox | Kind::Radio | Kind::Tab);
             let reads = self.depth == Depth::Contents
                 && matches!(
                     kind,
                     Kind::TextBox | Kind::ComboBox | Kind::Slider | Kind::Text
                 );
-            let raw = if state || reads {
-                attribute(element, "AXValue")?
+            let asks = state
+                || (reads
+                    && (!is_field(kind) || is_plain(element, &role, get("AXSubrole").as_deref())?));
+            let raw = if asks {
+                attribute(element, "AXValue", self.wait)?
             } else {
                 None
             };
@@ -411,16 +429,16 @@ fn settable(element: &AXUIElement) -> bool {
 }
 
 /// 欄の横に置かれた見出しの文。
-fn label(element: &AXUIElement) -> Result<Option<String>, StepError> {
-    let title = attribute(element, "AXTitleUIElement")?;
+fn label(element: &AXUIElement, wait: Wait) -> Result<Option<String>, StepError> {
+    let title = attribute(element, "AXTitleUIElement", wait)?;
     let Some(Ok(title)) = title.map(CFRetained::downcast::<AXUIElement>) else {
         return Ok(None);
     };
     // 見出しは文の部品のはず。入力欄を指していたら、その値を名前として出してしまうので使わない。
-    if string(&title, "AXRole")?.as_deref() != Some("AXStaticText") {
+    if string(&title, "AXRole", wait)?.as_deref() != Some("AXStaticText") {
         return Ok(None);
     }
-    Ok(string(&title, "AXValue")?.or(string(&title, "AXTitle")?))
+    Ok(string(&title, "AXValue", wait)?.or(string(&title, "AXTitle", wait)?))
 }
 
 fn kind(role: &str, subrole: &str) -> Kind {
@@ -492,6 +510,7 @@ fn information(window: Window) -> Result<(i32, Result<Rect, Error>), Error> {
 fn find(
     window: Window,
     blocked: &Blocklist,
+    wait: Wait,
 ) -> Result<(i32, CFRetained<AXUIElement>, Rect), Error> {
     permitted()?;
     let (pid, frame) = information(window)?;
@@ -500,14 +519,16 @@ fn find(
 
     // 窓の番号から AX の窓を引く公開の口は無いので、位置と大きさで探す。
     let app = unsafe { AXUIElement::new_application(pid) };
-    let windows = attribute(&app, "AXWindows").map_err(fatal)?.and_then(list);
+    let windows = attribute(&app, "AXWindows", wait)
+        .map_err(fatal)?
+        .and_then(list);
     let mut same = Vec::new();
     for candidate in windows.iter().flat_map(|windows| windows.iter()) {
         let Ok(candidate) = candidate.downcast::<AXUIElement>() else {
             continue;
         };
-        let position = attribute(&candidate, "AXPosition").map_err(fatal)?;
-        let size = attribute(&candidate, "AXSize").map_err(fatal)?;
+        let position = attribute(&candidate, "AXPosition", wait).map_err(fatal)?;
+        let size = attribute(&candidate, "AXSize", wait).map_err(fatal)?;
         if place(position, size).is_some_and(|rect| near(rect, frame)) {
             same.push(candidate);
         }
@@ -585,7 +606,9 @@ fn place(position: Option<CFRetained<CFType>>, size: Option<CFRetained<CFType>>)
 fn attribute(
     element: &AXUIElement,
     name: &'static str,
+    wait: Wait,
 ) -> Result<Option<CFRetained<CFType>>, StepError> {
+    wait.hold(element);
     let mut out = std::ptr::null();
     let name = CFString::from_static_str(name);
     match unsafe { element.copy_attribute_value(&name, NonNull::from(&mut out)) } {
@@ -596,8 +619,12 @@ fn attribute(
     }
 }
 
-fn string(element: &AXUIElement, name: &'static str) -> Result<Option<String>, StepError> {
-    Ok(attribute(element, name)?
+fn string(
+    element: &AXUIElement,
+    name: &'static str,
+    wait: Wait,
+) -> Result<Option<String>, StepError> {
+    Ok(attribute(element, name, wait)?
         .and_then(as_string)
         .filter(|s| !s.is_empty()))
 }
@@ -624,15 +651,53 @@ fn shown(value: &CFType) -> Option<String> {
     number.map(|n| n.to_string())
 }
 
+/// 文字を入れる欄か。
+fn is_field(kind: Kind) -> bool {
+    matches!(kind, Kind::TextBox | Kind::ComboBox)
+}
+
+/// パスワードの欄ではないと確かめられるか。`subrole` は、まとめて尋ねたときの答え。
+fn is_plain(
+    element: &AXUIElement,
+    role: &str,
+    subrole: Option<&CFType>,
+) -> Result<bool, StepError> {
+    // 何行も書ける欄と、選ぶだけの欄には、伏せ字の形が無い。
+    if matches!(role, "AXTextArea" | "AXPopUpButton") {
+        return Ok(true);
+    }
+    let known = subrole.is_some_and(|value| {
+        value.downcast_ref::<CFString>().is_some() || failure(value) == Some(AXError::NoValue)
+    });
+    // 「対応していない」だけでは、印が無いのか、答えられないのか分からない。項目の一覧に載せていれば、無いと読む。
+    Ok(known || names(element)?.iter().any(|name| name == "AXSubrole"))
+}
+
+/// 部品が持つ項目の名前。中身は尋ねない。
+fn names(element: &AXUIElement) -> Result<Vec<String>, StepError> {
+    let mut out = std::ptr::null();
+    check(unsafe { element.copy_attribute_names(NonNull::from(&mut out)) })?;
+    // SAFETY: 成功したので、持ち主がこちらに移った CFArray を指す。
+    let names = unsafe { owned(out) }
+        .map(|names| unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(names) });
+    Ok(names
+        .map(|names| names.iter().filter_map(as_string).collect())
+        .unwrap_or_default())
+}
+
 /// 項目の代わりに失敗が入っているか。「無い」「対応していない」は失敗に数えない。
 fn unreadable(value: &CFType) -> bool {
-    let Some(value) = value.downcast_ref::<AXValue>() else {
-        return false;
-    };
+    failure(value)
+        .is_some_and(|error| !matches!(error, AXError::NoValue | AXError::AttributeUnsupported))
+}
+
+/// まとめて尋ねたときに、項目の代わりに入っている失敗。
+fn failure(value: &CFType) -> Option<AXError> {
+    let value = value.downcast_ref::<AXValue>()?;
     let mut error = AXError::Success;
     // SAFETY: 型の番号と、受け取る変数の型を合わせてある。中身の型が違えば false が返り、何も書かれない。
     let failed = unsafe { value.value(AXValueType::AXError, NonNull::from(&mut error).cast()) };
-    failed && !matches!(error, AXError::NoValue | AXError::AttributeUnsupported)
+    failed.then_some(error)
 }
 
 fn as_bool(value: &CFType) -> Option<bool> {

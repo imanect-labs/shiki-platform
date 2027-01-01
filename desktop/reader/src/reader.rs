@@ -5,7 +5,7 @@
 //! 次からは新しいスレッドを使う。
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -90,7 +90,8 @@ impl Reader {
     /// 前に読んだ窓を同じ条件で読み直し、`since` の世代から変わった所だけを返す。
     ///
     /// # Errors
-    /// `since` が最後に読んだ世代でなければ `Error::Stale`。ほかは `read` と同じ。
+    /// `since` が最後に返した世代でなければ `Error::Stale`。ほかは `read` と同じで、そのときは同じ `since` で
+    /// もう一度試せる。時間切れで途中までになった世代からも続けられ、そのときは全部を返す。
     pub fn changes(&mut self, since: u32) -> Result<Update, Error> {
         self.core.changes(since)
     }
@@ -153,11 +154,20 @@ struct Worker {
     ticket: Ticket,
 }
 
+/// 最後に返した世代と、その読み方。
+#[derive(Clone, Copy)]
+struct Latest {
+    generation: u32,
+    window: Window,
+    options: Options,
+    /// 読む側のスレッドが、この世代の部品をまだ持っているか。時間切れで見捨てた後は持っていない。
+    held: bool,
+}
+
 struct Core<B: Backend> {
     blocklist: Blocklist,
     worker: Option<Worker>,
-    /// 最後に読んだときの条件（`changes` と `check` が使う）。
-    options: Options,
+    latest: Option<Latest>,
     backend: std::marker::PhantomData<fn() -> B>,
 }
 
@@ -167,13 +177,13 @@ impl<B: Backend> Core<B> {
             blocklist,
             // 始められなくても、読むときにもう一度試して、そこでエラーを返す。
             worker: start::<B>().ok(),
-            options: Options::new(Depth::Names),
+            latest: None,
             backend: std::marker::PhantomData,
         }
     }
 
     fn read(&mut self, window: Window, options: Options) -> Result<Snapshot, Error> {
-        self.options = options;
+        self.latest = None;
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         let began = Instant::now();
         let turn = Turn::new(options.limits.time);
@@ -186,16 +196,33 @@ impl<B: Backend> Core<B> {
             turn: turn.clone(),
             reply,
         })?;
-        match self.wait(&result, began) {
-            Err(Error::NotResponding) => self.partial(&turn, generation),
-            other => other,
-        }
+        let (snapshot, held) = match self.wait(&result, began, options.limits.time) {
+            Err(Error::NotResponding) => (partial(&turn, options, generation)?, false),
+            other => (other?, true),
+        };
+        self.latest = Some(Latest {
+            generation,
+            window,
+            options,
+            held,
+        });
+        Ok(snapshot)
     }
 
     fn changes(&mut self, since: u32) -> Result<Update, Error> {
+        let latest = self.latest.filter(|latest| latest.generation == since);
+        let latest = latest.ok_or(Error::Stale)?;
+        if !latest.held {
+            // 比べる相手が残っていないので、全部を読み直す。読めなければ、同じ世代でもう一度試せるように戻す。
+            let full = self.read(latest.window, latest.options);
+            if full.is_err() {
+                self.latest = Some(latest);
+            }
+            return full.map(Update::Full);
+        }
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         let began = Instant::now();
-        let turn = Turn::new(self.options.limits.time);
+        let turn = Turn::new(latest.options.limits.time);
         let (reply, result) = channel();
         self.send(Job::Changes {
             since,
@@ -203,17 +230,25 @@ impl<B: Backend> Core<B> {
             turn: turn.clone(),
             reply,
         })?;
-        match self.wait(&result, began) {
-            Err(Error::NotResponding) => self.partial(&turn, generation).map(Update::Full),
-            other => other,
+        let update = match self.wait(&result, began, latest.options.limits.time) {
+            Err(Error::NotResponding) => Update::Full(partial(&turn, latest.options, generation)?),
+            other => other?,
+        };
+        if let Some(latest) = &mut self.latest {
+            latest.generation = generation;
         }
+        Ok(update)
     }
 
     fn check(&mut self, id: RefId) -> Result<Element, Error> {
+        let latest = self
+            .latest
+            .filter(|l| l.generation == id.generation && l.held);
+        let latest = latest.ok_or(Error::Stale)?;
         let began = Instant::now();
         let (reply, result) = channel();
         self.send(Job::Check { id, reply })?;
-        self.wait(&result, began)
+        self.wait(&result, began, latest.options.limits.time)
     }
 
     fn send(&mut self, job: Job) -> Result<(), Error> {
@@ -222,22 +257,30 @@ impl<B: Backend> Core<B> {
             None => start::<B>()?,
         };
         // 受け手がいないのは、読む側が落ちたときだけ。次は新しいスレッドで始める。
-        worker.jobs.send(job).map_err(|_| Error::Os(0))?;
+        if worker.jobs.send(job).is_err() {
+            self.lose();
+            return Err(Error::Os(0));
+        }
         self.worker = Some(worker);
         Ok(())
     }
 
     /// 上限の時間まで待つ。戻らなければ、そのスレッドを見捨てて `NotResponding` を返す。
-    fn wait<T>(&mut self, result: &Receiver<Result<T, Error>>, began: Instant) -> Result<T, Error> {
-        let left = self.options.limits.time.saturating_sub(began.elapsed());
-        match result.recv_timeout(left) {
+    fn wait<T>(
+        &mut self,
+        result: &Receiver<Result<T, Error>>,
+        began: Instant,
+        limit: Duration,
+    ) -> Result<T, Error> {
+        match result.recv_timeout(limit.saturating_sub(began.elapsed())) {
+            // 読む側が自分で諦めたとき。スレッドは生きていて、前の世代も持っている。
             Ok(result) => result,
             Err(RecvTimeoutError::Disconnected) => {
-                self.worker = None;
+                self.lose();
                 Err(Error::Os(0))
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(worker) = self.worker.take() {
+                if let Some(worker) = self.lose() {
                     worker.ticket.abandon();
                 }
                 Err(Error::NotResponding)
@@ -245,17 +288,25 @@ impl<B: Backend> Core<B> {
         }
     }
 
-    /// 時間切れのときに、読めていた分を返す。
-    fn partial(&self, turn: &Turn, generation: u32) -> Result<Snapshot, Error> {
-        let mut tree = turn.take();
-        if tree.is_empty() {
-            return Err(Error::NotResponding);
+    /// 読む側のスレッドを手放す。最後の世代は、番号としてだけ残る。
+    fn lose(&mut self) -> Option<Worker> {
+        if let Some(latest) = &mut self.latest {
+            latest.held = false;
         }
-        tree.incomplete.time = true;
-        let Options { depth, limits } = self.options;
-        let done = tree.finish(depth, &limits, last(generation, &limits, 0));
-        Ok(done.snapshot(generation, depth))
+        self.worker.take()
     }
+}
+
+/// 時間切れのときに、読めていた分を返す。
+fn partial(turn: &Turn, options: Options, generation: u32) -> Result<Snapshot, Error> {
+    let mut tree = turn.take();
+    if tree.is_empty() {
+        return Err(Error::NotResponding);
+    }
+    tree.incomplete.time = true;
+    let Options { depth, limits } = options;
+    let done = tree.finish(depth, &limits, last(generation, &limits, 0));
+    Ok(done.snapshot(generation, depth))
 }
 
 /// この読み取りで振るかもしれない、いちばん長い番号。
@@ -294,15 +345,7 @@ fn work<B: Backend>(inbox: &Receiver<Job>) {
     let mut backend = B::new();
     let mut current: Option<Current<B::Handle>> = None;
     // 返事の受け手がいなくなっていたら（見捨てられた後）、送れなくてよい。次の `recv` で終わる。
-    loop {
-        let job = match inbox.try_recv() {
-            Ok(job) => job,
-            Err(TryRecvError::Empty) if backend.as_mut().is_ok_and(B::idle) => continue,
-            _ => match inbox.recv() {
-                Ok(job) => job,
-                Err(_) => return,
-            },
-        };
+    while let Ok(job) = inbox.recv() {
         // 許可は、アプリを動かしたまま後から与えられることがある。
         if backend.is_err() {
             backend = B::new();
@@ -347,18 +390,16 @@ fn work<B: Backend>(inbox: &Receiver<Job>) {
                 turn,
                 reply,
             } => {
-                let result = match current.take() {
-                    Some(old) if old.generation == since => update(backend, old, generation, &turn)
-                        .map(|(update, new)| {
-                            current = Some(new);
-                            update
-                        }),
-                    // 古い世代を渡されただけなら、今の世代はそのまま使える。
-                    other => {
-                        current = other;
-                        Err(Error::Stale)
-                    }
+                let old = current.as_ref().filter(|old| old.generation == since);
+                let result = match old {
+                    Some(old) => update(backend, old, generation, &turn),
+                    None => Err(Error::Stale),
                 };
+                // 読み直せなかったとき（窓が一時的に隠れたなど）は、前の世代をそのまま使い続けられる。
+                let result = result.map(|(update, new)| {
+                    current = Some(new);
+                    update
+                });
                 reply.send(result).ok();
             }
             Job::Check { id, reply } => {
@@ -442,7 +483,6 @@ fn collect<B: Backend>(
         return Err(Error::NotResponding);
     }
     tree.titles.extend(title);
-    backend.finished(!tree.incomplete.any());
     let done = tree.finish(depth, &limits, last);
     let mut handles: Vec<_> = handles.into_iter().map(Some).collect();
     let kept = done.picked.iter().map(|p| p.node);
@@ -457,7 +497,7 @@ fn collect<B: Backend>(
 
 fn update<B: Backend>(
     backend: &mut B,
-    old: Current<B::Handle>,
+    old: &Current<B::Handle>,
     generation: u32,
     turn: &Turn,
 ) -> Result<(Update, Current<B::Handle>), Error> {
@@ -487,7 +527,9 @@ fn update<B: Backend>(
         done,
         handles,
         next_index: next,
-        ..old
+        window: old.window,
+        options: old.options,
+        blocked: old.blocked.clone(),
     };
     Ok((update, new))
 }

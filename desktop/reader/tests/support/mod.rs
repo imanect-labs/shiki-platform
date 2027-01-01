@@ -11,6 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
 };
 
+#[path = "../../fixtures/mute.rs"]
+pub mod mute;
 #[path = "../../fixtures/web.rs"]
 pub mod web;
 #[path = "../../fixtures/win32.rs"]

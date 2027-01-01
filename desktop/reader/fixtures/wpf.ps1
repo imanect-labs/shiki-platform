@@ -1,5 +1,5 @@
 # 試験用の WPF の画面。`-Many` を付けると、部品を 1 万個並べた画面になる。
-param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '', [switch]$Slider)
+param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '', [switch]$Slider, [string]$GrowWhen = '')
 Add-Type -AssemblyName PresentationFramework
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -42,16 +42,26 @@ if ($Slider) {
   [Windows.Automation.AutomationProperties]::SetName($knob, 'Volume')
   $body.Children.Insert(0, $knob)
 }
-if ($Many -gt 0) {
+$fill = {
+  param([int]$count)
   $body.Children.Clear()
   $wrap = New-Object Windows.Controls.WrapPanel
-  for ($i = 0; $i -lt $Many; $i++) {
+  for ($i = 0; $i -lt $count; $i++) {
     $button = New-Object Windows.Controls.Button
     $button.Content = "b$i"; $button.Width = 6; $button.Height = 5; $button.FontSize = 2
     $wrap.Children.Add($button) | Out-Null
   }
   $body.Children.Add($wrap) | Out-Null
 }
+if ($GrowWhen) {
+  # このファイルができたら、同じ窓のまま部品を 1 万個に増やし、題名を変えて知らせる。
+  $waiting = New-Object Windows.Threading.DispatcherTimer
+  $waiting.Interval = [TimeSpan]::FromMilliseconds(200)
+  $waiting.Add_Tick({
+    if (Test-Path $GrowWhen) { $waiting.Stop(); & $fill 10000; $window.Title = 'GROWN' }
+  })
+  $waiting.Start()
+} elseif ($Many -gt 0) { & $fill $Many }
 if ($Report) {
   $write = {
     if ($window.WindowState -eq 'Minimized') { return }

@@ -94,12 +94,7 @@ fn textedit_can_be_read_with_permission() {
         println!("この機械には許可が無いので、読む確認はしない");
         return;
     }
-    let file = std::env::temp_dir().join("TITLE-MARK.txt");
-    std::fs::write(&file, "BODY-MARK").unwrap();
-    let mut open = Command::new("open");
-    open.args(["-a", "TextEdit"]).arg(&file);
-    assert!(open.status().unwrap().success());
-    let id = wait("TextEdit の窓", || support::window_of("TextEdit"));
+    let id = open_document("TITLE-MARK.txt", "BODY-MARK");
     let window = Window::from_window_id(id);
     let options = |depth| Options {
         limits: Limits {
@@ -121,11 +116,115 @@ fn textedit_can_be_read_with_permission() {
     let close = names.elements.iter().find(|e| e.name.contains("close"));
     assert!(close.is_some_and(|e| e.actions.press), "{}", names.text());
 
+    // 開いた直後は、OS が窓の飾りを変えることがある。落ち着いて、変化が無くなるまで待つ。
     let since = reader.read(window, &options(Depth::Names)).unwrap();
-    let Update::Changes(changes) = reader.changes(since.generation).unwrap() else {
-        panic!("全部が返った");
-    };
-    assert!(changes.is_empty());
+    let mut latest = since.generation;
+    wait("変化の無い読み直し", || {
+        let Update::Changes(changes) = reader.changes(latest).unwrap() else {
+            panic!("全部が返った");
+        };
+        latest = changes.generation;
+        changes.is_empty().then_some(())
+    });
     assert_eq!(reader.check(since.elements[0].id), Err(Error::Stale));
     assert!(!reader.watch(window).unwrap().wait(Duration::ZERO));
+}
+
+/// TextEdit で開いた窓の番号。題名で探す。
+fn open_document(name: &str, body: &str) -> u32 {
+    let file = std::env::temp_dir().join(name);
+    std::fs::write(&file, body).unwrap();
+    let mut open = Command::new("open");
+    open.args(["-a", "TextEdit"]).arg(&file);
+    assert!(open.status().unwrap().success());
+    let mut reader = Reader::new(Blocklist::default());
+    wait(name, || {
+        let windows = support::windows_of("TextEdit")?;
+        windows.into_iter().map(|(id, _)| id).find(|id| {
+            let got = reader.read(Window::from_window_id(*id), &Options::new(Depth::Contents));
+            got.is_ok_and(|got| got.title.is_some_and(|title| title.contains(name)))
+        })
+    })
+}
+
+#[test]
+fn a_watch_hears_only_its_own_window() {
+    if !unsafe { AXIsProcessTrusted() } {
+        println!("この機械には許可が無いので、知らせの確認はしない");
+        return;
+    }
+    let watched = open_document("watched.txt", "before");
+    open_document("other.txt", "before");
+    let reader = Reader::new(Blocklist::default());
+    let watch = reader.watch(Window::from_window_id(watched)).unwrap();
+    // 窓を開いたことによる知らせが収まるのを待つ。
+    while watch.wait(Duration::from_secs(1)) {}
+    support::write_text("TextEdit", "other.txt", "changed");
+    assert!(
+        !watch.wait(Duration::from_secs(3)),
+        "ほかの窓の変化で鳴った"
+    );
+    support::write_text("TextEdit", "watched.txt", "changed");
+    assert!(
+        watch.wait(Duration::from_secs(10)),
+        "見ている窓の変化で鳴らない"
+    );
+}
+
+#[test]
+fn a_short_read_does_not_shorten_another_reader() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if !unsafe { AXIsProcessTrusted() } {
+        println!("この機械には許可が無いので、並行して読む確認はしない");
+        return;
+    }
+    let window = Window::from_window_id(open_document("parallel.txt", "before"));
+    let options = |time| Options {
+        limits: Limits {
+            time,
+            ..Limits::default()
+        },
+        ..Options::new(Depth::Contents)
+    };
+    let mut long = Reader::new(Blocklist::default());
+    let mut last = None;
+    wait("窓が落ち着く", || {
+        let got = long.read(window, &options(Duration::from_secs(20))).ok()?;
+        let same = last.as_ref().is_some_and(|last| got.same_content(last));
+        last = Some(got);
+        same.then_some(())
+    });
+
+    // 相手をときどき止めて、答えが返るまでを、短い読み取りの締め切りよりずっと長くする。
+    let pid = support::owner_pid("TextEdit").unwrap().to_string();
+    let signal = |name: &str| Command::new("kill").args([name, &pid]).status().unwrap();
+    let done = AtomicBool::new(false);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // 結果は問わない。見捨てたスレッドの上限に当たったときは、少し待つ。
+            let mut short = Reader::new(Blocklist::default());
+            while !done.load(Ordering::Relaxed) {
+                if short.read(window, &options(Duration::from_millis(30))) == Err(Error::Busy) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                signal("-STOP");
+                std::thread::sleep(Duration::from_millis(150));
+                signal("-CONT");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let results = (0..12)
+            .map(|_| long.read(window, &options(Duration::from_secs(20))))
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        results
+    });
+    for got in results {
+        let got = got.unwrap();
+        assert!(!got.incomplete.any(), "{got:?}");
+    }
 }

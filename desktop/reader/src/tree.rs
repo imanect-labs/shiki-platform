@@ -11,6 +11,8 @@ use crate::{Error, Limits};
 /// 名前と値の、1 つあたりの長さの上限。
 const NAME_CHARS: usize = 200;
 const VALUE_CHARS: usize = 2_000;
+/// 1 回に読んで持っておく部品の数。返す数の上限（`Limits::elements`）とは別に、読む量そのものを抑える。
+const MAX_SCANNED: usize = 10_000;
 
 /// OS から受け取った部品 1 つ。名前を含むので `Debug` を付けない。
 #[derive(Clone)]
@@ -72,6 +74,10 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct Tree {
     nodes: Vec<Kept>,
+    /// 見えていて操作できる部品の数。足すたびに数え、そのつど全部を見直さない。
+    usable: usize,
+    /// そのうち、「名前だけ」で返す種類のもの。
+    usable_controls: usize,
     /// 窓の題名。読んでいる間に変わることがあるので、始めと終わりの 2 つを持つ。
     pub(crate) titles: Vec<String>,
     pub(crate) incomplete: Incomplete,
@@ -167,6 +173,10 @@ impl Tree {
                 continue;
             }
             places.push(Some(self.nodes.len()));
+            if node.raw.visible && node.raw.enabled && node.raw.actions.any() {
+                self.usable += 1;
+                self.usable_controls += usize::from(node.raw.kind.is_control());
+            }
             self.nodes.push(Kept {
                 parent,
                 order: node.order,
@@ -205,15 +215,13 @@ impl Tree {
     }
 
     /// 上限まで集まったか。操作できる部品だけで数える（それ以外は、後から来た操作できる部品に席を譲る）。
+    /// 操作できる部品が少ない窓でも、読む部品の総数に限りを設ける。
     pub(crate) fn is_full(&self, depth: Depth, limits: &Limits) -> bool {
-        self.nodes.len() >= limits.elements
-            && self
-                .nodes
-                .iter()
-                .filter(|n| depth == Depth::Contents || n.raw.kind.is_control())
-                .filter(|n| n.raw.visible && n.raw.enabled && n.raw.actions.any())
-                .count()
-                > limits.elements
+        let usable = match depth {
+            Depth::Names => self.usable_controls,
+            Depth::Contents => self.usable,
+        };
+        usable > limits.elements || self.nodes.len() >= MAX_SCANNED
     }
 
     /// 返してよい部品を選び、画面の並び順にする。番号は 1 からの連番。`last` は、この後に振り直すかもしれない
@@ -369,35 +377,58 @@ impl Tree {
             })
             .collect();
 
+        // 部品を中に持つ、いちばん近いタブ（親は子より前にある）。
+        let mut tabs: Vec<Option<usize>> = Vec::with_capacity(self.nodes.len());
+        for (n, node) in self.nodes.iter().enumerate() {
+            let outer = node.parent.and_then(|p| tabs[p]);
+            tabs.push(if node.raw.kind == Kind::Tab {
+                Some(n)
+            } else {
+                outer
+            });
+        }
+
         // 閉じるボタンの付いたタブは、開いている文書やページを表す。並びに 1 つでもあれば、並び全体を伏せる
         // （狭いタブは閉じるボタンを隠すことがある）。中をまだ読んでいないタブも、同じ扱いにする。
-        let mut documents = vec![false; self.nodes.len()];
+        let mut strips = std::collections::HashSet::new();
         for (n, node) in self.nodes.iter().enumerate() {
-            if node.raw.kind == Kind::Tab && node.unread > 0 {
-                documents[n] = true;
-            }
-            if node.raw.kind == Kind::Button {
-                let mut up = node.parent;
-                while let Some(p) = up {
-                    if self.nodes[p].raw.kind == Kind::Tab {
-                        documents[p] = true;
-                        break;
-                    }
-                    up = self.nodes[p].parent;
+            // 中のどこか（入れ物の奥も含む）に読んでいない所があれば、そこに閉じるボタンがあるかもしれない。
+            if let Some(tab) = tabs[n] {
+                if node.raw.kind == Kind::Button || node.unread > 0 {
+                    strips.insert(self.nodes[tab].parent);
                 }
             }
         }
-        let strips: std::collections::HashSet<_> = (0..self.nodes.len())
-            .filter(|&n| documents[n])
-            .map(|n| self.nodes[n].parent)
-            .collect();
         for (n, node) in self.nodes.iter().enumerate() {
-            if node.raw.kind == Kind::Tab && strips.contains(&node.parent) {
+            let Some(tab) = tabs[n].filter(|&tab| strips.contains(&self.nodes[tab].parent)) else {
+                continue;
+            };
+            // 「報告書.docx を閉じる」のように、中のボタンの名前にも文書の名前が入ることがある。
+            if node.raw.kind == Kind::Tab
+                || (node.raw.kind.is_control()
+                    && overlaps(&node.raw.name, &self.nodes[tab].raw.name))
+            {
                 out[n] = true;
             }
         }
         out
     }
+}
+
+/// 文書のタブの中の部品の名前に、タブの名前の一部（続けて 3 字以上、短い名前なら全部）が入っているか。
+/// タブの名前には「●」などの印が付き、ボタンの側では途中で切られることがあるので、全体の一致では足りない。
+fn overlaps(name: &str, tab: &str) -> bool {
+    const SHARED: usize = 3;
+    let letters = |text: &str| -> Vec<char> {
+        let text = tidy(text, NAME_CHARS).to_lowercase();
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    };
+    let (name, tab) = (letters(name), letters(tab));
+    let size = SHARED.min(tab.len());
+    size > 0
+        && tab
+            .windows(size)
+            .any(|part| name.windows(size).any(|other| other == part))
 }
 
 /// `報告書.docx` のように、拡張子の付いた名前か。
@@ -587,6 +618,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn buttons_inside_a_document_tab_do_not_repeat_its_name() {
+        for (tab, button) in [
+            ("PAGE-MARK", "Close PAGE-MARK"),
+            ("● 報告書MARK.docx", "報告書MARK.docx を閉じる"),
+            ("PAGE-MARK - a very long name", "Close PAGE-MA…"),
+            ("XY", "XY を閉じる"),
+        ] {
+            let nodes = vec![
+                (None, raw(Kind::Tab, tab)),
+                (Some(0), raw(Kind::Other, "")),
+                (Some(1), raw(Kind::Button, button)),
+                (None, raw(Kind::Button, "Save")),
+            ];
+            let (got, done) = names(tree("", nodes), Depth::Names, &Limits::default());
+            assert_eq!(got, ["", "", "Save"], "{button}");
+            let text = done.snapshot(1, Depth::Names).text();
+            assert!(!text.contains("MARK") && !text.contains("XY"), "{text}");
+        }
+    }
+
+    #[test]
+    fn many_parts_that_cannot_be_used_stop_at_the_scan_limit() {
+        let mut tree = Tree::default();
+        let mut queue = Queue::new(());
+        let limits = Limits::default();
+        let mut count = 0;
+        while !tree.is_full(Depth::Names, &limits) {
+            let mut off = raw(Kind::Button, "off");
+            off.enabled = false;
+            let batch = Batch::<(), ()> {
+                nodes: vec![Node {
+                    parent: None,
+                    order: count,
+                    raw: off,
+                    handle: (),
+                }],
+                next: Vec::new(),
+                late: false,
+                missing: false,
+            };
+            tree.add(None, batch, &mut queue, &mut Vec::new(), 64);
+            count += 1;
+        }
+        assert_eq!(count, MAX_SCANNED);
+    }
+
+    #[test]
     fn a_tab_not_read_to_the_end_is_withheld() {
         let mut tree = Tree::default();
         let mut queue = Queue::new(());
@@ -672,6 +750,48 @@ pub(crate) mod tests {
         let save = vec![(None, raw(Kind::Button, "Save"))];
         let (got, _) = names(tree("Save As", save), Depth::Names, &Limits::default());
         assert_eq!(got, ["Save"]);
+    }
+
+    #[test]
+    fn a_tab_with_an_unread_part_deep_inside_is_withheld() {
+        let node = |parent, kind, name: &str| Node {
+            parent,
+            order: 0,
+            raw: raw(kind, name),
+            handle: (),
+        };
+        // タブ → 入れ物 →（まだ読んでいない・深すぎて捨てた・答えなかった）。
+        for case in 0..3 {
+            let mut nodes = vec![
+                node(None, Kind::Tab, "MARK"),
+                node(Some(0), Kind::Other, ""),
+            ];
+            let mut next = vec![Next::Inside(1, ())];
+            if case == 1 {
+                nodes.push(node(Some(1), Kind::Button, "close"));
+                next.clear();
+            }
+            let batch = Batch {
+                nodes,
+                next,
+                late: false,
+                missing: false,
+            };
+            let mut tree = Tree::default();
+            let mut queue = Queue::new(());
+            tree.add(None, batch, &mut queue, &mut Vec::new(), 2);
+            if case == 2 {
+                let gone = Batch::<(), ()> {
+                    nodes: Vec::new(),
+                    next: Vec::new(),
+                    late: false,
+                    missing: true,
+                };
+                tree.add(Some(1), gone, &mut queue, &mut Vec::new(), 2);
+            }
+            let (got, _) = names(tree, Depth::Names, &Limits::default());
+            assert_eq!(got, [""], "{case}");
+        }
     }
 
     #[test]
