@@ -107,17 +107,31 @@ class RulesTest(unittest.TestCase):
                 self.assert_error(f"{next(iter(extra))} は書けません")
 
     def test_services_must_not_be_started_elsewhere(self):
-        for run in ("docker compose up -d extra", "docker compose -f x.yml up -d", "docker-compose up -d", "docker compose stop keycloak"):
+        for run in ("docker compose up -d extra", "docker compose -f x.yml up -d", "docker-compose up -d", "docker compose stop keycloak",
+                    "docker \\\n  compose up -d extra", "docker  compose up -d extra", "docker compose \\\n  up -d extra",
+                    "doc\\\nker compose up -d extra", "docker compose ps && docker compose up -d extra",
+                    "docker restart keycloak", "/usr/bin/docker compose up -d extra"):
             with self.subTest(run=run):
                 self.setUp()
                 self.coverage.insert(WAIT, {"name": "追加", "run": run})
-                self.assert_error("「追加」が docker compose を直接")
+                self.assert_error("「追加」が docker を直接")
         self.setUp()
         self.coverage.insert(WAIT, {"run": "bash scripts/ci-it-services.sh --fast-postgres"})
         self.assert_error("2 個")
         self.setUp()
         del self.mutants[START]
         self.assert_error("0 個")
+
+    def test_reading_the_state_of_services_is_allowed(self):
+        for run in ("docker compose ps -a\ndocker compose logs --tail 100", "docker  compose \\\n  logs | tail", "bash scripts/ci-docker-hub-mirror.sh"):
+            with self.subTest(run=run):
+                self.setUp()
+                self.mutants.insert(1, {"run": run})
+                self.assert_in_sync()
+
+    def test_parallel_steps_are_rejected(self):
+        self.mutants.insert(1, {"parallel": [{"run": "docker compose up -d --force-recreate keycloak"}]})
+        self.assert_error("mutants ジョブ: `parallel`")
 
     def test_every_form_of_wait_is_accepted(self):
         for wait in ({"wait": "up"}, {"wait": ["other", "up"]}, {"wait-all": None}):
@@ -172,6 +186,8 @@ class CurrentWorkflowTest(unittest.TestCase):
         start = next(s for s in steps if parity.SERVICES_SCRIPT in s.get("run", ""))
         dump = next(s for s in steps if "docker compose logs" in s.get("run", ""))
         self.assertEqual(dump["if"], f"steps.{start['id']}.outcome == 'failure'")
+        # docker が応答しないときも、結果を報告する時間を残す。
+        self.assertLessEqual(dump["timeout-minutes"], 5)
 
     def test_mutants_does_not_block_the_pr(self):
         self.assertNotIn("mutants", CI["jobs"]["ci-ok"]["needs"])

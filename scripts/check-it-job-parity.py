@@ -33,8 +33,16 @@ CONTROL = frozenset({
     "COV_IGNORE", "IS_PR", "FULL", "CARGO_PACKAGES", "ALWAYS_RUN_TESTS",
     "SHARD", "SHARD_TOTAL", "SHARD_ARGS", "MUTANTS_BUDGET",
 })
-# 共通のスクリプトを通さない起動（読むだけの ps・logs・config は除く）。
-DIRECT_COMPOSE = re.compile(r"\bdocker[ -]compose\b(?!\s+(?:ps|logs|config)\b)")
+# 共通のスクリプトの外で使ってよい docker は、状態を読むだけのこの形に限る（起動・作り直し・停止をさせない）。
+# 禁じる形を並べると書き方の違いで漏れるので、許す形を除いた残りに docker があれば落とす。
+READ_ONLY_DOCKER = re.compile(r"(?<![\w./-])docker compose (?:ps|logs)(?![\w-])")
+DOCKER = re.compile(r"(?<![\w-])docker(?:-compose)?(?![\w-])")
+
+
+def uses_docker(step: dict) -> bool:
+    """状態を読むだけの形のほかに docker を使うか。行の継続と空白の数の違いは、そろえてから見る。"""
+    run = re.sub(r"\s+", " ", step.get("run", "").replace("\\\n", ""))
+    return bool(DOCKER.search(READ_ONLY_DOCKER.sub("", run)))
 
 
 def waits_for(step: dict, step_id: str) -> bool:
@@ -67,8 +75,10 @@ def check_start(steps: list[dict], test_at: int, command: str) -> None:
     if extra := sorted(start.keys() - START_KEYS):
         raise ValueError(f"サービスの起動ステップに {', '.join(extra)} は書けません（{SERVICES_SCRIPT} の側で決める）")
     for step in steps:
-        if DIRECT_COMPOSE.search(step.get("run", "")):
-            raise ValueError(f"サービスは {SERVICES_SCRIPT} で起動してください（ステップ「{step.get('name')}」が docker compose を直接使っている）")
+        if "parallel" in step:
+            raise ValueError("`parallel` のステップは読めないので使えません（`background` と `wait` で書く）")
+        if uses_docker(step):
+            raise ValueError(f"サービスは {SERVICES_SCRIPT} で起動してください（ステップ「{step.get('name')}」が docker を直接使っている）")
     step_id = start.get("id", "")
     if at > test_at or (start.get("background") and not any(waits_for(s, step_id) for s in steps[at + 1:test_at])):
         raise ValueError(f"サービスの起動の完了を待たずにテストを始めます（テストの前に、条件なしの `wait: {step_id}` が要る）")

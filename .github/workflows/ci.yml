@@ -1083,6 +1083,8 @@ jobs:
       - name: dump compose status and logs (起動に失敗したとき)
         if: steps.services.outcome == 'failure'
         continue-on-error: true
+        # docker が応答しないときに、ここでジョブの時間を使い切って結果の報告（mutants-report）を止めない。
+        timeout-minutes: 3
         working-directory: deploy/compose
         run: |
           docker compose ps -a
