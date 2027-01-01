@@ -48,6 +48,7 @@ crates = [
     "shiki-desktop-sync",
     "shiki-diagram",
     "shiki-fuse",
+    "shiki-outpost-fs",
     "shiki-jtd",
     "shiki-outpost-ledger",
     "shiki-sandbox-agent-proto",
