@@ -205,6 +205,16 @@ impl ShareTarget {
         }
     }
 
+    /// 直接の共有の写し（`node_direct_share.subject`）に入れる、テナント名を含まない形。
+    ///
+    /// テナントは行の `tenant_id` 列が持つ。ここに含めると、列だけを付け替えるテナント移行で古い名前が残る。
+    pub fn local_subject(&self) -> String {
+        match self {
+            ShareTarget::User { id } => format!("user:{id}"),
+            ShareTarget::Role { id } => format!("role:{id}#member"),
+        }
+    }
+
     /// OpenFGA Read で得た subject 文字列を共有先へ戻す。
     /// `user:<tenant>|<id>` → User、`role:<tenant>|<id>#member` → Role。
     /// 共有相手として解釈できない subject（他テナント・owner の user・parent の folder 等）は `None`。
@@ -272,6 +282,18 @@ impl ShareRole {
             _ => None,
         }
     }
+}
+
+/// 一覧に出すノードの共有の状態（表示用・認可には使わない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareState {
+    /// このノードに、作成者以外の人・部署への共有か、有効な共有リンクがある。
+    Direct,
+    /// このノードには無く、上のフォルダの共有を受け継いでいる。
+    Inherited,
+    /// どちらも無い。
+    None,
 }
 
 /// 共有リンクの公開範囲（audience・#342。旧 #338 の一般アクセスレベルを流用）。

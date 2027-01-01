@@ -15,6 +15,23 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   return { "x-csrf-token": csrf, "content-type": "application/json" };
 }
 
+/// キャンバスの表示位置が落ち着くまで待つ（Fit View は押した後の描画で効く）。200 ミリ秒をおいた 2 回の読みが同じになるまで。
+async function settleViewport(page: Page) {
+  const read = () => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  let prev: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const cur = await read();
+        const still = cur === prev;
+        prev = cur;
+        return still;
+      },
+      { intervals: [200] },
+    )
+    .toBe(true);
+}
+
 test("置いたばかりの必須の欄: 選んでいない空で置き、保存はでき、実行は理由を言って止まる（D-83）", async ({ browser, page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -38,6 +55,11 @@ test("置いたばかりの必須の欄: 選んでいない空で置き、保存
     await expect(left.getByRole("combobox", { name: "参照先" })).toHaveText("参照先を選んでください");
 
     // 外部 API 呼び出し: URL は空で置き、置いた直後に URL の形の誤りを出さない。
+    // 置いたブロックは、開いた設定パネルの側へはみ出し、右下の＋が隠れている。そのまま押すと Playwright がキャンバスを
+    // スクロールして見せようとし、React Flow がそれを 0 に戻すのと競争になって、負けると押せないまま時間切れになる
+    // （#1489）。人と同じく全体を表示してから押す。
+    await canvas.getByRole("button", { name: "Fit View" }).click();
+    await settleViewport(page);
     await canvas.getByLabel("次のブロックを追加").first().click();
     await page.getByRole("button", { name: /^外部 API 呼び出し/ }).click();
     await expect(panel.getByRole("textbox", { name: "URL", exact: true })).toHaveValue("");

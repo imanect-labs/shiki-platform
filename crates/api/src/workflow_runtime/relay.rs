@@ -362,6 +362,7 @@ async fn relay_events_batch(deps: &RelayDeps<'_>) -> Result<usize, anyhow::Error
         "workflow",
         "workflow",
         RELAY_BATCH as i64,
+        storage::event::ClaimLock::Exclusive,
     )
     .await?;
     if events.is_empty() {

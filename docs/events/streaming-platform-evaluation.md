@@ -43,6 +43,10 @@
 | 4 | ライブテール（SSE） | `storage_event_outbox`（読み取り専用） | `id > cursor` ＋ `payload ? 'event_type'` | **接続ごと 1s poll** | ミニアプリ `events.subscribe` | `app-gateway/src/routes/events.rs` |
 | 5 | run イベント | `generation_event` ＋ Redis pub/sub | seq replay（DB＝正・pubsub＝起床） | Redis 起床＋700ms 保険 poll | chat SSE ストリーム | `chat/src/store/stream.rs` |
 
+※ 表の消費方式は計測当時のもの。#2095 で #1・#2 の行ロックを弱めた（`FOR NO KEY UPDATE`。採番行のロックで直列化済みの
+コンシューマは `FOR KEY SHARE`）。`docs/events/bench/` のスクリプトは新しいロックに合わせてあり、
+`results-2026-10-22.txt` は `FOR UPDATE` のときの出力である。
+
 加えて workflow-engine は run/step の claim・lease・fencing・`effect_journal`・`run_checkpoint` を
 別系統として持つ（Durable Execution なので、ここは意図どおり Postgres が正しい）。
 

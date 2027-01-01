@@ -39,6 +39,7 @@ import {
   withTense,
 } from "@/lib/tool-display";
 import { useRememberedOpen } from "./disclosure-memory";
+import { CodeRunDialog, codeRunOf } from "./code-run-dialog";
 
 export type ToolActivityItem = {
   /// 描画上の一意キー。**呼び出し ID はループで再利用され得る**（プロバイダが id を使い回す
@@ -88,8 +89,13 @@ export function wasRejected(item: Pick<ToolActivityItem, "ok" | "result" | "reje
       // 本文が JSON でなければ文言で見る。
     }
   }
-  return /却下されました/.test(text);
+  // サーバの定型文（`agent_gate.rs` の Reject）と**全体が一致する**ときだけ却下とみなす。部分一致にすると、
+  // 同じ文言を標準エラーに出しただけの失敗まで「実行していない」と出してしまう。
+  return REJECTED_TEXT.test(text);
 }
+
+/// 承認ゲートで却下されたときのツール結果の定型文（`crates/agent-core/src/agent_gate.rs`）。
+const REJECTED_TEXT = /^操作 '[^'\n]*' はユーザーに却下されました（実行していません）。$/;
 
 /// 展開時の 1 件の**固定高さ**（rem・2 行ぶん）。中身（見出し＋事実行）は約 2.4rem。
 /// **余りは行と行のあいだに置く**。見出し→事実行の間隔と行間が同じだと、事実行が下の行の
@@ -515,8 +521,40 @@ function ActivityLine({
   // 出典チップの隣に灰色の棒が一瞬見える（`web_fetch` は取得先を呼んだ瞬間に持っている）。
   const everUnknown = React.useRef(!known);
   if (!known) everUnknown.current = true;
+  // コード実行の行は押すと実行したコードと出力を開く（行は高さ固定で先頭しか出せないため）。
+  // 結果の本文が届いた行だけ（共有の相手・実行中・承認待ちは開かない・[`codeRunOf`]）。
+  const codeRun = showResult ? codeRunOf(item.name, item.input, item.result) : null;
+  // 開閉は行ごとの state（呼び出し ID は使い回され得るので、会話の記憶のキーにはしない）。
+  const [detailOpen, setDetailOpen] = React.useState(false);
+  const label = rejected ? rejectedLabel(described) : withTense(described, item.running, failed);
   return (
-    <div className="flex items-start gap-2 text-[13px]" style={{ height: `${ROW_REM}rem` }}>
+    <div
+      className={cn(
+        "relative flex items-start gap-2 text-[13px]",
+        codeRun && "-mx-1.5 rounded-md px-1.5 transition-colors hover:bg-accent/40 has-[:focus-visible]:bg-accent/40",
+      )}
+      style={{ height: `${ROW_REM}rem` }}
+    >
+      {codeRun ? (
+        <CodeRunDialog
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
+          run={codeRun}
+          title={label}
+          failed={failed}
+          rejected={rejected}
+          output={item.result ?? ""}
+          trigger={
+            // 行全体を押し先にする（中の要素は表示だけなので、上に透明なボタンを重ねる）。
+            <button
+              type="button"
+              aria-label={`${label}（コードと出力を表示）`}
+              className="absolute inset-0 z-10 cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="code-run-open"
+            />
+          }
+        />
+      ) : null}
       <StatusIcon running={item.running} failed={failed} rejected={rejected} />
       <div className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
@@ -529,8 +567,11 @@ function ActivityLine({
               failed ? "text-destructive" : rejected ? "text-muted-foreground" : "text-foreground",
             )}
           >
-            {rejected ? rejectedLabel(described) : withTense(described, item.running, failed)}
+            {label}
           </span>
+          {codeRun ? (
+            <span className="shrink-0 text-[11px] text-muted-foreground/70">詳細</span>
+          ) : null}
           {item.viaSubagent ? (
             <span className="shrink-0 text-[11px] text-muted-foreground/70">委譲先</span>
           ) : null}

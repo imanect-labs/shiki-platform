@@ -3,6 +3,8 @@
 //! 保存時検証 V6（ir.md §8・script.md §3）と実行前コンパイルで共用する。パイプライン:
 //! [1] swc parse（構文）→ [2] AST lint（禁止構文・`main` 存在）→ [3] TS 型剥がし＋ES2020 emit。
 //! ソースが正・`compiled_js` は導出物（`swc_version` を記録し更新時に再コンパイル）。
+//!
+//! ソースは敵対的な入力として扱う。サーバーでは解析を上限つきの子プロセスで行う（[`crate::compile_worker`]）。
 
 use swc_common::comments::SingleThreadedComments;
 use swc_common::sync::Lrc;
@@ -13,6 +15,8 @@ use swc_ecma_codegen::Emitter;
 use swc_ecma_parser::{lexer::Lexer, Parser, StringInput, Syntax, TsSyntax};
 use swc_ecma_transforms_base::resolver;
 use swc_ecma_transforms_typescript::strip;
+
+use crate::compile_worker::Purpose;
 
 /// inline script の上限（ir.md §7.6・V7）。
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -30,7 +34,7 @@ pub struct CompiledScript {
 }
 
 /// コンパイル/検証エラー（保存時は V6 として返す）。
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompileError {
     #[error("script が大きすぎます（{0} bytes > {MAX_SOURCE_BYTES} bytes）")]
     TooLarge(usize),
@@ -42,10 +46,44 @@ pub enum CompileError {
     MissingMain,
     #[error("コード生成に失敗しました: {0}")]
     Codegen(String),
+    /// 解析の資源の上限（CPU 時間・メモリ・出力など）に達した。同じソースでは何度やっても通らない。
+    #[error("script が複雑すぎます（処理を簡単にするか、script を分けてください）")]
+    TooComplex,
+    /// ソースと関係なくコンパイルできなかった（混雑・子プロセスを起動できない）。やり直せば通りうる。
+    #[error("script をコンパイルできませんでした（{0}）。時間をおいてやり直してください")]
+    Unavailable(String),
 }
 
 /// TS 風ソースを検証しつつ ES2020 の JS へコンパイルする。
+///
+/// 実行の直前に使う（保存・公開の前の検証は [`compile_batch`]）。
+/// [`crate::compile_worker::isolate_compiles`] を呼んだプロセスでは子プロセスで行う。
 pub fn compile(source: &str) -> Result<CompiledScript, CompileError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::TooLarge(source.len()));
+    }
+    match crate::compile_worker::installed() {
+        Some(worker) => worker
+            .compile(Purpose::Run, &[source])
+            .pop()
+            .unwrap_or_else(|| Err(CompileError::Unavailable("結果がありません".into()))),
+        None => compile_in_process(source),
+    }
+}
+
+/// 保存・公開の前の検証として、複数のソースを順にコンパイルする（1 つの子プロセスで済み、上限は合計に掛かる）。
+///
+/// 解析の途中で打ち切った（[`CompileError::TooComplex`]・[`CompileError::Unavailable`]）ら、その誤りを最後の要素にして
+/// 残りは処理しない（結果の数が `sources` より少なくなる）。
+pub fn compile_batch(sources: &[&str]) -> Vec<Result<CompiledScript, CompileError>> {
+    match crate::compile_worker::installed() {
+        Some(worker) => worker.compile(Purpose::Check, sources),
+        None => sources.iter().map(|s| compile_in_process(s)).collect(),
+    }
+}
+
+/// このプロセスの中でコンパイルする（子プロセスの本体と、子を使わないプロセス用）。
+pub(crate) fn compile_in_process(source: &str) -> Result<CompiledScript, CompileError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(CompileError::TooLarge(source.len()));
     }

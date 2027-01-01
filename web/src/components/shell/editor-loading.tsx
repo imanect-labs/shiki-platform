@@ -134,7 +134,7 @@ export function useEditorBack(): { onClick: () => void; label: string } {
 
 type BadgeTone = "neutral" | "success" | "draft" | "info" | "danger";
 
-/// 色はセマンティック/四季トークン（status-tokens と同じ割り当て）。文字は前景色と混ぜて
+/// 色はセマンティック/四季トークン。文字は前景色と混ぜて
 /// 淡い塗りの上でも読める濃さにする（ライト/ダーク共通）。
 const BADGE_TONES: Record<BadgeTone, string> = {
   neutral: "bg-muted text-muted-foreground",

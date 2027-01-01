@@ -5,14 +5,14 @@
 //! 二相アップロード: `POST /files`（declare）→ `upload_url` へ直 PUT → `POST /files/{id}/finalize`。
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use storage::Node;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
@@ -41,6 +41,10 @@ pub struct NodeResponse {
     /// subject（AI エージェント等）や未解決時は `null`＝クライアント側でフォールバック。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by_name: Option<String>,
+    /// 共有の状態。フォルダの中身・最上位の一覧（`GET /nodes`・名前の検索を除く）だけが返す。ほかの API と、
+    /// 状態を引けなかったときは項目ごと無い（無いことを「共有していない」と読まない）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_state: Option<storage::ShareState>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -58,6 +62,7 @@ impl From<Node> for NodeResponse {
             created_by: n.created_by,
             updated_by: n.updated_by,
             updated_by_name: None,
+            share_state: None,
             created_at: n.created_at,
             updated_at: n.updated_at,
         }
@@ -107,6 +112,25 @@ pub struct UpdateFileRequest {
     /// 移動先フォルダ。`null` 明示は「ルートへ移動」、省略は「移動しない」。
     #[serde(default, deserialize_with = "double_option")]
     pub parent_id: Option<Option<Uuid>>,
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    ///
+    /// 移動が 5xx で終わっても、移動は確定していることがある。取得し直して `parent_id` が移動先なら確定している（元のまま
+    /// なら確定していない）。どちらでも、いまの親フォルダから継承する権限が抜けていることがある（サーバのやり直しでも
+    /// 付けられなかったとき）。手で付け直すには、今の版と、いまの `parent_id` だけを付けて送る（`name` を付けると、間に入った
+    /// 改名を上書きする）。送れるのは、対象と、いまの親フォルダの両方を編集できる人だけ。対象の編集権限を継承だけで
+    /// 持っていた人は 403 になる。作成者など対象を直接編集できる人でも、親フォルダを編集できなければ 403 になる。
+    #[serde(default)]
+    pub base_version: Option<i64>,
+}
+
+/// ファイルの削除に付ける条件（クエリ）。
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DeleteFileQuery {
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    pub base_version: Option<i64>,
 }
 
 /// ダウンロード URL レスポンス。
@@ -260,7 +284,7 @@ pub async fn get_file(
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "ファイルが無い"),
-        (status = 409, description = "同名衝突"),
+        (status = 409, description = "同名衝突・版の衝突（`version_conflict`・`current_version` 付き）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -274,11 +298,12 @@ pub async fn update_file(
     // move と rename を 1 トランザクションで原子的に適用する（部分適用を防ぐ）。
     let node = state
         .storage
-        .update_file(
+        .update_file_with_base(
             &ctx,
             id,
             req.name.as_deref(),
             req.parent_id,
+            req.base_version,
             trace.as_deref(),
         )
         .await?;
@@ -289,12 +314,17 @@ pub async fn update_file(
 #[utoipa::path(
     delete,
     path = "/files/{id}",
-    params(("id" = Uuid, Path, description = "ファイル ID")),
+    params(
+        ("id" = Uuid, Path, description = "ファイル ID"),
+        DeleteFileQuery,
+    ),
     responses(
         (status = 204, description = "削除済み"),
+        (status = 400, description = "クエリの値が不正"),
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "ファイルが無い"),
+        (status = 409, description = "版の衝突（`version_conflict`・`current_version` 付き）・並行の移動や改名が続いて確定できなかった（`code` なし）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -303,10 +333,11 @@ pub async fn delete_file(
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
     Path(id): Path<Uuid>,
+    Query(q): Query<DeleteFileQuery>,
 ) -> Result<StatusCode, ApiError> {
     state
         .storage
-        .soft_delete_file(&ctx, id, trace.as_deref())
+        .soft_delete_file_with_base(&ctx, id, q.base_version, trace.as_deref())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

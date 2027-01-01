@@ -14,7 +14,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use chrono::{DateTime, Utc};
-use storage::service::PurgeOutcome;
+use storage::service::{FolderDeleteCondition, PurgeOutcome};
 use storage::trash_retention::TrashRetentionSetting;
 
 use crate::{
@@ -41,6 +41,29 @@ pub struct UpdateFolderRequest {
     /// 移動先フォルダ。`null` 明示は「ルートへ移動」、省略は「移動しない」。
     #[serde(default, deserialize_with = "crate::routes::files::double_option")]
     pub parent_id: Option<Option<Uuid>>,
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    ///
+    /// 移動が 5xx で終わっても、移動は確定していることがある。取得し直して `parent_id` が移動先なら確定している（元のまま
+    /// なら確定していない）。どちらでも、いまの親フォルダから継承する権限が抜けていることがある（サーバのやり直しでも
+    /// 付けられなかったとき）。手で付け直すには、今の版と、いまの `parent_id` だけを付けて送る（`name` を付けると、間に入った
+    /// 改名を上書きする）。送れるのは、対象と、いまの親フォルダの両方を編集できる人だけ。対象の編集権限を継承だけで
+    /// 持っていた人は 403 になる。作成者など対象を直接編集できる人でも、親フォルダを編集できなければ 403 になる。
+    #[serde(default)]
+    pub base_version: Option<i64>,
+}
+
+/// フォルダの削除に付ける条件（クエリ）。
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DeleteFolderQuery {
+    /// 見ていた版（`NodeResponse.version`）。今の版と違えば何も変えずに 409（`code: "version_conflict"`・
+    /// `current_version` 付き）。省略は無条件。
+    pub base_version: Option<i64>,
+    /// `true` なら、中にゴミ箱に入っていないものがあるとき、何も変えずに 409（`code: "folder_not_empty"`）。
+    /// 中の変更ではフォルダの版は上がらないので、中を巻き込まないためにはこちらを使う。
+    #[serde(default)]
+    pub only_if_empty: bool,
 }
 
 /// 子一覧の並び替えキー（クエリ値）。keyset カーソルへサーバ側で織り込む。
@@ -131,6 +154,20 @@ async fn resolve_updated_by_names(
         for n in &mut *items {
             n.updated_by_name = names.get(&n.updated_by).cloned();
         }
+    }
+}
+
+/// NodeResponse 群の `share_state` を埋める（DB 1 クエリ）。
+/// 引けなくても一覧は返す（項目が無いままになり、画面は共有の有無を断定しない）。
+async fn fill_share_states(state: &AppState, ctx: &authz::AuthContext, items: &mut [NodeResponse]) {
+    let ids: Vec<Uuid> = items.iter().map(|n| n.id).collect();
+    match state.storage.share_states(ctx, &ids).await {
+        Ok(states) => {
+            for n in &mut *items {
+                n.share_state = states.get(&n.id).copied();
+            }
+        }
+        Err(e) => tracing::warn!(error.kind = e.kind(), "一覧の共有の状態を引けませんでした"),
     }
 }
 
@@ -260,6 +297,9 @@ pub async fn list_children(
         .transpose()?;
     let mut items: Vec<NodeResponse> = page.items.into_iter().map(Into::into).collect();
     resolve_updated_by_names(&state, &ctx, &mut items).await;
+    if name_query.is_none() {
+        fill_share_states(&state, &ctx, &mut items).await;
+    }
     Ok(Json(ChildrenResponse { items, next_cursor }))
 }
 
@@ -341,7 +381,7 @@ pub async fn breadcrumb(
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "フォルダが無い"),
-        (status = 409, description = "同名衝突"),
+        (status = 409, description = "同名衝突・版の衝突（`version_conflict`・`current_version` 付き）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -354,11 +394,12 @@ pub async fn update_folder(
 ) -> Result<Json<NodeResponse>, ApiError> {
     let node = state
         .storage
-        .update_folder(
+        .update_folder_with_base(
             &ctx,
             id,
             req.name.as_deref(),
             req.parent_id,
+            req.base_version,
             trace.as_deref(),
         )
         .await?;
@@ -369,12 +410,17 @@ pub async fn update_folder(
 #[utoipa::path(
     delete,
     path = "/folders/{id}",
-    params(("id" = Uuid, Path, description = "フォルダ ID")),
+    params(
+        ("id" = Uuid, Path, description = "フォルダ ID"),
+        DeleteFolderQuery,
+    ),
     responses(
         (status = 204, description = "削除済み"),
+        (status = 400, description = "クエリの値が不正"),
         (status = 401, description = "未認証"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "フォルダが無い"),
+        (status = 409, description = "版の衝突（`version_conflict`・`current_version` 付き）・`only_if_empty` で中が空でない（`folder_not_empty`）・並行の移動や改名が続いて確定できなかった（`code` なし）", body = crate::error_body::DriveConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -383,10 +429,19 @@ pub async fn delete_folder(
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
     Path(id): Path<Uuid>,
+    Query(q): Query<DeleteFolderQuery>,
 ) -> Result<StatusCode, ApiError> {
     state
         .storage
-        .soft_delete_folder(&ctx, id, trace.as_deref())
+        .soft_delete_folder_if(
+            &ctx,
+            id,
+            FolderDeleteCondition {
+                base_version: q.base_version,
+                only_if_empty: q.only_if_empty,
+            },
+            trace.as_deref(),
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

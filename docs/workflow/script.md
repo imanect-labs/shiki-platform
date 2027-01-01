@@ -102,6 +102,7 @@ flowchart TB
 ```
 
 - IR 保存（[ir.md](./ir.md) §8 の V6）は**必ず [1][2] を通す**。[3][4] は保存時に前倒し実行してよい（実装最適化であって必須ではない）。artifact 参照（`script:<name>@<ver>`）は version 固定なので、保存時は**存在検証のみ**で足り再コンパイルしない。
+- **コンパイルは使い捨ての子プロセスで行う**（`crates/script-runtime` の `compile_worker`）: source は敵対的な入力として扱い、解析に使う資源を shiki-server から切り離して上限を掛ける。shiki-server は自分の実行ファイルを子として起動し、環境変数（資格情報）を渡さず、CPU 時間 1 秒・メモリ 256 MiB・出力 8 MiB・経過時間 10 秒（すべて初期値）を超えたら落とす。1 つの IR の script は 1 つの子でまとめて処理し、上限は合計に掛ける。同時に動かす子の数は、実行の直前と保存前の検証で別々に限る（待った順に渡し、待つ数にも上限がある）。子の上限に達した script は「複雑すぎる」誤り（保存時は `ir.script_syntax`・やり直しても同じ）、混雑などソースと関係ない失敗はやり直せる誤り（保存時は `ir.script_unavailable`）にする。
 - **ソースが正・compiled は導出物**: `compiled_js` には `swc_version` を記録する。swc 更新時は**次回保存で再コンパイル**する。既存 artifact はソースが正なのでいつでも再生成でき、compiled を永続的な真実として扱わない。
 - **実行時のバイトコード**: script-runtime は `compiled_js` を受け取る。QuickJS バイトコードへの事前コンパイルは**ランタイムプロセス内 LRU キャッシュ**（key: `tenant_id`＋`sha256(js)`＋`qjs_version`）に留め、**バイトコードを永続化しない**（qjs 版更新時の無効化が複雑になるのを避ける。キャッシュミスのコストは ms 級で許容）。
 - **エラー表示**: 実行時例外は source map で元ソース行へマップし、`run_event`・実行履歴 UI に出す（[engine.md](./engine.md) §11）。
@@ -125,6 +126,12 @@ script-runtime は **wasmtime 上の QuickJS**（javy 方式・二層隔離）�
 エンジン系を 2 つ持つ判断ではなく、**隔離ランタイム 2 種（重量級 secure-exec ／ 軽量級 QuickJS）の用途別使い分け**である。script は「フル環境が不要な軽量グルーコード実行」が要件なので、wasmtime＋QuickJS が適合する。
 
 ### 4.2 プロセスモデル
+
+> **現状（目標との差）**: 本節は目標の設計で、script の実行はまだ専用のプロセスに分かれていない（プロセスプール・再起動・予防的リサイクルも無い）。インスタンス使い捨てと、Module をプロセスで 1 回だけ作ることは、今の実行でも行っている。
+>
+> - 別のプロセスで行うのはコンパイルだけ（§3）。実行は、ワークフローの script もミニアプリの関数も、`EngineHandle::shared()` のエンジンを使って **shiki-server のプロセスの中**で行う（`crates/api/src/workflow_runtime/mod.rs`・`crates/api/src/wiring_gateway.rs`）。
+> - gRPC over UDS のサーバ（`crates/script-runtime/src/server.rs`）は実装済みだが、本番の配線にはつながっていない。
+> - 実行を別プロセスにする作業は [#685](https://github.com/imanect-labs/shiki-platform/issues/685) で扱う。ワークフロー側の今の配線は [implementation.md](./implementation.md) §1 にも書いてある。
 
 - **専用の非特権プロセス**として `crates/script-runtime` を立てる（seccomp・no network・no fs・最小権限）。shiki-server から **gRPC over UDS** で呼ぶ。in-process 実行は脱出＝全テナント侵害になるため採らない。
 - **プロセスプール**: 初期値 **CPU コア数 / 2**（設定可）。プロセスは複数実行を**直列**に処理してよいが、分離はインスタンス境界で担保する（下記）。
@@ -237,7 +244,7 @@ runtime→server の**全フレーム**に対し、server 側は次を検証す�
 
 以下は実装の受け入れ条件としてそのまま使える不変条件文である。
 
-- **[INV-1]** script-runtime プロセスは資格情報・シークレット・AuthContext を**一切保持しない**（`ExecStart` にも含まれない）。
+- **[INV-1]** script-runtime プロセスは資格情報・シークレット・AuthContext を**一切保持しない**（`ExecStart` にも含まれない）。※実行はまだ別プロセスになっていない（§4.2 の「現状」）。
 - **[INV-2]** 能力の認可・監査・レダクト・rate limit・scope_ceiling 交差検証は**例外なくエンジンワーカー側の能力ゲートウェイで**行われ、script-runtime も個別ノード実装もこれを判断しない。
 - **[INV-3]** HostCall 処理はゲストへ**再入しない**（深さ 1 固定・コールバック API 不在）。
 - **[INV-4]** runtime→server の全フレームはサイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致で検証され、違反は即実行破棄＋監査に残る。
@@ -468,10 +475,10 @@ Shiki.fail(message: string, opts?: { permanent?: boolean }): never;
 | 脅威 | 防御 | 根拠節 |
 |---|---|---|
 | QuickJS 脱出（JS エンジンのバグ） | wasm 境界（wasmtime のメモリ空間に閉じる二層隔離） | §4.1 |
-| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て） | §4.1・§4.2 |
+| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て）。※プロセスの分離は目標（§4.2 の「現状」） | §4.1・§4.2 |
 | ブリッジ入力の悪用（巨大ペイロード・不正 UTF-8・再入・ホスト側 panic → DoS） | フレーム検証（サイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致）＋深さ 1 固定＋`catch_unwind`＋fuzzing（PIT-23/35 と同型） | §5.3・§5.4 |
 | リソース枯渇（無限ループ・メモリ爆発） | fuel（CPU）・epoch interruption（wall-clock）・メモリ上限＋プロセスリサイクル | §4.3 |
-| 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1） | §5・§5.4 |
+| 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1）。※プロセスの分離は目標（§4.2 の「現状」） | §5・§5.4 |
 | シークレット窃取 | 参照名のみ渡し・エンジン側解決＋宛先束縛（PIT-36）。平文がゲストに乗る経路なし | §6.7 |
 | テナント混線 | インスタンス使い捨て＋exec_id 検証＋キャッシュキーの tenant prefix | §4.2・§5.3・§3 |
 | 権限昇格（script→ワークフロー起動経由） | 起動先は起動側実行主体で interactive 評価（昇格経路にならない） | §6.8 |

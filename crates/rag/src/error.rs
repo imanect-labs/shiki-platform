@@ -91,6 +91,15 @@ impl RagError {
         }
     }
 
+    /// 中身が空（0 バイト）の文書の拒否。worker が空白だけの文書に返すものと同じ code にし、
+    /// consumer では文書が原因の拒否（WARN）として扱う。
+    pub fn empty_document() -> Self {
+        RagError::Parse {
+            code: "empty_document".into(),
+            detail: "文書が空です".into(),
+        }
+    }
+
     /// リトライで回復しうる一時エラーか（consumer のバックオフ/DLQ 判断に使う）。
     ///
     /// パース失敗・版不一致・設定エラーは再試行しても直らない恒久エラー。
@@ -137,3 +146,9 @@ const DOCUMENT_REJECTION_CODES: &[&str] = &[
     "unsupported_content_type",
     "source_too_large",
 ];
+
+impl From<ja_tokenizer::Error> for RagError {
+    fn from(e: ja_tokenizer::Error) -> Self {
+        RagError::Fulltext(e.to_string())
+    }
+}

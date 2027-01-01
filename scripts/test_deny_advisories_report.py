@@ -68,6 +68,18 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| yanked | - | pin-project-lite 0.2.17 |", body)
         self.assertNotIn("advisory-not-detected", body)  # warning は載せない
 
+    def test_fix_steps_name_the_job_that_checks_the_failed_lock(self):
+        write(self.dir, "workspace", "Cargo.toml", 0, [SUMMARY])
+        write(self.dir, "desktop", "desktop/Cargo.toml", 1, [VULN, SUMMARY])
+        steps = report.render_markdown(report.load(self.dir)).split("## 直し方")[1]
+        self.assertIn("Cargo.lock は 2 つある", steps)
+        self.assertIn("`desktop/Cargo.lock`: `Desktop / fmt / cargo-deny`", steps)
+        self.assertNotIn("cargo-deny (advisories・依存を変えた PR)", steps)  # desktop だけの変更では回らない
+        write(self.dir, "workspace", "Cargo.toml", 1, [YANKED, SUMMARY])
+        steps = report.render_markdown(report.load(self.dir)).split("## 直し方")[1]
+        self.assertIn("cargo-deny (advisories・依存を変えた PR)", steps)
+        self.assertIn("Desktop / fmt / cargo-deny", steps)
+
     def test_failure_without_diagnostics_shows_raw_output(self):
         # advisory DB を取れない等。診断が無くても、落ちたこととその理由が Issue に載る。
         write(self.dir, "workspace", "Cargo.toml", 2, ["error: failed to fetch advisory database", "caused by: timeout"])
