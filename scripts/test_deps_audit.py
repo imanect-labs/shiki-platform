@@ -230,6 +230,17 @@ class RunTest(unittest.TestCase):
         self.put("b/pnpm-lock.yaml", [SAFE, OLD])  # ほかのロックファイルは比べ続ける
         self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
 
+    def test_base_that_cannot_be_matched_is_still_compared(self):
+        old, new = (package(n, "1.0.0", vuln(i, name=n)) for n, i in [("g:left", "GHSA-old"), ("g:right", "GHSA-new")])
+        self.put("ci/deps-audit.toml", CONFIG.replace("a/pnpm-lock.yaml", "a/pom.xml").replace('"pnpm"', '"maven"', 1))
+        self.put("a/pom.xml", render("a/pom.xml", [old]).replace("</project>", "<profiles/></project>"))
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "profile のある base")
+        self.put("a/pom.xml", [old])
+        self.assertEqual(self.run_audit("pr")[0], audit.OK)
+        self.put("a/pom.xml", [old, new])
+        self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
+
     def test_everything_is_added_when_base_has_no_packages(self):
         self.put("a/pnpm-lock.yaml", [])
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "部品の無い base")
@@ -419,30 +430,40 @@ name = "lint-core"
         def dep(group, artifact):
             return f"<dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>${{v}}</version></dependency>"
         def pom(body):
-            return ('<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>me</groupId><properties><g>org.x</g></properties>'
+            return ('<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>me</groupId><properties><g>org.x</g><v>1</v></properties>'
                     f'<dependencyManagement><dependencies>{dep("no", "managed")}</dependencies></dependencyManagement>{body}</project>')
         lock = {"path": "pom.xml", "kind": "maven", "usage": "本番"}
         two = pom(f'<dependencies>{dep("${g}", "a")}{dep("${project.groupId}", "b")}</dependencies>')
         a, b = ({"name": n, "version": "1"} for n in ("org.x:a", "me:b"))
         self.assertEqual(self.examine(lock, two, a, b), ([a, b], []))
         self.assertEqual(self.examine(lock, two, b), ([b], ["org.x:a"]))
+        self.assertEqual(self.examine(lock, two, {**a, "version": "2"}, b)[1], ["org.x:a"])  # 照会した版が違う
         # スキャナーが見ない書き方は、0 件にせず落とす。
         one = f"<dependencies>{dep('org.x', 'a')}</dependencies>"
         for body in [f"<parent><groupId>p</groupId></parent>{one}", f"{one}<profiles><profile>{one}</profile></profiles>",
-                     f"<dependencies>{dep('org.x', 'a')}{dep('org.x', 'a').replace('${v}', '2')}</dependencies>"]:
+                     f"<dependencies>{dep('org.x', 'a')}{dep('org.x', 'a').replace('${v}', '2')}</dependencies>",
+                     one.replace("${v}", "[1,2]"), one.replace("${v}", "LATEST")]:
             with self.subTest(body=body), self.assertRaises(audit.Broken):
                 self.examine(lock, pom(body), a)
 
     def test_pnpm_keys(self):
         text = ("lockfileVersion: '9.0'\n\npackages:\n\n  '@s/a@1.0.0':\n    resolution: {}\n\n  b@2.0.0-rc.1:\n    resolution: {}\n\n"
                 "  c@https://x.invalid/c@3.tgz:\n    version: 3.0.0\n\n  'd@file:d': {}\n\n  e@file:e-1.0.0.tgz:\n    version: 1.0.0\n\n"
-                "  f@https://codeload.x.invalid/o/f/tar.gz/abc123:\n    version: 1.0.0\n\nsnapshots:\n\n  z@1.0.0: {}\n")
+                "  f@https://codeload.x.invalid/o/f/tar.gz/" + "ab" * 20 + ":\n    version: 1.0.0\n\nsnapshots:\n\n  z@1.0.0: {}\n")
         lock = {"path": "pnpm-lock.yaml", "kind": "pnpm", "usage": "本番"}
         a, b, c = {"name": "@s/a", "version": "1.0.0"}, {"name": "b", "version": "2.0.0-rc.1"}, {"name": "c", "version": "3.0.0"}
-        f = {"name": "https://x.invalid/o/f", "version": "", "commit": "abc123"}
+        f = {"name": "https://x.invalid/o/f", "version": "", "commit": "ab" * 20}
         # リポジトリの中の d は数えない。手元の tarball の e はスキャナーが出さないので、照会できない部品になる。
         self.assertEqual(self.examine(lock, text, a, b, c, f), ([a, b, c, f], ["e"]))
         self.assertEqual(self.examine(lock, text, a, {**b, "version": "1"})[1], ["b", "c", "e", "f"])
+
+    def test_pnpm_archive_is_not_covered_by_another_version_of_the_same_name(self):
+        text = ("packages:\n\n  left@2.0.0:\n    resolution: {}\n\n  left@file:left-1.0.0.tgz:\n"
+                "    resolution: {tarball: file:left-1.0.0.tgz}\n    version: 1.0.0\n\nsnapshots: {}\n")
+        lock = {"path": "pnpm-lock.yaml", "kind": "pnpm", "usage": "本番"}
+        new, old = {"name": "left", "version": "2.0.0"}, {"name": "left", "version": "1.0.0"}
+        self.assertEqual(self.examine(lock, text, new), ([new], ["left"]))
+        self.assertEqual(self.examine(lock, text, new, old), ([new, old], []))
 
     def test_uv_archive_from_a_path_is_checked(self):
         text = '[[package]]\nname = "left"\nversion = "1"\nsource = { path = "left-1-py3-none-any.whl" }\n'

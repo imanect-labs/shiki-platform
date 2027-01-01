@@ -186,6 +186,7 @@ def scan(scanner: str, files: dict[Path, str]) -> dict[str, list[dict]]:
 
 # uv の source のうち、リポジトリの中のソース。path は wheel・sdist のファイルで、中身は外の部品なので含めない。
 LOCAL_SOURCES = {"virtual", "editable", "directory"}
+COMMIT = re.compile(r"[0-9a-f]{40}")
 ARCHIVES = (".tgz", ".tar.gz", ".tar")
 
 
@@ -194,7 +195,7 @@ ARCHIVES = (".tgz", ".tar.gz", ".tar")
 def declared(lock: dict, text: str) -> tuple[set[tuple[str, str | None]], set[tuple[str, str]]]:
     """ロックファイルに書かれた部品を自分で読む → (外から取る部品, リポジトリの中の部品) の (名前, 版)。
 
-    版が None のものは名前だけ、URL（git・tarball）のものは名前かコミットで突き合わせる。"""
+    版が None のものは名前だけ、git の URL のものはコミットで突き合わせる。"""
     outside: set[tuple[str, str | None]] = set()
     local: set[tuple[str, str]] = set()
     if lock["kind"] == "uv":
@@ -206,14 +207,19 @@ def declared(lock: dict, text: str) -> tuple[set[tuple[str, str | None]], set[tu
                 outside.add((item[0], item[1] or None) if "git" in source else item)
     elif lock["kind"] == "pnpm":
         section = re.search(r"(?m)^packages:[ \t]*\n((?:[ \t].*(?:\n|\Z)|\n)*)", text)
-        for key in re.findall(r"(?m)^  (\S.*?):[ \t]*(?:\{\})?$", section.group(1)) if section else []:
+        entries = re.findall(r"(?m)^  (\S.*?):[ \t]*(?:\{\})?$((?:\n(?:    .*)?)*)", section.group(1)) if section else []
+        for key, body in entries:
             name, version = split_pnpm(key.strip("'\""))
             if version.startswith(("link:", "file:")) and not version.endswith(ARCHIVES):
                 local.add((name, version))
-            else:
+            elif COMMIT.search(version) or not (":" in version or "/" in version):
                 outside.add((name, version))
+            else:
+                # tarball のキーは URL・パスなので、中の版で突き合わせる（同じ名前の別の版と取り違えない）。
+                inner = re.search(r"(?m)^    version: ['\"]?([^'\"\s]+)", body)
+                outside.add((name, inner.group(1) if inner else version))
     else:
-        outside = {(name, None) for name in pom_dependencies(text)}
+        outside = pom_dependencies(text)
     return outside, local
 
 
@@ -223,8 +229,8 @@ def split_pnpm(key: str) -> tuple[str, str]:
     return (key, "") if at < 0 else (key[:at], key[at + 1:])
 
 
-def pom_dependencies(text: str) -> set[str]:
-    """pom.xml に直接書かれた依存の `groupId:artifactId`。
+def pom_dependencies(text: str) -> set[tuple[str, str | None]]:
+    """pom.xml に直接書かれた依存の (`groupId:artifactId`, 版)。版が dependencyManagement にも無ければ None。
 
     OSV-Scanner（--no-resolve）は、親から継いだ依存と profile の中を見ず、同じ名前の依存は 1 つにまとめる。
     使われていたら、調べ漏れを「0 件」にしないよう Broken にする。"""
@@ -245,12 +251,20 @@ def pom_dependencies(text: str) -> set[str]:
             out = re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m.group(1), m.group(0)), out)
         return out
 
+    def pinned(dep: ET.Element) -> tuple[str, str]:
+        name, version = f"{value(dep, 'groupId')}:{value(dep, 'artifactId')}", value(dep, "version")
+        if re.search(r"[\[\](),]", version) or version in ("LATEST", "RELEASE"):
+            raise Broken(f"pom.xml の {name} の版が固定されていない（{version}）。実際に使う版を調べられないので、1 つの版を書く")
+        return name, version
+
+    managed = dict(pinned(dep) for dep in root.iterfind("dependencyManagement/dependencies/dependency"))
     versions: dict[str, str] = {}
     for dep in root.iterfind("dependencies/dependency"):
-        name, version = f"{value(dep, 'groupId')}:{value(dep, 'artifactId')}", value(dep, "version")
+        name, version = pinned(dep)
+        version = version or managed.get(name, "")
         if versions.setdefault(name, version) != version:
             raise Broken(f"pom.xml に {name} が違う版で 2 回書かれている（片方しか調べられない）")
-    return set(versions)
+    return {(name, version or None) for name, version in versions.items()}
 
 
 def examine(lock: dict, packages: list[dict], path: Path) -> tuple[list[dict], list[str]]:
@@ -273,9 +287,9 @@ def examine(lock: dict, packages: list[dict], path: Path) -> tuple[list[dict], l
         commits |= {info["commit"]} if info.get("commit") else set()
 
     def found(name: str, version: str | None) -> bool:
-        if version and (":" in version or "/" in version):
+        if version and COMMIT.search(version) and (":" in version or "/" in version):
             # git の部品は、結果では名前がリポジトリの URL になる。コミットで見分ける。
-            return (name, None) in seen or any(c in version for c in commits)
+            return any(c in version for c in commits)
         return (name, version) in seen
 
     unknown += [name or "（名前なし）" for name, version in outside if not found(name, version)]
@@ -717,7 +731,8 @@ def pr(args: argparse.Namespace) -> int:
                 try:
                     result[f"base:{path}"], names = examine(lock, result[f"base:{path}"], Path(tmp) / path)
                 except Broken:
-                    unreadable.add(path)
+                    # 突き合わせはできないが、照会した結果はそのまま比較に使う（見えなかった分は「増えた」になる）。
+                    pass
                 else:
                     unknown_in_base |= {(path, name) for name in names}
     head = [f for lock in locks for f in collect(lock, result[lock["path"]], uv_text(lock, root / lock["path"]))]
