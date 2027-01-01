@@ -12,6 +12,7 @@ Docling と同じ Markdown の部品（marko）に一度通し、上限に収ま
 
 from __future__ import annotations
 
+import importlib
 import math
 import re
 import resource
@@ -32,6 +33,7 @@ WALL_CLOCK_FACTOR = 2.0
 _EXIT_OK = 0
 _EXIT_TOO_DEEP = 10
 _EXIT_NOT_UTF8 = 11
+_EXIT_UNREADABLE = 12
 
 
 class MarkdownCheck(StrEnum):
@@ -40,8 +42,8 @@ class MarkdownCheck(StrEnum):
     OK = "ok"
     TOO_DEEP = "too_deep"
     TIMED_OUT = "timed_out"
-    # 確かめの途中で子プロセスが失敗した。上限に収まると言えないので OK とは分ける。
-    FAILED = "failed"
+    # Markdown の部品がこの文書を読めなかった。上限に収まると言えないので OK とは分ける。
+    UNREADABLE = "unreadable"
 
 
 class NestingTooDeepError(Exception):
@@ -49,7 +51,7 @@ class NestingTooDeepError(Exception):
 
 
 class CheckUnavailableError(Exception):
-    """確かめの子プロセスを起動できない（文書のせいではなく、時間を置けば直りうる）。"""
+    """確かめの子プロセスが判定を返せない（起動・準備の失敗など。文書のせいではなく、時間を置けば直りうる）。"""
 
 
 def timeout_for(size: int, max_timeout_secs: float) -> float:
@@ -86,7 +88,10 @@ def check_markdown(data: bytes, max_timeout_secs: float) -> MarkdownCheck:
         return MarkdownCheck.OK
     if done.returncode == _EXIT_TOO_DEEP:
         return MarkdownCheck.TOO_DEEP
-    return MarkdownCheck.FAILED
+    if done.returncode == _EXIT_UNREADABLE:
+        return MarkdownCheck.UNREADABLE
+    # 決めた終了コード以外は、文書を見る前の失敗か外からの終了。文書の結果として扱わない。
+    raise CheckUnavailableError(f"確かめの子プロセスが終了コード {done.returncode} で終わりました")
 
 
 def normalize_like_docling(text: str) -> str:
@@ -122,6 +127,8 @@ def ensure_nesting_within_limit(text: str) -> None:
 def _main(cpu_secs: int) -> int:
     # 超えると SIGXCPU でこのプロセスが終わる。
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs + 1))
+    # 読み込めないのは環境の失敗なので、文書の失敗（_EXIT_UNREADABLE）に混ぜない。
+    importlib.import_module("marko")
     try:
         text = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError:
@@ -130,6 +137,8 @@ def _main(cpu_secs: int) -> int:
         ensure_nesting_within_limit(text)
     except NestingTooDeepError:
         return _EXIT_TOO_DEEP
+    except Exception:
+        return _EXIT_UNREADABLE
     return _EXIT_OK
 
 

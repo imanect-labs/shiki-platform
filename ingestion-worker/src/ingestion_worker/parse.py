@@ -95,14 +95,16 @@ def get_converter_holder() -> _ConverterHolder:
     return _holder
 
 
-def _reads_as_markdown(source: Any) -> bool:
+def _reads_as_markdown(file_name: str, data: bytes) -> bool:
     """Docling が Markdown として読む文書か。
 
     Docling は形式をファイル名と中身から決めるので、Docling 自身の判定に合わせる。
+    判定はストリームの位置を進めることがあるので、変換に渡すものとは別のストリームで行う。
     """
-    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.base_models import DocumentStream, InputFormat
     from docling.datamodel.document import _DocumentConversionInput
 
+    source = DocumentStream(name=file_name, stream=BytesIO(data))
     guess = _DocumentConversionInput(path_or_stream_iterator=[])._guess_format(source)
     return guess == InputFormat.MD
 
@@ -628,15 +630,17 @@ async def _docling_parse(
         """変換結果。解析の上限に収まらない Markdown は変換せずに None を返す。"""
         started.set()
         try:
-            source = DocumentStream(name=req.file_name, stream=BytesIO(data))
-            if _reads_as_markdown(source):
+            if _reads_as_markdown(req.file_name, data):
                 check = check_markdown(data, get_settings().markdown_check_timeout_secs)
                 if check is not MarkdownCheck.OK:
                     logger.warning(
                         "parse tenant=%s 解析の上限により平文として読む: %s", req.tenant_id, check
                     )
                     return None
-            return converter.convert(source, raises_on_error=False)
+            return converter.convert(
+                DocumentStream(name=req.file_name, stream=BytesIO(data)),
+                raises_on_error=False,
+            )
         finally:
             # 走り切った時点で解放する（呼び出し側が既に諦めていても同じ）。
             slots.release()
