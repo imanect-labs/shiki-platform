@@ -8,15 +8,7 @@ impl BlobStorage {
     pub async fn collect(&self, tenant: &TenantId, org: &str) -> Result<usize, StorageError> {
         let mut tx = self.maintenance_guard(tenant).await?;
         Self::lock_gc(&mut tx, tenant, org).await?;
-        let held: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM blob_storage_hold \
-            WHERE tenant_id = $1 AND org = $2 AND expires_at > now())",
-        )
-        .bind(tenant.as_str())
-        .bind(org)
-        .fetch_one(&mut *tx)
-        .await?;
-        if held {
+        if Self::backup_held(&mut tx, tenant, org).await? {
             return Ok(0);
         }
         let mut blobs: Vec<String> = sqlx::query_scalar(

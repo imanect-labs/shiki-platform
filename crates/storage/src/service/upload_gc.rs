@@ -36,6 +36,12 @@
 //! 逆順（オブジェクトを消してから行を消す）にはしない。行を claim してから消せば、以降その
 //! upload の finalize は必ず失敗する（claim が 0 行）ので、オブジェクトの所有権は sweep 側に
 //! 移る。オブジェクト削除に失敗しても孤児 sweep が後から回収する。
+//!
+//! ## バックアップの hold
+//!
+//! どちらの sweep も hold を見ない。消すのは `staging/` `incoming/` だけで、`node`・`node_version` が指す本体は
+//! `blobs/` 側にある。DB の写しに `pending_upload` の行だけが残っていても、復元後に見えるファイルは欠けない
+//! （その宣言は finalize できず、TTL で回収される）。
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
