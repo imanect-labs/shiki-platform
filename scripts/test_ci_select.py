@@ -549,6 +549,27 @@ class DepsTest(unittest.TestCase):
         self.assertIn("cargo-deny-advisories", ci_ok_needs)
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
 
+    def test_deps_audit_runs_only_on_npm_python_java_locks(self):
+        for f in ["web/pnpm-lock.yaml", "eval/rag/uv.lock", "deploy/keycloak/guid-mapper/pom.xml", "ci/deps-audit.toml",
+                  "deploy/keycloak/Dockerfile"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_audit_changed(["crates/yui/src/lib.rs", f]))
+                self.assertFalse(ci.deps_changed([f]))
+        for files in [[], ["Cargo.lock", "Cargo.toml", "deny.toml"], ["web/package.json", "web/src/a.ts"],
+                      [".github/workflows/ci.yml", "scripts/deps-audit.py"], ["vendor/x/pnpm-lock.yaml"],
+                      ["docs/uv.lock.md"]]:
+            with self.subTest(files=files):
+                self.assertFalse(ci.deps_audit_changed(files))
+        # 除外の一覧だけの変更で、製品のテストは回さない。
+        sel = ci.select(ci.workspace_packages(REPO), ["ci/deps-audit.toml"])
+        self.assertFalse(sel["full"] or sel["rust"] or sel["web"] or sel["python"] or sel["compose"])
+        text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", text))
+        self.assertIn("deps_audit: ${{ steps.select.outputs.deps_audit }}", jobs["changes"])
+        self.assertIn("if: needs.changes.outputs.deps_audit == 'true'", jobs["deps-audit"])
+        self.assertIn("deps-audit", re.split(r"[,\s]+", re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)))
+        self.assertEqual(ci.JOB_FLAGS["deps-audit"], "deps_audit")
+
     def test_scheduled_run_passes_guest_config_only_to_guest(self):
         # 定期実行の検査の段を、引数を記録するだけの偽の cargo で実際に走らせ、マニフェストごとに渡る設定を確かめる
         # （文字列の照合だと、変数への代入だけ残って --config が外れても気づけない）。

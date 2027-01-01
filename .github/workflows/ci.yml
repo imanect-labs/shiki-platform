@@ -72,6 +72,8 @@ jobs:
       compose: ${{ steps.select.outputs.compose }}
       # 依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny-advisories を回すか。
       deps: ${{ steps.select.outputs.deps }}
+      # npm・Python・Java のロックファイル・ci/deps-audit.toml・Keycloak の Dockerfile を変えたか。deps-audit を回すか。
+      deps_audit: ${{ steps.select.outputs.deps_audit }}
       # desktop/ かそのワークフローを変えたか。desktop（Windows・macOS のランナー）を回すか。
       desktop: ${{ steps.select.outputs.desktop }}
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
@@ -393,6 +395,34 @@ jobs:
       - name: cargo deny check advisories (tabular runner の Cargo.lock)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check advisories
+
+  # npm・Python・Java のロックファイル（と Keycloak の版を決める Dockerfile・除外の一覧）を変えた PR（とそれを積んだマージキュー）だけ、脆弱性を調べてゲートにする（ci-ok に
+  # 入る）。head にだけある high 以上で落とし、base にもある分では落とさない（main は定期実行の
+  # deps-audit.yml が見る）。調べる先のサービスに届かないだけなら、警告を出して通す。
+  deps-audit:
+    name: 依存の脆弱性（npm・Python・Java・依存を変えた PR）
+    needs: [changes]
+    if: needs.changes.outputs.deps_audit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # PR はマージコミットなので、親（HEAD^1 = base の先端）まで取る。
+          fetch-depth: 2
+      - name: OSV-Scanner を入れる
+        run: bash scripts/install-osv-scanner.sh "$RUNNER_TEMP/osv"
+      - name: base から増えた脆弱性を調べる
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base=HEAD^1
+          if [ -n "$MERGE_GROUP_BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE"
+            base=$MERGE_GROUP_BASE
+          fi
+          python3 scripts/deps-audit.py pr --scanner "$RUNNER_TEMP/osv/osv-scanner" --base "$base"
 
   # CSV クエリサービスの隔離 DuckDB ランナー（Task 11P.7・PIT-39）。DuckDB（bundled C++）を
   # 含む workspace 除外クレートを専用ジョブでビルドし、外部パス/URL 参照・DML/DDL・
@@ -1632,7 +1662,7 @@ jobs:
   # 非ブロッキングの sandbox-gvisor と、main 専用の selection-gap は含めない。
   ci-ok:
     name: ci-ok
-    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, desktop, querylint, python,
+    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, deps-audit, tabular-runner, desktop, querylint, python,
             coverage, data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
     if: always()
     runs-on: ubuntu-latest
@@ -1655,7 +1685,7 @@ jobs:
   # （同じテストの Issue が開いていればコメントを足す）。main は止めない（全量なので落ちたこと自体は見えている）。
   selection-gap:
     name: 選択漏れの検知（main）
-    needs: [changes, rust, coverage, data-strategies, cargo-deny, cargo-deny-advisories, build-server, compose-smoke,
+    needs: [changes, rust, coverage, data-strategies, cargo-deny, cargo-deny-advisories, deps-audit, build-server, compose-smoke,
             web-e2e, tabular-runner, gen-api, web, python]
     if: always() && github.event_name != 'pull_request' && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
