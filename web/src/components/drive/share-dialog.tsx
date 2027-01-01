@@ -40,6 +40,7 @@ export function ShareDialog({
   onOpenChange,
   node,
   shareUrl,
+  onChanged,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -47,6 +48,9 @@ export function ShareDialog({
   /// 共有リンクのパス（例 `/notes/{id}`）。エディタから開くとき name から拡張子が落ちて種別を
   /// 判定できないケースのために明示指定する。省略時は node から解決する。
   shareUrl?: string;
+  /// 共有（相手への付与・解除・権限の変更、リンクの発行・失効・期限の変更）の操作が終わるたびに、変えた対象の id で 1 回呼ぶ
+  /// （一覧の共有の状態を取り直す）。
+  onChanged?: (nodeId: string) => void;
 }) {
   // タブに出す件数（読み込み中・権限なしは null で出さない）。
   const [peopleCount, setPeopleCount] = React.useState<number | null>(null);
@@ -108,6 +112,7 @@ export function ShareDialog({
               load={() => listShares(node.id)}
               grant={(target, role) => shareNode(node.id, target as ShareTarget, role)}
               revoke={(target, role) => unshareNode(node.id, target as ShareTarget, role)}
+              onChanged={onChanged}
               onCountChange={setPeopleCount}
             />
           </TabsContent>
@@ -119,6 +124,7 @@ export function ShareDialog({
               // パスワード付きリンクは解錠画面のあるページ（ノート/Office/スライド/CSV）でしか開けない。
               // フォルダ・PDF・ビューアの無いファイルは解錠画面が無いため、パスワード発行を無効化する（C-1）。
               passwordSupported={supportsPasswordUnlock(linkPath)}
+              onChanged={() => onChanged?.(node.id)}
               onCountChange={setLinkCount}
             />
           </TabsContent>
