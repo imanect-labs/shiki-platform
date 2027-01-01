@@ -185,7 +185,7 @@ fn context_text(results: &[SearchResult], for_tool: bool) -> String {
     // 引用の書き方を結果と一緒に示す（モデルは番号の書式を結果から真似る）。
     let mut s = if all_low {
         let next = if for_tool {
-            "言い換える → mode を keyword にする → 絞り込みを外す（使う資料を限定する指示があれば外さない）、\
+            "言い換える → mode を keyword にする（folder_ids / file_ids を渡していたら、付けたまま）→ 絞り込みを外す（使う資料を限定する指示があれば外さない）、\
              の順で探し直し、\
              それでも見つからなければ見つからなかったと伝える"
         } else {
