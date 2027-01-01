@@ -56,6 +56,8 @@ FULL_TRIGGERS = (
     "deploy/compose/",
     # compose を使う全ジョブが前置きで呼ぶ（Docker Hub のミラー設定）。
     "scripts/ci-docker-hub-mirror.sh",
+    # 結合テストの依存サービスの起動（coverage・mutants）。
+    "scripts/ci-it-services.sh",
 )
 
 # crates/ の外にあって、クレートが include_str! でコンパイル・テストに取り込むファイル（パス接頭辞 → パッケージ）。

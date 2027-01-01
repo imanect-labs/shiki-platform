@@ -20,35 +20,26 @@ parity = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(parity)
 
 CI = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+JOB_PAIRS = (("coverage", "mutants"), ("mutants", "coverage"))
 # coverage は background で起動して wait で待つ形、mutants は失敗を無視してテストの if で確かめる形。
 FIXTURE = yaml.safe_load("""
 jobs:
   coverage:
     env: {IS_PR: "true", DB_TEST_URL: db}
     steps:
-      - id: up
-        background: true
-        env: {COMPOSE_FILE: "docker-compose.yml:docker-compose.ci.yml:docker-compose.ci-test.yml"}
-        run: |
-          docker compose up -d db keycloak
-          for svc in db keycloak; do check; done
+      - {id: up, background: true, run: bash scripts/ci-it-services.sh --fast-postgres}
       - wait: up
       - env: {SHIKI_REQUIRE_IT: "1", KEYCLOAK_TEST_URL: kc}
         run: test
+      - {if: failure(), run: docker compose logs}
   mutants:
     steps:
-      - id: services
-        if: steps.mirror.outcome == 'success'
-        continue-on-error: true
-        env: {COMPOSE_FILE: "docker-compose.yml:docker-compose.ci.yml"}
-        run: |
-          docker compose up -d db keycloak
-          for svc in db keycloak; do check; done
-      - if: steps.services.outcome == 'success'
+      - {id: services, if: steps.mirror.outcome == 'success', continue-on-error: true, run: bash scripts/ci-it-services.sh}
+      - if: steps.mirror.outcome == 'success' && steps.services.outcome == 'success'
         env: {SHIKI_REQUIRE_IT: "1", DB_TEST_URL: db, KEYCLOAK_TEST_URL: kc}
         run: test
 """)
-UP, WAIT = 0, 1  # FIXTURE の coverage のステップの位置（mutants の起動も 0）
+START, WAIT = 0, 1  # FIXTURE のステップの位置（起動はどちらのジョブも先頭）
 
 
 def drop_env(workflow: dict, job: str, name: str) -> None:
@@ -79,7 +70,7 @@ class RulesTest(unittest.TestCase):
 
     def test_endpoints_in_job_env_and_step_env_are_both_compared(self):
         self.assert_in_sync()
-        for job, other in (parity.JOBS, parity.JOBS[::-1]):
+        for job, other in JOB_PAIRS:
             for name in ("DB_TEST_URL", "KEYCLOAK_TEST_URL"):
                 with self.subTest(job=job, name=name):
                     self.setUp()
@@ -87,45 +78,46 @@ class RulesTest(unittest.TestCase):
                     self.assert_problem(f"環境変数 {name} が {other} にあって {job} に無い")
 
     def test_unknown_variable_in_one_job_is_reported(self):
-        self.coverage[-1]["env"]["NEW_BACKEND"] = "http://localhost:1"
+        self.coverage[2]["env"]["NEW_BACKEND"] = "http://localhost:1"
         self.assert_problem("環境変数 NEW_BACKEND が coverage にあって mutants に無い")
 
     def test_different_value_is_reported(self):
         self.mutants[-1]["env"]["DB_TEST_URL"] = "other"
         self.assert_problem("環境変数 DB_TEST_URL の値が違う")
 
-    def test_service_started_in_one_job_only_is_reported(self):
-        self.mutants[UP]["run"] = self.mutants[UP]["run"].replace(" keycloak", "")
-        self.assert_problem("compose のサービス keycloak が coverage にあって mutants に無い")
-
-    def test_line_continuations_and_options_are_understood(self):
-        for form in ("up -d --quiet-pull db \\\n  keycloak", "up -d \\\n  db keycloak"):
-            with self.subTest(form=form):
-                self.setUp()
-                for steps in (self.coverage, self.mutants):
-                    steps[UP]["run"] = steps[UP]["run"].replace("up -d db keycloak", form)
-                self.assert_in_sync()
-                self.mutants[UP]["run"] = self.mutants[UP]["run"].replace(" keycloak", "")
-                self.assert_problem("compose のサービス keycloak が")
-
-    def test_compose_files_and_their_order_must_match(self):
-        base, ci, fast = "docker-compose.yml", "docker-compose.ci.yml", "docker-compose.ci-test.yml"
-        for coverage, mutants in (
-            ([base, fast], [base, ci]),        # CI 用の上書きが片方に無い
-            ([base, ci, fast], [base]),
-            ([fast, base, ci], [base, ci]),    # 後に置いた基底が上書きを打ち消す
-            ([base, fast, ci], [base, ci]),
-            ([ci, base, fast], [base, ci]),
-            ([base, ci, fast], [base, ci, fast]),  # mutants には重ねない
-            ([base, ci], [base, ci, fast]),
+    def test_start_step_must_only_call_the_shared_script(self):
+        script = "bash scripts/ci-it-services.sh"
+        for job, run in (
+            ("coverage", script),                         # postgres の設定が変わる
+            ("mutants", f"{script} --fast-postgres"),     # mutants には使わない
+            ("mutants", f"export COMPOSE_FILE=docker-compose.yml\n{script}"),
+            ("mutants", f"{script} || true"),
+            ("coverage", f"{script} --fast-postgres\ndocker compose up -d --wait extra"),
         ):
-            with self.subTest(coverage=coverage, mutants=mutants):
-                self.coverage[UP]["env"]["COMPOSE_FILE"] = ":".join(coverage)
-                self.mutants[UP]["env"]["COMPOSE_FILE"] = ":".join(mutants)
-                self.assert_problem("COMPOSE_FILE が違う")
-        self.coverage[UP]["env"]["COMPOSE_FILE"] = f"{base}:{fast}"
-        del self.mutants[UP]["env"]  # 指定が無ければ既定の docker-compose.yml
-        self.assert_in_sync()
+            with self.subTest(job=job, run=run):
+                self.setUp()
+                self.ci["jobs"][job]["steps"][START]["run"] = run
+                self.assert_error(f"{job} ジョブ: サービスの起動は .* だけに")
+
+    def test_start_step_must_not_change_how_the_script_runs(self):
+        for extra in ({"env": {"COMPOSE_FILE": "docker-compose.yml"}}, {"shell": "bash {0} || true"}, {"working-directory": "x"}):
+            with self.subTest(extra=extra):
+                self.setUp()
+                self.mutants[START].update(extra)
+                self.assert_error(f"{next(iter(extra))} は書けません")
+
+    def test_services_must_not_be_started_elsewhere(self):
+        for run in ("docker compose up -d extra", "docker compose -f x.yml up -d", "docker-compose up -d", "docker compose stop keycloak"):
+            with self.subTest(run=run):
+                self.setUp()
+                self.coverage.insert(WAIT, {"name": "追加", "run": run})
+                self.assert_error("「追加」が docker compose を直接")
+        self.setUp()
+        self.coverage.insert(WAIT, {"run": "bash scripts/ci-it-services.sh --fast-postgres"})
+        self.assert_error("2 個")
+        self.setUp()
+        del self.mutants[START]
+        self.assert_error("0 個")
 
     def test_every_form_of_wait_is_accepted(self):
         for wait in ({"wait": "up"}, {"wait": ["other", "up"]}, {"wait-all": None}):
@@ -142,23 +134,19 @@ class RulesTest(unittest.TestCase):
         self.coverage.append({"wait": "up"})  # テストの後で待っても遅い
         self.assert_error("待たずに")
 
-    def test_health_check_must_be_in_the_start_step(self):
-        for job in parity.JOBS:
-            with self.subTest(job=job):
-                self.setUp()
-                steps = self.ci["jobs"][job]["steps"]
-                up, loop = steps[UP]["run"].splitlines()
-                steps[UP]["run"] = up
-                steps.append({"run": loop})
-                self.assert_error(f"{job} .*healthy を待つ.*db, keycloak")
-
-    def test_service_missing_from_the_health_check_is_an_error(self):
-        self.mutants[UP]["run"] = self.mutants[UP]["run"].replace("in db keycloak", "in db")
-        self.assert_error("healthy を待つ.*keycloak")
-
-    def test_tests_must_not_start_after_a_failed_start(self):
-        del self.mutants[-1]["if"]
-        self.assert_error("起動に失敗しても")
+    def test_tests_must_require_a_successful_start(self):
+        ok = "steps.services.outcome == 'success'"
+        mirror = "steps.mirror.outcome == 'success'"
+        for condition in (None, mirror, f"({ok} || {mirror})", f"{mirror} && ({ok} || {mirror})", f"{ok} || {mirror}",
+                          f"!({ok})", f"{mirror} && !({ok})", f"!({mirror} && {ok} && {mirror})",
+                          "steps.services.outcome != 'success'", "steps.services.outcome == 'failure'"):
+            with self.subTest(condition=condition):
+                self.mutants[-1]["if"] = condition
+                self.assert_error("起動に失敗しても")
+        for condition in (ok, f"{ok} && {mirror}", f"{mirror} &&\n{ok}"):
+            with self.subTest(condition=condition):
+                self.mutants[-1]["if"] = condition
+                self.assert_in_sync()
 
     def test_unreadable_job_is_an_error(self):
         del self.mutants[-1]["env"]["SHIKI_REQUIRE_IT"]
@@ -170,21 +158,20 @@ class CurrentWorkflowTest(unittest.TestCase):
         self.assertEqual(parity.compare(CI), [])
 
     def test_removing_any_endpoint_from_one_job_is_reported(self):
-        names = parity.read_job(CI, "coverage")[0].keys() - {"SHIKI_REQUIRE_IT"}
+        names = parity.read_job(CI, "coverage").keys() - {"SHIKI_REQUIRE_IT"}
         self.assertIn("KEYCLOAK_TEST_URL", names)
-        for job, other in (parity.JOBS, parity.JOBS[::-1]):
+        for job, other in JOB_PAIRS:
             for name in names:
                 with self.subTest(job=job, name=name):
                     ci = copy.deepcopy(CI)
                     drop_env(ci, job, name)
                     self.assertEqual(parity.compare(ci), [f"環境変数 {name} が {other} にあって {job} に無い"])
 
-    def test_mutants_dumps_logs_with_the_same_compose_files(self):
+    def test_mutants_dumps_logs_when_the_start_fails(self):
         steps = CI["jobs"]["mutants"]["steps"]
-        up = next(s for s in steps if parity.COMPOSE_UP.search(parity.script(s)))
+        start = next(s for s in steps if parity.SERVICES_SCRIPT in s.get("run", ""))
         dump = next(s for s in steps if "docker compose logs" in s.get("run", ""))
-        self.assertEqual(dump["env"]["COMPOSE_FILE"], up["env"]["COMPOSE_FILE"])
-        self.assertIn(f"steps.{up['id']}.outcome == 'failure'", dump["if"])
+        self.assertEqual(dump["if"], f"steps.{start['id']}.outcome == 'failure'")
 
     def test_mutants_does_not_block_the_pr(self):
         self.assertNotIn("mutants", CI["jobs"]["ci-ok"]["needs"])
