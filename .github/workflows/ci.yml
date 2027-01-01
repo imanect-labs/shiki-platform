@@ -299,6 +299,9 @@ jobs:
         run: bash scripts/check-it-env.sh
       # mutants は PR を止めないので、coverage にだけ接続先を足すと、最初の素のテスト実行で止まり
       # 何も測れないまま気づけない。2 つのジョブの接続先と起動するサービスが同じかを見る。
+      # ci.yml を読むのに PyYAML を使う（下の scripts の単体テストも）。ランナーの Python に無ければ入れる。
+      - name: PyYAML を用意する
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
       - name: it-job-parity gate (coverage と mutants の接続先を揃える)
         run: python3 scripts/check-it-job-parity.py
       # 同じく CI で拾えない構造的バグ（#453）。CI は全サービスをまとめて起動せず必要な
@@ -1109,6 +1112,16 @@ jobs:
             done
             [ -n "$ok" ] || { echo "$svc が healthy になりませんでした"; exit 1; }
           done
+      # どのサービスがなぜ healthy にならなかったかを残す（起動と同じ compose ファイルで読む）。
+      - name: dump compose status and logs (起動に失敗したとき)
+        if: steps.services.outcome == 'failure'
+        continue-on-error: true
+        working-directory: deploy/compose
+        env:
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail 100
       # 準備が揃ったときだけ計測する（欠けたまま流すと、結合テストが失敗して baseline_failed になったり、
       # 変異を捕まえるはずのテストが走らなかったりする）。計測はスクリプトの中で 40 分の予算で打ち切り、
       # それまでに試した分で結果を出す。ステップの上限はその外側の安全網。
