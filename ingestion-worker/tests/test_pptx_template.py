@@ -798,7 +798,10 @@ def test_renamed_parts_do_not_escape_the_checks(client):
 def test_busy_worker_answers_at_once(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "max_concurrent_templates", 0)
     body = {"tenant_id": "t1", "data_base64": b64(save(template()))}
-    assert client.post("/pptx/template/read", json=body).status_code == 503
+    busy = client.post("/pptx/template/read", json=body)
+    # 呼び出し側（crates/office/src/pptx.rs）は、この 2 つを見て待ってから送り直す。
+    assert (busy.status_code, busy.json()["detail"]["error"]) == (503, "busy")
+    assert int(busy.headers["Retry-After"]) > 0
 
 
 def test_unexpected_failure_logs_where_but_not_what(client, monkeypatch, caplog):

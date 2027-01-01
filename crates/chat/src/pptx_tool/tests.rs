@@ -346,6 +346,13 @@ async fn worker_down_is_explained() {
     });
     let out = refused(&create, &input("one", "table")).await;
     assert!(out.contains("応答しない") && !out.contains("unreachable"));
+    // 混んでいるだけなら、止まっているとは言わない。
+    let (busy, _) = tool(FakePptx {
+        check_error: Mutex::new(Some(PptxError::Worker(office::pptx::WORKER_BUSY))),
+        ..FakePptx::default()
+    });
+    let out = refused(&busy, &input("one", "table")).await;
+    assert!(out.contains("混み合って") && !out.contains("応答しない"));
     let read = PptxTemplateReadTool::new(Arc::new(FakePptx {
         check_error: down(),
         ..FakePptx::default()
@@ -397,6 +404,47 @@ async fn values_and_tables_come_from_the_same_version() {
         }
         assert!(data.versions.lock().unwrap().is_empty(), "全部流し直すこと");
     }
+}
+
+/// 版の違いが分かったら、残りの表は流さずにやり直す。
+#[tokio::test]
+async fn remaining_tables_are_skipped_once_versions_differ() {
+    let data = Arc::new(FakeSql {
+        // 1 回目は値（1）と最初の表（2）でやめる。2 回目は値と表 3 つが同じ版。
+        versions: Mutex::new(VecDeque::from([1, 2, 3, 3, 3, 3])),
+        ..sql()
+    });
+    let fake = Arc::new(FakePptx::default());
+    let tool = PptxCreateTool::new(fake, data.clone(), Uuid::from_u128(9));
+    let mut raw = input("one", "table");
+    let table = raw["data"]["tables"][0].clone();
+    raw["data"]["tables"] = json!([table, table, table]);
+    let prepared = tool.prepare(&ctx(), &raw, None).await.unwrap();
+    assert!(matches!(prepared, Prepared::Ready(_)));
+    assert!(data.versions.lock().unwrap().is_empty());
+}
+
+/// 集計が終わらない資料では、いつまでも待たずに断る。
+#[tokio::test]
+async fn slow_queries_are_given_up() {
+    struct Stuck;
+    #[async_trait::async_trait]
+    impl DataSql for Stuck {
+        async fn query(
+            &self,
+            _: &AuthContext,
+            _: Uuid,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<(RunnerResponse, i64), TabularError> {
+            std::future::pending().await
+        }
+    }
+    let fake = Arc::new(FakePptx::default());
+    let mut tool = PptxCreateTool::new(fake, Arc::new(Stuck), Uuid::from_u128(9));
+    tool.max_data_time = Duration::from_millis(20);
+    let out = refused(&tool, &input("one", "table")).await;
+    assert!(out.contains("時間がかかりすぎた"), "{out}");
 }
 
 /// 同じ回で同じ中身をやり直したら同じ操作、別の回なら別の操作になる。

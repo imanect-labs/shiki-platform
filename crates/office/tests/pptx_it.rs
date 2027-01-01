@@ -18,6 +18,7 @@
 )]
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -111,6 +112,8 @@ impl AuthzClient for ObjectAuthz {
 /// worker を「作っている途中」で止めておく仕掛け。
 #[derive(Default)]
 struct Hold {
+    /// 残りの回数だけ、同時実行の上限として断る。
+    busy: AtomicUsize,
     started: tokio::sync::Notify,
     resume: tokio::sync::Notify,
 }
@@ -123,6 +126,15 @@ async fn mock_fill(
     let engine = base64::engine::general_purpose::STANDARD;
     let text = req["texts"][0]["text"].as_str().unwrap_or_default();
     let output = req["output"].as_bool().unwrap();
+    if hold
+        .busy
+        .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        let body = serde_json::json!({ "detail": { "error": "busy", "detail": "上限です" } });
+        let retry = [("retry-after", "1")];
+        return (StatusCode::SERVICE_UNAVAILABLE, retry, Json(body)).into_response();
+    }
     if text == "slow" && output {
         hold.started.notify_one();
         hold.resume.notified().await;
@@ -486,6 +498,24 @@ async fn repeating_an_operation_returns_the_same_file() {
     assert_eq!((again.id, &again.name), (first.id, &first.name));
     assert_eq!(env.names().await, ["案内.pptx"]);
     assert_ne!(create("run-2").await.unwrap().id, first.id);
+}
+
+/// 承認の後に worker が混んでいても、待って同じ中身を送り直し、ファイルは 1 つだけできる。
+#[tokio::test]
+async fn busy_worker_is_waited_for() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content("文", None), None)
+        .await
+        .unwrap();
+    env.hold.busy.store(2, SeqCst);
+    env.create(&env.owner, template, &checked, (None, None), "op")
+        .await
+        .unwrap();
+    assert_eq!(env.hold.busy.load(SeqCst), 0);
+    assert_eq!(env.names().await, ["案内.pptx"]);
 }
 
 /// 絵の合計が上限を超える分は、読まずに見本の絵のままにする（1 枚分はみ出して送らない）。

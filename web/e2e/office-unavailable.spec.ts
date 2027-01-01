@@ -36,7 +36,10 @@ for (const [status, title] of [
 }
 
 test("読めないファイルには、ダウンロードの導線を出さない", async ({ page }) => {
+  // ボタンを出すかはファイルの応答で後から決まるので、その応答が届いてから数える。
+  const answered = page.waitForResponse(`**/files/${FILE_ID}`);
   await open(page, 404, false);
+  expect((await answered).status()).toBe(404);
   await expect(page.getByText("この文書は開けません")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "ダウンロード" })).toHaveCount(0);
 });

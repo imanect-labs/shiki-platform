@@ -14,6 +14,7 @@ mod numbers;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_core::{Prepared, Tool, ToolError, ToolName, ToolOutcome};
 use authz::AuthContext;
@@ -37,6 +38,8 @@ const MAX_TABLES: usize = 20;
 const MAX_PICTURES: usize = 20;
 /// 値と表を同じ版の資料からそろえるために、SQL を流し直す回数の上限。
 const MAX_DATA_TRIES: usize = 3;
+/// 1 回の検査で、資料の集計（流し直しを含む）にかける時間の上限。
+const MAX_DATA_TIME: Duration = Duration::from_mins(2);
 /// `values_sql` の誤りに付ける場所の名前（枠の名前ではない）。
 const VALUES_SQL: &str = "values_sql";
 
@@ -152,6 +155,10 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
     match e {
         PptxError::NotFound => not_found(what),
         PptxError::Refused(reason) => ToolOutcome::error(format!("作れません: {reason}")),
+        PptxError::Worker(office::pptx::WORKER_BUSY) => ToolOutcome::error(
+            "PowerPoint を作るサービスが混み合っていて、待っても順番が来ませんでした（ファイルは作っていません）。\
+             サービスは動いているので、少し時間をおいて頼み直すよう利用者に伝えてください。",
+        ),
         PptxError::Worker(detail) => {
             tracing::warn!(kind = detail, "pptx の worker の呼び出しに失敗");
             ToolOutcome::error(
@@ -253,12 +260,18 @@ pub struct PptxCreateTool {
     pptx: Arc<dyn PptxOps>,
     sql: Arc<dyn DataSql>,
     run_id: Uuid,
+    max_data_time: Duration,
 }
 
 impl PptxCreateTool {
     /// `run_id` は、同じ回の中で同じ作成をやり直したときに 2 つ目を作らないために使う。
     pub fn new(pptx: Arc<dyn PptxOps>, sql: Arc<dyn DataSql>, run_id: Uuid) -> Self {
-        PptxCreateTool { pptx, sql, run_id }
+        PptxCreateTool {
+            pptx,
+            sql,
+            run_id,
+            max_data_time: MAX_DATA_TIME,
+        }
     }
 }
 
@@ -344,10 +357,24 @@ impl PptxCreateTool {
         data: &DataInput,
         trace_id: Option<&str>,
     ) -> Result<FromData, ToolOutcome> {
-        for _ in 0..MAX_DATA_TRIES {
-            let found = self.query_data_once(ctx, data, trace_id).await?;
-            if found.versions.len() <= 1 {
-                return Ok(found);
+        let tries = async {
+            for _ in 0..MAX_DATA_TRIES {
+                let found = self.query_data_once(ctx, data, trace_id).await?;
+                if found.versions.len() <= 1 {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        };
+        match tokio::time::timeout(self.max_data_time, tries).await {
+            Ok(Ok(Some(found))) => return Ok(found),
+            Ok(Ok(None)) => {}
+            Ok(Err(outcome)) => return Err(outcome),
+            Err(_) => {
+                return Err(ToolOutcome::error(
+                    "資料の集計に時間がかかりすぎたため、やめました（ファイルは作っていません）。\
+                     SQL を軽くするか、表の数を減らしてください。",
+                ))
             }
         }
         Err(ToolOutcome::error(
@@ -357,6 +384,7 @@ impl PptxCreateTool {
     }
 
     /// 資料を見られないときだけ `Err`（SQL の誤りは `problems` にまとめる）。
+    /// 違う版を読んだと分かったら、残りの SQL は流さずに戻る（`versions` が 2 つ以上になる）。
     async fn query_data_once(
         &self,
         ctx: &AuthContext,
@@ -399,6 +427,9 @@ impl PptxCreateTool {
             }
         }
         for table in &data.tables {
+            if out.versions.len() > 1 {
+                break;
+            }
             match out.seen(self.query(ctx, data.node_id, &table.sql, trace_id).await?) {
                 Err(message) => out
                     .problems

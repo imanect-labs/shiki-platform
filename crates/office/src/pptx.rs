@@ -24,7 +24,11 @@ const MAX_TEMPLATE_BYTES: i64 = 20 * 1024 * 1024;
 const MAX_PICTURE_BYTES: i64 = 10 * 1024 * 1024;
 /// 絵の合計の上限（できたファイルの上限＝worker の `max_edit_bytes` と同じ。これより多くは入らない）。
 const MAX_PICTURES_TOTAL: i64 = 20 * 1024 * 1024;
+/// worker の 1 つの処理にかける時間の上限（混んでいて送り直す分も含む）。
 const WORKER_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// [`PptxError::Worker`] の種別のうち、止まっているのではなく混んでいるもの。
+pub const WORKER_BUSY: &str = "busy";
 
 /// 失敗。**見られないものと無いものは区別しない**（[`PptxError::NotFound`]）。
 #[derive(Debug, thiserror::Error)]
@@ -206,7 +210,7 @@ struct SavedFile {
     version: i64,
 }
 
-/// worker の 422（`{"detail": {"error", "detail"}}`）。
+/// worker の 422 と 503（`{"detail": {"error", "detail"}}`）。
 #[derive(Deserialize)]
 struct Refusal {
     detail: RefusalDetail,
@@ -214,6 +218,8 @@ struct Refusal {
 
 #[derive(Deserialize)]
 struct RefusalDetail {
+    #[serde(default)]
+    error: String,
     detail: String,
 }
 
@@ -486,25 +492,46 @@ impl PptxComposer {
         }
     }
 
+    /// worker を呼ぶ。同時実行の上限で断られたら、言われた時間を待って同じ中身を送り直す
+    /// （上限の 503 は処理を始める前に返り、worker は何も保存しないので、重ねて送っても害が無い）。
     async fn post<B: Serialize + Sync, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
     ) -> Result<R, PptxError> {
-        let resp = self
-            .http
-            .post(format!("{}/pptx/template/{path}", self.worker_base_url))
-            .timeout(WORKER_TIMEOUT)
-            .json(body)
-            .send_traced()
-            .await
-            .map_err(|e| {
-                PptxError::Worker(if e.is_timeout() {
-                    "timeout"
-                } else {
-                    "unreachable"
-                })
-            })?;
+        let deadline = tokio::time::Instant::now() + WORKER_TIMEOUT;
+        let resp = loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let resp = self
+                .http
+                .post(format!("{}/pptx/template/{path}", self.worker_base_url))
+                .timeout(left)
+                .json(body)
+                .send_traced()
+                .await
+                .map_err(|e| {
+                    PptxError::Worker(if e.is_timeout() {
+                        "timeout"
+                    } else {
+                        "unreachable"
+                    })
+                })?;
+            if resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                break resp;
+            }
+            let wait = retry_after(&resp);
+            let busy = resp
+                .json::<Refusal>()
+                .await
+                .is_ok_and(|r| r.detail.error == "busy");
+            if !busy {
+                return Err(PptxError::Worker("server_error"));
+            }
+            if tokio::time::Instant::now() + wait >= deadline {
+                return Err(PptxError::Worker(WORKER_BUSY));
+            }
+            tokio::time::sleep(wait).await;
+        };
         let status = resp.status();
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             // 要求の形そのものの誤り（FastAPI の検証）は `detail` が配列で、ここには読めない。
@@ -525,6 +552,17 @@ impl PptxComposer {
             .await
             .map_err(|_| PptxError::Worker("bad_response"))
     }
+}
+
+/// `Retry-After`（秒）。無い・おかしいときは 2 秒。
+fn retry_after(resp: &reqwest::Response) -> Duration {
+    let seconds = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    Duration::from_secs(std::cmp::max(seconds, 1))
 }
 
 /// 大きさの上限で断られたときだけ、理由を分かる言葉にする。

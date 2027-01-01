@@ -150,7 +150,7 @@ def _slot() -> Iterator[None]:
         raise HTTPException(
             status_code=503,
             detail={"error": "busy", "detail": f"同時実行が上限 {limit} に達しています。"},
-            headers={"Retry-After": "10"},
+            headers={"Retry-After": "2"},
         )
     try:
         yield
