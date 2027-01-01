@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Lock, Users } from "lucide-react";
 
 import type { NodeResponse } from "@/lib/storage";
 import { formatBytes } from "@/lib/format";
@@ -9,7 +8,7 @@ import { DateTime } from "@/components/ui/date-time";
 import { cn } from "@/lib/utils";
 
 import { NodeActionsMenu, useLongPress, type NodeAction } from "./node-menu";
-import { LIST_GRID, NodeIcon, isShared, nodeMetaParts } from "./primitives";
+import { LIST_GRID, NodeIcon, ShareStateIcon, nodeBasicMetaParts, shareStateView } from "./primitives";
 import { DROP_OVER, nodeDragSource, useDropTarget, type DropHandlers } from "./use-drive-dnd";
 
 export type { NodeAction };
@@ -26,7 +25,8 @@ export const ROW_MENU_TRIGGER =
   "transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
 
 /// 一覧の 1 行。フォルダは開く、ファイルはビューアで開く。… メニュー（スマホは長押しでも）から各操作。
-/// 狭い幅（一覧が `@xl` 未満）では列を出さず、名前の下に種類・更新日・サイズ・共有中を 1 行で出す。
+/// 狭い幅（一覧が `@xl` 未満）では列を出さず、名前の下に種類・更新日・サイズ・共有の状態を 1 行で出す。
+/// 共有の列がまだ出ない中くらいの幅（`@4xl` 未満）でも、名前の下に共有の状態を出す。
 export function NodeRow({
   node,
   onAction,
@@ -43,7 +43,7 @@ export function NodeRow({
   const isFolder = node.kind === "folder";
   const drop = useDropTarget(node.id, node.name, dnd, { disabled: !isFolder });
   const [dragging, setDragging] = React.useState(false);
-  const shared = isShared(node);
+  const share = shareStateView(node);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const longPress = useLongPress(() => setMenuOpen(true));
   // フォルダは開く、ファイルはビューアで開く（ダウンロードはメニューから）。
@@ -82,8 +82,22 @@ export function NodeRow({
           <span className="truncate text-[15px] font-medium leading-snug @max-xl:line-clamp-2 @max-xl:whitespace-normal @max-xl:[overflow-wrap:anywhere]">
             {node.name}
           </span>
-          <span className="truncate text-[12.5px] text-muted-foreground @xl:hidden">
-            {nodeMetaParts(node).join("・")}
+          {/* 幅が足りないときは種類・更新日・サイズの側を省略し、共有の状態は切らない。中くらいの幅（更新日時と
+              サイズの列はあるが共有の列が無い）では、共有の状態だけを出す。 */}
+          <span
+            className={cn(
+              "flex min-w-0 text-[12.5px] text-muted-foreground",
+              share ? "@4xl:hidden" : "@xl:hidden",
+            )}
+            data-testid="node-meta"
+          >
+            <span className="truncate @xl:hidden">{nodeBasicMetaParts(node).join("・")}</span>
+            {share ? (
+              <span className="shrink-0">
+                <span className="@xl:hidden">・</span>
+                {share.label}
+              </span>
+            ) : null}
           </span>
         </span>
       </button>
@@ -98,19 +112,15 @@ export function NodeRow({
       <span className="hidden truncate text-[13px] text-muted-foreground @xl:block">
         {isFolder ? "—" : formatBytes(node.size_bytes)}
       </span>
-      <span className="hidden items-center gap-1.5 truncate text-[13px] @4xl:flex">
-        {/* shared フラグも後続 PR で提供。未提供時は「プライベート」表示に degrade する。 */}
-        {shared ? (
+      <span className="hidden items-center gap-1.5 truncate text-[13px] @4xl:flex" data-testid="node-share-state">
+        {share ? (
           <>
-            <Users className="size-3.5 shrink-0 text-foreground/70" aria-hidden />
-            <span className="truncate text-foreground/80">共有</span>
+            <ShareStateIcon shared={share.shared} className="size-3.5" />
+            <span className={cn("truncate", share.shared ? "text-foreground/80" : "text-muted-foreground")}>
+              {share.label}
+            </span>
           </>
-        ) : (
-          <>
-            <Lock className="size-3.5 shrink-0 text-muted-foreground/55" aria-hidden />
-            <span className="truncate text-muted-foreground">プライベート</span>
-          </>
-        )}
+        ) : null}
       </span>
 
       <NodeActionsMenu

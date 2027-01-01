@@ -3877,13 +3877,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "node",
-      "fingerprint": "2979bbf257c395f4"
-    },
-    {
-      "path": "crates/storage/src/indexing.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node",
       "fingerprint": "8b9e8811e412b931"
     },
     {
@@ -3892,13 +3885,6 @@
       "rule": "scope/missing-predicate",
       "table": "node",
       "fingerprint": "d4c4cca513af2e53"
-    },
-    {
-      "path": "crates/storage/src/indexing.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "2979bbf257c395f4"
     },
     {
       "path": "crates/storage/src/indexing.rs",
@@ -3913,13 +3899,6 @@
       "rule": "scope/missing-predicate",
       "table": "node_version",
       "fingerprint": "8b9e8811e412b931"
-    },
-    {
-      "path": "crates/storage/src/indexing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "2979bbf257c395f4"
     },
     {
       "path": "crates/storage/src/indexing.rs",
@@ -4389,13 +4368,6 @@
       "rule": "injection/format-sql",
       "table": "",
       "fingerprint": "src:6aec0a2fb2246194"
-    },
-    {
-      "path": "crates/storage/src/service/trash.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "126d724f0be63a75"
     },
     {
       "path": "crates/storage/src/service/trash.rs",
