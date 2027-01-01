@@ -1,5 +1,6 @@
-# 試験用の WPF の画面。`-Many` を付けると、部品を 1 万個並べた画面になる。
-param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '', [switch]$Slider, [string]$GrowWhen = '')
+# 試験用の WPF の画面。`-Many` を付けると、ボタン（`-Texts` も付ければ文）をその数だけ並べた画面になる。
+# `-Pages` を付けると、選ばれたタブがページの中身を持つ。`-Closable` も付ければ、タブの見出しに閉じるボタンが付く。
+param([int]$Many = 0, [string]$Title = 'TITLE-MARK - WPF', [string]$Report = '', [switch]$Slider, [switch]$Texts, [switch]$Pages, [switch]$Closable, [string]$GrowWhen = '')
 Add-Type -AssemblyName PresentationFramework
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -19,7 +20,7 @@ $xaml = @'
       <PasswordBox x:Name="Secret" AutomationProperties.Name="Secret code"/>
       <ComboBox AutomationProperties.Name="Section" SelectedIndex="0"><ComboBoxItem Content="COMBO-MARK"/></ComboBox>
       <TextBlock Text="BODY-MARK"/>
-      <TabControl Height="60"><TabItem Header="General"/><TabItem Header="Detail"/></TabControl>
+      <TabControl x:Name="Tabs" Height="60"><TabItem Header="General"/><TabItem Header="Detail"/></TabControl>
       <ListBox><ListBoxItem Content="ITEM-MARK"/></ListBox>
       <ListView x:Name="Table" Height="70"><ListView.View><GridView>
         <GridViewColumn Header="COLUMN-MARK" DisplayMemberBinding="{Binding}"/></GridView></ListView.View></ListView>
@@ -42,14 +43,48 @@ if ($Slider) {
   [Windows.Automation.AutomationProperties]::SetName($knob, 'Volume')
   $body.Children.Insert(0, $knob)
 }
+if ($Pages) {
+  $tabs = $window.FindName('Tabs')
+  $tabs.Height = 110
+  # 画面の外に出ないよう、いちばん上に置く。
+  $body.Children.Remove($tabs)
+  $body.Children.Insert(0, $tabs)
+  $page = New-Object Windows.Controls.StackPanel
+  $button = New-Object Windows.Controls.Button
+  $button.Content = 'General options'
+  $page.Children.Add($button) | Out-Null
+  $box = New-Object Windows.Controls.TextBox
+  [Windows.Automation.AutomationProperties]::SetName($box, 'General name')
+  $page.Children.Add($box) | Out-Null
+  $tabs.Items[0].Content = $page
+  if ($Closable) {
+    $header = New-Object Windows.Controls.StackPanel
+    $header.Orientation = 'Horizontal'
+    $label = New-Object Windows.Controls.TextBlock
+    $label.Text = 'General'
+    $header.Children.Add($label) | Out-Null
+    $close = New-Object Windows.Controls.Button
+    $close.Content = 'x'
+    $close.Width = 16
+    $header.Children.Add($close) | Out-Null
+    $tabs.Items[0].Header = $header
+    [Windows.Automation.AutomationProperties]::SetName($tabs.Items[0], 'General')
+  }
+}
 $fill = {
   param([int]$count)
   $body.Children.Clear()
   $wrap = New-Object Windows.Controls.WrapPanel
   for ($i = 0; $i -lt $count; $i++) {
-    $button = New-Object Windows.Controls.Button
-    $button.Content = "b$i"; $button.Width = 6; $button.Height = 5; $button.FontSize = 2
-    $wrap.Children.Add($button) | Out-Null
+    if ($Texts) {
+      $part = New-Object Windows.Controls.TextBlock
+      $part.Text = "b$i"
+    } else {
+      $part = New-Object Windows.Controls.Button
+      $part.Content = "b$i"
+    }
+    $part.Width = 6; $part.Height = 5; $part.FontSize = 2
+    $wrap.Children.Add($part) | Out-Null
   }
   $body.Children.Add($wrap) | Out-Null
 }

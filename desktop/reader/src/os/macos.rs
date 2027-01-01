@@ -198,7 +198,7 @@ impl super::Backend for Backend {
             Err(error) => return Err(error),
         };
         if let Some(inside) = inside {
-            if raw.kind != Kind::Password && (self.depth == Depth::Contents || !raw.content) {
+            if !raw.sealed && (self.depth == Depth::Contents || !raw.content) {
                 batch.next.push(Next::Inside(0, inside));
             }
         }
@@ -304,6 +304,7 @@ impl Backend {
             name = text("AXRoleDescription");
         }
         let mut value = None;
+        let mut sealed = kind == Kind::Password;
         let mut checked = None;
         let mut selected = get("AXSelected").as_deref().and_then(as_bool);
         let mut actions = Actions::default();
@@ -317,16 +318,17 @@ impl Backend {
                 };
             }
             // 値を尋ねるのは、値が状態を表すものと、「中身も」のときの入力欄と文だけ。入力欄では、ふつうの欄だと
-            // 確かめられたときだけ尋ねる。
+            // 確かめられたときだけ尋ね、中を読む（入れた文字を、中の文の部品として出すアプリがありうる）。
+            if self.depth == Depth::Contents && is_field(kind) {
+                sealed = !is_plain(element, &role, get("AXSubrole").as_deref())?;
+            }
             let state = matches!(kind, Kind::Checkbox | Kind::Radio | Kind::Tab);
             let reads = self.depth == Depth::Contents
                 && matches!(
                     kind,
                     Kind::TextBox | Kind::ComboBox | Kind::Slider | Kind::Text
                 );
-            let asks = state
-                || (reads
-                    && (!is_field(kind) || is_plain(element, &role, get("AXSubrole").as_deref())?));
+            let asks = state || (reads && !sealed);
             let raw = if asks {
                 attribute(element, "AXValue", self.wait)?
             } else {
@@ -379,6 +381,7 @@ impl Backend {
             rect,
             actions,
             content,
+            sealed,
             identity: vec![id as i32, (id >> 32) as i32],
         };
         let inside = get("AXChildren").and_then(list).map(|kids| Cursor {

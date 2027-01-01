@@ -87,7 +87,7 @@ pub(crate) enum Cursor {
     Next(IUIAutomationElement, usize),
 }
 
-/// 深さごとに、尋ね方を 1 度だけ作っておく。
+/// 部品の尋ね方。1 度だけ作っておく。
 struct Plan {
     one: IUIAutomationCacheRequest,
     walker: IUIAutomationTreeWalker,
@@ -95,8 +95,7 @@ struct Plan {
 
 pub(crate) struct Backend {
     uia: IUIAutomation2,
-    names: Plan,
-    contents: Plan,
+    plan: Plan,
     depth: Depth,
     blocked: Blocklist,
     /// 部品の持ち主のプロセスごとの、読んでよいかの答え。
@@ -111,8 +110,7 @@ impl super::Backend for Backend {
     fn new() -> Result<Self, Error> {
         let uia = automation()?;
         Ok(Self {
-            names: plan(&uia, Depth::Names).map_err(os)?,
-            contents: plan(&uia, Depth::Contents).map_err(os)?,
+            plan: plan(&uia).map_err(os)?,
             uia,
             depth: Depth::Names,
             blocked: Blocklist::default(),
@@ -152,7 +150,7 @@ impl super::Backend for Backend {
         deadline: Instant,
     ) -> Result<Batch<IUIAutomationElement, Cursor>, StepError> {
         self.patience(deadline);
-        let Plan { walker, one } = self.plan();
+        let Plan { walker, one } = &self.plan;
         let (found, order) = match cursor {
             Cursor::First(parent) => {
                 let found = unsafe { walker.GetFirstChildElementBuildCache(&parent, one) };
@@ -194,7 +192,7 @@ impl super::Backend for Backend {
         self.depth = depth;
         let deadline = Instant::now() + Duration::from_millis(500);
         self.patience(deadline);
-        let element = unsafe { handle.BuildUpdatedCache(&self.plan().one) };
+        let element = unsafe { handle.BuildUpdatedCache(&self.plan.one) };
         self.describe(&element.map_err(|e| failure(&e))?, deadline, &mut false)
     }
 
@@ -210,13 +208,6 @@ impl super::Backend for Backend {
 }
 
 impl Backend {
-    fn plan(&self) -> &Plan {
-        match self.depth {
-            Depth::Names => &self.names,
-            Depth::Contents => &self.contents,
-        }
-    }
-
     /// 相手の応答を待つ時間を、残り時間にする。
     fn patience(&self, deadline: Instant) {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -228,9 +219,9 @@ impl Backend {
         }
     }
 
-    /// 中を読む意味があるか。「名前だけ」で中を返さないものと、パスワードの欄の中は、読まない。
+    /// 中を読む意味があるか。「名前だけ」で中を返さないものと、パスワードかもしれない欄の中は、読まない。
     fn enters(&self, raw: &Raw) -> bool {
-        raw.kind != Kind::Password && (self.depth == Depth::Contents || !raw.content)
+        !raw.sealed && (self.depth == Depth::Contents || !raw.content)
     }
 
     fn describe(
@@ -272,9 +263,15 @@ impl Backend {
         let has_value = matches!(kind, Kind::TextBox | Kind::ComboBox | Kind::Slider)
             || (kind == Kind::Document && content);
         let mut value = None;
-        // ふつうの欄だと確かめられたときだけ、値を尋ねる。つまみは文字を入れる欄ではない。
-        let plain = || kind == Kind::Slider || secret == Some(false) || is_plain_win32(element);
-        if self.depth == Depth::Contents && has_value && !offscreen && plain() {
+        // 文字を入れる欄では、ふつうの欄だと確かめられたときだけ、値を尋ねて中を読む（入れた文字を、中の文の部品として
+        // 出すアプリがありうる）。つまみは文字を入れる欄ではなく、文書には伏せ字の形が無い。
+        let field = matches!(kind, Kind::TextBox | Kind::ComboBox);
+        let sealed = kind == Kind::Password
+            || (field
+                && self.depth == Depth::Contents
+                && secret != Some(false)
+                && !is_plain_win32(element));
+        if self.depth == Depth::Contents && has_value && !offscreen && !sealed {
             if Instant::now() < deadline {
                 value = if kind == Kind::Slider {
                     number_of(element, late).or_else(|| text_of(element, kind, late))
@@ -309,6 +306,7 @@ impl Backend {
                     || (kind == Kind::Slider && range_is_writable(element, late)),
             },
             content,
+            sealed,
             identity: runtime_id(element),
         })
     }
@@ -338,21 +336,10 @@ fn automation() -> Result<IUIAutomation2, Error> {
     }
 }
 
-fn plan(uia: &IUIAutomation2, depth: Depth) -> windows::core::Result<Plan> {
+/// 尋ね方を作る。どちらの深さでも、要らない種類を除く条件を付けない。条件に合うものが無いと、1 回の呼び出しの中で
+/// 相手が並びを最後までたどり、途中でやめられなくなる（1 万個の文が並ぶ画面で「名前だけ」を読むときなど）。
+fn plan(uia: &IUIAutomation2) -> windows::core::Result<Plan> {
     unsafe {
-        let mut filter = uia.ControlViewCondition()?;
-        if depth == Depth::Names {
-            // 返さない種類のうち、数が多いものは、はじめから受け取らない。
-            for skip in [
-                UIA_TextControlTypeId,
-                UIA_ImageControlTypeId,
-                UIA_SeparatorControlTypeId,
-            ] {
-                let is =
-                    uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(skip.0))?;
-                filter = uia.CreateAndCondition(&filter, &uia.CreateNotCondition(&is)?)?;
-            }
-        }
         let one = uia.CreateCacheRequest()?;
         for property in PROPERTIES {
             one.AddProperty(*property)?;
@@ -360,7 +347,7 @@ fn plan(uia: &IUIAutomation2, depth: Depth) -> windows::core::Result<Plan> {
         one.SetTreeScope(TreeScope_Element)?;
         Ok(Plan {
             one,
-            walker: uia.CreateTreeWalker(&filter)?,
+            walker: uia.ControlViewWalker()?,
         })
     }
 }

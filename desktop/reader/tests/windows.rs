@@ -201,6 +201,38 @@ fn wpf_controls_match_the_screen() {
 }
 
 #[test]
+fn a_settings_page_inside_its_tab_keeps_its_names() {
+    // 設定画面のように、選ばれたタブがページの中身を子に持つ。
+    let app = App::wpf(&["-Pages"]);
+    let got = settled(&mut reader(), app.window(), Depth::Names);
+    common(&got);
+    named(&got, Kind::Button, "General options");
+    named(&got, Kind::TextBox, "General name");
+}
+
+#[test]
+fn tabs_with_a_close_button_are_withheld_with_their_page() {
+    let app = App::wpf(&["-Pages", "-Closable"]);
+    let mut reader = reader();
+    let got = wait("閉じるボタン", || {
+        let got = reader.read(app.window(), &patient(Depth::Names)).unwrap();
+        got.elements.iter().any(|e| e.name == "x").then_some(got)
+    });
+    let shown = everything(&got);
+    assert!(
+        !shown.contains("General") && !shown.contains("Detail"),
+        "{shown}"
+    );
+    let withheld = |kind| {
+        let of = got.elements.iter().filter(move |e| e.kind == kind);
+        of.filter(|e| e.withheld).count()
+    };
+    assert_eq!(withheld(Kind::Tab), 2);
+    assert_eq!(withheld(Kind::Button), 1);
+    assert_eq!(withheld(Kind::TextBox), 1);
+}
+
+#[test]
 fn a_numeric_slider_has_a_value() {
     let app = App::wpf(&["-Slider"]);
     let mut reader = reader();
@@ -304,6 +336,21 @@ fn ten_thousand_parts_come_back_in_time() {
         in_time(began.elapsed(), &got);
         // 途中まででも、読めた分が返る。
         assert!(got.incomplete.any() && got.elements.len() > 10);
+        answers_soon(&app);
+    }
+}
+
+#[test]
+fn ten_thousand_texts_do_not_freeze_the_app() {
+    let app = App::wpf(&["-Many", "10000", "-Texts", "-Title", "TEXTS"]);
+    let mut reader = reader();
+    let names = Options::new(Depth::Names);
+    wait("画面の用意", || reader.read(app.window(), &names).ok());
+    // 「名前だけ」では返さない文ばかりが並んでいても、途中でやめられる。
+    for _ in 0..3 {
+        let began = Instant::now();
+        let got = reader.read(app.window(), &names).unwrap();
+        in_time(began.elapsed(), &got);
         answers_soon(&app);
     }
 }

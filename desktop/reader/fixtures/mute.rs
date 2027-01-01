@@ -1,4 +1,5 @@
 //! 試験用の、パスワードかどうかに答えない入力欄。値を尋ねられたら、窓の題名を `ASKED` に変えて知らせる。
+//! 入れた文字を、欄の中の文の部品としても出す。
 #![allow(dead_code)]
 // UI Automation の定数の名前は、Microsoft のまま使う。
 #![allow(non_upper_case_globals)]
@@ -119,7 +120,7 @@ pub fn run() {
         .unwrap();
         let style = WS_CHILD | WS_VISIBLE;
         let (class, text) = (w!("ReaderMuteField"), w!(""));
-        CreateWindowExW(
+        let field = CreateWindowExW(
             none,
             class,
             text,
@@ -129,6 +130,21 @@ pub fn run() {
             200,
             30,
             Some(parent),
+            None,
+            Some(instance),
+            None,
+        )
+        .unwrap();
+        CreateWindowExW(
+            none,
+            w!("STATIC"),
+            w!("TYPED-MARK"),
+            style,
+            0,
+            0,
+            150,
+            20,
+            Some(field),
             None,
             Some(instance),
             None,
