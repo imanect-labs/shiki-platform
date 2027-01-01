@@ -228,15 +228,16 @@ fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize,
     }
 }
 
-/// 段落を描画する。強制改行の後の行頭がブロックの記号に一致するときは、その記号をエスケープ
-/// して、読み直しても同じ段落の続きになるようにする。
+/// 段落を描画する。行頭がブロックの記号に一致するときは、その記号をエスケープして、読み直しても
+/// 同じ段落になるようにする。
 fn render_paragraph(inlines: &[Inline]) -> String {
     let rendered = render_inlines(inlines);
-    let mut lines = rendered.split('\n');
-    let mut out = lines.next().unwrap_or_default().to_string();
-    for line in lines {
-        out.push('\n');
-        match block_marker_at(line) {
+    let mut out = String::with_capacity(rendered.len());
+    for (i, line) in rendered.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match block_marker_at(line, i > 0) {
             Some(at) => {
                 out.push_str(&line[..at]);
                 out.push('\\');
@@ -248,10 +249,10 @@ fn render_paragraph(inlines: &[Inline]) -> String {
     out
 }
 
-/// 段落の続きの行がブロックとして読まれるときの、エスケープする位置（バイト）。`*`・`>`・
-/// `` ` ``・`~` は [`escape_inline`] が済ませているので、見出し・`-`/`+`/番号のリスト・水平線・
-/// 下線の見出し（`---`・`===`）だけを見る。
-fn block_marker_at(line: &str) -> Option<usize> {
+/// 段落の行がブロックとして読まれるときの、エスケープする位置（バイト）。`*`・`>`・`` ` ``・`~` は
+/// [`escape_inline`] が済ませているので、見出し・`-`/`+`/番号のリスト・水平線（`--` を含む）と、続きの
+/// 行（`continued`）では下線の見出し（`===`）も見る。
+fn block_marker_at(line: &str, continued: bool) -> Option<usize> {
     let text = line.trim_start();
     let start = line.len() - text.len();
     let ends = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
@@ -263,11 +264,13 @@ fn block_marker_at(line: &str) -> Option<usize> {
     if text.starts_with(['-', '+']) && ends(&text[1..]) {
         return Some(start);
     }
-    let body = text.trim_end();
-    if !body.is_empty()
-        && (body.chars().all(|c| c == '=')
-            || (body.starts_with('-') && body.chars().all(|c| matches!(c, '-' | ' ' | '\t'))))
-    {
+    let only = |c: char| !text.is_empty() && text.trim_end().chars().all(|x| x == c);
+    // `--` は、項目の先頭でも記号の `-` とつながって水平線になる。
+    if only('-') || (continued && only('=')) {
+        return Some(start);
+    }
+    let rule = text.chars().all(|c| matches!(c, '-' | ' ' | '\t'));
+    if text.starts_with('-') && rule && text.matches('-').count() >= 3 {
         return Some(start);
     }
     let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -323,8 +326,16 @@ fn render_inlines_single_line(inlines: &[Inline]) -> String {
         match inline {
             Inline::Text { text, marks } => {
                 let rendered = render_marked_text(text, marks).replace('\n', " ");
-                // セル内の | はテーブル構造を壊すためエスケープする。
-                out.push_str(&rendered.replace('|', "\\|"));
+                // セル内の | はテーブル構造を壊すためエスケープする。コードの外の文字は
+                // [`escape_inline`] が済ませているので、残り（コードの中・リンク先）だけを見る。
+                let mut prev = ' ';
+                for c in rendered.chars() {
+                    if c == '|' && (marks.code || prev != '\\') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                    prev = c;
+                }
             }
             Inline::HardBreak => out.push(' '),
         }

@@ -254,6 +254,44 @@ fn lists_after_a_paragraph_in_an_item_stay_lists() {
     }
 }
 
+/// 段落の先頭が記号でも、上限の中でも平らになる所でも、段落の文字のまま残る。
+#[test]
+fn paragraphs_that_start_with_a_marker_stay_paragraphs() {
+    for head in [
+        "- 納期",
+        "+ 納期",
+        "1. 納期",
+        "3) 納期",
+        "## 納期",
+        "---",
+        "- - -",
+        "-",
+        "--",
+        "===",
+    ] {
+        for levels in [1, MAX_NESTING, MAX_NESTING + 2] {
+            for kinds in KINDS {
+                // 一番深い段の本文を、記号で始まる文字に替える（md ではエスケープして書く）。
+                let at = head.find(['.', ')']).unwrap_or(0);
+                let escaped = format!("{}\\{}", &head[..at], &head[at..]);
+                let md = nested_md(kinds, levels).replace(&text(levels), &escaped);
+                let once = normalize_markdown(&md);
+                assert_eq!(normalize_markdown(&once), once, "{head} {levels} {kinds:?}");
+                assert_eq!(
+                    parse_markdown(&once),
+                    parse_markdown(&md),
+                    "{head} {levels}"
+                );
+            }
+        }
+        let block = para(head.into());
+        for block in [Block::BulletList(vec![vec![block.clone()]]), block] {
+            let md = render_markdown(std::slice::from_ref(&block));
+            assert_eq!(parse_markdown(&md), vec![block], "{md}");
+        }
+    }
+}
+
 /// 強制改行の後の行頭が記号でも、段落の続きのまま残る。
 #[test]
 fn lines_after_a_hard_break_stay_in_the_paragraph() {

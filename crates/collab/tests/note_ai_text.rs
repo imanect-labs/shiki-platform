@@ -785,3 +785,96 @@ fn escaped_text_that_matches_two_places_is_not_applied() {
     assert_eq!(report.applied, 1, "{:?}", report.skipped);
     assert_eq!(md(&live), "段落 `\\- D` です。\n");
 }
+
+/// 差し替える文字の `\` は、写した語句のエスケープを解いて当てたときも残る。
+#[test]
+fn backslashes_in_the_replacement_are_kept() {
+    for replace in ["C:\\#資料", "区切りは \\.", "\\- \\*"] {
+        let live = live("A\\\n\\- C\n");
+        let report = edit(&live, vec![text("\\- C", replace)], EditMode::Direct);
+        assert_eq!(report.applied, 1, "{:?}", report.skipped);
+        let client = client_of(&live);
+        let fragment = client.get_or_insert_xml_fragment("default");
+        let body = fragment.get_string(&client.transact());
+        let expected = replace
+            .strip_prefix("\\- ")
+            .map_or(replace.to_string(), |r| format!("- {r}"));
+        assert!(body.contains(&expected), "{replace}: {body}");
+    }
+}
+
+/// 書式付きで写した語句は、書式の中の文字で当てる。似た別の段落は選ばない。
+#[test]
+fn formatted_text_copied_from_the_markdown_finds_its_own_paragraph() {
+    for (source, copied) in [
+        ("**A\\_B**\n\n別の段落 `A\\_B` です。\n", "**A\\_B**"),
+        (
+            "**区切り記号は \\`.**\n\n区切り記号は .\n",
+            "**区切り記号は \\`.**",
+        ),
+        (
+            "**区切り記号は \\`.**\n\n`区切り記号は \\.`\n",
+            "**区切り記号は \\`.**",
+        ),
+        ("~~x\\*~~\n\nx\n", "~~x\\*~~"),
+        (
+            "# 見出し \\# a\\_b\n\n見出し # a\\\\_b\n",
+            "# 見出し # a\\_b",
+        ),
+        ("## - b\n\n- b\n\n段落。\n", "## - b"),
+        ("| a |\n| --- |\n| A\\|B |\n\n`A\\\\|B`\n", "A\\|B"),
+        ("| a |\n| --- |\n| `c\\|d` |\n\n別の段落。\n", "`c\\|d`"),
+    ] {
+        let before = md(&live(source));
+        assert!(before.contains(copied), "{copied}: {before}");
+        for op in [
+            text(copied, "置換後"),
+            EditOp::InsertAfter {
+                find: copied.into(),
+                markdown: "挿入。".into(),
+                heading: None,
+            },
+        ] {
+            let live = live(source);
+            let report = edit(&live, vec![op], EditMode::Direct);
+            let after = md(&live);
+            assert_eq!(report.applied, 1, "{copied}: {:?}", report.skipped);
+            // 後ろの段落は変わらない。
+            assert_eq!(after.lines().last(), before.lines().last(), "{after}");
+            assert_ne!(after, before);
+        }
+    }
+}
+
+/// 2 つの読み方が一部だけ重なるときは、別の場所として数える。
+#[test]
+fn partially_overlapping_readings_are_two_places() {
+    // `\_a\` の文字どおりと、解いた `_a\`… が、つながった文字の中で一部だけ重なる。
+    let live = live("`\\_a_a`\n");
+    let report = edit(&live, vec![text("\\_a", "x")], EditMode::Direct);
+    assert_eq!(report.applied, 0, "{}", md(&live));
+    assert!(report.skipped[0].contains("2 箇所"), "{:?}", report.skipped);
+    let live = self::live("`*\\**`\n");
+    let report = edit(&live, vec![text("*\\*", "x")], EditMode::Direct);
+    assert_eq!(report.applied, 0, "{}", md(&live));
+}
+
+/// リストや見出しの行を写した語句が、別の段落の文字にも当たるなら、選ばずに知らせる。
+#[test]
+fn a_copied_line_that_also_reads_as_text_elsewhere_is_not_applied() {
+    for (source, find) in [
+        ("- b\n\n段落 a- b です。\n", "- b"),
+        ("## 見出し\n\n`## 見出し` と書く。\n", "## 見出し"),
+        ("> 引用\n\n`> 引用` と書く。\n", "> 引用"),
+    ] {
+        let live = live(source);
+        let report = edit(&live, vec![text(find, "x")], EditMode::Direct);
+        assert_eq!(report.applied, 0, "{find}: {}", md(&live));
+        assert!(report.skipped[0].contains("2 箇所"), "{:?}", report.skipped);
+    }
+    // 記号の付く場所で始まるものだけを数える（途中の同じ文字では断らない）。
+    let live = live("- b\n\n段落の b です。\n");
+    let report = edit(&live, vec![text("- b", "- c")], EditMode::Direct);
+    assert_eq!(report.applied, 1, "{:?}", report.skipped);
+    assert_eq!(md(&live), "- c\n\n段落の b です。\n");
+}

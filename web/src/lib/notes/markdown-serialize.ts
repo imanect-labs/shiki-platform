@@ -95,10 +95,11 @@ function renderBlock(node: PMNode): string {
       // 往復で意味が変わらないようにする（強制改行の後の行頭は、すぐ下で見る）。
       // 強制改行の後の行頭も、別のブロック（引用・リスト・水平線・フェンスなど）や下線の見出し
       // （`---`・`===`）にしない（Rust の `render_paragraph` と同じ）。改行ごとに 1 行ずつ見る。
+      // `--` は、項目の先頭でも記号の `-` とつながって水平線になるので、どの行でも見る。
       return renderInlineChildren(node)
         .split("\n")
         .map((line, i) =>
-          i > 0 && /^\s*(-+|=+)\s*$/.test(line)
+          /^\s*-+\s*$/.test(line) || (i > 0 && /^\s*=+\s*$/.test(line))
             ? line.replace(/[-=]/, "\\$&")
             : escapeBlockStart(line),
         )
@@ -161,7 +162,8 @@ function renderListItem(item: PMNode, marker: string): string {
   const lines = inner.split("\n");
   return lines
     .map((line, i) => {
-      if (i === 0) return `${marker}${line}`;
+      // 空の項目は記号だけにする（末尾の空白があると、読み直しで段落の文字になる。Rust と同じ）。
+      if (i === 0) return line.length === 0 ? marker.trimEnd() : `${marker}${line}`;
       return line.length === 0 ? "" : `${cont}${line}`;
     })
     .join("\n");
