@@ -327,13 +327,20 @@ fn respond(
             json("{}")
         }
         (Kind::Shiki { .. }, "/now") => {
+            let report: Value = serde_json::from_str(body).unwrap();
             let mut now = state.page_now.lock().unwrap();
-            *now = (now.0 + 1, serde_json::from_str(body).unwrap());
+            // 画面は、返事が失われると同じものを送り直す。
+            if now.1["seq"] != report["seq"] {
+                *now = (now.0 + 1, report);
+            }
             json("{}")
         }
         (Kind::Shiki { .. }, "/event") => {
-            let event = serde_json::from_str(body).unwrap();
-            state.page_events.lock().unwrap().push(event);
+            let event: Value = serde_json::from_str(body).unwrap();
+            let mut events = state.page_events.lock().unwrap();
+            if !events.iter().any(|known| known["seq"] == event["seq"]) {
+                events.push(event);
+            }
             json("{}")
         }
         (Kind::Shiki { .. }, "/") => page(

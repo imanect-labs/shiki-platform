@@ -18,10 +18,21 @@
   let seq = 0;
   let queue = Promise.resolve();
   const text = (e) => (e === field ? e.value : e.innerText.replace(/\n$/, ""));
+  // 届くまで、同じものを送り直す。届いたのに返事だけ失われた分は、受け側が番号で捨てる。
+  async function deliver(path, report) {
+    for (;;) {
+      try {
+        if ((await fetch(path, { method: "POST", body: JSON.stringify(report) })).ok) return;
+      } catch {
+        // 下で少し待って、もう一度送る。
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
   function tell(target, type, more) {
     const event = { seq: seq++, target: target.id, type, text: text(target), ...more };
     // 起きた順に届くよう、前の分が届いてから送る。
-    queue = queue.then(() => fetch("/event", { method: "POST", body: JSON.stringify(event) }));
+    queue = queue.then(() => deliver("/event", event));
   }
   // 欄の中の文字がある所（ページの中の位置）。文字が無いか測れなければ null。欄全体では代用しない。
   function textBox(target) {
@@ -63,7 +74,7 @@
     for (const type of ["compositionstart", "compositionupdate", "compositionend", "input", "focus"])
       target.addEventListener(type, (e) => tell(target, type, { data: e.data ?? null, place: onScreen(textBox(target)) }));
     target.addEventListener("keydown", (e) => {
-      tell(target, "keydown", { key: e.key, code: e.keyCode, composing: e.isComposing });
+      tell(target, "keydown", { key: e.key, code: e.keyCode, button: e.code, composing: e.isComposing });
       // web/src/components/prompt-kit/prompt-input-editor.tsx と同じ判定。
       if (target !== chat || e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
@@ -78,12 +89,10 @@
   // いまの文字と、その位置を、同じ瞬間に測って送り続ける。前の分が届いてから次を測るので、ある時点より後に 2 つ
   // 届けば、2 つ目はその時点より後に測ったものだと分かる。
   async function watchText() {
-    for (;;) {
+    for (let seq = 0; ; seq++) {
       const target = document.activeElement;
-      if (target === field || target === chat) {
-        const now = { target: target.id, text: text(target), place: onScreen(textBox(target)) };
-        await fetch("/now", { method: "POST", body: JSON.stringify(now) });
-      }
+      if (target === field || target === chat)
+        await deliver("/now", { seq, target: target.id, text: text(target), place: onScreen(textBox(target)) });
       await new Promise((done) => setTimeout(done, 100));
     }
   }

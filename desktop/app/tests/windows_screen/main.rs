@@ -26,6 +26,8 @@ const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const IME_ON: u16 = 0x16;
 const BACKSPACE: u16 = 0x08;
+/// 単独では何も起こさないキー。ここまでの入力が済んだ区切りに使う。
+const CONTROL: u16 = 0x11;
 
 /// 1 色だけの写真を「撮れた」にしない。いちばん多い色のほかが、これだけ（千分率）はあること。
 const DETAIL: usize = 20;
@@ -231,6 +233,44 @@ impl Field<'_> {
     }
 }
 
+fn is_mark(event: &Value) -> bool {
+    event["type"] == "keydown" && event["button"] == "ControlLeft"
+}
+
+/// 区切りのキーが `marks` 回を超えて届き、そこまでの記録に抜けが無いか。
+fn has_caught_up(events: &[Value], marks: usize) -> bool {
+    let arrived = events.iter().filter(|event| is_mark(event)).count() > marks;
+    let whole = (0..).zip(events).all(|(at, event)| event["seq"] == at);
+    arrived && whole
+}
+
+/// ここまでのキー入力と、それで起きたことの記録が、すべて届くのを待つ。「起きていない」を調べる前に呼ぶ。
+///
+/// 入力は順に処理され、記録も起きた順に届く。後から押した区切りのキーの記録が届けば、前の Enter が起こしたことは、
+/// 送信も含めてすべて届いている。時間を置いて待つだけでは、遅れて届く送信を見落とす。
+fn catch_up(world: &World) {
+    let marks = world.shiki.page_events();
+    let marks = marks.iter().filter(|event| is_mark(event)).count();
+    screen::press(CONTROL);
+    wait_for("ここまでの記録", || {
+        has_caught_up(&world.shiki.page_events(), marks)
+    });
+}
+
+#[test]
+fn a_late_report_of_sending_is_waited_for() {
+    let key = |seq: u64, button: &str| json!({ "seq": seq, "type": "keydown", "button": button });
+    let (enter, sent) = (key(0, "Enter"), json!({ "seq": 1, "type": "send" }));
+    let mark = key(2, "ControlLeft");
+    // 変換を決める Enter で誤って送信され、その記録がまだ届いていない。
+    assert!(!has_caught_up(std::slice::from_ref(&enter), 0));
+    // 途中が抜けたまま、区切りだけが届いても、そろったとはみなさない。
+    assert!(!has_caught_up(&[enter.clone(), mark.clone()], 0));
+    let all = [enter, sent, mark];
+    assert!(has_caught_up(&all, 0));
+    assert!(!has_caught_up(&all, 1), "次の区切りは、まだ届いていない");
+}
+
 /// 候補の一覧が、変換中の文字のすぐ下かすぐ上にあり、横の範囲も重なっていること。
 fn is_beside(
     [list_left, list_top, list_right, list_bottom]: [i32; 4],
@@ -257,11 +297,13 @@ fn a_place_measured_before_the_list_is_not_used() {
         .unwrap();
         stream.read_to_string(&mut String::new()).unwrap();
     };
-    let now = |text: &str, right: i32| json!({ "text": text, "place": [44, 161, right, 185] });
-    send("/now", now("きょうのてんき", 173));
+    let now = |seq: u64, text: &str, right: i32| json!({ "seq": seq, "text": text, "place": [44, 161, right, 185] });
+    send("/now", now(0, "きょうのてんき", 173));
     let seen = world.shiki.page_now_count();
     // 一覧が出たときに届く途中だった、1 回目の変換の位置。
-    send("/now", now("今日の天気", 137));
+    send("/now", now(1, "今日の天気", 137));
+    // 返事が失われて、もう一度届いた分は数えない。
+    send("/now", now(1, "今日の天気", 137));
     // 2 回目の変換の `input` が、`compositionupdate` より先に届く。
     send(
         "/event",
@@ -271,10 +313,15 @@ fn a_place_measured_before_the_list_is_not_used() {
         "/event",
         json!({ "seq": 16, "type": "compositionupdate", "data": "きょうの天気" }),
     );
+    send(
+        "/event",
+        json!({ "seq": 17, "type": "input", "data": "きょうの天気" }),
+    );
+    assert_eq!(world.shiki.page_events().len(), 2);
     assert_eq!(world.shiki.page_now_after(seen), None);
-    send("/now", now("きょうの天気", 131));
+    send("/now", now(2, "きょうの天気", 131));
     let found = world.shiki.page_now_after(seen);
-    assert_eq!(found, Some(now("きょうの天気", 131)));
+    assert_eq!(found, Some(now(2, "きょうの天気", 131)));
 }
 
 #[test]
@@ -324,7 +371,7 @@ fn turn_input_method_on(world: &World, target: &str) -> u64 {
             let events = world.shiki.page_events();
             events.last().is_some_and(|event| event["text"] == "")
         });
-        sleep(Duration::from_millis(500));
+        catch_up(world);
         if on {
             println!("{target}: 日本語入力が {attempt} 回目でオンになった");
             return next();
@@ -385,7 +432,7 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
 
     screen::press(ENTER);
     let settled = field.wait("変換が決まる", "compositionend", |_| true);
-    sleep(Duration::from_secs(1));
+    catch_up(world);
     photograph(web, &format!("ime-{target}-3-settled"));
     assert!(
         field.events("send").is_empty(),
@@ -402,17 +449,17 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     wait_for("2 つ目の文が決まる", || {
         field.events("compositionend").len() == 2
     });
-    sleep(Duration::from_millis(500));
+    catch_up(world);
     assert!(
         field.events("send").is_empty(),
         "変換中の Enter で送信された"
     );
     screen::press(ENTER);
-    let sent = field.wait("送信される", "send", |_| true);
-    assert_eq!(sent["text"], format!("{text}です"));
-    sleep(Duration::from_millis(500));
+    catch_up(world);
+    let sent = field.events("send");
+    assert_eq!(sent.len(), 1, "1 回だけ送信される");
+    assert_eq!(sent[0]["text"], format!("{text}です"));
     photograph(web, &format!("ime-{target}-4-sent"));
-    assert_eq!(field.events("send").len(), 1);
 }
 
 #[test]
