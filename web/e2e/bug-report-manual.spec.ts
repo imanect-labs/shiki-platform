@@ -705,10 +705,56 @@ test("下書きに戻して種別を変えて取り下げたら、詳細も変�
   );
   const previous = page
     .locator("section")
-    .filter({ has: page.getByRole("heading", { name: /^前回提出した内容/ }) });
+    .filter({ has: page.getByRole("heading", { name: "前回提出した内容", exact: true }) });
   await expect(previous.getByRole("definition").first()).toHaveText(
     "機能の要望",
   );
   await expect(previous).toContainText("前回の要望");
   await shot(page, "edited-after-submission");
+});
+
+test("種別だけを提出した後に下書きで本文を変えて取り下げたら、今の本文と提出した内容を分けて見せる", async ({
+  page,
+}) => {
+  await loginReport(page);
+  const shared = {
+    category: "bug",
+    title: "不具合報告（カテゴリのみ）",
+    symptom: "",
+    steps_tried: "",
+    expected_behavior: "",
+  };
+  let status = "cancelled";
+  await page.route(`**/api/bug-reports/${report.id}`, (route) =>
+    route.fulfill({
+      json: {
+        report: { ...report, status, content },
+        submission: {
+          content: shared,
+          content_consent: false,
+          sink_profile_id: "disabled",
+          sink_config_version: 1,
+          notice_version: "bug-report-v1",
+          approved_by: null,
+          rejection_reason: null,
+        },
+      },
+    }),
+  );
+  await page.goto(`/bug-reports/${report.id}`);
+  const previous = page.getByRole("heading", {
+    name: "前回提出した内容（種別だけを共有しました）",
+  });
+  await expect(previous).toBeVisible();
+  const current = page.locator("dl").first();
+  await expect(current).toContainText(content.title);
+  await expect(current).toContainText(content.symptom);
+  await expect(page.locator("dl").last()).toContainText(shared.title);
+  // 提出したままの報告は、今までどおり共有した内容だけを出す。
+  status = "held";
+  await page.reload();
+  await expect(page.getByText("本文は共有していません")).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await expect(page.locator("dl")).toHaveCount(1);
+  await expect(page.locator("dl")).toContainText(shared.title);
 });

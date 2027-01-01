@@ -62,17 +62,12 @@ export function withCategory(content: Content, category: Category): Content {
     : { ...content, category };
 }
 
-/** 本人が提出した後に、下書きへ戻して内容を変えたか。共有しなかった本文は提出に残らないので種別で見る。 */
-export function editedAfterSubmission(
-  current: Content,
-  submitted: Content,
-  shared: boolean,
-): boolean {
+/** 今の内容が、提出した内容と違うか。 */
+export function differs(current: Content, submitted: Content): boolean {
   return (
     current.category !== submitted.category ||
-    (shared &&
-      fieldsFor(current.category).some(
-        ({ key }) => current[key] !== submitted[key],
-      ))
+    fieldsFor(current.category).some(
+      ({ key }) => current[key] !== submitted[key],
+    )
   );
 }

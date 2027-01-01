@@ -150,6 +150,31 @@ test("管理者は受信箱と詳細で、機能の要望を不具合と見分�
 test("遅れて届いた自動更新は、409 の案内と読み直した表示を上書きしない", async ({
   page,
 }) => {
+  // 報告の応答を画面が読み終えた数と、承認ボタンが出た回数を、ブラウザの中で数える。
+  await page.addInitScript((id) => {
+    const w = window as unknown as { reads: number; approvals: number };
+    w.reads = 0;
+    w.approvals = 0;
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await json.call(this);
+      if (this.url.endsWith(id)) w.reads++;
+      return body;
+    };
+    let shown = false;
+    new MutationObserver(() => {
+      const now = [...document.querySelectorAll("button")].some(
+        (b) => b.textContent === "承認する",
+      );
+      if (now && !shown) w.approvals++;
+      shown = now;
+    }).observe(document, { childList: true, subtree: true });
+  }, report.id);
+  const counts = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { reads: number; approvals: number };
+      return { reads: w.reads, approvals: w.approvals };
+    });
   await loginReport(page);
   let status = "pending_approval";
   let hold = false;
@@ -195,19 +220,17 @@ test("遅れて届いた自動更新は、409 の案内と読み直した表示�
     .filter({ hasText: "別の画面で内容が更新されました" });
   await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
   await expect(notice).toBeVisible();
-  const late = page.waitForResponse((r) => r.url().endsWith(report.id));
+  // 止めていた応答を放し、画面が読み終えるまで待つ。
+  const before = await counts();
   release();
-  await (await late).finished();
-  await page.waitForTimeout(300);
-  await expect(approve).toHaveCount(0);
-  await expect(notice).toBeVisible();
-  // 次の自動更新が成功しても、操作の案内は残る。
-  const next = page.waitForResponse((r) => r.url().endsWith(report.id));
+  await expect.poll(async () => (await counts()).reads).toBe(before.reads + 1);
+  // 次の自動更新には別の状態を返す。その表示が出た時点で、前の応答の反映は終わっている。
+  status = "sending";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await (await next).finished();
-  await page.waitForTimeout(300);
+  await expect(page.getByText("送信中", { exact: true })).toBeVisible();
+  // 案内は自動更新の成功でも残り、古い応答で承認ボタンが出直した瞬間も無い。
   await expect(notice).toBeVisible();
-  await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
+  expect((await counts()).approvals).toBe(before.approvals);
   await expect(approve).toHaveCount(0);
 });
 

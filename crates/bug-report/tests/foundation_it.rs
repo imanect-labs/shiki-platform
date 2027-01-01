@@ -864,12 +864,27 @@ async fn category_only_report_cannot_become_a_blank_feature_request() {
         Err(Error::ContentRequired)
     ));
     assert!(matches!(
-        svc.create(&ctx, blank, "blank").await,
+        svc.create(&ctx, blank.clone(), "blank").await,
         Err(Error::ContentRequired)
     ));
-    // 書けば送れる。
+    // すべて空（空白だけを含む）でも理由は同じ。本文だけを書いて題名が空なら、ただの入力の誤り。
+    let mut empty = blank.clone();
+    empty.title = " ".into();
+    empty.steps_tried = "\n".into();
+    assert!(matches!(
+        svc.create(&ctx, empty.clone(), "empty").await,
+        Err(Error::ContentRequired)
+    ));
+    empty.symptom = "月末に集計したい".into();
+    assert!(matches!(
+        svc.create(&ctx, empty, "untitled").await,
+        Err(Error::Invalid)
+    ));
+    // 題名が自動のままでも、本文を書けば送れる。
+    let mut written = blank;
+    written.symptom = "月末に集計したい".into();
     let written = svc
-        .update(&ctx, draft.id, draft.rev, feature_request(), "written")
+        .update(&ctx, draft.id, draft.rev, written, "written")
         .await
         .unwrap();
     let held = svc

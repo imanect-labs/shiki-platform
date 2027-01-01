@@ -20,7 +20,7 @@ import {
 import {
   CATEGORIES,
   CATEGORY_ONLY_TITLE,
-  editedAfterSubmission,
+  differs,
   fieldsFor,
   requiresContent,
   withCategory,
@@ -735,16 +735,13 @@ export function ReportDetailView({
       />
     );
   const submission = detail?.submission;
-  // 管理者には提出した内容だけが届く。本人には、提出後に変えた内容を今の報告として見せる。
+  // 管理者には提出した内容だけが届く。本人が提出の後に内容を変えられるのは下書きに戻したときだけなので、
+  // 取り下げた報告では今の内容を出し、提出した内容が違えば分けて見せる。
   const edited =
     !admin &&
-    !!detail &&
+    detail?.report.status === "cancelled" &&
     !!submission &&
-    editedAfterSubmission(
-      detail.report.content,
-      submission.content,
-      submission.content_consent,
-    );
+    differs(detail.report.content, submission.content);
   return (
     <Frame admin={admin}>
       <ErrorNotice
@@ -772,7 +769,9 @@ export function ReportDetailView({
           {submission && edited ? (
             <section className="space-y-3">
               <h3 className="text-sm font-medium">
-                前回提出した内容（その後に下書きで変更しています）
+                {submission.content_consent
+                  ? "前回提出した内容"
+                  : "前回提出した内容（種別だけを共有しました）"}
               </h3>
               <ContentPreview content={submission.content} />
             </section>

@@ -67,7 +67,10 @@ impl Category {
 }
 impl ReportContent {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.title.trim().is_empty() || self.title.chars().count() > 200 {
+        // 何も書いていない要望は、共有の設定と合わせてサービスが理由を分けて断る。
+        if (self.title.trim().is_empty() && !self.lacks_required_content())
+            || self.title.chars().count() > 200
+        {
             return Err(Error::Invalid);
         }
         for text in [
@@ -97,9 +100,13 @@ impl ReportContent {
         }
         Ok(())
     }
-    /// 本文が要る種別なのに、題名が自動で入ったまま（利用者が何も書いていない）か。
+    /// 本文が要る種別なのに、利用者が何も書いていないか。自動で入った題名は書いたものに数えない。
     pub(crate) fn lacks_required_content(&self) -> bool {
-        self.category.requires_content() && self.title.trim() == CATEGORY_ONLY_TITLE
+        self.category.requires_content()
+            && matches!(self.title.trim(), "" | CATEGORY_ONLY_TITLE)
+            && [&self.symptom, &self.steps_tried, &self.expected_behavior]
+                .iter()
+                .all(|text| text.trim().is_empty())
     }
     pub(crate) fn metadata_only(&self) -> Self {
         Self {
