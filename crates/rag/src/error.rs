@@ -146,3 +146,9 @@ const DOCUMENT_REJECTION_CODES: &[&str] = &[
     "unsupported_content_type",
     "source_too_large",
 ];
+
+impl From<ja_tokenizer::Error> for RagError {
+    fn from(e: ja_tokenizer::Error) -> Self {
+        RagError::Fulltext(e.to_string())
+    }
+}

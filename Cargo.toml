@@ -208,6 +208,7 @@ shiki-store-catalog = { path = "crates/store-catalog" }
 shiki-app-gateway = { path = "crates/app-gateway" }
 shiki-durable = { path = "crates/durable" }
 shiki-cron5 = { path = "crates/cron5" }
+shiki-ja-tokenizer = { path = "crates/ja-tokenizer" }
 shiki-textenc = { path = "crates/textenc" }
 shiki-quote-match = { path = "crates/quote-match" }
 shiki-artifact = { path = "crates/artifact" }
