@@ -48,7 +48,9 @@ export function AgentReplyCard({ reply, onChanged }: { reply: AgentReplyView; on
   const [busy, setBusy] = React.useState<"publish" | "dismiss" | null>(null);
   const [warning, setWarning] = React.useState<NonNullable<PublishResult["warning"]> | null>(null);
   const failed = reply.visibility === "failed";
-  const publishable = !failed && !reply.chat_thread_id;
+  // チャットへの移管の準備中・チャットの案内は回答ではないので投稿できない（閉じるだけ）。
+  const preparing = reply.chat_preparing;
+  const publishable = !failed && !preparing && !reply.chat_thread_id;
 
   const publish = async (confirmed: boolean) => {
     setBusy("publish");
@@ -87,7 +89,7 @@ export function AgentReplyCard({ reply, onChanged }: { reply: AgentReplyView; on
     <div
       className="group/msg relative px-6 pb-1.5 pt-[18px] transition-colors hover:bg-accent/35"
       data-testid="agent-reply-card"
-      data-state={failed ? "failed" : reply.chat_thread_id ? "chat" : "reply"}
+      data-state={failed ? "failed" : reply.chat_thread_id || preparing ? "chat" : "reply"}
     >
       <div className="flex gap-3">
         <div className="w-9 shrink-0 pt-0.5">
@@ -157,7 +159,7 @@ export function AgentReplyCard({ reply, onChanged }: { reply: AgentReplyView; on
             <p className="min-w-0 basis-full text-[11px] leading-snug text-muted-foreground sm:basis-auto sm:flex-1">
               {failed
                 ? "もう一度呼ぶと、新しく答えます。"
-                : reply.chat_thread_id
+                : reply.chat_thread_id || preparing
                   ? "チャットはあなたの承認モードで動き、権限は増えません。"
                   : "あなたの権限で答えています。投稿するまで、ほかの参加者には見えません。"}
             </p>

@@ -167,8 +167,10 @@ pub struct AgentReplyView {
     /// `private`（回答・投稿できる）か `failed`（応答できなかった知らせ・投稿できない）。
     pub visibility: String,
     pub blocks: Vec<ContentBlock>,
-    /// 作業を移したチャット（`/c/{id}` で開く）。
+    /// 作業を移したチャット（`/c/{id}` で開く）。依頼を投入するまで（準備中）は返さない。
     pub chat_thread_id: Option<Uuid>,
+    /// チャットへの移管を準備中（依頼をまだ投入していない）。回答ではないので投稿できない。
+    pub chat_preparing: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -582,7 +584,8 @@ impl MessagingService {
         // 準備中（依頼を投入する前）のチャットへの案内は、チャットを返さない（空のチャットへ案内しない）。
         let rows: Vec<ReplyRow> = sqlx::query_as(
             "SELECT id, channel_id, trigger_message_id, visibility, blocks, sources, \
-                    CASE WHEN chat_started_at IS NOT NULL THEN chat_thread_id END AS chat_thread_id, created_at \
+                    CASE WHEN chat_started_at IS NOT NULL THEN chat_thread_id END AS chat_thread_id, \
+                    (chat_thread_id IS NOT NULL AND chat_started_at IS NULL) AS chat_preparing, created_at \
              FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 AND channel_id = $3 \
                AND invoked_by = $4 AND visibility IN ('private', 'failed') AND dismissed_at IS NULL \
              ORDER BY created_at DESC LIMIT 50",
@@ -910,6 +913,9 @@ struct ReplyRow {
     blocks: sqlx::types::Json<Vec<ContentBlock>>,
     sources: sqlx::types::Json<Vec<Uuid>>,
     chat_thread_id: Option<Uuid>,
+    /// 一覧の問い合わせだけが返す（ほかの問い合わせでは偽）。
+    #[sqlx(default)]
+    chat_preparing: bool,
     created_at: DateTime<Utc>,
 }
 
@@ -922,6 +928,7 @@ impl ReplyRow {
             visibility: self.visibility,
             blocks: self.blocks.0,
             chat_thread_id: self.chat_thread_id,
+            chat_preparing: self.chat_preparing,
             created_at: self.created_at,
         }
     }

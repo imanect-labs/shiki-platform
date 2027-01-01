@@ -1131,6 +1131,7 @@ async fn agent_creates_chat_and_notifies_owner_by_dm() {
     // チャットの案内は本人だけに見える（チャンネルには書かない）。投入と一緒に「作業を始めた」になる。
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
     assert!(replies[0].chat_thread_id.is_some());
+    assert!(!replies[0].chat_preparing, "投入を確定したら準備中ではない");
     assert!(
         replies[0]
             .blocks
@@ -3195,8 +3196,9 @@ async fn unstarted_chat_hand_off_turns_into_a_failure_notice() {
         .unwrap();
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
     assert!(texts_of(&replies[0].blocks).contains("準備しています"));
-    // 準備中はチャットを返さない（空のチャットへ案内しない）。
+    // 準備中はチャットを返さない（空のチャットへ案内しない）。準備中と分かるので、画面は投稿を出さない。
     assert!(replies[0].chat_thread_id.is_none());
+    assert!(replies[0].chat_preparing);
     // 時間が過ぎる前は変えない。
     env.svc.watch_approvals_once(&runtime).await.unwrap();
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
@@ -3216,6 +3218,7 @@ async fn unstarted_chat_hand_off_turns_into_a_failure_notice() {
         replies[0].chat_thread_id.is_none(),
         "空のチャットへ案内しない"
     );
+    assert!(!replies[0].chat_preparing, "失敗の知らせは準備中ではない");
     assert!(texts_of(&replies[0].blocks).contains("移せませんでした"));
 }
 
