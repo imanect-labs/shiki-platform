@@ -43,10 +43,10 @@ cargo build -p shiki-agent-core --example harness_eval
 python3 eval/agent-harness/summarize.py eval/agent-harness/results/v4-w32k.jsonl
 ```
 
-- `--model`: `gemma`（google/gemma-4-31b-it）・`gemma-moe`（26b-a4b）・`qwen`（qwen/qwen3.8-27b）・`haiku`（anthropic/claude-haiku-5.5）。
+- `--model`: `gemma`（google/gemma-4-31b-it）・`gemma-moe`（26b-a4b）・`qwen`（qwen/qwen3.8-27b）・`haiku`（anthropic/claude-haiku-5.5）・`mistral`（mistralai/mistral-5-nano）。思考するモデル（`qwen`・`mistral`）には思考強度を送る（要約と、思考だけで出力上限に達した直後の書き直しは low。ほかは送らず、モデルの既定に任せる）。
 - `--variant`: `baseline`（既定。圧縮と補助をすべて切る＝ほぼ現行 main。直近のターンの結果を守る剪定の修正だけは切れない）・`improved`（前回までの改善をすべて有効）・`full`（improved＋元に戻せる圧縮〔メモリの保存先・`recall_read` / `recall_search`〕＋最後に呼ぶツールの確認）・`no-compaction`・`no-budget`・`no-discipline`。
 - OpenRouter のキーはプロキシが注入する前提で、プレースホルダを送る（キーを環境変数に置かない）。
-- `--ledger` に推定費用をモデル群（`open`＝gemma/qwen、`haiku`）ごとに積み、`--budget-open` / `--budget-haiku`（USD）に達したら新しい run を始めない。実額は OpenRouter の `/api/v1/key` の利用額で突き合わせる（反映が遅れるので run ごとの差分は取らない）。
+- `--ledger` に推定費用をモデル群（`open`＝gemma/qwen、`haiku`、`mistral`）ごとに積み、`--budget-open` / `--budget-haiku` / `--budget-mistral`（USD）に達したら新しい run を始めない。`mistral` の上限の既定は 0 なので、必ず渡す。実額は OpenRouter の `/api/v1/key` の利用額で突き合わせる（反映が遅れるので run ごとの差分は取らない）。
 - `--transcripts` に run ごとの履歴とイベント列（要約付き）を書く。失敗の分類はこれを読んで行う。
 
 ## 結果

@@ -7,7 +7,7 @@
 //!   カタログの `context_window_tokens` を `--window` にし、実測 prompt が窓を超えたら
 //!   その時点で「拒否された」とみなす（ハーネスは圧縮してやり直せる。一度でも拒否されたら `overflow`）。
 //! - **費用の上限**: 実行前後に OpenRouter の `/key` で利用額を読み、モデル群ごとの累計を
-//!   `--ledger` に積む。上限（`--budget-open` / `--budget-haiku`）に達していたら新しい run を始めない。
+//!   `--ledger` に積む。上限（`--budget-open` / `--budget-haiku` / `--budget-mistral`）に達していたら新しい run を始めない。
 //! - **比較**: `--variant` でハーネスの機能を切り替える（baseline＝現行 main 相当）。
 //!
 //! 使い方（DB は会計の記録先。キーはプロキシが注入する前提でプレースホルダを送る）:
@@ -53,7 +53,7 @@ struct ModelSpec {
     real_id: &'static str,
     prompt_price: u64,
     completion_price: u64,
-    /// 費用の勘定（open = gemma/qwen、haiku = Claude Haiku）。
+    /// 費用の勘定（open = gemma/qwen、haiku = Claude Haiku、mistral = Mistral）。
     group: &'static str,
 }
 
@@ -86,6 +86,14 @@ const MODELS: &[ModelSpec] = &[
         completion_price: 500_000,
         group: "haiku",
     },
+    ModelSpec {
+        key: "mistral",
+        real_id: "mistralai/mistral-5-nano",
+        // 割引前の額（割引の有無で台帳の見積りが変わらないように）。
+        prompt_price: 105_000,
+        completion_price: 300_000,
+        group: "mistral",
+    },
 ];
 
 struct Args {
@@ -99,6 +107,7 @@ struct Args {
     ledger: String,
     budget_open: f64,
     budget_haiku: f64,
+    budget_mistral: f64,
     transcripts: Option<String>,
     seed: u64,
 }
@@ -115,6 +124,8 @@ fn parse_args() -> Args {
         ledger: "harness_eval_ledger.json".into(),
         budget_open: 10.0,
         budget_haiku: 50.0,
+        // 上限を渡さなければ 1 run も始めない。
+        budget_mistral: 0.0,
         transcripts: None,
         seed: 1,
     };
@@ -133,6 +144,7 @@ fn parse_args() -> Args {
             "--ledger" => a.ledger = v,
             "--budget-open" => a.budget_open = v.parse().expect("--budget-open"),
             "--budget-haiku" => a.budget_haiku = v.parse().expect("--budget-haiku"),
+            "--budget-mistral" => a.budget_mistral = v.parse().expect("--budget-mistral"),
             "--transcripts" => a.transcripts = Some(v),
             "--seed" => a.seed = v.parse().expect("--seed"),
             other => panic!("unknown arg {other}"),
@@ -243,7 +255,7 @@ async fn main() {
             completion_price_micros_per_mtok: m.completion_price,
             context_window_tokens: Some(args.window),
             // 思考するモデルには思考強度を送る（要約は low で頼む・OpenRouter は reasoning_effort を受ける）。
-            supports_effort: (m.key == "qwen").then_some(true),
+            supports_effort: matches!(m.key, "qwen" | "mistral").then_some(true),
             ..Default::default()
         })
         .collect();
@@ -281,10 +293,10 @@ async fn main() {
         for task_name in &args.tasks {
             for rep in 0..args.runs {
                 let ledger = load_ledger(&args.ledger);
-                let cap = if spec.group == "haiku" {
-                    args.budget_haiku
-                } else {
-                    args.budget_open
+                let cap = match spec.group {
+                    "haiku" => args.budget_haiku,
+                    "mistral" => args.budget_mistral,
+                    _ => args.budget_open,
                 };
                 if spent_of(&ledger, spec.group) >= cap {
                     eprintln!("budget for {} exhausted; skipping", spec.group);
