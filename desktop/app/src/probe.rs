@@ -12,6 +12,8 @@ use serde::Serialize;
 use shiki_desktop_policy::{LoginArea, ServerAddress};
 use url::Url;
 
+use crate::load::{Side, Stop};
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,7 +44,8 @@ pub async fn find_login(server: &ServerAddress) -> Result<LoginArea, Failure> {
     LoginArea::from_redirect(server, location).map_err(|error| Failure::new(error.to_string(), ""))
 }
 
-/// 使っている途中の確認。Shiki の画面を返せる状態かだけを見る。
+/// 読み込みが起きないときの確認（隠していた窓を開き直した・受け取り口の無い Linux）。Shiki の画面を返せる
+/// 状態かだけを見る。ふだんの移動の成否は、WebView から受け取る（`load`）。
 ///
 /// 窓と同じ画面の側（`/`）に聞く。ログインの入口だけが落ちているときに、開けている画面まで止まったとみなさないため。
 ///
@@ -67,10 +70,7 @@ async fn ask(url: Url) -> Result<reqwest::Response, Failure> {
         .map_err(|error| describe(&error))?;
     if response.status().is_server_error() {
         return Err(Failure::new(
-            format!(
-                "Shiki が応答できない状態です（エラー {}）。",
-                response.status().as_u16()
-            ),
+            Stop::Status(response.status().as_u16()).message(Side::Shiki),
             "少し待ってから、もう一度試してください。続くときは管理者に知らせてください。",
         ));
     }
@@ -92,27 +92,29 @@ fn client() -> reqwest::Result<reqwest::Client> {
 
 fn describe(error: &reqwest::Error) -> Failure {
     const NETWORK: &str = "ネットワークや VPN の接続と、アドレスを確かめてください。";
+    // 言い回しは、WebView の読み込みが止まったときと同じにする。
+    let failure = |stop: Stop, hint| Failure::new(stop.message(Side::Shiki), hint);
     if error.is_timeout() {
-        return Failure::new("Shiki から応答がありません。", NETWORK);
+        return failure(Stop::TimedOut, NETWORK);
     }
     let mut source: Option<&(dyn Error + 'static)> = error.source();
     while let Some(cause) = source {
         if cause.is::<native_tls::Error>() {
-            return Failure::new(
-                "安全な接続を確かめられませんでした（証明書のエラー）。",
+            return failure(
+                Stop::Certificate,
                 "アドレスを確かめてください。正しいときは管理者に知らせてください。",
             );
         }
         if let Some(io) = cause.downcast_ref::<io::Error>() {
             if io.kind() == io::ErrorKind::ConnectionRefused {
-                return Failure::new(
-                    "Shiki が動いていないか、つなげない状態です。",
+                return failure(
+                    Stop::Unreachable,
                     "少し待ってから、もう一度試してください。続くときは管理者に知らせてください。",
                 );
             }
         }
         if cause.to_string().contains("dns error") {
-            return Failure::new("アドレスのサーバーが見つかりません。", NETWORK);
+            return failure(Stop::HostNotFound, NETWORK);
         }
         source = cause.source();
     }

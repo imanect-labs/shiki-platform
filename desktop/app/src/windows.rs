@@ -10,7 +10,8 @@ use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
 
-use crate::state::{AppState, Check, Screen, Setup};
+use crate::load::{self, Verdict};
+use crate::state::{AppState, Check, Inner, Screen, Setup};
 use crate::{external, geometry, probe, residency};
 
 pub const SETUP: &str = "setup";
@@ -186,11 +187,15 @@ pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
             window.navigate(target.unwrap_or(home))?;
         }
     }
-    if matches!(app.state::<AppState>().lock().screen, Screen::Lost(_)) {
-        // 開いているあいだに、別の窓が止まった。案内を閉じずに出し直す。
-        return show_setup(app);
-    }
-    close_setup(app)
+    // 開いているあいだに、どれかの窓が止まることもある。確かめて閉じるまでを主スレッドで一度に行い、読み込みの
+    // 結果（主スレッドに届く）があいだに入って、出すはずの案内が閉じないようにする。
+    on_main(app, |app| {
+        if matches!(app.state::<AppState>().lock().screen, Screen::Lost(_)) {
+            open_setup(app)
+        } else {
+            close_setup(app)
+        }
+    })
 }
 
 /// 同梱画面を閉じる。
@@ -365,11 +370,33 @@ fn finish(window: &WebviewWindow) -> tauri::Result<()> {
         _ => {}
     });
     trim_context_menu(window)?;
-    #[cfg(target_os = "macos")]
+    watch_loads(window)
+}
+
+/// WebView が伝える読み込みの結果を受け取る。最初の移動の前に呼ぶ。
+///
+/// Linux（対象外の OS）には受け取り口を作らず、移動のたびに別の通信で確かめる（`allow_navigation`）。
+fn watch_loads(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        let label = window.label().to_owned();
-        window.with_webview(move |webview| crate::macos::let_frames_load(label, &webview))?;
+        let (app, label) = (window.app_handle().clone(), window.label().to_owned());
+        let report = move |report| loaded(&app, &label, &report);
+        #[cfg(target_os = "macos")]
+        {
+            let label = window.label().to_owned();
+            window.with_webview(move |webview| {
+                crate::macos::watch_navigation(label, &webview, report);
+            })?;
+        }
+        #[cfg(windows)]
+        window.with_webview(move |webview| {
+            if let Err(error) = load::webview2::observe(&webview.controller(), report) {
+                eprintln!("読み込みの結果を受け取れません: {error}");
+            }
+        })?;
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = window;
     Ok(())
 }
 
@@ -401,9 +428,21 @@ fn admit(decision: Decision, url: &Url) -> bool {
 fn allow_navigation(app: &AppHandle, label: &str, url: &Url) -> bool {
     let allowed = admit(decide(app, |policy| policy.decide(url)), url);
     if allowed {
-        watch(app, label, url, false);
+        if cfg!(any(windows, target_os = "macos")) {
+            moved(&mut app.state::<AppState>().lock(), label);
+        } else {
+            watch(app, label, url, false);
+        }
     }
     allowed
+}
+
+/// 窓が次の画面へ進み始めた。前の画面の失敗と確認は、もう関係ない。
+fn moved(state: &mut Inner, label: &str) {
+    state.forget(label);
+    if label == WEB {
+        state.unanswered = false;
+    }
 }
 
 /// 枠の中のほかのサイトが返した添付ファイルは、移動の見張りを通らずにここへ来る。
@@ -452,19 +491,60 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
     Ok(window)
 }
 
-/// 使っている途中でサーバーが応答できなくなったら、白い画面のままにせず同梱画面で知らせる。
+/// WebView が伝えた読み込みの結果を受け取る（主スレッド）。直すのは止まった窓だけで、ほかには触らない。
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn loaded(app: &AppHandle, label: &str, report: &load::Report) {
+    // 閉じた窓の結果は要らない。
+    if app.get_webview_window(label).is_none() {
+        return;
+    }
+    let quiet = {
+        let state = app.state::<AppState>();
+        let mut state = state.lock();
+        let Some(policy) = &state.policy else { return };
+        match load::judge(policy, report) {
+            Verdict::Ignore => return,
+            Verdict::Shown => {
+                state.resume.remove(label);
+                return;
+            }
+            Verdict::Stopped { message, retry } => {
+                state.resume.insert(label.to_owned(), retry);
+                lose(&mut state, label, message)
+            }
+        }
+    };
+    if !quiet {
+        // WebView の受け手の中で窓を作ると、Windows では固まる。いったん抜けてから開く。
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { tell(&app) });
+    }
+}
+
+/// 止まった理由を案内に残し、今は知らせずにおくかを返す。
+fn lose(state: &mut Inner, label: &str, message: String) -> bool {
+    state.screen = Screen::Lost(message);
+    // 隠している窓のことで、いきなり窓を出さない。開いたときに知らせる（residency::open）。
+    let hidden = label == WEB && state.hiding;
+    // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
+    hidden || state.connecting
+}
+
+fn tell(app: &AppHandle) {
+    if let Err(error) = show_setup(app) {
+        eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");
+    }
+}
+
+/// 別の通信で、Shiki の画面を返せる状態かを裏で確かめる。確認は窓ごとに 1 つだけ進め、窓が次の画面へ進むか
+/// 閉じたら、結果を待たずにやめる。
 ///
-/// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で応答できるかを見る。
-/// 確認は窓ごとに 1 つだけ進め、窓が次の画面（認証サーバーを含む）へ進むか閉じたら、結果を待たずにやめる。
-///
-/// `shown` は、もう出ている画面を確かめるとき（開き直したとき）。
+/// 使うのは、隠していた窓を開き直したとき（`shown`。読み込みが起きないので、WebView からは何も届かない）と、
+/// 読み込みの受け取り口が無い Linux の移動のとき。
 fn watch(app: &AppHandle, label: &str, url: &Url, shown: bool) {
     let state = app.state::<AppState>();
     let mut state = state.lock();
-    state.forget(label);
-    if label == WEB {
-        state.unanswered = false;
-    }
+    moved(&mut state, label);
     let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
         return;
     };
@@ -494,7 +574,7 @@ fn watch(app: &AppHandle, label: &str, url: &Url, shown: bool) {
 /// 隠していた本体の窓を開いた。止まっていれば知らせるが、出ている画面と書きかけには触らない。
 pub fn check_shown(app: &AppHandle) {
     if app.state::<AppState>().lock().checks.contains_key(WEB) {
-        // 読み込みの途中。その確認が知らせる。
+        // 確認がもう進んでいる（Linux では読み込みの途中も）。その確認が知らせる。
         return;
     }
     let Some(server) = app.state::<AppState>().server() else {
@@ -521,21 +601,15 @@ fn report(
         }
         let shown = state.checks.remove(&label).is_some_and(|check| check.shown);
         let Err(failure) = result else { return };
-        state.screen = Screen::Lost(failure.message);
-        // 隠している窓のことで、いきなり窓を出さない。開いたときに知らせる（residency::open）。
-        let hidden = label == WEB && state.hiding;
         if shown {
             state.unanswered = true;
         } else {
-            state.resume.insert(label, url);
+            state.resume.insert(label.clone(), url);
         }
-        // 「もう一度」が進んでいる最中なら、案内はもう出ている。その接続が通れば、この窓も一緒に続ける。
-        hidden || state.connecting
+        lose(&mut state, &label, failure.message)
     };
     if quiet {
         return;
     }
-    if let Err(error) = show_setup(app) {
-        eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");
-    }
+    tell(app);
 }
