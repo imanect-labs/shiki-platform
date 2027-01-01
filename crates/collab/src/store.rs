@@ -192,6 +192,7 @@ impl DocStore {
         upto_seq: i64,
     ) -> Result<bool, CollabError> {
         let mut tx = self.pool.begin().await?;
+        // org-sql: allow(行は主キーの node_id と tenant_id で決まり、org は行を作った node から決まる)
         let written = sqlx::query(
             "UPDATE collab_doc SET snapshot = $2, snapshot_seq = $3, updated_at = now()
              WHERE node_id = $1 AND tenant_id = $4 AND snapshot_seq <= $3",
