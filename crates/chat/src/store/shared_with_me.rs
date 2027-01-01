@@ -5,7 +5,8 @@
 //! 1. OpenFGA の ListObjects（thread の viewer の実効集合・ロールへの共有込み）で id を引く。
 //! 2. DB で組織・テナントの生きている会話のうち自分が持ち主でないものに絞り、`(updated_at, id)` の降順で 1 ページ解決する。
 //! 3. 返す直前に、ページの会話の viewer・commenter・editor をまとめて問う（BatchCheck・強整合）。見られない会話は落とし、
-//!    自分の権限（[`SharedThread::my_role`]）もこの答えで決める。会話ごとの問い合わせはしない。
+//!    自分の権限（[`SharedThread::my_role`]）もこの答えで決める。`batch_check` の呼び出しは 1 回で、OpenFGA へは 50 問ずつに
+//!    分けて送る（1 件につき 3 問なので、既定の 30 件で最大 2 リクエスト、上限の 100 件で最大 6 リクエスト）。
 //!
 //! ListObjects の応答が上限に届いたら（[`authz::visible::list_may_be_cut`]）集合を正にせず、DB の候補を並びの順に
 //! [`SHARED_SCAN_CHUNK`] 件ずつ引いて BatchCheck で絞る。問うた数が [`SHARED_SCAN_MAX_CHECKS`] に
@@ -17,7 +18,11 @@ use std::collections::HashSet;
 use authz::{visible, AuthContext, Consistency, FgaObject, ObjectType, Relation};
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use storage::audit::{AuditAction, AuditEntry, Decision};
+use sqlx::postgres::PgArguments;
+use sqlx::query::QueryAs;
+use sqlx::Postgres;
+use storage::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
+use storage::db_tenant::begin_tenant_tx;
 use storage::{SharedPosition, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 use uuid::Uuid;
 
@@ -26,14 +31,33 @@ use super::ChatStore;
 use crate::model::ThreadRole;
 use crate::ChatError;
 
-/// DB の候補を並びの順に引く文（ListObjects が上限に届いた経路）。
+/// DB の候補を並びの順に引く文の先頭のページ（ListObjects が上限に届いた経路）。
 ///
-/// 引数は `$1` = tenant_id・`$2` = org・`$3` = 自分・`$4`・`$5` = 続きの位置（無ければ NULL）・`$6` = 件数。並びの索引
-/// （migration 0182 の `thread_shared_scan_idx`）を逆にたどって打ち切る前提で、計画の回帰テストが EXPLAIN する。
-pub const SHARED_THREAD_SCAN_SQL: &str = "SELECT id, title, owner, updated_at FROM thread \
+/// 引数は `$1` = tenant_id・`$2` = org・`$3` = 自分・`$4` = 件数。並びの索引（migration 0182 の
+/// `thread_shared_scan_idx`）を逆にたどって打ち切る前提で、計画の回帰テストが EXPLAIN する。
+pub const SHARED_THREAD_SCAN_FIRST_SQL: &str = "SELECT id, title, owner, updated_at FROM thread \
      WHERE tenant_id = $1 AND org = $2 AND owner <> $3 AND deleted_at IS NULL \
-       AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5)) \
-     ORDER BY updated_at DESC, id DESC LIMIT $6";
+     ORDER BY updated_at DESC, id DESC LIMIT $4";
+
+/// [`SHARED_THREAD_SCAN_FIRST_SQL`] の続き（`$5`・`$6` = 続きの位置の `updated_at`・`id`）。
+///
+/// 先頭と 1 本にまとめて `$5 IS NULL OR …` と書くと、汎用の計画では続きの位置が索引の条件に入らず、ページが進むほど
+/// 手前の行を読み直す。文を分け、境界を索引の条件に入れる（回帰テストが汎用の計画で確かめる）。
+pub const SHARED_THREAD_SCAN_AFTER_SQL: &str = "SELECT id, title, owner, updated_at FROM thread \
+     WHERE tenant_id = $1 AND org = $2 AND owner <> $3 AND deleted_at IS NULL \
+       AND (updated_at, id) < ($5, $6) \
+     ORDER BY updated_at DESC, id DESC LIMIT $4";
+
+/// ListObjects が返した id（`$5`）のうちの先頭のページ。
+const SHARED_THREAD_SET_FIRST_SQL: &str = "SELECT id, title, owner, updated_at FROM thread \
+     WHERE tenant_id = $1 AND org = $2 AND owner <> $3 AND deleted_at IS NULL AND id = ANY($5) \
+     ORDER BY updated_at DESC, id DESC LIMIT $4";
+
+/// [`SHARED_THREAD_SET_FIRST_SQL`] の続き（`$6`・`$7` = 続きの位置）。
+const SHARED_THREAD_SET_AFTER_SQL: &str = "SELECT id, title, owner, updated_at FROM thread \
+     WHERE tenant_id = $1 AND org = $2 AND owner <> $3 AND deleted_at IS NULL AND id = ANY($5) \
+       AND (updated_at, id) < ($6, $7) \
+     ORDER BY updated_at DESC, id DESC LIMIT $4";
 
 /// 自分に共有された会話 1 件（一覧に出す分だけ。由来の文書の名前や生成の状態は持たない）。
 #[derive(Debug, Clone)]
@@ -106,21 +130,40 @@ impl ChatStore {
                 .await?
         };
         let items = self.with_my_role(ctx, rows).await?;
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action: AuditAction::ThreadSharedWithMeList,
-                    object_type: "organization",
-                    object_id: ctx.org(),
-                    decision: Decision::Allow,
-                    trace_id,
-                    metadata: json!({ "count": items.len() }),
-                },
-            )
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
             .await
-            .map_err(map_storage)?;
+            .map_err(map_db)?;
+        record_on(
+            &mut tx,
+            ctx,
+            AuditEntry {
+                action: AuditAction::ThreadSharedWithMeList,
+                object_type: "organization",
+                object_id: ctx.org(),
+                decision: Decision::Allow,
+                trace_id,
+                metadata: json!({ "count": items.len() }),
+            },
+            Chain::No,
+        )
+        .await
+        .map_err(map_storage)?;
+        tx.commit().await.map_err(map_db)?;
         Ok(SharedThreadPage { items, next })
+    }
+
+    /// 会話の行をテナント文脈（RLS・[`begin_tenant_tx`]）の中で読む。OpenFGA を待つ間は接続を持たない。
+    async fn shared_rows(
+        &self,
+        ctx: &AuthContext,
+        query: QueryAs<'_, Postgres, SharedRow, PgArguments>,
+    ) -> Result<Vec<SharedRow>, ChatError> {
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(map_db)?;
+        let rows = query.fetch_all(&mut *tx).await.map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(rows)
     }
 
     /// ListObjects が上限より少なく返したときの経路: 見られる会話の id を DB で 1 ページ解決する。
@@ -134,22 +177,21 @@ impl ChatStore {
         if ids.is_empty() {
             return Ok((Vec::new(), None));
         }
-        let rows: Vec<SharedRow> = sqlx::query_as(
-            "SELECT id, title, owner, updated_at FROM thread \
-             WHERE id = ANY($7) AND tenant_id = $1 AND org = $2 AND owner <> $3 AND deleted_at IS NULL \
-               AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5)) \
-             ORDER BY updated_at DESC, id DESC LIMIT $6",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(&ctx.principal().id)
-        .bind(after.map(|p| p.updated_at))
-        .bind(after.map(|p| p.id))
-        .bind(i64::try_from(limit).unwrap_or(100))
-        .bind(ids)
-        .fetch_all(&self.db)
-        .await
-        .map_err(map_db)?;
+        let sql = if after.is_some() {
+            SHARED_THREAD_SET_AFTER_SQL
+        } else {
+            SHARED_THREAD_SET_FIRST_SQL
+        };
+        let mut query = sqlx::query_as(sql)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(&ctx.principal().id)
+            .bind(i64::try_from(limit).unwrap_or(100))
+            .bind(ids);
+        if let Some(p) = after {
+            query = query.bind(p.updated_at).bind(p.id);
+        }
+        let rows = self.shared_rows(ctx, query).await?;
         let next = if rows.len() == limit {
             rows.last().map(SharedRow::position)
         } else {
@@ -172,16 +214,20 @@ impl ChatStore {
         let mut at = after;
         let mut checks = 0usize;
         loop {
-            let chunk: Vec<SharedRow> = sqlx::query_as(SHARED_THREAD_SCAN_SQL)
+            let sql = if at.is_some() {
+                SHARED_THREAD_SCAN_AFTER_SQL
+            } else {
+                SHARED_THREAD_SCAN_FIRST_SQL
+            };
+            let mut query = sqlx::query_as(sql)
                 .bind(ctx.tenant_id())
                 .bind(ctx.org())
                 .bind(&ctx.principal().id)
-                .bind(at.map(|p| p.updated_at))
-                .bind(at.map(|p| p.id))
-                .bind(SHARED_SCAN_CHUNK)
-                .fetch_all(&self.db)
-                .await
-                .map_err(map_db)?;
+                .bind(SHARED_SCAN_CHUNK);
+            if let Some(p) = at {
+                query = query.bind(p.updated_at).bind(p.id);
+            }
+            let chunk = self.shared_rows(ctx, query).await?;
             let exhausted = chunk.len() < usize::try_from(SHARED_SCAN_CHUNK).unwrap_or(200);
             let ask: Vec<FgaObject> = chunk
                 .iter()

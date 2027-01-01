@@ -130,6 +130,19 @@ export function SharedThreads({
   }
   return (
     <>
+      {/* 取り直しの失敗は、長い一覧の下に隠れないように先頭に出す。 */}
+      {list.error === "first" ? (
+        <Notice
+          alert
+          message={
+            list.threads.length === 0
+              ? "共有された会話を読み込めませんでした。"
+              : "一覧を更新できませんでした。"
+          }
+          action="もう一度読み込む"
+          onAction={list.retry}
+        />
+      ) : null}
       {groupThreadsByDate(list.threads).map((group) => (
         <div key={group.label} className="mb-1">
           <GroupLabel>{group.label}</GroupLabel>
@@ -145,16 +158,13 @@ export function SharedThreads({
           </ul>
         </div>
       ))}
-      {list.error ? (
+      {list.error === "more" ? (
         <Notice
           alert
-          message={
-            list.threads.length === 0
-              ? "共有された会話を読み込めませんでした。"
-              : "続きを読み込めませんでした。"
-          }
+          message="続きを読み込めませんでした。"
           action="もう一度読み込む"
-          onAction={list.loadMore}
+          busy={list.loadingMore}
+          onAction={list.retry}
         />
       ) : list.stalled ? (
         <Notice

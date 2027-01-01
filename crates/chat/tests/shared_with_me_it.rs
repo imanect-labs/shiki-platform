@@ -4,7 +4,7 @@
 //! - 自分の会話・消した会話・ほかの組織とテナントの会話は出ない（タプルが残っていても DB の条件で落ちる）
 //! - ListObjects の応答に入っていても、返す直前の確かめで見られないものは出ない
 //! - 見られる会話が ListObjects の上限を超えても欠けない。見えない会話ばかりなら、空のページでも続きの位置を返す
-//! - 1 ページの取得で、OpenFGA への問いは会話の数によらず 1 回ずつにまとまる
+//! - 1 ページの取得で、OpenFGA の口の呼び出しは会話の数によらず 1 回ずつにまとまる（50 問ごとの送信の分割は数えない）
 //!
 //! 各テストは自分のテナント（`t-<uuid>`）と OpenFGA のストアに閉じ、最後に行とストアを消す（落ちても消す）。
 
@@ -474,7 +474,7 @@ async fn a_page_is_rechecked_and_asks_openfga_a_fixed_number_of_times() {
                 count(&env.authz.checks)
             ),
             (1, 1, 0),
-            "一覧 1 回とまとめた確かめ 1 回だけで、会話ごとには問わない"
+            "一覧 1 回とまとめた確かめの呼び出し 1 回だけで、会話ごとには問わない（8 件 × 3 問なので送信も 1 回）"
         );
         // ページに落ちた会話があっても、続きは重ならず漏れない。
         let (ids, _) = env.read_all(3).await;
@@ -527,9 +527,10 @@ async fn invisible_threads_stop_at_the_check_budget_and_the_rest_follows() {
     .await;
 }
 
-/// 上限に届いた経路で候補を引く文は、並びの索引（migration 0182）を逆にたどって打ち切る（並べ直さない）。
+/// 上限に届いた経路で候補を引く文は、並びの索引（migration 0182）を逆にたどって打ち切り、並べ直さない。続きの文は、値を
+/// 見ない汎用の計画でも、続きの位置が索引の条件に入る（入らないと、ページが進むほど手前の行を読み直す）。
 #[tokio::test]
-async fn the_candidate_scan_walks_the_order_index_without_sorting() {
+async fn the_candidate_scan_walks_the_order_index_from_the_position() {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return;
@@ -543,28 +544,51 @@ async fn the_candidate_scan_walks_the_order_index_without_sorting() {
         .run(&pool)
         .await
         .expect("マイグレーション適用");
-    let explain = format!("EXPLAIN {}", chat::SHARED_THREAD_SCAN_SQL);
-    for after in [None, Some((chrono::Utc::now(), Uuid::new_v4()))] {
+    let position = "'2026-01-01T00:00:00Z', '00000000-0000-4000-8000-000000000001'";
+    for (name, types, sql, args) in [
+        (
+            "scan_first",
+            "",
+            chat::SHARED_THREAD_SCAN_FIRST_SQL,
+            String::new(),
+        ),
+        (
+            "scan_after",
+            ", timestamptz, uuid",
+            chat::SHARED_THREAD_SCAN_AFTER_SQL,
+            format!(", {position}"),
+        ),
+    ] {
         let mut tx = pool.begin().await.unwrap();
-        for set in [
-            "SET LOCAL enable_seqscan = off",
-            "SET LOCAL enable_sort = off",
-        ] {
-            sqlx::query(set).execute(&mut *tx).await.unwrap();
-        }
-        let plan: Vec<String> = sqlx::query_scalar(&explain)
-            .bind("t-plan")
-            .bind(ORG)
-            .bind("alice")
-            .bind(after.map(|a| a.0))
-            .bind(after.map(|a| a.1))
-            .bind(SHARED_SCAN_CHUNK)
-            .fetch_all(&mut *tx)
+        // 空に近い表でも索引を選べるかだけを見る（索引で並びを満たせないと Sort が残る）。
+        sqlx::raw_sql(&format!(
+            "SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off; \
+             SET LOCAL plan_cache_mode = force_generic_plan; \
+             PREPARE {name} (text, text, text, bigint{types}) AS {sql}"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let rows = sqlx::raw_sql(&format!(
+            "EXPLAIN EXECUTE {name} ('t-plan', 'acme', 'alice', 200{args})"
+        ))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::raw_sql(&format!("DEALLOCATE {name}"))
+            .execute(&mut *tx)
             .await
             .unwrap();
         tx.rollback().await.unwrap();
-        let plan = plan.join("\n");
-        assert!(plan.contains("thread_shared_scan_idx"), "{plan}");
-        assert!(!plan.contains("Sort"), "{plan}");
+        let plan: Vec<String> = rows
+            .iter()
+            .map(|r| sqlx::Row::get::<String, _>(r, 0))
+            .collect();
+        let text = plan.join("\n");
+        assert!(text.contains("thread_shared_scan_idx"), "{text}");
+        assert!(!text.contains("Sort"), "{text}");
+        let cond = plan.iter().find(|l| l.contains("Index Cond")).unwrap();
+        assert!(cond.contains("$1"), "汎用の計画になっていない: {text}");
+        assert_eq!(cond.contains("updated_at"), name == "scan_after", "{text}");
     }
 }

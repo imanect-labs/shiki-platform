@@ -78,7 +78,8 @@ test("共有された会話が相手の履歴の「共有」に出て、開け�
   const laterId = await createThread(page, laterTitle);
   await setShare(page, "POST", laterId, { type: "user", id: bobId }, "viewer");
   await bob.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(bob.getByRole("listitem").filter({ hasText: laterTitle })).toBeVisible();
+  // 直前に取り直していると、次は最短の間隔（30 秒）の後になる。
+  await expect(bob.getByRole("listitem").filter({ hasText: laterTitle })).toBeVisible({ timeout: 40_000 });
   await expect(bob.getByRole("listitem").filter({ hasText: viewTitle })).toBeVisible();
 
   // スマホのドロワでも同じ一覧が出て、横にはみ出さない。
@@ -213,4 +214,55 @@ test("続きまで読み込んだ後に表へ戻ると、途中に増えた共�
   await expect(page.getByText("共有の会話 81 番")).toHaveCount(1);
   await expect(page.getByText("共有の会話 90 番")).toHaveCount(0);
   await expect(page.getByText("共有の会話 100 番")).toHaveCount(1);
+});
+
+test("取り直しに失敗しても表示中の一覧は残り、失敗ともう一度読み込む操作が出る。続けては頼まない（#649）", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  let failing = false;
+  let title = "取り直す前の題名";
+  let asked = 0;
+  await page.route(LIST, (route) => {
+    asked += 1;
+    if (failing) return route.fulfill({ status: 500, contentType: "application/json", body: '{"status":500}' });
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            id: "00000000-0000-4000-8000-000000000001",
+            title,
+            owner_name: "Alice",
+            my_role: "viewer",
+            updated_at: new Date().toISOString(),
+          },
+        ],
+        next_cursor: null,
+      }),
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "共有された会話" }).click();
+  await expect(page.getByText("取り直す前の題名")).toBeVisible();
+
+  failing = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const alert = page.getByRole("alert").filter({ hasText: "一覧を更新できませんでした。" });
+  await expect(alert).toBeVisible();
+  await expect(page.getByText("取り直す前の題名")).toBeVisible();
+
+  failing = false;
+  title = "取り直した後の題名";
+  await alert.getByRole("button", { name: "もう一度読み込む" }).click();
+  await expect(page.getByText("取り直した後の題名")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+
+  // タブを続けて行き来しても、最短の間隔が過ぎるまでは頼まない。
+  const before = asked;
+  await page.evaluate(() => {
+    for (let i = 0; i < 5; i += 1) document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(1_500);
+  expect(asked).toBe(before);
 });

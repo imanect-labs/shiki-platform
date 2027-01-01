@@ -295,44 +295,27 @@ export type SharedThread = {
   updatedAt: string;
 };
 
-/// 続きを読みにいく回数の上限（[`listSharedThreads`]）。
-const SHARED_MAX_PAGES = 5;
-const SHARED_PAGE_SIZE = 30;
-
-/// 自分に共有された会話を、1 画面分たまるか続きが無くなるまで読む（新しい順・往復は最大 5 回）。
-///
-/// 見られる会話が多い人では、1 ページが短いか 0 件のまま続きの位置だけが付いて返ることがある（サーバーが OpenFGA に
-/// 問う数を抑えるため）。往復の上限で止まったら `next_cursor` を返す。
-export async function listSharedThreads(
-  cursor?: string,
-  signal?: AbortSignal,
-): Promise<{ items: SharedThread[]; next_cursor: string | null }> {
-  const items: SharedThread[] = [];
-  let next = cursor;
-  for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
-    const params = new URLSearchParams({ limit: String(SHARED_PAGE_SIZE - items.length) });
-    if (next) params.set("cursor", next);
-    let data: components["schemas"]["SharedThreadListResponse"];
-    try {
-      data = await ok(await apiFetch(`/threads/shared-with-me?${params.toString()}`, { signal }));
-    } catch (e) {
-      // 途中の往復で失敗したら、それまでに見つけた分を返す（続きは失敗したページから読み直せる）。
-      if (items.length === 0 || signal?.aborted) throw e;
-      break;
-    }
-    for (const t of data.items) {
-      items.push({
-        id: t.id,
-        title: t.title,
-        ownerName: t.owner_name ?? null,
-        myRole: t.my_role,
-        updatedAt: t.updated_at,
-      });
-    }
-    next = data.next_cursor ?? undefined;
-    if (!next || items.length >= SHARED_PAGE_SIZE) break;
-  }
-  return { items, next_cursor: next ?? null };
+/// 自分に共有された会話の 1 ページ（新しい順）。`nextCursor` があれば、0 件でも続きがある。
+export async function listSharedThreads(opts: {
+  cursor: string | null;
+  limit: number;
+  signal?: AbortSignal;
+}): Promise<{ threads: SharedThread[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ limit: String(opts.limit) });
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  const data = await ok<components["schemas"]["SharedThreadListResponse"]>(
+    await apiFetch(`/threads/shared-with-me?${params.toString()}`, { signal: opts.signal }),
+  );
+  return {
+    threads: data.items.map((t) => ({
+      id: t.id,
+      title: t.title,
+      ownerName: t.owner_name ?? null,
+      myRole: t.my_role,
+      updatedAt: t.updated_at,
+    })),
+    nextCursor: data.next_cursor ?? null,
+  };
 }
 
 export async function createThread(
