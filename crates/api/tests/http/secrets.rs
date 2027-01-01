@@ -58,10 +58,11 @@ async fn manage_as_a_mere_user(cleanup: Cleanup) {
     };
     let me = person(format!("me-{suffix}"));
     let host = person(format!("host-{suffix}"));
-    let owners = [me.principal().id.clone(), host.principal().id.clone()];
+    let (theirs_name, name) = (format!("theirs-{suffix}"), format!("mine-{suffix}"));
+    let names = [theirs_name.clone(), name.clone()];
     cleanup.add("シークレットの行", async move {
-        sqlx::query("DELETE FROM secret WHERE tenant_id = 'default' AND owner = ANY($1)")
-            .bind(owners)
+        sqlx::query("DELETE FROM secret WHERE tenant_id = 'default' AND name = ANY($1)")
+            .bind(names)
             .execute(&pool)
             .await
             .unwrap();
@@ -77,7 +78,7 @@ async fn manage_as_a_mere_user(cleanup: Cleanup) {
         .create(
             &host,
             secrets::NewSecret {
-                name: format!("theirs-{suffix}"),
+                name: theirs_name,
                 plaintext: b"original-value".to_vec(),
                 allowed_hosts: vec!["api.example.com".into()],
             },
@@ -121,7 +122,6 @@ async fn manage_as_a_mere_user(cleanup: Cleanup) {
     let (status, list) = get_with_session(app.clone(), "/secrets").await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list, json!({ "items": [] }));
-    let name = format!("mine-{suffix}");
     let new =
         json!({ "name": name, "value": "my-own-value", "allowed_hosts": ["api.example.com"] });
     let (status, created) = send_with_session(app.clone(), "POST", "/secrets", Some(new)).await;

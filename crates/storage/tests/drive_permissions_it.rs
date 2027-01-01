@@ -323,6 +323,17 @@ impl Case for Drive {
         ] {
             state.insert(table.into(), rows(&self.env.pool, table, &self.host).await);
         }
+        // blob は参照数だけを比べる（取り出しの期限など、読み取りでも変わる保管の列がある）。
+        let references: Value = sqlx::query_scalar(
+            "SELECT coalesce(jsonb_object_agg(sha256, refcount), '{}') FROM blob \
+             WHERE tenant_id = $1 AND org = $2",
+        )
+        .bind(self.host.tenant_id())
+        .bind(self.host.org())
+        .fetch_one(&self.env.pool)
+        .await
+        .expect("blob の参照数");
+        state.insert("blob".into(), references);
         let prefix = format!("{}/{}/", self.host.tenant_id(), self.host.org());
         let objects = keys(self.env.store.as_ref(), &prefix).await;
         state.insert("objects".into(), json!(objects));
@@ -502,6 +513,19 @@ impl Drive {
         let key = blob_object_key(self.actor.tenant_id(), self.actor.org(), &sha);
         if self.object(&key).await.as_deref() != Some(STAGED) {
             return Err("保存された中身が違う".into());
+        }
+        // 参照数は、この中身を使う版の数（STAGED を使うのはこの確定だけ）。
+        let references: i64 = sqlx::query_scalar(
+            "SELECT refcount FROM blob WHERE tenant_id = $1 AND org = $2 AND sha256 = $3",
+        )
+        .bind(self.actor.tenant_id())
+        .bind(self.actor.org())
+        .bind(&sha)
+        .fetch_one(&self.env.pool)
+        .await
+        .expect("blob の行");
+        if references != 1 {
+            return Err(format!("blob の参照数が {references}"));
         }
         if rows(&self.env.pool, "pending_upload", &self.actor).await != json!([]) {
             return Err("開始の行が残っている".into());
