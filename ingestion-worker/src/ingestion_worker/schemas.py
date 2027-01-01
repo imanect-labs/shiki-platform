@@ -89,7 +89,7 @@ class ParseFallback(StrEnum):
     """本来の解析が全うできず、代わりの結果を返したか。"""
 
     NONE = "none"
-    # 構造解析をあきらめ、平文として扱った（現状の経路では出さない。将来の代替経路用）。
+    # 構造解析をあきらめ、平文として扱った（解析の上限に収まらない Markdown）。
     PLAIN_TEXT = "plain_text"
     # Docling が一部のページ・要素の変換に失敗し、残りだけを返した。
     PARTIAL_SUCCESS = "partial_success"

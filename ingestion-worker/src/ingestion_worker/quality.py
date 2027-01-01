@@ -44,7 +44,10 @@ def _block_counts(blocks: list[ParsedBlock]) -> dict[str, Any]:
 
 
 def block_quality(
-    blocks: list[ParsedBlock], parser: ParserKind, synthetic: set[int] | None = None
+    blocks: list[ParsedBlock],
+    parser: ParserKind,
+    synthetic: set[int] | None = None,
+    fallback: ParseFallback = ParseFallback.NONE,
 ) -> ParseQuality:
     """Docling を経由しない経路（平文・スライド）の品質。
 
@@ -57,6 +60,7 @@ def block_quality(
     extracted = [b for i, b in enumerate(blocks) if i not in synthetic]
     return ParseQuality(
         parser=parser,
+        fallback=fallback,
         page_count=len({b.page for b in blocks if b.page is not None}),
         pages_with_text=len({b.page for b in extracted if b.page is not None}),
         **_block_counts(extracted),

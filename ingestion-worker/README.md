@@ -21,6 +21,9 @@ uv run pytest -m slow   # Docling 実走（重い・opt-in。PDF は WORKER_MODE
 uv run uvicorn ingestion_worker.main:app --reload  # ローカル起動
 ```
 
+Markdown は、Docling に渡す前に入れ子の深さ（引用とリスト項目の合計で 12 段）と CPU 時間（文書の大きさに応じて決まり、
+最長は `MARKDOWN_CHECK_TIMEOUT_SECS`・既定 120 秒）の上限を別プロセスで確かめる。上限を超えた文書は平文として読み、品質の `fallback` を `plain_text` にする。
+
 モデルは**起動時にバックグラウンドで** `HF_HOME`（compose では `hf-cache` volume）へダウンロードし、読み込んで 1 回空打ちする
 （`/healthz` は待たせない・`loaded` で状態が分かる）。`/parse` や `/edit` しか使わない構成やネットワークに出られない環境では
 `WARMUP_MODELS=false` で止められる（その場合は従来どおり初回リクエスト時に読み込む）。
