@@ -13,6 +13,7 @@
     clippy::too_many_lines
 )]
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,8 @@ use uuid::Uuid;
 
 use super::gateway_fixture::{metadata_storage, NoRefs};
 use super::membership_audit::RECONCILE_ACTOR;
-use super::membership_audit_tests::{mock_auth, mock_keycloak, test_pool};
+use super::membership_audit_tests::{mock_auth, test_pool};
+use super::membership_reconcile_tests::mock_keycloak;
 use crate::keycloak_admin::KeycloakAdmin;
 use crate::membership_reconcile::{reconcile_page, ReconcileDeps, ReconcileReport};
 
@@ -71,8 +73,10 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     let storage = metadata_storage(&pool, &authz);
     let tenant = format!("t-lgr-{}", Uuid::new_v4().simple());
     let (owner, bob) = (ctx(&tenant, "owner"), ctx(&tenant, "bob"));
+    // 試しの Keycloak が所属を返せない人（`bad-` は 500）。
+    let unreadable = ctx(&tenant, "bad-dave");
     let org = bob.ns().organization("acme");
-    for c in [&owner, &bob] {
+    for c in [&owner, &unreadable, &bob] {
         authz
             .write_tuple(&c.subject(), Relation::Member, &org)
             .await
@@ -119,10 +123,12 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
         )
         .await
         .unwrap();
-    storage
-        .redeem_share_link(&bob, &link.token, Some(PASSWORD), None)
-        .await
-        .unwrap();
+    for c in [&unreadable, &bob] {
+        storage
+            .redeem_share_link(c, &link.token, Some(PASSWORD), None)
+            .await
+            .unwrap();
+    }
 
     // 文書を開くほかの経路。
     let key = office::OfficeTokenKey::random();
@@ -155,7 +161,7 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     assert!(hub.authorize(&bob, file.id).await.is_ok());
 
     // Keycloak の所属グループから外れている（試しの Keycloak は誰にもグループを返さない）ので、照合が組織を外す。
-    let base = mock_keycloak().await;
+    let base = mock_keycloak(Arc::new(AtomicBool::new(true))).await;
     let deps = ReconcileDeps {
         db: pool.clone(),
         authz: Arc::clone(&authz),
@@ -174,14 +180,14 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     let admin = KeycloakAdmin::from_config(&deps.http, &deps.auth).unwrap();
     let mut kc = admin.session().await.unwrap();
     let mut report = ReconcileReport::default();
-    let page = [DirectoryEntry {
+    let page = ["bad-dave", "bob"].map(|user_id| DirectoryEntry {
         tenant_id: tenant.clone(),
-        user_id: "bob".into(),
-    }];
+        user_id: user_id.into(),
+    });
     reconcile_page(&deps, &mut kc, &page, &mut report)
         .await
         .unwrap();
-    assert_eq!(report.revoked_orgs, 1, "{report:?}");
+    assert_eq!((report.revoked_orgs, report.failed), (1, 1), "{report:?}");
 
     assert_eq!(
         office_status().await,
@@ -189,15 +195,16 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
         "片付けの後は断る"
     );
     assert!(hub.authorize(&bob, file.id).await.is_err());
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM node_share_link_grant WHERE tenant_id = $1 AND node_id = $2",
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM node_share_link_grant WHERE tenant_id = $1 AND node_id = $2",
     )
     .bind(&tenant)
     .bind(file.id)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(rows, 0);
+    assert_eq!(left, ["bad-dave"], "所属を読めない人の権限は消さない");
+    assert!(hub.authorize(&unreadable, file.id).await.is_ok());
     let actors: Vec<String> = sqlx::query_scalar(
         "SELECT actor FROM audit_log WHERE tenant_id = $1 AND action = 'node.share_link.grant.revoke'",
     )

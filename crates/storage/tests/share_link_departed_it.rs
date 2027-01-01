@@ -591,7 +591,11 @@ async fn the_sweep_pages_through_everyone_and_stops_on_repeated_failures() {
         .unwrap();
     env.fga.fail_check.store(false, Ordering::SeqCst);
     assert_eq!((r.checked, r.failed), (3, 3), "3 人続けて失敗したら止める");
-    assert_eq!(r.next, None, "1 ページで読み終えていれば頭に戻る");
+    let expected = LinkGrantHolder {
+        tenant_id: TENANT.into(),
+        user_id: "u2".into(),
+    };
+    assert_eq!(r.next, Some(expected), "次の回は、終えた人の次から");
 
     let (mut after, mut checked, mut revoked, mut pages) = (None, 0, 0, 0);
     loop {
@@ -621,5 +625,80 @@ async fn the_sweep_pages_through_everyone_and_stops_on_repeated_failures() {
         let left = i == 1 || i == 4;
         assert_eq!(env.via_link(c, doc).await, usize::from(!left), "u{i}");
         assert_eq!(env.rows(c, doc).await, (i64::from(!left), 0), "u{i}");
+    }
+}
+
+/// 直らない失敗が続いても、その後ろの人・後ろのノードの片付けを止め続けない。
+#[tokio::test]
+async fn persistent_failures_do_not_starve_the_rest() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let other_owner = env.member("other", "owner2").await;
+    // 持ち主のタプルが欠けたノード（片付けは毎回失敗する）。
+    let broken = async |owner: &AuthContext, node: Uuid| {
+        env.fga
+            .delete_tuple(
+                &owner.subject(),
+                Relation::Owner,
+                &owner.ns().folder(&node.to_string()),
+            )
+            .await
+            .unwrap();
+    };
+
+    // 先頭の 3 人は片付けられない。3 人目は 2 つの組織の文書を開いていて、後の組織（other）のほうは片付けられる。
+    let bad = env.folder(&owner, "bad").await;
+    let good = env.folder(&owner, "good").await;
+    let good_other = env.folder(&other_owner, "good-other").await;
+    let bad_link = env.link(&owner, bad, ShareRole::Viewer).await;
+    let good_link = env.link(&owner, good, ShareRole::Viewer).await;
+    let other_link = env.link(&other_owner, good_other, ShareRole::Viewer).await;
+    let mut stuck = Vec::new();
+    for id in ["a1", "a2", "a3"] {
+        let c = env.member(ORG, id).await;
+        env.redeem(&c, &bad_link).await.unwrap();
+        stuck.push(c);
+    }
+    let third_other = env.member("other", "a3").await;
+    env.redeem(&third_other, &other_link).await.unwrap();
+    let last = env.member(ORG, "b1").await;
+    env.redeem(&last, &good_link).await.unwrap();
+
+    // 1 人が多くの文書を開いていて、先に回る 5 つが片付けられない。
+    let many = env.member(ORG, "c1").await;
+    let mut nodes = Vec::new();
+    for i in 0..6 {
+        let node = env.folder(&owner, &format!("many-{i}")).await;
+        let link = env.link(&owner, node, ShareRole::Viewer).await;
+        env.redeem(&many, &link).await.unwrap();
+        nodes.push(node);
+    }
+    nodes.sort();
+    for node in nodes.iter().take(5).chain([&bad]) {
+        broken(&owner, *node).await;
+    }
+    for c in stuck.iter().chain([&third_other, &last, &many]) {
+        env.leave(c).await;
+    }
+
+    // 1 ページに全員が収まる大きさで、タイマと同じく続きの位置を渡して回す。
+    let mut after = None;
+    for _ in 0..6 {
+        after = env
+            .service
+            .sweep_link_grants_of_former_members(after.as_ref(), 200)
+            .await
+            .unwrap()
+            .next;
+    }
+    assert_eq!(
+        env.rows(&third_other, good_other).await,
+        (0, 0),
+        "同じ人の後の組織"
+    );
+    assert_eq!(env.rows(&last, good).await, (0, 0), "後ろの人");
+    assert_eq!(env.rows(&many, nodes[5]).await, (0, 0), "後ろのノード");
+    for c in &stuck {
+        assert_eq!(env.rows(c, bad).await, (1, 0), "片付けられない行は残る");
     }
 }

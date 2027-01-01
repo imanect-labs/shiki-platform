@@ -581,7 +581,7 @@ async fn reconcile_revokes_members_who_left_their_groups_without_logging_in() {
 /// 試しの Keycloak（token と所属グループだけ）。`bad-` で始まる人は 500、`forbidden-` は 403、`gone-` は 404、ほかは
 /// グループ無し。
 /// token は `token_ok` が false のあいだ 503。base の URL を返す。
-async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
+pub(super) async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
     use axum::{
         extract::Path,
         http::{HeaderMap, StatusCode},

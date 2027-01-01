@@ -35,7 +35,7 @@ const SWEEP_PURPOSE: &str = "share-link-departed";
 const REASON: &str = "left_organization";
 /// 1 人の片付けで同時に進めるノードの数（1 つにつき DB の接続を 1 本使う）。
 const NODE_CONCURRENCY: usize = 4;
-/// 続けて失敗したら、その回（1 人の片付けならノードのループ）を止める数（OpenFGA や DB に届かないときに 1 ページ分の失敗を重ねない）。
+/// 続けて失敗したら、掃除ならその回を止め、1 人の片付けなら届くかを確かめる数（OpenFGA や DB に届かないときに 1 ページ分の失敗を重ねない）。
 const MAX_FAILURE_STREAK: usize = 3;
 
 /// 有効な台帳の行を持つ人（掃除の続きの位置）。
@@ -70,7 +70,7 @@ impl StorageService {
     /// 組織の member でなくなった人が、その組織の文書にリンクで得た権限を片付け、片付けたノードの数を返す。
     ///
     /// いまも member なら何もしない（0）。member かを確かめられなければ誤りを返し、何も消さない。1 つのノードの失敗では
-    /// 止めずに残りを片付け、最後に最初の誤りを返す（続けて失敗したらそこで止める。残った行は次の掃除が拾う）。`actor` は監査の主体。
+    /// 止めずに残りを片付け、最後に最初の誤りを返す（OpenFGA か DB に届かなくなったらそこで止める。残った行は次の掃除が拾う）。`actor` は監査の主体。
     #[tracing::instrument(
         name = "storage.revoke_link_grants_of_former_member",
         skip_all,
@@ -134,7 +134,14 @@ impl StorageService {
                     first_error.get_or_insert(e);
                     streak += 1;
                     if streak >= MAX_FAILURE_STREAK {
-                        break;
+                        // OpenFGA か DB に届かないなら止める。届くなら、そのノードだけの失敗なので先へ進む（直らない
+                        // ノードの後ろを片付けられないままにしない）。
+                        if self.is_org_member(&ctx, user_id).await.is_err()
+                            || sqlx::query("SELECT 1").execute(&self.db).await.is_err()
+                        {
+                            break;
+                        }
+                        streak = 0;
                     }
                 }
             }
@@ -246,8 +253,8 @@ impl StorageService {
     ///
     /// admin プレーン（全テナントを順に見る）。member かどうかはページごとにまとめて確かめ、member でない人だけを
     /// 片付ける（片付けの側でもロックの下で確かめ直す）。まとめた確認が失敗したら 1 件ずつに切り替える（直らない 1 件で
-    /// ページ全体を止めない）。続けて [`MAX_FAILURE_STREAK`] 件失敗したらその回を止める。失敗しても位置は次のページへ
-    /// 進め、次の 1 周でやり直す。
+    /// ページ全体を止めない）。続けて [`MAX_FAILURE_STREAK`] 件失敗したら、その人の分を終えたところでその回を止め、次の回は
+    /// その次の人から読む（失敗した人は次の 1 周でやり直す。まだ見ていない人と組織は飛ばさない）。
     pub async fn sweep_link_grants_of_former_members(
         &self,
         after: Option<&LinkGrantHolder>,
@@ -275,6 +282,18 @@ impl StorageService {
         let known = self.members_among(&holders).await;
         let mut streak = 0;
         for (i, h) in holders.iter().enumerate() {
+            // 止めるのは人の切れ目だけ（続きの位置は人なので、同じ人の残りの組織を飛ばさない）。
+            if streak >= MAX_FAILURE_STREAK {
+                if let Some(prev) = i.checked_sub(1).and_then(|p| holders.get(p)) {
+                    if (&prev.tenant_id, &prev.user_id) != (&h.tenant_id, &h.user_id) {
+                        out.next = Some(LinkGrantHolder {
+                            tenant_id: prev.tenant_id.clone(),
+                            user_id: prev.user_id.clone(),
+                        });
+                        break;
+                    }
+                }
+            }
             out.checked += 1;
             if known
                 .as_ref()
@@ -295,9 +314,6 @@ impl StorageService {
                         "リンクの権限の掃除: この人を片付けられません（次の 1 周でやり直す）");
                     out.failed += 1;
                     streak += 1;
-                    if streak >= MAX_FAILURE_STREAK {
-                        break;
-                    }
                 }
             }
         }

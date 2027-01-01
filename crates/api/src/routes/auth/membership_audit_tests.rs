@@ -580,7 +580,7 @@ async fn role_grants_record_only_the_roles_actually_written() {
 }
 
 /// 試しの Keycloak（token・所属グループ・属性）。どの利用者もグループ無し・属性 roles 無し。base の URL を返す。
-pub(super) async fn mock_keycloak() -> String {
+async fn mock_keycloak() -> String {
     use axum::{routing, Json, Router};
     let app = Router::new()
         .route(
