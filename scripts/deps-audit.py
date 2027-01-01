@@ -8,7 +8,8 @@
 終了コード（daily / pr）: 0 = 問題なし、1 = 見つかった（pr は増えた）、2 = 検査が壊れている（ロックファイルや設定を
 読めない等）、3 = 調べる先のサービスに届かない（daily だけ。pr は警告を出して 0 にし、「無い」とは書かない）。
 
-手元で PR の検査を再現する（ロックファイルか ci/deps-audit.toml を変えたとき。base と比べて増えた分だけを見る）:
+手元で PR の検査を再現する（ロックファイル・ci/deps-audit.toml・deploy/keycloak/Dockerfile を変えたとき。
+base と比べて増えた分だけを見る）:
   bash scripts/install-osv-scanner.sh /tmp/osv && git fetch origin main
   python3 scripts/deps-audit.py pr --scanner /tmp/osv/osv-scanner --base "$(git merge-base origin/main HEAD)"
 
@@ -29,6 +30,7 @@ import tempfile
 import time
 import tomllib
 import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 CONFIG = "ci/deps-audit.toml"
@@ -49,11 +51,13 @@ OK, FOUND, BROKEN, UNAVAILABLE = 0, 1, 2, 3
 
 
 class Broken(Exception):
-    """検査が成り立たない（ロックファイル・設定を読めない、道具が想定外に落ちた）。missing は読めなかったロックファイル。"""
+    """検査が成り立たない（ロックファイル・設定を読めない、道具が想定外に落ちた）。missing は結果に無いロックファイルで、
+    empty なら読めてはいる（部品が 1 件も無い）。"""
 
-    def __init__(self, message: str, missing: tuple[str, ...] = ()):
+    def __init__(self, message: str, missing: tuple[str, ...] = (), empty: bool = False):
         super().__init__(message)
         self.missing = missing
+        self.empty = empty
 
 
 class Unavailable(Exception):
@@ -158,7 +162,7 @@ def interpret(code: int, stdout: str, stderr: str, files: dict[Path, str]) -> di
             found.setdefault(name, []).extend(r.get("packages") or [])
     missing = [name for name in files.values() if not found.get(name)]
     if missing:
-        raise Broken(f"読めないロックファイルがある: {', '.join(missing)}（exit {code}）\n{tail}", tuple(missing))
+        raise Broken(f"読めないロックファイルがある: {', '.join(missing)}（exit {code}）\n{tail}", tuple(missing), code in (0, 1))
     if code in (0, 1):
         return found
     # 4xx（429 を除く）は「client error」と出る。問い合わせの中身の誤りなので、サービスの不調に含めない。
@@ -180,30 +184,111 @@ def scan(scanner: str, files: dict[Path, str]) -> dict[str, list[dict]]:
     raise AssertionError("ここには来ない")
 
 
-LOCAL_SOURCES = {"virtual", "editable", "directory", "path"}
+# uv の source のうち、リポジトリの中のソース。path は wheel・sdist のファイルで、中身は外の部品なので含めない。
+LOCAL_SOURCES = {"virtual", "editable", "directory"}
+ARCHIVES = (".tgz", ".tar.gz", ".tar")
+
+
+
+
+def declared(lock: dict, text: str) -> tuple[set[tuple[str, str | None]], set[tuple[str, str]]]:
+    """ロックファイルに書かれた部品を自分で読む → (外から取る部品, リポジトリの中の部品) の (名前, 版)。
+
+    版が None のものは名前だけ、URL（git・tarball）のものは名前かコミットで突き合わせる。"""
+    outside: set[tuple[str, str | None]] = set()
+    local: set[tuple[str, str]] = set()
+    if lock["kind"] == "uv":
+        for p in tomllib.loads(text).get("package", []):
+            source, item = p.get("source", {}), (p.get("name", ""), p.get("version", ""))
+            if LOCAL_SOURCES & set(source):
+                local.add(item)
+            else:
+                outside.add((item[0], item[1] or None) if "git" in source else item)
+    elif lock["kind"] == "pnpm":
+        section = re.search(r"(?m)^packages:[ \t]*\n((?:[ \t].*(?:\n|\Z)|\n)*)", text)
+        for key in re.findall(r"(?m)^  (\S.*?):[ \t]*(?:\{\})?$", section.group(1)) if section else []:
+            name, version = split_pnpm(key.strip("'\""))
+            if version.startswith(("link:", "file:")) and not version.endswith(ARCHIVES):
+                local.add((name, version))
+            else:
+                outside.add((name, version))
+    else:
+        outside = {(name, None) for name in pom_dependencies(text)}
+    return outside, local
+
+
+def split_pnpm(key: str) -> tuple[str, str]:
+    """`@scope/name@版`（版が URL なら @ を含み得る）→ 先頭の @ を除いた最初の @ で分ける。"""
+    at = key.find("@", 1)
+    return (key, "") if at < 0 else (key[:at], key[at + 1:])
+
+
+def pom_dependencies(text: str) -> set[str]:
+    """pom.xml に直接書かれた依存の `groupId:artifactId`。
+
+    OSV-Scanner（--no-resolve）は、親から継いだ依存と profile の中を見ず、同じ名前の依存は 1 つにまとめる。
+    使われていたら、調べ漏れを「0 件」にしないよう Broken にする。"""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise Broken(f"pom.xml を読めない: {e}") from e
+    for el in root.iter():
+        el.tag = str(el.tag).rsplit("}", 1)[-1]
+    if root.find("parent") is not None or root.find("profiles") is not None:
+        raise Broken("pom.xml の <parent> と <profiles> は調べられない（依存と版をこの pom.xml に直接書く）")
+    props = {el.tag: (el.text or "").strip() for el in root.iterfind("properties/*")}
+    props["project.groupId"] = (root.findtext("groupId") or "").strip()
+
+    def value(dep: ET.Element, tag: str) -> str:
+        out = (dep.findtext(tag) or "").strip()
+        for _ in range(5):  # プロパティがプロパティを指すことがある
+            out = re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m.group(1), m.group(0)), out)
+        return out
+
+    versions: dict[str, str] = {}
+    for dep in root.iterfind("dependencies/dependency"):
+        name, version = f"{value(dep, 'groupId')}:{value(dep, 'artifactId')}", value(dep, "version")
+        if versions.setdefault(name, version) != version:
+            raise Broken(f"pom.xml に {name} が違う版で 2 回書かれている（片方しか調べられない）")
+    return set(versions)
+
+
+def examine(lock: dict, packages: list[dict], path: Path) -> tuple[list[dict], list[str]]:
+    """OSV-Scanner の結果をロックファイルと突き合わせる → (照会した部品, 照会できなかった部品の名前)。
+
+    版が無い部品は結果に並んでも照会されず、版を解決できない Maven の依存は結果にも出ない。どちらもそのまま数えると
+    「調べて 0 件」に見える。リポジトリの中の部品は外すが、同じ名前・同じ版を外からも取るなら残す。"""
+    outside, local = declared(lock, path.read_text(encoding="utf-8"))
+    queried, unknown, seen, commits = [], [], set(), set()
+    for p in packages:
+        info = p["package"]
+        item = (info.get("name", ""), info.get("version", ""))
+        if item in local and item not in outside or item[1].startswith(("link:", "file:")):
+            continue
+        if not info.get("commit") and (not all(item) or "${" in item[1]):
+            unknown.append(item[0] or "（名前なし）")
+            continue
+        queried.append(p)
+        seen |= {item, (item[0], None)}
+        commits |= {info["commit"]} if info.get("commit") else set()
+
+    def found(name: str, version: str | None) -> bool:
+        if version and (":" in version or "/" in version):
+            # git の部品は、結果では名前がリポジトリの URL になる。コミットで見分ける。
+            return (name, None) in seen or any(c in version for c in commits)
+        return (name, version) in seen
+
+    unknown += [name or "（名前なし）" for name, version in outside if not found(name, version)]
+    return queried, sorted(set(unknown))
 
 
 def checked(lock: dict, packages: list[dict], path: Path) -> list[dict]:
-    """脆弱性を照会した部品だけにする。リポジトリの中の部品は外し、版が無くて照会できない部品があれば Broken。
-
-    版が無い部品も結果には並ぶ（OSV-Scanner は照会を黙って飛ばす）ので、そのまま数えると「調べて 0 件」に見える。"""
-    local: set[str] = set()
-    if lock["kind"] == "uv":
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        local = {p.get("name", "") for p in data.get("package", []) if LOCAL_SOURCES & set(p.get("source", {}))} - {""}
-    out, unknown = [], []
-    for p in packages:
-        info = p["package"]
-        name, version = info.get("name", ""), info.get("version", "")
-        if name in local or version.startswith(("link:", "file:")):
-            continue
-        if not info.get("commit") and (not name or not version or "${" in version):
-            unknown.append(name or "（名前なし）")
-        out.append(p)
-    if unknown or not out:
-        why = f"版か名前が無く、脆弱性を照会できない部品がある: {', '.join(unknown[:20])}" if unknown else "照会できる部品が無い"
+    """照会した部品。照会できないものが 1 つでもあれば Broken。"""
+    queried, unknown = examine(lock, packages, path)
+    if unknown or not queried:
+        why = f"脆弱性を照会できない部品がある（版か名前が決まらない）: {', '.join(unknown[:20])}" if unknown else "照会できる部品が無い"
         raise Broken(f"{lock['path']}: {why}")
-    return out
+    return queried
 
 
 # ---- 脆弱性の整理 ----
@@ -592,6 +677,9 @@ def scan_with_base(scanner: str, files: dict[Path, str]) -> tuple[dict[str, list
         if not e.missing or not all(name.startswith("base:") for name in e.missing):
             raise
         rest = {path: name for path, name in files.items() if name not in e.missing}
+        if e.empty:
+            # 部品が無い base。head の部品は全部「増えた」になる。
+            return {**scan(scanner, rest), **{name: [] for name in e.missing}}, set()
         return scan(scanner, rest), {name.removeprefix("base:") for name in e.missing}
 
 
@@ -620,18 +708,23 @@ def pr(args: argparse.Namespace) -> int:
             write(args.summary, text, "a")
             print(f"{text}\n::warning::調べる先のサービスに届かず、依存の脆弱性を確かめられなかった（PR は止めない）\n{e}")
             return OK
+        # base 側で照会できなかった部品 (ロックファイル, 名前)。その部品だけは、増えたかを比べられない。
+        unknown_in_base: set[tuple[str, str]] = set()
         for lock in locks:
             path = lock["path"]
             result[path] = checked(lock, result[path], root / path)
             if f"base:{path}" in result:
                 try:
-                    result[f"base:{path}"] = checked(lock, result[f"base:{path}"], Path(tmp) / path)
+                    result[f"base:{path}"], names = examine(lock, result[f"base:{path}"], Path(tmp) / path)
                 except Broken:
                     unreadable.add(path)
+                else:
+                    unknown_in_base |= {(path, name) for name in names}
     head = [f for lock in locks for f in collect(lock, result[lock["path"]], uv_text(lock, root / lock["path"]))]
     base = [f for lock in locks for f in collect(lock, result.get(f"base:{lock['path']}", []))]
     # base が読めなければ増えたかを比べられない。壊れたロックファイルを直す PR を止めないよう、警告だけにする。
-    base += [f for f in head if f["lock"] in unreadable]
+    # 一部の部品だけが分からないときは、その部品に限る（同じファイルのほかの部品は比べる）。
+    base += [f for f in head if f["lock"] in unreadable or (f["lock"], f["package"]) in unknown_in_base]
     skipped = [f for f in head if is_high(f) and is_ignored(f, ignores, args.today)]
     kept = [f for f in head if f not in skipped]
     new = added([f for f in kept if is_high(f)], base)
@@ -642,6 +735,9 @@ def pr(args: argparse.Namespace) -> int:
     for path in sorted(unreadable):
         text += f"\n{md(path)} は base 側を読めず、増えたかを比べられなかった（止めない）。\n"
         print(f"::warning::{path} は base 側を読めず、増えたかを比べられなかった（止めない）")
+    for path, name in sorted(unknown_in_base):
+        text += f"\n{md(path)} の {md(name)} は base 側の版が分からず、増えたかを比べられなかった（止めない）。\n"
+        print(f"::warning::{path} の {name} は base 側の版が分からず、増えたかを比べられなかった（止めない）")
     unknown = [f for f in added(kept, base) if f["severity"] == "UNKNOWN"]
     if unknown:
         text += "\n".join(["", "#### 重大度がまだ付いていないもの（止めない）", "",

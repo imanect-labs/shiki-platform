@@ -1,6 +1,6 @@
 """scripts/deps-audit.py の検査（quality ジョブの `python3 -m unittest discover -s scripts -p 'test_*.py'`）。
 
-OSV-Scanner は、入力のファイルに書いた JSON をそのまま結果にする偽物で置き換える（通信しない）。
+OSV-Scanner は、ロックファイルのコメントに書いた JSON をそのまま結果にする偽物で置き換える（通信しない）。
 """
 
 import contextlib
@@ -38,7 +38,7 @@ for i, a in enumerate(sys.argv):
         print("could not extract: " + path, file=sys.stderr)
         mode = "unreadable"
         continue
-    packages = json.loads(text)
+    packages = json.loads(text.split("JSON ", 1)[1].split(" END", 1)[0])
     if mode:
         packages = [{{"package": p["package"]}} for p in packages]
     if packages:
@@ -50,6 +50,17 @@ if mode == "client":
     print('Error running vulnmatch/osvdev enricher: client error: status="400" body=', file=sys.stderr)
 sys.exit(127 if mode else 1)
 """
+
+
+def render(path, packages, omit=()):
+    """部品の一覧 → その部品を書いたロックファイル。スキャナーに返させる JSON はコメントに入れ、omit の名前は抜く。"""
+    data = f"JSON {json.dumps([p for p in packages if p['package']['name'] not in omit])} END"
+    names = [(p["package"]["name"], p["package"].get("version", "")) for p in packages]
+    if path.endswith("pom.xml"):
+        deps = "".join(f"<dependency><groupId>{n.split(':')[0]}</groupId><artifactId>{n.split(':')[1]}</artifactId>"
+                       f"<version>{v}</version></dependency>" for n, v in names)
+        return f'<project xmlns="http://maven.apache.org/POM/4.0.0"><dependencies>{deps}</dependencies></project><!-- {data} -->'
+    return "packages:\n\n" + "".join(f"  '{n}@{v}':\n    resolution: {{}}\n\n" for n, v in names if n and v) + f"snapshots:\n# {data}\n"
 
 
 def vuln(vuln_id, severity="HIGH", fixed="2.0.0", name="left", **extra):
@@ -117,7 +128,7 @@ class RunTest(unittest.TestCase):
     def put(self, path, content):
         f = self.root / path
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(content if isinstance(content, str) else json.dumps(content))
+        f.write_text(content if isinstance(content, str) else render(path, content))
 
     def run_audit(self, command, mode="", today=TODAY):
         for f in self.out.iterdir():
@@ -210,17 +221,20 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(self.run_audit("pr", mode=mode)[0], audit.BROKEN)
 
     def test_pr_that_repairs_a_lock_broken_in_base_passes(self):
-        for content in ["broken", []]:
-            with self.subTest(content=content):
-                self.put("a/pnpm-lock.yaml", content)
-                self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "壊れた base")
-                self.put("a/pnpm-lock.yaml", [SAFE, OLD])
-                code, summary, _ = self.run_audit("pr")
-                self.assertEqual(code, audit.OK)
-                self.assertIn("base 側を読めず", summary)
-                self.put("b/pnpm-lock.yaml", [SAFE, OLD])  # ほかのロックファイルは比べ続ける
-                self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
-                self.put("b/pnpm-lock.yaml", [SAFE])
+        self.put("a/pnpm-lock.yaml", "broken")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "壊れた base")
+        self.put("a/pnpm-lock.yaml", [SAFE, OLD])
+        code, summary, _ = self.run_audit("pr")
+        self.assertEqual(code, audit.OK)
+        self.assertIn("base 側を読めず", summary)
+        self.put("b/pnpm-lock.yaml", [SAFE, OLD])  # ほかのロックファイルは比べ続ける
+        self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
+
+    def test_everything_is_added_when_base_has_no_packages(self):
+        self.put("a/pnpm-lock.yaml", [])
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "部品の無い base")
+        self.put("a/pnpm-lock.yaml", [SAFE, OLD])
+        self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
 
     def test_unexpected_exception_is_broken_not_found(self):
         with mock.patch.object(audit, "collect", side_effect=KeyError("x")):
@@ -239,13 +253,40 @@ class RunTest(unittest.TestCase):
                     self.assertEqual(code, audit.BROKEN)
                     self.assertIn("照会できない部品がある", summary)
 
+    def test_package_missing_from_the_scanner_output_is_an_error(self):
+        for path, name in [("b/pnpm-lock.yaml", "right"), ("b/pom.xml", "g:right")]:
+            self.put("ci/deps-audit.toml", CONFIG.replace("b/pnpm-lock.yaml", path)
+                     .replace('"pnpm"\nusage = "道具"', f'"{"maven" if path.endswith("xml") else "pnpm"}"\nusage = "道具"'))
+            self.put(path, render(path, [package("g:safe", "1"), package(name, "1")], omit=[name]))
+            for command in ("pr", "daily"):
+                with self.subTest(path=path, command=command):
+                    code, summary, _ = self.run_audit(command)
+                    self.assertEqual(code, audit.BROKEN)
+                    self.assertIn(name, summary)
+
+    def test_only_the_unknown_package_in_base_is_left_uncompared(self):
+        for base in [[SAFE, {"package": {"name": "right", "version": ""}}], None]:
+            with self.subTest(base=base):
+                text = render("x", base) if base else render("x", [SAFE, package("right", "1.0.0")], omit=["right"])
+                self.put("a/pnpm-lock.yaml", text)
+                self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "版が分からない base")
+                self.put("a/pnpm-lock.yaml", [SAFE, package("right", "1.0.0", vuln("GHSA-new"))])
+                code, summary, _ = self.run_audit("pr")
+                self.assertEqual(code, audit.OK)
+                self.assertIn("`right` は base 側の版が分からず", summary)
+                self.put("a/pnpm-lock.yaml", [SAFE, package("right", "1.0.0", vuln("GHSA-new")), OLD])
+                code, summary, _ = self.run_audit("pr")
+                self.assertEqual(code, audit.FOUND)
+                self.assertIn("| `a/pnpm-lock.yaml` | 3 | 2 | 1 |", summary)
+
     def test_locks_in_the_same_directory_are_compared(self):
-        self.put("a/pom.xml", [OLD])
+        old, new = (package(n, "1.0.0", vuln(i, name=n)) for n, i in [("g:left", "GHSA-old"), ("g:right", "GHSA-new")])
+        self.put("a/pom.xml", [old])
         self.put("ci/deps-audit.toml", CONFIG + '[[lock]]\npath = "a/pom.xml"\nkind = "maven"\nusage = "x"\n')
         self.git("add", "-A")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "同じディレクトリ")
         self.assertEqual(self.run_audit("pr")[0], audit.OK)
-        self.put("a/pom.xml", [OLD, package("right", "1.0.0", vuln("GHSA-new"))])
+        self.put("a/pom.xml", [old, new])
         self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
 
     def test_keycloak_version_must_match_the_image(self):
@@ -353,15 +394,60 @@ name = "lint-core"
             package("loop", "1", vuln("GHSA-a")), package("lint-core", "1", vuln("GHSA-b")), uv_text=text)}
         self.assertEqual(used, {"loop": "本番", "lint-core": "開発・テストだけ"})
 
-    def test_local_uv_packages_are_not_counted(self):
+    def examine(self, lock, text, *packages):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "uv.lock"
-            path.write_text('[[package]]\nname = "app"\nsource = { editable = "." }\n'
-                            '[[package]]\nname = "left"\nversion = "1"\nsource = { registry = "x" }\n')
-            app, left = {"package": {"name": "app", "version": ""}}, {"package": {"name": "left", "version": "1"}}
-            self.assertEqual(audit.checked(self.LOCK, [app, left], path), [left])
-            with self.assertRaises(audit.Broken):
-                audit.checked(self.LOCK, [app], path)
+            path = Path(tmp) / "lock"
+            path.write_text(text)
+            queried, unknown = audit.examine(lock, [{"package": p} for p in packages], path)
+            return [p["package"] for p in queried], unknown
+
+    def test_local_uv_packages_are_left_out_but_registry_ones_with_the_same_name_stay(self):
+        def entry(name, version, source):
+            return f'[[package]]\nname = "{name}"\n' + (f'version = "{version}"\n' if version else "") + f"source = {source}\n"
+        app, here, there = ({"name": "app", "version": ""}, {"name": "left", "version": "9"}, {"name": "left", "version": "1"})
+        text = entry("app", "", '{ editable = "." }') + entry("left", "9", '{ directory = "left" }')
+        self.assertEqual(self.examine(self.LOCK, text, app, here), ([], []))
+        text += entry("left", "1", '{ registry = "x" }')
+        self.assertEqual(self.examine(self.LOCK, text, app, here, there), ([there], []))
+        # 版まで同じなら見分けられないので残す。
+        same = entry("left", "1", '{ directory = "left" }') + entry("left", "1", '{ registry = "x" }')
+        self.assertEqual(self.examine(self.LOCK, same, there, there), ([there, there], []))
+        self.assertEqual(self.examine(self.LOCK, text, app, here), ([], ["left"]))  # 外から取るほうが結果に無い
+        self.assertEqual(self.examine(self.LOCK, entry("left", "", '{ registry = "x" }'), {"name": "left"})[1], ["left"])
+
+    def test_direct_maven_dependencies_must_be_in_the_output(self):
+        def dep(group, artifact):
+            return f"<dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>${{v}}</version></dependency>"
+        def pom(body):
+            return ('<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>me</groupId><properties><g>org.x</g></properties>'
+                    f'<dependencyManagement><dependencies>{dep("no", "managed")}</dependencies></dependencyManagement>{body}</project>')
+        lock = {"path": "pom.xml", "kind": "maven", "usage": "本番"}
+        two = pom(f'<dependencies>{dep("${g}", "a")}{dep("${project.groupId}", "b")}</dependencies>')
+        a, b = ({"name": n, "version": "1"} for n in ("org.x:a", "me:b"))
+        self.assertEqual(self.examine(lock, two, a, b), ([a, b], []))
+        self.assertEqual(self.examine(lock, two, b), ([b], ["org.x:a"]))
+        # スキャナーが見ない書き方は、0 件にせず落とす。
+        one = f"<dependencies>{dep('org.x', 'a')}</dependencies>"
+        for body in [f"<parent><groupId>p</groupId></parent>{one}", f"{one}<profiles><profile>{one}</profile></profiles>",
+                     f"<dependencies>{dep('org.x', 'a')}{dep('org.x', 'a').replace('${v}', '2')}</dependencies>"]:
+            with self.subTest(body=body), self.assertRaises(audit.Broken):
+                self.examine(lock, pom(body), a)
+
+    def test_pnpm_keys(self):
+        text = ("lockfileVersion: '9.0'\n\npackages:\n\n  '@s/a@1.0.0':\n    resolution: {}\n\n  b@2.0.0-rc.1:\n    resolution: {}\n\n"
+                "  c@https://x.invalid/c@3.tgz:\n    version: 3.0.0\n\n  'd@file:d': {}\n\n  e@file:e-1.0.0.tgz:\n    version: 1.0.0\n\n"
+                "  f@https://codeload.x.invalid/o/f/tar.gz/abc123:\n    version: 1.0.0\n\nsnapshots:\n\n  z@1.0.0: {}\n")
+        lock = {"path": "pnpm-lock.yaml", "kind": "pnpm", "usage": "本番"}
+        a, b, c = {"name": "@s/a", "version": "1.0.0"}, {"name": "b", "version": "2.0.0-rc.1"}, {"name": "c", "version": "3.0.0"}
+        f = {"name": "https://x.invalid/o/f", "version": "", "commit": "abc123"}
+        # リポジトリの中の d は数えない。手元の tarball の e はスキャナーが出さないので、照会できない部品になる。
+        self.assertEqual(self.examine(lock, text, a, b, c, f), ([a, b, c, f], ["e"]))
+        self.assertEqual(self.examine(lock, text, a, {**b, "version": "1"})[1], ["b", "c", "e", "f"])
+
+    def test_uv_archive_from_a_path_is_checked(self):
+        text = '[[package]]\nname = "left"\nversion = "1"\nsource = { path = "left-1-py3-none-any.whl" }\n'
+        left = {"name": "left", "version": "1"}
+        self.assertEqual(self.examine(self.LOCK, text, left), ([left], []))
 
     def test_table_is_cut_before_the_issue_limit(self):
         found = [f for n in range(3000) for f in self.collect(package(f"p{n}", "1.0.0", vuln(f"GHSA-{n}")))]
