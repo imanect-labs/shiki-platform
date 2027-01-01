@@ -16,6 +16,7 @@ const ALLOWED: &[&str] = &[
     "crates/rag/src/rerank.rs",           // ingestion-worker /rerank
     "crates/office/src/edit.rs",          // ingestion-worker /edit
     "crates/office/src/compose.rs",       // ingestion-worker /edit（docx 合成）
+    "crates/office/src/pptx.rs",          // ingestion-worker /pptx/template
     "crates/llm-gateway/src/langfuse.rs", // Langfuse
 ];
 
