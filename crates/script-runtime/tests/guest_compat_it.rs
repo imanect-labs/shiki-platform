@@ -60,7 +60,7 @@ fn guest_behaves_the_same_after_rebuild() {
     error_stack_is_readable_and_assignable();
     default_stack_ignores_tampered_call_sites();
     exhausted_stack_always_stops_the_run();
-    many_caught_errors_fit_in_the_mini_app_fuel();
+    caught_errors_cost_no_more_fuel_than_before();
     globals_are_unchanged();
     console_keeps_its_shape_and_stringifies_arguments();
     thrown_values_keep_their_messages();
@@ -325,10 +325,13 @@ fn exhausted_stack_always_stops_the_run() {
     }
 }
 
-/// 壊れた JSON を 1 件ずつ捕まえて数える検証が、ミニアプリの関数の上限（fuel 5 億）で終わる。
-fn many_caught_errors_fit_in_the_mini_app_fuel() {
+/// 例外を 1 件ずつ捕まえて数える検証の費用（fuel）が、以前のゲストより増えない。
+///
+/// ミニアプリの関数の上限は 5 億で、以前のゲストで上限近くまで使っていた処理は、例外 1 回の費用が増えると止まる。
+/// 上限は以前のゲストの実測（4.331 億）のすぐ上に置く。例外の費用が約 15% 増えていた版は 4.973 億で、ここで落ちる。
+fn caught_errors_cost_no_more_fuel_than_before() {
     let limits = Limits {
-        fuel: 500_000_000,
+        fuel: 440_000_000,
         ..Limits::default()
     };
     let out = run(
