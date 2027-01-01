@@ -64,7 +64,12 @@ impl AuthzClient for DenyAll {
 }
 
 /// 発話を送り、回答の本文を返す（done まで待つ）。
-async fn send(store: &ChatStore, c: &AuthContext, thread: uuid::Uuid, text: &str) -> String {
+pub(super) async fn send(
+    store: &ChatStore,
+    c: &AuthContext,
+    thread: uuid::Uuid,
+    text: &str,
+) -> String {
     let res = store
         .post_message(c, thread, text, &[], None, Some(false), false, &[], None)
         .await
@@ -86,7 +91,7 @@ async fn send(store: &ChatStore, c: &AuthContext, thread: uuid::Uuid, text: &str
     body
 }
 
-fn worker_config() -> WorkerConfig {
+pub(super) fn worker_config() -> WorkerConfig {
     WorkerConfig {
         system_prompt: "あなたはアシスタントです。".into(),
         model: Some("m".into()),
@@ -248,6 +253,7 @@ async fn compaction_is_refused_while_generating_or_without_answers() {
                 through_message_id: msgs[0].id,
                 summary: "［これまでの作業の要約（文脈を空けるため自動で圧縮）］\n要約",
                 model: "m",
+                includes_results: Some(false),
             },
             None,
         )

@@ -34,6 +34,7 @@ mod ui_actions;
 mod ui_runs;
 mod yui_actions;
 
+pub(crate) use compaction::includes_results;
 pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
 pub(crate) use context_snapshot::SnapshotBuilder;
 pub use context_snapshot::{ContextSnapshot, SnapshotEntry};

@@ -2,7 +2,8 @@
 //!
 //! 要約そのものは agent-core（[`agent_core::compaction_manual`]）が作る。ここは、要約に回す
 //! 会話の取り出し（編集権限・生成中でないこと）、要約の保存、次のターンの履歴で使う要約の
-//! 引き当て（生成対象の祖先にある最も新しい記録）を受け持つ。
+//! 引き当て（生成対象の祖先にある、いま使える最も新しい記録）を受け持つ。使えるかどうかは、作った
+//! ときではなく使うときの共有の状態で決める（[`ChatStore::compaction_on_path`]・PIT-84）。
 
 use authz::{AuthContext, Relation};
 use serde_json::json;
@@ -19,8 +20,8 @@ use crate::model::Message;
 pub struct CompactionInput {
     /// 要約がどこまでを覆うか（表示中の枝の最後のメッセージ）。
     pub through_message_id: Uuid,
-    /// 前回の要約（経路上にあれば）。
-    pub previous: Option<String>,
+    /// 前回の要約（経路上に、いま使えるものがあれば）。
+    pub previous: Option<AppliedCompaction>,
     /// 前回の要約より後のメッセージ（古い順）。
     pub messages: Vec<Message>,
 }
@@ -31,6 +32,8 @@ pub struct NewCompaction<'a> {
     pub through_message_id: Uuid,
     pub summary: &'a str,
     pub model: &'a str,
+    /// ツールの結果を含めて作ったか（[`AppliedCompaction::includes_results`] と同じ）。
+    pub includes_results: Option<bool>,
 }
 
 /// 経路上の要約（次のターンの履歴に差し込む）。
@@ -38,6 +41,21 @@ pub struct NewCompaction<'a> {
 pub struct AppliedCompaction {
     pub through_message_id: Uuid,
     pub summary: String,
+    /// ツールの結果を含めて作ったか（`None` は不明・印を足す前の行）。
+    pub includes_results: Option<bool>,
+}
+
+/// 新しい要約の印を決める。`with_results` は今回の材料に結果の本文を載せたか、`previous` は引き継ぐ要約。
+///
+/// 前の要約の中身は新しい要約に引き継がれるので、前が「含む」か「不明」なら同じ印にする。
+pub(crate) fn includes_results(
+    with_results: bool,
+    previous: Option<&AppliedCompaction>,
+) -> Option<bool> {
+    if with_results {
+        return Some(true);
+    }
+    previous.map_or(Some(false), |p| p.includes_results)
 }
 
 impl ChatStore {
@@ -133,10 +151,12 @@ impl ChatStore {
         if live.is_none() {
             return Err(ChatError::NotFound);
         }
+        // org-sql: allow(権限を確かめた会話の id で引く。会話の行と同じく tenant と会話で絞る)
         let inserted = sqlx::query(
             "INSERT INTO thread_compaction \
-               (tenant_id, org, thread_id, through_message_id, summary, model, created_by) \
-             SELECT $1, $2, $3, m.id, $5, $6, $7 FROM message m \
+               (tenant_id, org, thread_id, through_message_id, summary, model, created_by, \
+                includes_results) \
+             SELECT $1, $2, $3, m.id, $5, $6, $7, $8 FROM message m \
              WHERE m.id = $4 AND m.thread_id = $3 AND m.tenant_id = $1 \
                AND NOT EXISTS (SELECT 1 FROM generation_run r \
                  WHERE r.thread_id = $3 AND r.tenant_id = $1 \
@@ -149,6 +169,7 @@ impl ChatStore {
         .bind(new.summary)
         .bind(new.model)
         .bind(&ctx.principal().id)
+        .bind(new.includes_results)
         .execute(&mut *tx)
         .await
         .map_err(map_db)?
@@ -228,32 +249,62 @@ impl ChatStore {
         .map_err(map_db)
     }
 
-    /// 経路（根から順の id）上にある最も新しい要約。認可は呼び出し側（経路を引いた時点）で済んで
-    /// いること。
+    /// 経路（根から順の id）上にある、いま使える最も新しい要約。認可は呼び出し側（経路を引いた時点）で
+    /// 済んでいること。
+    ///
+    /// 共有の相手がいる会話（読めないときも・[`Self::thread_audience`]）では、ツールの結果を含まないと
+    /// 分かっている要約だけを使い、ほかは飛ばす（作業記録と同じ扱い・PIT-84）。行は消さないので、共有を
+    /// やめればまた使える。要約が無いか、最も新しいものが含まないと分かっていれば、共有は問い合わせない。
     pub(crate) async fn compaction_on_path(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
         path: &[Uuid],
     ) -> Result<Option<AppliedCompaction>, ChatError> {
+        let latest = self.latest_compaction(ctx, thread_id, path, false).await?;
+        match latest {
+            Some(c)
+                if c.includes_results != Some(false)
+                    && self.thread_audience(ctx, thread_id).await.is_shared() =>
+            {
+                self.latest_compaction(ctx, thread_id, path, true).await
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// 経路上の最も新しい要約を引く。`without_results` なら、ツールの結果を含まないと分かっているものに限る。
+    async fn latest_compaction(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        path: &[Uuid],
+        without_results: bool,
+    ) -> Result<Option<AppliedCompaction>, ChatError> {
         if path.is_empty() {
             return Ok(None);
         }
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT through_message_id, summary FROM thread_compaction \
+        // org-sql: allow(権限を確かめた会話の id で引く。会話の行と同じく tenant と会話で絞る)
+        let row: Option<(Uuid, String, Option<bool>)> = sqlx::query_as(
+            "SELECT through_message_id, summary, includes_results FROM thread_compaction \
              WHERE tenant_id = $1 AND thread_id = $2 AND through_message_id = ANY($3) \
+               AND (NOT $4 OR includes_results IS FALSE) \
              ORDER BY created_at DESC LIMIT 1",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(path)
+        .bind(without_results)
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
-        Ok(row.map(|(through_message_id, summary)| AppliedCompaction {
-            through_message_id,
-            summary,
-        }))
+        Ok(row.map(
+            |(through_message_id, summary, includes_results)| AppliedCompaction {
+                through_message_id,
+                summary,
+                includes_results,
+            },
+        ))
     }
 }
 
@@ -261,15 +312,12 @@ impl ChatStore {
 pub(crate) fn split_after(
     path: Vec<Message>,
     applied: Option<AppliedCompaction>,
-) -> (Option<String>, Vec<Message>) {
+) -> (Option<AppliedCompaction>, Vec<Message>) {
     let Some(applied) = applied else {
         return (None, path);
     };
     match path.iter().position(|m| m.id == applied.through_message_id) {
-        Some(at) => (
-            Some(applied.summary),
-            path.into_iter().skip(at + 1).collect(),
-        ),
+        Some(at) => (Some(applied), path.into_iter().skip(at + 1).collect()),
         None => (None, path),
     }
 }
@@ -307,9 +355,10 @@ mod tests {
         let applied = AppliedCompaction {
             through_message_id: Uuid::from_u128(2),
             summary: "要約".into(),
+            includes_results: Some(false),
         };
         let (prev, rest) = split_after(path, Some(applied));
-        assert_eq!(prev.as_deref(), Some("要約"));
+        assert_eq!(prev.map(|p| p.summary).as_deref(), Some("要約"));
         assert_eq!(
             rest.iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![Uuid::from_u128(3)]
@@ -330,9 +379,27 @@ mod tests {
         let applied = AppliedCompaction {
             through_message_id: Uuid::from_u128(9),
             summary: "別の枝".into(),
+            includes_results: Some(false),
         };
         let (prev, rest) = split_after(path, Some(applied));
         assert!(prev.is_none());
         assert_eq!(rest.len(), 2);
+    }
+
+    #[test]
+    fn mark_inherits_the_previous_summary() {
+        let prev = |mark| AppliedCompaction {
+            through_message_id: Uuid::from_u128(1),
+            summary: "要約".into(),
+            includes_results: mark,
+        };
+        // 今回の材料に結果を載せたら、前によらず「含む」。
+        assert_eq!(includes_results(true, None), Some(true));
+        assert_eq!(includes_results(true, Some(&prev(None))), Some(true));
+        // 載せていなければ、引き継いだ要約の印に従う。
+        assert_eq!(includes_results(false, None), Some(false));
+        for mark in [Some(false), Some(true), None] {
+            assert_eq!(includes_results(false, Some(&prev(mark))), mark);
+        }
     }
 }

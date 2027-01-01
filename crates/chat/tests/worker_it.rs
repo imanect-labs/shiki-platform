@@ -1196,6 +1196,8 @@ async fn stop_reason_reaches_done_event_and_message() {
 mod bug_report;
 #[path = "worker_it/compaction.rs"]
 mod compaction;
+#[path = "worker_it/compaction_audience.rs"]
+mod compaction_audience;
 #[path = "worker_it/context_snapshot.rs"]
 mod context_snapshot;
 #[path = "worker_it/retrieval_signal.rs"]

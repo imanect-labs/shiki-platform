@@ -59,7 +59,7 @@ async fn run(
     let messages = to_llm(&input.messages, with_results);
     let mut before: Vec<LlmMessage> = Vec::with_capacity(messages.len() + 1);
     if let Some(p) = &input.previous {
-        before.push(LlmMessage::text(LlmRole::User, p.clone()));
+        before.push(LlmMessage::text(LlmRole::User, p.summary.clone()));
     }
     before.extend(messages.iter().cloned());
     let before_tokens = agent_core::context::estimate_prompt_tokens(&before);
@@ -70,7 +70,7 @@ async fn run(
         agent_core::compaction_manual::ConversationSummaryRequest {
             model,
             session_id: Some(thread_id.to_string()),
-            previous: input.previous.as_deref(),
+            previous: input.previous.as_ref().map(|p| p.summary.as_str()),
             messages: &messages,
             max_summary_tokens: agent_core::compaction_manual::DEFAULT_MAX_SUMMARY_TOKENS,
         },
@@ -129,6 +129,10 @@ async fn run(
                 through_message_id: input.through_message_id,
                 summary: &summary.text,
                 model: &summary.model,
+                includes_results: crate::store::includes_results(
+                    with_results,
+                    input.previous.as_ref(),
+                ),
             },
             trace_id,
         )
