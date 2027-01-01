@@ -730,6 +730,7 @@ async fn drive_copy_uses_open_note_and_slide_state() {
                 .apply_ai_slide_edit(&[collab::slide::SlideEditOp::AppendSlide {
                     html: format!("<h1>{marker}</h1>"),
                     notes: None,
+                    bg: None,
                 }])
                 .unwrap();
             assert_eq!(report.applied, 1);

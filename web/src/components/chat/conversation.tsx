@@ -113,7 +113,7 @@ import { LegacyDocumentDraftCard, parseDocumentRef, documentRefHref } from "./do
 import { DocumentRefList } from "./document-ref-list";
 import { upsertDraft, parseNoteDraft } from "@/lib/notes/draft-store";
 import { draftHref } from "@/lib/notes/draft-nav";
-import { parseSlideDraft, slideDraftHref, slideDraftStore } from "@/lib/slides/draft";
+import { parseSlideDraft, receiveSlideDraft, slideDraftHref } from "@/lib/slides/draft";
 import { csvDraftHref, csvDraftStore, parseCsvDraft } from "@/lib/csv/draft";
 import {
   mergeAiSkill,
@@ -693,7 +693,7 @@ export function Conversation({
         updateStream((s) => (s ? { ...s, slideDrafts: [...s.slideDrafts, raw] } : s));
         const d = parseSlideDraft(raw);
         if (!d) return;
-        slideDraftStore.upsert(threadId, d.name, d.content, "ai", d.parentId);
+        receiveSlideDraft(threadId, d);
         if (onSlideDraftOpened) onSlideDraftOpened(d.name);
         else router.push(slideDraftHref(threadId, d.name));
       },

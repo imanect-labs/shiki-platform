@@ -398,6 +398,25 @@ export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "
   return "plain";
 }
 
+/// 自由なデザイン（位置と見た目を要素の `style` に書いたスライド）か。`layout-free` の印があるか、レイアウトのクラスを
+/// 使わずに絶対配置で描いたもの（公式テンプレートなど）。色を個別に持つので、テーマを替えても色が変わらない。
+/// サーバーの `design_of`（`crates/chat/src/slide_layout`）と同じ決め方で、`free-design-cases.json` で両方を確かめる。
+export function isFreeDesign(html: string): boolean {
+  const classes: string[] = [];
+  let absolute = false;
+  const tag = /<[a-zA-Z][\w-]*((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  for (let t = tag.exec(html); t; t = tag.exec(html)) {
+    const attr = (name: string) => {
+      const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(t[1]);
+      return m?.[1] ?? m?.[2] ?? "";
+    };
+    classes.push(...attr("class").split(/\s+/));
+    absolute ||= /(?:^|;)\s*position\s*:\s*absolute\s*(?:;|$)/i.test(attr("style"));
+  }
+  if (classes.includes("layout-free")) return true;
+  return absolute && !classes.some((c) => c.startsWith("layout-"));
+}
+
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
 
 /// 最上位の `<section>` の直下の要素それぞれの class（語の配列）。
@@ -633,7 +652,7 @@ ${r} th, ${r} td { padding: 12px 16px; text-align: left; vertical-align: top; bo
 ${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
 /* 見出しの行（thead の行。thead の無い表は、先頭の行がすべて th ならその行）は下の罫にそろえる。1 つだけ折り返した
    見出しが罫の下へはみ出さず、ほかの 1 行の見出しが罫から浮かない。 */
-${r} :is(thead > tr, tbody:first-child > tr:first-child:not(:has(> td))) > th { vertical-align: bottom; }
+${r} :is(thead > tr, tbody:first-child > tr:first-child:not(:has(> td))) > th:not(.layout-free *) { vertical-align: bottom; }
 /* 空のセル（足したばかりの行・列）も 1 行の高さを保つ（行が潰れて見えない・押せない、を防ぐ）。 */
 ${r} :is(th, td):empty::before { content: "\\200b"; }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
@@ -650,6 +669,17 @@ ${r} > [class*="layout-"] {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   padding: 72px 96px; background: ${bgOverride ? "transparent" : bg};
 }
+/* 自由なデザイン（要素の style に位置と見た目を書く）。版面の余白と、テーマが要素に付ける飾り（段落の間・表の罫線と
+   先頭列の太字・画像の角丸・強調の色）を外し、style に書いた見た目だけで描く。 */
+${r} > .layout-free { padding: 0; display: block; }
+${r} .layout-free :is(p, h1, h2, h3, h4, ul, ol, li, table, blockquote) { margin: 0; }
+${r} .layout-free table { width: auto; font-size: inherit; line-height: 1.2; }
+${r} .layout-free :is(th, td) {
+  padding: 0; border: none; width: auto; color: inherit; font-weight: inherit; vertical-align: middle; text-align: left;
+}
+${r} .layout-free :is(th, td):empty::before { content: none; }
+${r} .layout-free img { max-width: none; border-radius: 0; }
+${r} .layout-free :is(strong, b, a), ${r} .layout-free td:not(:first-child) :is(strong, b) { color: inherit; }
 /* 表紙と章扉は全面をグラデーションの色面にし、題を左下に置く（右上は地の光と章番号に空ける）。 */
 ${r} .layout-title, ${r} .layout-section {
   justify-content: flex-end; padding-bottom: 112px;

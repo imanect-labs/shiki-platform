@@ -30,10 +30,28 @@ pub(super) struct ThreadHistory {
     pub messages: Vec<LlmMessage>,
     /// 会話に添付されたファイル（古い順・同名は新しい方が残る）。
     pub attachments: Vec<agent_core::AttachmentRef>,
+    /// この会話で作った下書きスライド（1 枚だけの差し替え・読み取りの元になる）。
+    pub slide_drafts: crate::slide_draft_tool::DraftShelf,
     /// この会話で使われている（使う前提の）ツール名（tool search で常時ロードに回す）。
     pub tools_in_use: Vec<String>,
     /// ユーザーがこの会話で書いた URL（`browser` が事前許可で開ける出所の初期値・browser.md §6.2）。
     pub user_urls: Vec<url::Url>,
+}
+
+/// 会話の回答が残した下書きスライド（生成先の回答は除く）。
+fn slide_drafts(
+    msgs: &[crate::model::Message],
+    assistant_message_id: Uuid,
+) -> crate::slide_draft_tool::DraftShelf {
+    crate::slide_draft_tool::DraftShelf::from_history(
+        msgs.iter()
+            .filter(|m| m.role == Role::Assistant && m.id != assistant_message_id)
+            .flat_map(|m| &m.content)
+            .filter_map(|b| match b {
+                crate::model::ContentBlock::SlideDraft { draft } => Some(draft),
+                _ => None,
+            }),
+    )
 }
 
 impl ChatWorker {
@@ -113,6 +131,7 @@ impl ChatWorker {
             .iter()
             .rposition(|m| m.role == Role::Assistant && m.id != assistant_message_id);
         let mut pending_log: Option<String> = None;
+        let slide_drafts = slide_drafts(&msgs, assistant_message_id);
         for (i, m) in msgs.into_iter().enumerate() {
             if m.id == assistant_message_id {
                 continue; // 生成対象のプレースホルダは履歴に含めない
@@ -188,6 +207,7 @@ impl ChatWorker {
         Ok(ThreadHistory {
             messages: out,
             attachments,
+            slide_drafts,
             tools_in_use,
             user_urls,
         })
@@ -329,6 +349,7 @@ impl ChatWorker {
         let ThreadHistory {
             messages: history,
             attachments,
+            slide_drafts,
             tools_in_use,
             user_urls,
         } = thread_history;
@@ -344,7 +365,15 @@ impl ChatWorker {
         // 提示ツール一式（共通＋ワークフロー・skill・ドキュメント/Office/CSV・データ）は
         // worker/toolset.rs に集約する。自律専用のツールは下で足す。
         let mut tools = self
-            .base_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
+            .base_tools(
+                ctx,
+                run,
+                &skills,
+                &attachments,
+                user_urls,
+                sink.retrieval(),
+                slide_drafts,
+            )
             .await?;
 
         let input_preview = history.last().map(message_preview).unwrap_or_default();

@@ -44,6 +44,19 @@ export function SlideDraftCard({ raw, threadId }: { raw: unknown; threadId: stri
         <span className="mt-0.5 block text-xs text-muted-foreground">
           下書きスライドを用意しました。内容を確認・編集し、保存すると確定します。
         </span>
+        {draft.issues.length > 0 ? (
+          <details className="mt-1.5 text-xs text-amber-700 dark:text-amber-400" data-testid="slide-draft-issues">
+            <summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              文字の配置に、見直したい所が {draft.issues.length} か所あります
+            </summary>
+            <ul className="mt-1 list-disc space-y-0.5 break-words pl-4">
+              {draft.issues.slice(0, 12).map((issue, i) => (
+                <li key={i}>{issue}</li>
+              ))}
+              {draft.issues.length > 12 ? <li>ほか {draft.issues.length - 12} か所</li> : null}
+            </ul>
+          </details>
+        ) : null}
       </span>
       <Link
         href={slideDraftHref(threadId, draft.name)}

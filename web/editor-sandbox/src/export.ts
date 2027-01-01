@@ -898,9 +898,13 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
     const rowSlack: (number | null)[] = [];
     for (const cell of Array.from(tr.cells)) {
       const cs = getComputedStyle(cell);
-      const fill = parseColor(cs.backgroundColor);
-      const bottom = parseFloat(cs.borderBottomWidth) || 0;
-      const bc = parseColor(cs.borderBottomColor);
+      // 地と下の罫は、セルに無ければ行・行のまとまり・表に書かれたもの（画面ではセルの後ろに見える）を写す。
+      const fill = [cell, tr, tr.parentElement, el]
+        .map((e) => (e ? parseColor(getComputedStyle(e).backgroundColor) : null))
+        .find((c) => c !== null);
+      const ruled = (parseFloat(cs.borderBottomWidth) || 0) > 0 ? cs : getComputedStyle(tr);
+      const bottom = parseFloat(ruled.borderBottomWidth) || 0;
+      const bc = parseColor(ruled.borderBottomColor);
       const pad = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => px2pt(parseFloat(v) || 0));
       // pptxgenjs は先頭の値が 1 未満だと 4 つ全部をインチとして読む（上が 0 の余白で左右が
       // 何インチにもなる）。先頭を 1pt 以上にして常に pt として読ませる。

@@ -315,6 +315,7 @@ async fn ai_edit_converges_with_human_edits_and_sanitizes() {
             &[SlideEditOp::AppendSlide {
                 html: format!(r#"<script>alert(1)</script><h2>AI が追加したまとめ {nonce}</h2>"#),
                 notes: Some("AI のノート".into()),
+                bg: None,
             }],
         )
         .await
@@ -369,6 +370,7 @@ async fn ai_slide_edit_denied_without_editor() {
             &[SlideEditOp::AppendSlide {
                 html: "<h2>不正な追加</h2>".into(),
                 notes: None,
+                bg: None,
             }],
         )
         .await;
