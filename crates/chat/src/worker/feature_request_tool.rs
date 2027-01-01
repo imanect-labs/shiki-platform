@@ -9,6 +9,7 @@ const DESCRIPTION: &str = "Shiki に無い機能の要望を、本人が確か�
 - 本人が、要望として送りたいと言ったとき（ほかのやり方では足りないと言われたときを含む）\n\
 どちらも、同じ回答の中で先に help_search を実行し、結果を読んでから呼ぶ（同時に呼ばない）。\n\
 次のときは使わない: ほかのやり方でできる（そのやり方を案内する）／権限や組織の設定で止められた（ファイルの持ち主や組織の管理者に頼むよう伝える）／通信や混雑などの一時的な失敗／社内文書に答えが無い・回答の内容の誤り／安全の決まりで断った。\n\
+書くのは、本人がこの会話で言ったことの要約だけ。本人が言っていない行動・理由・条件を足さない。あなたが調べたことと案内した代わりの方法は、どの欄にも書かない。\n\
 会話全文、社内文書の内容、氏名や取引先の名前、URL は入れない。1 回の回答に 1 つまで。";
 
 pub(super) struct FeatureRequestDraftTool {
@@ -48,8 +49,8 @@ impl Tool for FeatureRequestDraftTool {
         serde_json::json!({"type":"object","properties":{
             "title":{"type":"string","minLength":1,"maxLength":200,"description":"欲しい機能をひとことで"},
             "symptom":{"type":"string","minLength":1,"maxLength":2000,"description":"やりたかったこと"},
-            "expected_behavior":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。会話から分からなければ空にする"},
-            "steps_tried":{"type":"string","maxLength":2000,"description":"今はどうしているか。会話から分からなければ空にする"}},
+            "expected_behavior":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。本人が言ったことだけ。言っていなければ空文字"},
+            "steps_tried":{"type":"string","maxLength":2000,"description":"本人が今どうしているか（今の手順や回避策）。本人が言ったことだけで、あなたが調べたことは書かない。言っていなければ空文字"}},
             "required":["title","symptom","expected_behavior","steps_tried"],"additionalProperties":false})
     }
     async fn call(
@@ -86,7 +87,7 @@ impl Tool for FeatureRequestDraftTool {
             .await
             .map_err(|e| ToolError::Invalid(refusal(&e).into()))?;
         let mut out = ToolOutcome::ok(
-            "回答の下に、要望のフォームを出しました。まだ送信していません。今の Shiki ではできないことと、下のフォームで内容を直して送れることを、短く伝えてください。",
+            "回答の下に、要望のフォームを出しました。まだ送信していません。今の Shiki ではできないことと、下のフォームで内容を直して送れることを、1〜2 文で伝えて終えてください。この回答ですでに書いた説明は繰り返しません。フォームは画面が出すので、ui の図やボタンで作り直しません。",
         );
         out.feature_request_draft = Some(report.id.to_string().into());
         Ok(out)

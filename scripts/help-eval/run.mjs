@@ -12,6 +12,8 @@
 //   - dangling: 図が 1 枚も出ていないのに、本文が ① などの図の番号を使っているか
 //   - form: 要望のフォームが出たか（questions.json の form が期待。無い質問は「出ない」が正しい）
 // 要望のフォームは、組織が本文の共有を許可しているときだけ出る（受付設定）。出た下書きは「送らない」で閉じてから消す。
+//     下書きの中身（draft）も残す。本人が言っていないことを足していないかは、目で確かめる
+//     出た数は 1 人 24 時間で 20 件まで（それを超えるとフォームは出ない）なので、続けて流すときは数を見る
 // 作った会話は最後に消す（--keep で残す）。プレビューは共有環境なので、後に残さない。
 import { createRequire } from "node:module";
 import { readFileSync, appendFileSync, existsSync } from "node:fs";
@@ -87,6 +89,11 @@ async function runOne(q, run) {
     const msgs = Array.isArray(body) ? body : body.messages;
     const blocks = msgs.at(-1).content;
     drafts = blocks.filter((b) => b.type === "feature_request_draft").map((b) => b.report_id);
+    // 下書きの中身は、本人が言っていないことが混ざっていないかを目で確かめるために残す。
+    for (const id of drafts) {
+      const detail = await ctx.request.get(`/api/bug-reports/${id}`);
+      if (detail.ok()) rec.draft = (await detail.json()).report.content;
+    }
     const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
     const calls = blocks.filter((b) => b.type === "tool_call").map((b) => b.name);
     const searches = calls.filter((n) => n === "help_search" || n === "doc_search");
