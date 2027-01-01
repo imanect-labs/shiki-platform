@@ -18,7 +18,9 @@ import json
 import logging
 import os
 import signal
+import struct
 import sys
+import zlib
 from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
@@ -163,10 +165,8 @@ def _orientation(image: Any) -> int:
         return 1
 
 
-def _to_rgb(image: Image, orientation: int) -> Image:
-    """縮めてから、向きを直し、透明な所を白で埋めた RGB にする。"""
-    from PIL import Image as Pillow
-
+def _to_8bit(image: Image) -> Image:
+    """RGB か、透明な所があれば RGBA にする。"""
     if image.mode.startswith("I"):
         # 16 bit のグレースケール。そのまま変換すると、明るい所がすべて 255 に張り付く。
         clear = image.info.get("transparency")
@@ -175,8 +175,15 @@ def _to_rgb(image: Image, orientation: int) -> Image:
         if isinstance(clear, int):
             # 透明色の値も 16 bit なので、縮める前の値で比べる。
             image.putalpha(wide.point([0 if v == clear else 255 for v in range(65536)], "L"))
-    has_alpha = image.has_transparency_data
-    image = image.convert("RGBA" if has_alpha else "RGB")
+    return image.convert("RGBA" if image.has_transparency_data else "RGB")
+
+
+def _to_rgb(image: Image, orientation: int) -> Image:
+    """縮めてから、向きを直し、透明な所を白で埋めた RGB にする。"""
+    from PIL import Image as Pillow
+
+    image = _to_8bit(image)
+    has_alpha = image.mode == "RGBA"
     image.thumbnail((_OUTPUT_SIDE, _OUTPUT_SIDE), Pillow.Resampling.BICUBIC)
     turns = {
         2: Pillow.Transpose.FLIP_LEFT_RIGHT,
@@ -196,6 +203,60 @@ def _to_rgb(image: Image, orientation: int) -> Image:
     return image
 
 
+def _apng_first_frame(data: bytes, size: tuple[int, int]) -> Image:
+    """動きに含まれない静止画が先頭に付いた APNG から、動きの 1 枚目だけを取り出す。
+
+    Pillow で次のコマへ進むと、透明な所に静止画が透けて残る。そこで 1 枚目のデータだけで
+    PNG を組み立て直し、透明な下地に置く。
+    """
+    from PIL import Image as Pillow
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    header = b""
+    shared: list[bytes] = []  # 色・透明色・EXIF など、コマに共通のもの
+    pixels: list[bytes] = []
+    control: tuple[int, ...] | None = None
+    position = 8
+    while True:
+        (length,) = struct.unpack_from(">I", data, position)
+        kind = data[position + 4 : position + 8]
+        body = data[position + 8 : position + 8 + length]
+        (crc,) = struct.unpack_from(">I", data, position + 8 + length)
+        if crc != zlib.crc32(kind + body):
+            raise ValueError("PNG の CRC が合わない")
+        position += 12 + length
+        if kind == b"IHDR":
+            header = body
+        elif kind == b"fcTL":
+            if control is not None:
+                break  # 2 枚目の始まり
+            control = struct.unpack_from(">IIII", body, 4)
+        elif kind == b"fdAT":
+            pixels.append(body[4:])
+        elif kind == b"IEND":
+            break
+        elif kind not in (b"IDAT", b"acTL"):
+            shared.append(chunk(kind, body))
+    if control is None or not pixels:
+        raise ValueError("APNG に動きのコマが無い")
+    width, height, left, top = control
+    if left + width > size[0] or top + height > size[1]:
+        raise ValueError("APNG のコマが画像からはみ出している")
+    png = [chunk(b"IHDR", struct.pack(">II", width, height) + header[8:]), *shared]
+    png += [chunk(b"IDAT", b"".join(pixels)), chunk(b"IEND", b"")]
+    frame = Pillow.open(BytesIO(data[:8] + b"".join(png)), formats=["PNG"])
+    frame.load()
+    orientation = _orientation(frame)
+    if (width, height) == size:
+        return _to_rgb(frame, orientation)
+    canvas = Pillow.new("RGBA", size)
+    canvas.paste(_to_8bit(frame).convert("RGBA"), (left, top))
+    return _to_rgb(canvas, orientation)
+
+
 def _decode(data: bytes, image_format: str, max_side: int, max_pixels: int) -> Image:
     from PIL import Image
 
@@ -205,8 +266,7 @@ def _decode(data: bytes, image_format: str, max_side: int, max_pixels: int) -> I
         image = Image.open(BytesIO(data), formats=[image_format])
         _check_size(image.size, max_side, max_pixels)
         if getattr(image, "default_image", False):
-            # APNG は、動きに含まれない静止画を先頭に持てる。その次が動きの 1 枚目。
-            image.seek(1)
+            return _apng_first_frame(data, image.size)
         image.load()  # GIF・APNG・動く WebP は最初の 1 枚だけを読む。
         # GIF は、コマが宣言より大きいと読んだ後に広がる。
         _check_size(image.size, max_side, max_pixels)

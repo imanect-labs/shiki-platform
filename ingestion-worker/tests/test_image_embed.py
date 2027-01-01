@@ -20,7 +20,7 @@ import pytest
 from conftest import TEST_ALLOWED_HOSTS, TEST_WORKER_TOKEN, FakeRegistry
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from ingestion_worker import image_decode, image_embed, model_registry
 from ingestion_worker import parse as parse_mod
@@ -209,6 +209,60 @@ def test_apng_uses_the_first_frame_of_the_animation(image_client, registry, post
     assert _close(registry._image_embedding.images[0].getpixel((5, 5)), RED)
 
 
+@pytest.mark.parametrize("poster", ["blue", "green"])
+@pytest.mark.parametrize("blend", [PngImagePlugin.Blend.OP_OVER, PngImagePlugin.Blend.OP_SOURCE])
+def test_apng_poster_does_not_show_through(image_client, registry, poster: str, blend) -> None:
+    """1 枚目の透明・半透明な所は、静止画の色に左右されず、白の上に重なる。"""
+    first = Image.new("RGBA", (20, 20))  # 左は透明、中央は半透明の赤、右は赤
+    first.paste((*RED, 128), (7, 0, 14, 20))
+    first.paste((*RED, 255), (14, 0, 20, 20))
+    data = _encode(
+        Image.new("RGBA", (20, 20), poster),
+        *("PNG",),
+        **{"save_all": True, "append_images": [first], "default_image": True, "blend": blend},
+    )
+    assert _post(image_client, data).status_code == 200
+    image = registry._image_embedding.images[0]
+    colors = [image.getpixel((x, 10)) for x in (3, 10, 17)]
+    assert colors == [(255, 255, 255), (255, 127, 127), RED]
+
+
+def test_apng_first_frame_smaller_than_the_canvas(image_client, registry) -> None:
+    """1 枚目が一部だけを占めるときは、残りを透明（白）として扱う。壊れていれば断る。"""
+    apng = bytearray(
+        _encode(
+            Image.new("RGB", (20, 20), BLUE),
+            *("PNG",),
+            **{"save_all": True, "default_image": True},
+            append_images=[Image.new("RGB", (20, 20), RED)],
+        )
+    )
+    # 1 枚目の fcTL と fdAT を、左上 (5, 5) の 10x10 の赤に差し替える。
+    small = zlib.compress(b"".join(b"\0" + bytes(RED) * 10 for _ in range(10)))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    def build(left: int) -> bytes:
+        control = struct.pack(">IIIIIHHBB", 0, 10, 10, left, 5, 1, 10, 0, 1)
+        start = apng.index(b"fcTL") - 4
+        frame = chunk(b"fcTL", control) + chunk(b"fdAT", struct.pack(">I", 1) + small)
+        return bytes(apng[:start]) + frame + chunk(b"IEND", b"")
+
+    assert _post(image_client, build(5)).status_code == 200
+    image = registry._image_embedding.images[0]
+    assert image.size == (20, 20)
+    assert [image.getpixel(p) for p in ((2, 2), (10, 10), (17, 17))] == [
+        (255, 255, 255),
+        RED,
+        (255, 255, 255),
+    ]
+    assert _error(_post(image_client, build(15))) == (422, "invalid_image")
+    assert _error(_post(image_client, build(5)[:-30])) == (422, "invalid_image")
+
+
 def test_transparent_area_becomes_white(image_client, registry) -> None:
     assert _post(image_client, _encode(Image.new("RGBA", (9, 9)), "PNG")).status_code == 200
     assert registry._image_embedding.images[0].getpixel((4, 4)) == (255, 255, 255)
@@ -308,6 +362,83 @@ def test_body_is_guarded_before_it_is_read(
     assert read <= max_read
 
 
+def test_guard_uses_the_path_without_the_prefix(image_env, registry) -> None:
+    """接頭辞付きで配備しても、/healthz は認証なしで、画像の上限は画像用のまま。"""
+    client = TestClient(create_app(), root_path="/worker")
+    assert client.get("/worker/healthz").status_code == 200
+    assert client.post("/worker/embed/image", json={}).status_code == 401
+    client.headers["Authorization"] = f"Bearer {TEST_WORKER_TOKEN}"
+    data = base64.b64encode(_PNG + b"\0" * 200_000).decode()
+    body = {"tenant_id": "a", "content_base64": data}
+    assert client.post("/worker/embed/image", json=body).status_code == 200
+    query = {"tenant_id": "a", "query": "x" * 70_000}
+    assert client.post("/worker/embed/image-query", json=query).status_code == 413
+
+
+def _image_scope(token: str = TEST_WORKER_TOKEN) -> dict:
+    headers = [
+        (b"authorization", f"Bearer {token}".encode()),
+        (b"content-type", b"application/json"),
+    ]
+    path = "/embed/image"
+    return {
+        **{"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST"},
+        **{"scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b""},
+        **{"headers": headers, "client": ("test", 1), "server": ("worker", 80), "root_path": ""},
+    }
+
+
+def test_excess_image_bodies_are_refused_unread(image_env, registry) -> None:
+    """画像の本文を 2 件受け取っている間、3 件目は本文を読まずに断る。終われば受け付ける。"""
+
+    async def scenario() -> None:
+        app, go_on, waiting = create_app(), asyncio.Event(), []
+
+        async def request(receive) -> int:
+            sent = []
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            await app(_image_scope(), receive, send)
+            return sent[0]["status"]
+
+        async def stuck() -> dict:
+            waiting.append(1)
+            await go_on.wait()
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        async def never() -> dict:
+            raise AssertionError("本文を読んでいる")
+
+        first = [asyncio.create_task(request(stuck)) for _ in range(2)]
+        async with asyncio.timeout(20):
+            while len(waiting) < 2:
+                await asyncio.sleep(0.01)
+        assert await request(never) == 503
+        go_on.set()
+        assert [await t for t in first] == [422, 422]
+        assert await request(stuck) == 422
+
+    asyncio.run(scenario())
+
+
+def test_sender_that_stops_is_dropped(image_env, registry) -> None:
+    image_env.setenv("IMAGE_STEP_TIMEOUT_SECONDS", "0.05")
+    get_settings.cache_clear()
+    sent = []
+
+    async def receive() -> dict:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    asyncio.run(create_app()(_image_scope(), receive, send))
+    assert sent[0]["status"] == 408
+
+
 def test_declared_length_over_the_limit_is_refused(image_client) -> None:
     body = {"tenant_id": "a", "query": "x" * 70_000}
     assert _error(image_client.post("/embed/image-query", json=body)) == (413, "request_too_large")
@@ -318,16 +449,34 @@ def test_largest_allowed_image_passes_the_guard(image_client) -> None:
     assert _post(image_client, data).status_code == 200
 
 
+class _Raw(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"this is not gzip"
+
+
+SIGNED = "http://minio:9000/x?X-Amz-Signature=secret"
+
+
 @pytest.mark.parametrize(
     ("reply", "expected"),
-    [(500, 503), (503, 503), (429, 503), (403, 503), (404, 422), (httpx.ConnectError("x"), 503)],
+    [
+        (500, 503),
+        (503, 503),
+        (429, 503),
+        (403, 503),
+        (404, 422),
+        (httpx.ConnectError("x"), 503),
+        ("broken", 503),
+    ],
 )
 def test_source_outage_is_retryable_but_missing_file_is_not(
-    image_client, monkeypatch, reply, expected: int
+    image_client, monkeypatch, caplog, reply, expected: int
 ) -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         if isinstance(reply, Exception):
             raise reply
+        if reply == "broken":  # 名乗っている圧縮と中身が違う。
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=_Raw())
         return httpx.Response(reply)
 
     original = parse_mod._download
@@ -335,22 +484,39 @@ def test_source_outage_is_retryable_but_missing_file_is_not(
     monkeypatch.setattr(
         parse_mod, "_download", lambda url, limit: original(url, limit=limit, transport=transport)
     )
-    body = {"tenant_id": "a", "source_url": "http://minio:9000/x"}
-    resp = image_client.post("/embed/image", json=body)
+    caplog.set_level("INFO")
+    resp = image_client.post("/embed/image", json={"tenant_id": "a", "source_url": SIGNED})
     assert _error(resp) == (expected, "source_fetch_failed")
+    # 署名付きの URL を、応答にもログにも残さない。
+    assert "secret" not in resp.text + caplog.text
     assert ("retry-after" in resp.headers) == (expected == 503)
 
 
-def test_source_outage_keeps_the_parse_contract(client, monkeypatch) -> None:
+@pytest.mark.parametrize("broken", [False, True])
+def test_source_outage_keeps_the_parse_contract(client, monkeypatch, broken: bool) -> None:
     """/parse は、取得元の障害も従来どおり 422 で返す。"""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        if broken:
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=_Raw())
+        return httpx.Response(503)
+
     original = parse_mod._download
-    transport = httpx.MockTransport(lambda _request: httpx.Response(503))
+    transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
         parse_mod, "_download", lambda url, limit: original(url, limit=limit, transport=transport)
     )
-    body = {"tenant_id": "a", "source_url": "http://minio:9000/x"}
+    body = {"tenant_id": "a", "source_url": SIGNED}
     resp = client.post("/parse", json={**body, "content_type": "text/plain", "file_name": "a.txt"})
     assert _error(resp) == (422, "source_fetch_failed")
+    assert "secret" not in resp.text
+
+
+def test_validation_error_does_not_echo_the_url(image_client) -> None:
+    body = {"tenant_id": "a", "source_url": SIGNED, "content_base64": "AA=="}
+    resp = image_client.post("/embed/image", json=body)
+    assert resp.status_code == 422
+    assert "どちらか一方" in resp.text and "secret" not in resp.text
 
 
 def test_image_url_must_be_on_the_allow_list(image_client) -> None:
@@ -547,11 +713,13 @@ def test_waiting_queries_do_not_block_health_and_auth(image_env, registry, monke
     """推論中 2 件・空き待ち多数でも、共通のスレッドを塞がない。溢れた分はすぐ断る。"""
     release = threading.Event()
     running: list[str] = []
+    # 待つ側の期限は別のテストで見る。ここでは切れないようにし、数だけで進み具合を見分ける。
+    monkeypatch.setattr(image_embed, "_QUERY_WAIT_SECONDS", 600)
 
     class Slow:
         def encode_text(self, text: str) -> list[float]:
             running.append(text)
-            assert release.wait(20)
+            assert release.wait(120)
             return [1.0]
 
     registry._image_embedding = Slow()
@@ -573,8 +741,10 @@ def test_waiting_queries_do_not_block_health_and_auth(image_env, registry, monke
             tasks = [asyncio.create_task(ask()) for _ in range(30)]
             try:
                 # 2 件が推論、16 件が待ち、残りの 12 件はすぐ 503。
-                async with asyncio.timeout(4):
-                    while sum(t.done() for t in tasks) < 12 or len(running) < 2:
+                async with asyncio.timeout(60):
+                    while (len(running), image_embed._query_gate._waiting) != (2, 16) or (
+                        sum(t.done() for t in tasks) != 12
+                    ):
                         await asyncio.sleep(0.01)
                     assert (await client.get("/healthz")).status_code == 200
             finally:

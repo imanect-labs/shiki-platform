@@ -184,14 +184,17 @@ async def _download(
                         )
                     chunks.append(chunk)
                 return b"".join(chunks)
-    except httpx.TransportError as exc:
-        raise SourceUnavailableError(str(exc)) from exc
+    # httpx の例外の文には署名付きの URL が入る。応答やログに残さないよう、文は自分で作る。
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code not in _PERMANENT_STATUS:
-            raise SourceUnavailableError(str(exc)) from exc
-        raise _parse_error("source_fetch_failed", str(exc)) from exc
+        status = exc.response.status_code
+        detail = f"取得元が HTTP {status} を返しました"
+        if status in _PERMANENT_STATUS:
+            raise _parse_error("source_fetch_failed", detail) from exc
+        raise SourceUnavailableError(detail) from exc
     except httpx.HTTPError as exc:
-        raise _parse_error("source_fetch_failed", str(exc)) from exc
+        # 接続できない・途中で切れた・応答の圧縮を展開できないなど。
+        detail = f"取得元から読み取れませんでした（{type(exc).__name__}）"
+        raise SourceUnavailableError(detail) from exc
 
 
 def _decode_inline(content_base64: str, limit: int) -> bytes:

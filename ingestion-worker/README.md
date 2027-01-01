@@ -75,9 +75,9 @@ docker compose --profile image-search run --rm --no-deps image-embedding-worker 
 | 422 | `source_too_large` / `image_too_large` | ファイルが 20 MB 超 / 1 辺 20,000・6,400 万画素超か、展開のメモリが多すぎる |
 | 422 | `image_decode_timeout` | 展開に CPU 時間で 10 秒を超えてかかる |
 | 422 | `source_url_not_allowed` / `source_fetch_failed` ほか | 許可外の URL / 取得元に無い（400・404・410） |
-| 413 | `request_too_large` | 要求の本文が大きすぎる（読み込む前に断る） |
+| 413 / 408 | `request_too_large` / `request_timeout` | 要求の本文が大きすぎる（読み込む前に断る） / 60 秒間届かない |
 | 503 | `image_embedder_busy` | 別の画像を処理中、または問いが混んでいる。後で送り直せる |
-| 503 | `source_fetch_failed` | 取得元の障害（接続できない・5xx など）か、期限切れの署名（403） |
+| 503 | `source_fetch_failed` | 取得元の障害（接続できない・5xx・応答が壊れているなど）か、期限切れの署名（403） |
 | 503 | `source_fetch_stalled` / `image_decode_stalled` / `image_decoder_failed` | 60 秒待っても終わらない / 展開の処理が環境の側の理由で落ちた |
 | 503 | `image_model_unavailable` | モデルを読み込めない（置いていない・取得できない） |
 
