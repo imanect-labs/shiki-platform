@@ -840,6 +840,31 @@ async fn admin_access_requires_an_approved_grant_for_dms() {
         .unwrap();
     assert_eq!(read.len(), 1);
     assert_eq!(read[0].revisions.len(), 1, "編集前の本文が残る");
+    // 編集・削除の履歴が上限（5 万件）を超える期間は、読み込む前に断る（全件を持たない・S9）。
+    sqlx::query(
+        "INSERT INTO channel_message_revision (tenant_id, org, message_id, rev, blocks, reason, recorded_by) \
+         SELECT $1, $2, $3, 1000 + g, '[]'::jsonb, 'edit', 'alice' FROM generate_series(1, 50001) g",
+    )
+    .bind(&env.tenant)
+    .bind(carol.org())
+    .bind(read[0].id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        env.svc
+            .admin_read(&carol, dm.id, range.0, range.1, true, None)
+            .await,
+        Err(Error::Invalid(m)) if m.contains("履歴")
+    ));
+    sqlx::query(
+        "DELETE FROM channel_message_revision WHERE tenant_id = $1 AND message_id = $2 AND rev > 1000",
+    )
+    .bind(&env.tenant)
+    .bind(read[0].id)
+    .execute(&env.db)
+    .await
+    .unwrap();
     // 期間を過ぎると失敗する。
     sqlx::query(
         "UPDATE messaging_access_grant SET valid_until = now() - interval '1 second' \
@@ -3275,4 +3300,59 @@ async fn publishing_a_reply_while_retention_expires_it_does_not_deadlock() {
             Err(e) => panic!("公開が失敗した: {e:?}"),
         }
     }
+}
+
+/// 組織から外れた管理者は「最後の管理者」の判定で数えない（タプルが残っても管理できないため・S21）。
+/// 管理者が 2 人のチャンネルで片方が組織を外れたら、残った管理者は退出も降格もできない。
+#[tokio::test]
+async fn admins_who_left_the_org_do_not_count_as_remaining_admins() {
+    let Some(env) = setup().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let ch = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                members: vec!["bob".into()],
+                ..create("管理者ふたり", ChannelKind::Private)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    env.svc
+        .set_member_role(&alice, ch.id, "bob", Some(true), None, None)
+        .await
+        .unwrap();
+    env.fga
+        .delete_tuple(
+            &bob.subject(),
+            Relation::Member,
+            &bob.ns().organization(bob.org()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        env.svc.remove_member(&alice, ch.id, "alice", None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        env.svc
+            .set_member_role(&alice, ch.id, "alice", Some(false), None, None)
+            .await,
+        Err(Error::Forbidden(_))
+    ));
+    // 組織に戻れば、また管理者として数える（alice は退出できる）。
+    env.fga
+        .write_tuple(
+            &bob.subject(),
+            Relation::Member,
+            &bob.ns().organization(bob.org()),
+        )
+        .await
+        .unwrap();
+    env.svc
+        .remove_member(&alice, ch.id, "alice", None)
+        .await
+        .unwrap();
 }
