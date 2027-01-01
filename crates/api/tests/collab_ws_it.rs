@@ -111,15 +111,10 @@ impl AuthzClient for RoleAuthz {
 
     async fn read_tuples(
         &self,
-        object: &FgaObject,
+        _object: &FgaObject,
         _relation: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        // どのノードにも持ち主のタプルがある。
-        Ok(vec![ReadTupleKey {
-            user: "user:default|owner".into(),
-            relation: "owner".into(),
-            object: object.as_str().into(),
-        }])
+        Ok(vec![])
     }
 
     async fn list_objects(
@@ -811,7 +806,7 @@ async fn link_grant_cleanup_disconnects_session() {
         .revoke_link_grants_of_former_member("default", "acme", "alice", "system:test")
         .await
         .unwrap();
-    assert_eq!(revoked, 1);
+    assert_eq!(revoked.revoked_nodes, 1);
     assert!(
         closed_by_server(&mut ws).await,
         "片付けの後に切断されること"

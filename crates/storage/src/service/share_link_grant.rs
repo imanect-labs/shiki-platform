@@ -51,7 +51,8 @@ impl StorageService {
     /// redeem 側の条件付き upsert が revoked 行を復活させないため一律 `Forbidden` になる（#375）。
     /// 明示共有（viewer/editor）は別 relation なので決して剥奪されない（#366 B-2）。
     ///
-    /// 存在しない／既に取消済みの grant は冪等成功。リンクが無い／別テナントは存在秘匿の `Forbidden`。
+    /// まだ解錠していないか、片付けで行が消えた user でも、有効なリンクなら取消済みの行を残す（以後は解錠できない）。
+    /// 既に取消済みの grant は冪等成功。リンクが無い／別テナントは存在秘匿の `Forbidden`。
     #[tracing::instrument(
         name = "storage.revoke_share_link_grant",
         skip_all,
@@ -95,7 +96,16 @@ impl StorageService {
                 .bind(ctx.tenant_id())
                 .fetch_optional(&mut *tx)
                 .await?;
-                let Some(grole) = grole else {
+                // live な行が無くても、組織を離れた人の片付け（`share_link_departed`）が先に行を消していることがある。有効な
+                // リンクなら取消済みの行を作る（戻った本人が解錠し直せない・取消は行の有無に依らず durable）。すでに
+                // 取消済みなら 0 行で、そのまま冪等成功。
+                let grole = if let Some(role) = grole {
+                    role
+                } else if let Some(role) =
+                    insert_denied_grant(&mut tx, ctx, link_id, user_id).await?
+                {
+                    role
+                } else {
                     tx.rollback().await?;
                     return Ok(());
                 };
@@ -303,4 +313,31 @@ impl StorageService {
             .await,
         )
     }
+}
+
+/// 有効なリンクに、取消済みの台帳の行を作る（作ったら、その role）。行がすでにあるか、リンクが有効でなければ `None`。
+async fn insert_denied_grant(
+    conn: &mut sqlx::PgConnection,
+    ctx: &AuthContext,
+    link_id: Uuid,
+    user_id: &str,
+) -> Result<Option<String>, StorageError> {
+    authz::validate_user_id(user_id)
+        .map_err(|e| StorageError::Invalid(format!("user_id が不正です: {e}")))?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO node_share_link_grant \
+           (link_id, node_id, user_id, tenant_id, kind, role, revoked_at) \
+         SELECT link_id, node_id, $2, tenant_id, kind, role, now() FROM node_share_link \
+         WHERE link_id = $1 AND tenant_id = $3 AND org = $4 \
+           AND password_hash IS NOT NULL \
+           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) \
+         ON CONFLICT (link_id, user_id) DO NOTHING \
+         RETURNING role",
+    )
+    .bind(link_id)
+    .bind(user_id)
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .fetch_optional(conn)
+    .await?)
 }

@@ -241,13 +241,15 @@ async fn sync_org_member_before_redirect(
             let synced = org_member::sync_org_member_audited(
                 &*authz,
                 &*audit,
+                &*storage,
                 MembershipSource::Login,
                 &principal,
                 &tenant_id,
                 layout,
             )
             .await;
-            if !synced.revoked.is_empty() {
+            let orgs = synced.orgs_to_release();
+            if !orgs.is_empty() {
                 // 片付けは件数に応じて時間がかかるので、ログインを待たせずに裏で行う。
                 tokio::spawn(async move {
                     org_member::release_link_grants(
@@ -255,7 +257,7 @@ async fn sync_org_member_before_redirect(
                         MembershipSource::Login,
                         &tenant_id,
                         &principal.id,
-                        &synced.revoked,
+                        &orgs,
                     )
                     .await;
                 });
@@ -362,6 +364,7 @@ pub(crate) async fn sync_memberships(
     let synced = org_member::sync_org_member_audited(
         &*state.authz,
         &*state.audit,
+        &*state.storage,
         MembershipSource::SessionRefresh,
         &principal,
         &tenant_id,
@@ -386,7 +389,7 @@ pub(crate) async fn sync_memberships(
         MembershipSource::SessionRefresh,
         &tenant,
         &user,
-        &synced.revoked,
+        &synced.orgs_to_release(),
     )
     .await;
 }

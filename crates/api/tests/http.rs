@@ -910,15 +910,10 @@ impl AuthzClient for OrgMembers {
     }
     async fn read_tuples(
         &self,
-        object: &FgaObject,
+        _object: &FgaObject,
         _relation: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        // どのノードにも持ち主のタプルがある（片付けは、タプルが 1 本も無いノードには手を出さない）。
-        Ok(vec![ReadTupleKey {
-            user: "user:default|owner".into(),
-            relation: "owner".into(),
-            object: object.as_str().into(),
-        }])
+        Ok(vec![])
     }
     async fn list_objects(
         &self,

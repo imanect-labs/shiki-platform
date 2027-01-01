@@ -108,12 +108,14 @@ impl StorageService {
                 // ——`DO UPDATE` の WHERE で弾かれると 0 行＝`None` になり一律 Forbidden へ倒す（fail-closed）。
                 // 事前 SELECT で判定しないのは、同じ真実を 2 箇所に書くと片方が腐るから。この 1 文が原子的
                 // なので、仮に将来ロックを外しても取消済みユーザーの再 redeem は通らない（多層防御）。
+                // querylint: allow(scope/conflict-target) link_id は全テナントで一意で、同じ Tx で自テナント・自組織のリンクと確かめた値
                 let recorded: Option<String> = sqlx::query_scalar(
                     "INSERT INTO node_share_link_grant \
                (link_id, node_id, user_id, tenant_id, kind, role) \
              VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (link_id, user_id) DO UPDATE SET \
-               role = EXCLUDED.role, granted_at = now() \
+               role = EXCLUDED.role, granted_at = now(), \
+               reclaim_at = NULL \
                WHERE node_share_link_grant.revoked_at IS NULL \
              RETURNING role",
                 )

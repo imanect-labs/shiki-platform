@@ -18,18 +18,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use authz::client::{OpenFgaClient, OpenFgaConfig};
-use authz::{AuthContext, AuthzClient, Consistency, Principal, PrincipalKind, Relation, TenantId};
+use authz::{
+    AuthContext, AuthzClient, Consistency, GroupLayout, Principal, PrincipalKind, Relation,
+    TenantId,
+};
 use axum::{body::Body, http::Request, http::StatusCode};
+use storage::audit::AuditRecorder;
 use storage::{DirectoryEntry, DirectoryStore, GeneralAccessLevel, ShareRole};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::gateway_fixture::{metadata_storage, NoRefs};
-use super::membership_audit::RECONCILE_ACTOR;
+use super::membership_audit::{MembershipSource, RECONCILE_ACTOR};
 use super::membership_audit_tests::{mock_auth, test_pool};
 use super::membership_reconcile_tests::mock_keycloak;
+use super::org_member::{release_link_grants, sync_org_member_audited};
 use crate::keycloak_admin::KeycloakAdmin;
-use crate::membership_reconcile::{reconcile_page, ReconcileDeps, ReconcileReport};
+use crate::membership_reconcile::{reconcile_page, release_left, ReconcileDeps, ReconcileReport};
 
 const PASSWORD: &str = "pw-12345";
 
@@ -188,6 +193,9 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
         .await
         .unwrap();
     assert_eq!((report.revoked_orgs, report.failed), (1, 1), "{report:?}");
+    // 片付けは、ページの照合を終えてから行う（後ろの人の member の剥奪を待たせない）。
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    release_left(&storage, &report.left).await;
 
     assert_eq!(
         office_status().await,
@@ -213,6 +221,39 @@ async fn reconcile_releases_link_grants_and_every_surface_denies() {
     .await
     .unwrap();
     assert_eq!(actors, [RECONCILE_ACTOR]);
+
+    // 片付けが済まないうちに離れて戻った人: member を付ける前に印を付け、戻った後でも前の在籍の権限を片付ける。
+    authz
+        .delete_tuple(&unreadable.subject(), Relation::Member, &org)
+        .await
+        .unwrap();
+    let mut back = unreadable.principal().clone();
+    back.groups = vec![format!("/tenants/{tenant}/acme")];
+    let synced = sync_org_member_audited(
+        &*authz,
+        &AuditRecorder::new(pool.clone()),
+        &*storage,
+        MembershipSource::Login,
+        &back,
+        unreadable.tenant(),
+        GroupLayout::TenantScoped,
+    )
+    .await;
+    assert!(synced.granted, "{synced:?}");
+    assert_eq!(synced.orgs_to_release(), ["acme"]);
+    release_link_grants(
+        &storage,
+        MembershipSource::Login,
+        unreadable.tenant(),
+        &unreadable.principal().id,
+        &synced.orgs_to_release(),
+    )
+    .await;
+    assert!(hub.authorize(&unreadable, file.id).await.is_err());
+    storage
+        .redeem_share_link(&unreadable, &link.token, Some(PASSWORD), None)
+        .await
+        .expect("パスワードを入れ直せば開ける");
 
     let _ = reqwest::Client::new()
         .delete(format!("{fga_url}/stores/{store_id}"))

@@ -38,7 +38,7 @@ use super::gateway_fixture::NoRefs;
 use super::membership_audit::{
     actor_context, AuditSink, MembershipAudit, MembershipSource, RECONCILE_ACTOR, SYNC_ACTOR,
 };
-use super::org_member::{current_orgs, revoke_stale, sync_org_member_audited};
+use super::org_member::{current_orgs, revoke_stale, sync_org_member_audited, NoPriorGrants};
 use super::role_member::{current_roles, revoke_roles, sync_roles};
 use crate::config::{AuthConfig, Tenancy};
 use crate::keycloak_admin::KeycloakAdmin;
@@ -283,7 +283,8 @@ async fn login_sync_records_one_row_per_org_change() {
     let login = MembershipSource::Login;
     let acme = user("t", &["/tenants/t/acme/eng"]);
 
-    let out = sync_org_member_audited(&fga, &sink, login, &acme, &tenant, layout).await;
+    let out =
+        sync_org_member_audited(&fga, &sink, &NoPriorGrants, login, &acme, &tenant, layout).await;
     assert!(out.granted);
     assert_eq!(out.revoked, ["gone", "old"]);
     let meta = |source: &str, org: &str| json!({ "source": source, "org": org });
@@ -316,7 +317,8 @@ async fn login_sync_records_one_row_per_org_change() {
     );
 
     // 2 回目は何も変えないので、記録もしない（変えたときだけ）。
-    let again = sync_org_member_audited(&fga, &sink, login, &acme, &tenant, layout).await;
+    let again =
+        sync_org_member_audited(&fga, &sink, &NoPriorGrants, login, &acme, &tenant, layout).await;
     assert!(!again.granted && again.revoked.is_empty());
     assert!(sink.take().is_empty());
 
@@ -324,6 +326,7 @@ async fn login_sync_records_one_row_per_org_change() {
     let left = sync_org_member_audited(
         &fga,
         &sink,
+        &NoPriorGrants,
         MembershipSource::SessionRefresh,
         &user("t", &[]),
         &tenant,
@@ -357,8 +360,16 @@ async fn a_grant_that_cannot_be_recorded_is_undone_but_a_revoke_is_kept() {
     let layout = GroupLayout::TenantScoped;
     let acme = user("t", &["/tenants/t/acme"]);
 
-    let out =
-        sync_org_member_audited(&fga, &sink, MembershipSource::Login, &acme, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        MembershipSource::Login,
+        &acme,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(!out.granted, "記録できない付与は付けなかったことにする");
     assert!(
         !fga.has(&me, Relation::Member, &ns.organization("acme")),
@@ -372,8 +383,16 @@ async fn a_grant_that_cannot_be_recorded_is_undone_but_a_revoke_is_kept() {
 
     // 記録が戻れば、次の同期で付け直して記録する。
     sink.fail(false);
-    let out =
-        sync_org_member_audited(&fga, &sink, MembershipSource::Login, &acme, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        MembershipSource::Login,
+        &acme,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(out.granted);
     assert_eq!(
         sink.take(),
@@ -675,6 +694,7 @@ async fn login_and_reconcile_rows_are_chained_and_found_by_user() {
         let synced = sync_org_member_audited(
             &*authz,
             &recorder,
+            &NoPriorGrants,
             MembershipSource::Login,
             &principal,
             &tenant,

@@ -236,7 +236,7 @@ pub use purge_empty::{
 };
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
-pub use share_link_departed::{FormerMemberSweep, LinkGrantHolder};
+pub use share_link_departed::{FormerMemberSweep, LinkGrantHolder, LinkGrantRelease};
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use workspace_io::WriteAtOutcome;
 

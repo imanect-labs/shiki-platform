@@ -4426,13 +4426,6 @@
       "fingerprint": "0128b343a938b4c1"
     },
     {
-      "path": "crates/storage/src/service/share_link_redeem.rs",
-      "scope": "tenant",
-      "rule": "scope/conflict-target",
-      "table": "node_share_link_grant",
-      "fingerprint": "d9108a2a2fc84386"
-    },
-    {
       "path": "crates/storage/src/service/trash.rs",
       "scope": "",
       "rule": "injection/format-sql",

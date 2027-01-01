@@ -42,6 +42,42 @@ pub(crate) struct OrgMemberSync {
     pub granted: bool,
     /// この同期で member を外した組織。
     pub revoked: Vec<String>,
+    /// 前の在籍のときにリンクで得た権限が残っていた（member を付ける前に、片付ける印を付けた）。
+    pub had_prior_grants: bool,
+}
+
+impl OrgMemberSync {
+    /// リンクで得た権限を片付ける組織（外した組織と、前の在籍の権限が残っていた組織）。
+    pub(crate) fn orgs_to_release(&self) -> Vec<String> {
+        let rejoined = self.desired.iter().filter(|_| self.had_prior_grants);
+        self.revoked.iter().chain(rejoined).cloned().collect()
+    }
+}
+
+/// 組織の member に付ける前に、前の在籍のときにリンクで得た権限へ片付ける印を付ける口（#395）。本番は
+/// [`storage::StorageService`]。
+#[async_trait::async_trait]
+pub(crate) trait PriorLinkGrants: Send + Sync {
+    /// 印を付けた数を返す。誤りなら member を付けない（前の権限が印の無いまま生き返る）。
+    async fn mark(
+        &self,
+        tenant: &TenantId,
+        org: &str,
+        user: &str,
+    ) -> Result<u64, storage::StorageError>;
+}
+
+#[async_trait::async_trait]
+impl PriorLinkGrants for storage::StorageService {
+    async fn mark(
+        &self,
+        tenant: &TenantId,
+        org: &str,
+        user: &str,
+    ) -> Result<u64, storage::StorageError> {
+        self.mark_link_grants_before_joining(tenant, org, user)
+            .await
+    }
 }
 
 /// 所属グループから、member にする組織を決める（純粋関数）。
@@ -64,6 +100,7 @@ pub(crate) fn desired_org(
 pub(crate) async fn sync_org_member_audited(
     authz: &dyn AuthzClient,
     sink: &dyn AuditSink,
+    prior: &dyn PriorLinkGrants,
     source: MembershipSource,
     principal: &Principal,
     tenant: &TenantId,
@@ -78,7 +115,18 @@ pub(crate) async fn sync_org_member_audited(
     let subject = ns.user(&principal.id);
     out.desired = desired_org(&principal.groups, tenant, layout);
     if let Some(org) = &out.desired {
-        out.granted = grant(authz, &audit, &subject, &ns, org).await;
+        if needs_member(authz, &subject, &ns, org).await == Some(true) {
+            match prior.mark(tenant, org, &principal.id).await {
+                Ok(marked) => {
+                    out.had_prior_grants = marked > 0;
+                    out.granted = grant(authz, &audit, &subject, &ns, org).await;
+                }
+                Err(e) => {
+                    tracing::warn!(%org, error.kind = e.kind(),
+                        "前の在籍のリンクの権限に印を付けられないので、組織の member を付けない（次のログイン・更新で付け直す）");
+                }
+            }
+        }
     }
     // 組織が決まらない人は既定の組織に落ちるので、その member は残す（BUG-200）。
     let keep = out.desired.as_deref().unwrap_or(DEFAULT_ORG);
@@ -101,6 +149,7 @@ pub(crate) async fn sync_org_member(
     sync_org_member_audited(
         authz,
         &sink,
+        &NoPriorGrants,
         MembershipSource::Login,
         principal,
         &tenant,
@@ -109,7 +158,45 @@ pub(crate) async fn sync_org_member(
     .await
 }
 
-/// 決まった組織の member を、無ければ書く（書いて監査に残せたら `true`）。
+/// 前の在籍の権限を持たない試し用の [`PriorLinkGrants`]。
+#[cfg(test)]
+pub(crate) struct NoPriorGrants;
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl PriorLinkGrants for NoPriorGrants {
+    async fn mark(&self, _: &TenantId, _: &str, _: &str) -> Result<u64, storage::StorageError> {
+        Ok(0)
+    }
+}
+
+/// 組織の member がまだ無いか（確かめられなければ `None`・何もしない）。
+///
+/// 書いた直後のゲートウェイ・`/me` の判定と食い違わないよう、強い整合で確かめる。
+async fn needs_member(
+    authz: &dyn AuthzClient,
+    subject: &Subject,
+    ns: &Namespace<'_>,
+    org: &str,
+) -> Option<bool> {
+    match authz
+        .check(
+            subject,
+            Relation::Member,
+            &ns.organization(org),
+            Consistency::HigherConsistency,
+        )
+        .await
+    {
+        Ok(present) => Some(!present),
+        Err(e) => {
+            tracing::warn!(%org, error = %e, "組織の member を確かめられません（次のログイン・更新で付け直す）");
+            None
+        }
+    }
+}
+
+/// 決まった組織の member を書く（無いと確かめた後に呼ぶ・書いて監査に残せたら `true`）。
 ///
 /// 書いたことを監査に残せなければ、書いたタプルを外して `false`（記録の無い付与を残さない・次の同期で付け直して記録する）。
 /// 書き込みが誤りで返ったら、適用されたかを [`settle_unknown_write`] で確かめる（あれば書いたものとして記録する。次の同期
@@ -122,23 +209,6 @@ async fn grant(
     org: &str,
 ) -> bool {
     let object = ns.organization(org);
-    // 書いた直後のゲートウェイ・`/me` の判定と食い違わないよう、強い整合で確かめる。
-    let present = authz
-        .check(
-            subject,
-            Relation::Member,
-            &object,
-            Consistency::HigherConsistency,
-        )
-        .await;
-    match present {
-        Ok(true) => return false,
-        Ok(false) => {}
-        Err(e) => {
-            tracing::warn!(%org, error = %e, "組織の member を確かめられません（次のログイン・更新で付け直す）");
-            return false;
-        }
-    }
     let wrote = match authz.write_tuple(subject, Relation::Member, &object).await {
         Ok(wrote) => wrote,
         Err(e) => {
@@ -311,7 +381,8 @@ pub(crate) async fn revoke_stale(
     revoked
 }
 
-/// member を外した組織ごとに、その組織の文書へパスワード付きリンクで得た権限を片付ける（#395・PIT-53）。
+/// 組織ごとに（[`OrgMemberSync::orgs_to_release`]）、その組織の文書へパスワード付きリンクで得た権限を片付ける
+/// （#395・PIT-53）。
 ///
 /// 失敗しても同期・照合は止めない（台帳の行が残るので、storage の定期の掃除がやり直す）。
 pub(crate) async fn release_link_grants(
@@ -319,9 +390,9 @@ pub(crate) async fn release_link_grants(
     source: MembershipSource,
     tenant: &TenantId,
     user: &str,
-    revoked_orgs: &[String],
+    orgs: &[String],
 ) {
-    for org in revoked_orgs {
+    for org in orgs {
         // 誤りの種別は storage の span とログに残る（OpenFGA の応答の本文を写さない）。
         if storage
             .revoke_link_grants_of_former_member(tenant, org, user, source.actor())

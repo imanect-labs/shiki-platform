@@ -13,7 +13,7 @@
 )]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,8 +25,8 @@ use authz::{
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::object_store::S3Config;
 use storage::{
-    GeneralAccessLevel, LinkGrantHolder, ObjectStore, S3ObjectStore, ShareLink, ShareRole,
-    ShareTarget, StorageError, StorageService,
+    GeneralAccessLevel, LinkGrantHolder, LinkGrantRelease, ObjectStore, S3ObjectStore, ShareLink,
+    ShareRole, ShareTarget, StorageError, StorageService,
 };
 use uuid::Uuid;
 
@@ -45,6 +45,8 @@ struct Flaky {
     inner: OpenFgaClient,
     fail_check: AtomicBool,
     fail_delete: AtomicBool,
+    /// 剥奪がいつも失敗するオブジェクト（`<object>` か `<object>#<relation>`）。
+    broken: Mutex<Vec<String>>,
 }
 
 fn down() -> AuthzError {
@@ -82,7 +84,14 @@ impl AuthzClient for Flaky {
         r: Relation,
         o: &FgaObject,
     ) -> Result<bool, AuthzError> {
-        if self.fail_delete.load(Ordering::SeqCst) {
+        let key = format!("{}#{r}", o.as_str());
+        let broken = self
+            .broken
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| b == o.as_str() || *b == key);
+        if broken || self.fail_delete.load(Ordering::SeqCst) {
             return Err(down());
         }
         self.inner.delete_tuple(s, r, o).await
@@ -140,6 +149,7 @@ async fn connect_fga() -> Option<Arc<Flaky>> {
         inner,
         fail_check: AtomicBool::new(false),
         fail_delete: AtomicBool::new(false),
+        broken: Mutex::default(),
     }))
 }
 
@@ -309,7 +319,7 @@ impl Env {
             .unwrap()
     }
 
-    async fn clean(&self, c: &AuthContext) -> Result<usize, StorageError> {
+    async fn clean(&self, c: &AuthContext) -> Result<LinkGrantRelease, StorageError> {
         self.service
             .revoke_link_grants_of_former_member(TENANT, c.org(), &c.principal().id, ACTOR)
             .await
@@ -360,11 +370,11 @@ async fn leaving_removes_only_that_persons_link_grants_in_that_org() {
     assert_eq!(env.rows(&bob, doc).await, (2, 1));
 
     // いまも member なら何もしない。
-    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+    assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 0);
     assert_eq!(env.rows(&bob, doc).await, (2, 1));
 
     env.leave(&bob).await;
-    assert_eq!(env.clean(&bob).await.unwrap(), 3);
+    assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 3);
     for (node, revoked) in [(doc, 1), (second, 0), (shared, 0)] {
         assert_eq!(env.via_link(&bob, node).await, 0);
         assert_eq!(env.rows(&bob, node).await, (0, revoked));
@@ -401,10 +411,12 @@ async fn leaving_removes_only_that_persons_link_grants_in_that_org() {
     assert_eq!(audits[0].1["reason"], "left_organization");
     assert_eq!(audits[0].1["user_id"], "bob");
     assert_eq!(audits[0].1["link_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(audits[0].1["tuple_revoked"], true);
+    assert_eq!(audits[0].1["still_viewer"], false);
     assert!(audits[0].2);
 
     // もう一度呼んでも何も起きない。
-    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+    assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 0);
 
     // 戻った人は、パスワードを入れ直せば開ける。owner が取り消したリンクでは開けない。
     env.join(&bob).await;
@@ -448,13 +460,38 @@ async fn failures_remove_nothing_and_the_sweep_finishes_later() {
     env.fga.fail_delete.store(false, Ordering::SeqCst);
     untouched().await;
 
-    // つなぐ先のストアを間違えると全員が member でないように見える。ノードのタプルが無いので消さない。
-    let empty = service_on(&env.pool, connect_fga().await.unwrap());
-    let r = empty
-        .sweep_link_grants_of_former_members(None, 10)
-        .await
-        .unwrap();
-    assert_eq!((r.failed, r.revoked_nodes), (1, 0));
+    // つなぐ先のストアを間違えると全員が member でないように見える。行が指すタプルが無いので、台帳を消さない。ノードと
+    // 持ち主のタプルまで揃った古い写しでも同じ。
+    let other = connect_fga().await.unwrap();
+    for with_owner in [false, true] {
+        if with_owner {
+            other
+                .write_tuple(
+                    &owner.subject(),
+                    Relation::Owner,
+                    &owner.ns().folder(&doc.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        let wrong = service_on(&env.pool, other.clone());
+        let r = wrong
+            .sweep_link_grants_of_former_members(None, 10)
+            .await
+            .unwrap();
+        assert_eq!((r.failed, r.revoked_nodes, r.unconfirmed), (0, 0, 1));
+        let direct = wrong
+            .revoke_link_grants_of_former_member(TENANT, ORG, "bob", ACTOR)
+            .await
+            .unwrap();
+        assert_eq!((direct.revoked_nodes, direct.unconfirmed), (0, 1));
+        // このストアで member を付け直しても、前の在籍の行とは決めない。
+        let marked = wrong
+            .mark_link_grants_before_joining(bob.tenant(), ORG, "bob")
+            .await
+            .unwrap();
+        assert_eq!(marked, 0);
+    }
     untouched().await;
 
     // テナントの撤去・移行の間は手を出さない。
@@ -464,7 +501,7 @@ async fn failures_remove_nothing_and_the_sweep_finishes_later() {
         .execute(&mut *busy)
         .await
         .unwrap();
-    assert_eq!(env.clean(&bob).await.unwrap(), 0);
+    assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 0);
     busy.rollback().await.unwrap();
     untouched().await;
 
@@ -530,7 +567,11 @@ async fn a_redeem_racing_with_the_cleanup_leaves_no_orphan_tuple() {
     }
     assert!(waiting, "解錠がロック待ちに入る");
     env.leave(&bob).await;
-    assert_eq!(env.clean(&bob).await.unwrap(), 0, "まだ行が無い");
+    assert_eq!(
+        env.clean(&bob).await.unwrap().revoked_nodes,
+        0,
+        "まだ行が無い"
+    );
     gate.rollback().await.unwrap();
     redeem.await.unwrap().unwrap();
     // タプルには必ず台帳の行がある。
@@ -634,16 +675,14 @@ async fn persistent_failures_do_not_starve_the_rest() {
     let Some(env) = setup().await else { return };
     let owner = env.member(ORG, "owner").await;
     let other_owner = env.member("other", "owner2").await;
-    // 持ち主のタプルが欠けたノード（片付けは毎回失敗する）。
-    let broken = async |owner: &AuthContext, node: Uuid| {
+    // 片付けが毎回失敗するノード。
+    let broken = |node: Uuid| {
+        let object = owner.ns().folder(&node.to_string());
         env.fga
-            .delete_tuple(
-                &owner.subject(),
-                Relation::Owner,
-                &owner.ns().folder(&node.to_string()),
-            )
-            .await
-            .unwrap();
+            .broken
+            .lock()
+            .unwrap()
+            .push(object.as_str().to_string());
     };
 
     // 先頭の 3 人は片付けられない。3 人目は 2 つの組織の文書を開いていて、後の組織（other）のほうは片付けられる。
@@ -675,7 +714,7 @@ async fn persistent_failures_do_not_starve_the_rest() {
     }
     nodes.sort();
     for node in nodes.iter().take(5).chain([&bad]) {
-        broken(&owner, *node).await;
+        broken(*node);
     }
     for c in stuck.iter().chain([&third_other, &last, &many]) {
         env.leave(c).await;
@@ -701,4 +740,182 @@ async fn persistent_failures_do_not_starve_the_rest() {
     for c in &stuck {
         assert_eq!(env.rows(c, bad).await, (1, 0), "片付けられない行は残る");
     }
+}
+
+/// 片付けが済まないうちに組織へ戻っても、前の在籍の権限は片付く。戻ってから解錠し直したリンクの権限は残る。
+#[tokio::test]
+async fn grants_from_before_rejoining_are_still_released() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let old = env.folder(&owner, "old").await;
+    let again = env.folder(&owner, "again").await;
+    let old_link = env.link(&owner, old, ShareRole::Viewer).await;
+    let first = env.link(&owner, again, ShareRole::Viewer).await;
+    let second = env.link(&owner, again, ShareRole::Viewer).await;
+    for l in [&old_link, &first, &second] {
+        env.redeem(&bob, l).await.unwrap();
+    }
+
+    // 離れた直後の片付けは失敗する。次の掃除より先に戻る（member を付ける前に印を付ける）。
+    env.leave(&bob).await;
+    env.fga.fail_delete.store(true, Ordering::SeqCst);
+    assert!(env.clean(&bob).await.is_err());
+    env.fga.fail_delete.store(false, Ordering::SeqCst);
+    let marked = env
+        .service
+        .mark_link_grants_before_joining(bob.tenant(), ORG, "bob")
+        .await
+        .unwrap();
+    assert_eq!(marked, 3);
+    env.join(&bob).await;
+    // 戻ってから 1 本だけ解錠し直す。
+    env.redeem(&bob, &first).await.unwrap();
+
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.revoked_nodes, r.failed), (2, 0));
+    assert_eq!(env.rows(&bob, old).await, (0, 0));
+    assert!(!env.can_read(&bob, old).await);
+    assert_eq!(env.rows(&bob, again).await, (1, 0), "解錠し直した行は残る");
+    assert!(env.can_read(&bob, again).await);
+
+    // 2 周目は何もしない。
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.revoked_nodes, r.failed, r.unconfirmed), (0, 0, 0));
+}
+
+/// 片付けで行が消えた後の owner の個別取消も残り、戻った本人は解錠し直せない。
+#[tokio::test]
+async fn owner_revocation_after_the_cleanup_is_durable() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let link = env.link(&owner, doc, ShareRole::Viewer).await;
+    env.redeem(&bob, &link).await.unwrap();
+    env.leave(&bob).await;
+    assert_eq!(env.clean(&bob).await.unwrap().revoked_nodes, 1);
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+
+    for _ in 0..2 {
+        env.service
+            .revoke_share_link_grant(&owner, link.link_id, "bob", None)
+            .await
+            .unwrap();
+        assert_eq!(env.rows(&bob, doc).await, (0, 1));
+    }
+    env.join(&bob).await;
+    assert!(matches!(
+        env.redeem(&bob, &link).await,
+        Err(StorageError::Forbidden)
+    ));
+    assert!(!env.can_read(&bob, doc).await);
+}
+
+/// 途中で失敗しても、外し終えた分の行は残さない。via_link になる前の版の解錠の行は、残して知らせる。
+#[tokio::test]
+async fn interrupted_cleanup_finishes_and_legacy_grants_are_kept() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    let legacy = env.folder(&owner, "legacy").await;
+    for (node, role) in [
+        (doc, ShareRole::Viewer),
+        (doc, ShareRole::Editor),
+        (legacy, ShareRole::Viewer),
+    ] {
+        let link = env.link(&owner, node, role).await;
+        env.redeem(&bob, &link).await.unwrap();
+    }
+    // legacy は、旧い版と同じく viewer に書いた状態にする。
+    let (me, object) = (bob.subject(), bob.ns().folder(&legacy.to_string()));
+    env.fga
+        .delete_tuple(&me, Relation::ViewerViaLink, &object)
+        .await
+        .unwrap();
+    env.fga
+        .write_tuple(&me, Relation::Viewer, &object)
+        .await
+        .unwrap();
+    env.leave(&bob).await;
+
+    // タプルを外した後の commit を 1 度だけ失敗させる（sequence は巻き戻らない）。
+    for sql in [
+        "CREATE SEQUENCE fail_once",
+        "CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF nextval('fail_once') = 1 THEN RAISE EXCEPTION 'commit'; END IF; RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER fail_once AFTER DELETE ON node_share_link_grant \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_once()",
+    ] {
+        sqlx::query(sql).execute(&env.pool).await.unwrap();
+    }
+    let r = env.clean(&bob).await.unwrap();
+    assert_eq!((r.revoked_nodes, r.unconfirmed), (1, 1));
+    let fired: i64 = sqlx::query_scalar("SELECT last_value FROM fail_once")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert!(fired > 1, "1 度失敗して、やり直した");
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    assert_eq!(env.via_link(&bob, doc).await, 0);
+    assert_eq!(
+        env.rows(&bob, legacy).await,
+        (1, 0),
+        "出自の手がかりを消さない"
+    );
+    assert!(
+        env.can_read(&bob, legacy).await,
+        "明示の共有と見分けられない"
+    );
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT object_id FROM audit_log \
+         WHERE tenant_id = $1 AND org = $2 AND action = 'node.share_link.grant.revoke'",
+    )
+    .bind(TENANT)
+    .bind(ORG)
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        nodes,
+        [doc.to_string()],
+        "片付けていないものを、片付けたと記録しない"
+    );
+}
+
+/// 2 つの role のうち片方だけ外せたときも、外せたほうの行は消え、残りは次の回に終わる。
+#[tokio::test]
+async fn partial_tuple_failures_do_not_strand_rows() {
+    let Some(env) = setup().await else { return };
+    let owner = env.member(ORG, "owner").await;
+    let bob = env.member(ORG, "bob").await;
+    let doc = env.folder(&owner, "doc").await;
+    for role in [ShareRole::Viewer, ShareRole::Editor] {
+        let link = env.link(&owner, doc, role).await;
+        env.redeem(&bob, &link).await.unwrap();
+    }
+    env.leave(&bob).await;
+    let key = format!(
+        "{}#{}",
+        bob.ns().folder(&doc.to_string()).as_str(),
+        Relation::EditorViaLink
+    );
+    env.fga.broken.lock().unwrap().push(key);
+    assert!(env.clean(&bob).await.is_err());
+    assert_eq!(env.rows(&bob, doc).await, (1, 0));
+    assert_eq!(env.via_link(&bob, doc).await, 1);
+    env.fga.broken.lock().unwrap().clear();
+    let r = env.clean(&bob).await.unwrap();
+    assert_eq!((r.revoked_nodes, r.unconfirmed), (1, 0));
+    assert_eq!(env.rows(&bob, doc).await, (0, 0));
+    assert_eq!(env.via_link(&bob, doc).await, 0);
 }

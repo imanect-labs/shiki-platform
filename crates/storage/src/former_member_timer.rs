@@ -48,10 +48,19 @@ pub fn spawn_with(
                             "組織を離れた人のリンクの権限を掃除した"
                         );
                     }
+                    if r.unconfirmed > 0 {
+                        tracing::warn!(
+                            nodes = r.unconfirmed,
+                            "組織を離れた人の台帳の行が指す権限が OpenFGA にないので、行を残した（接続先のストアを確かめてください。正しければ、via_link になる前の版の解錠なので手で確かめる・PIT-53）"
+                        );
+                    }
                     after = r.next;
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "組織を離れた人のリンクの権限の掃除に失敗（次の回に読み直す）");
+                    tracing::warn!(
+                        error.kind = e.kind(),
+                        "組織を離れた人のリンクの権限の掃除に失敗（次の回に読み直す）"
+                    );
                 }
             }
         }
