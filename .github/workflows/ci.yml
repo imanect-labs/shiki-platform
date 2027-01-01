@@ -72,7 +72,7 @@ jobs:
       compose: ${{ steps.select.outputs.compose }}
       # 依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny-advisories を回すか。
       deps: ${{ steps.select.outputs.deps }}
-      # npm・Python・Java のロックファイルか ci/deps-audit.toml を変えたか。deps-audit を回すか。
+      # npm・Python・Java のロックファイル・ci/deps-audit.toml・Keycloak の Dockerfile を変えたか。deps-audit を回すか。
       deps_audit: ${{ steps.select.outputs.deps_audit }}
       # desktop/ かそのワークフローを変えたか。desktop（Windows・macOS のランナー）を回すか。
       desktop: ${{ steps.select.outputs.desktop }}
@@ -396,7 +396,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check advisories
 
-  # npm・Python・Java のロックファイルを変えた PR（とそれを積んだマージキュー）だけ、脆弱性を調べてゲートにする（ci-ok に
+  # npm・Python・Java のロックファイル（と Keycloak の版を決める Dockerfile・除外の一覧）を変えた PR（とそれを積んだマージキュー）だけ、脆弱性を調べてゲートにする（ci-ok に
   # 入る）。head にだけある high 以上で落とし、base にもある分では落とさない（main は定期実行の
   # deps-audit.yml が見る）。調べる先のサービスに届かないだけなら、警告を出して通す。
   deps-audit:

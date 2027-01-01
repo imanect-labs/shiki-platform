@@ -83,6 +83,8 @@ DEPS_PREFIXES = (".cargo/",)
 # vendor/ は所有フォークで、検査の対象のロックファイル（ci/deps-audit.toml）に入れていない。
 DEPS_AUDIT_FILE_NAMES = ("pnpm-lock.yaml", "uv.lock", "pom.xml")
 DEPS_AUDIT_CONFIG = "ci/deps-audit.toml"
+# Keycloak の版を決めるファイル。pom.xml と版がずれていないかを deps-audit が確かめる。
+DEPS_AUDIT_FILES = (DEPS_AUDIT_CONFIG, "deploy/keycloak/Dockerfile")
 
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
@@ -517,7 +519,7 @@ def deps_changed(files: list[str]) -> bool:
 
 def deps_audit_changed(files: list[str]) -> bool:
     """npm・Python・Java の依存の定義か、その検査の設定を変えたか。deps-audit ジョブを回すかの判定。"""
-    return any(f == DEPS_AUDIT_CONFIG or f.rsplit("/", 1)[-1] in DEPS_AUDIT_FILE_NAMES
+    return any(f in DEPS_AUDIT_FILES or f.rsplit("/", 1)[-1] in DEPS_AUDIT_FILE_NAMES
                for f in files if not f.startswith("vendor/"))
 
 

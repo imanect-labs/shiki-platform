@@ -229,6 +229,36 @@ class RunTest(unittest.TestCase):
                     self.assertEqual(self.run_audit(command)[0], audit.BROKEN)
         self.assertFalse(self.state()["complete"])
 
+    def test_package_that_cannot_be_queried_is_an_error(self):
+        for bad in [{"name": "right", "version": ""}, {"name": "right"}, {"name": "", "version": "1"},
+                    {"name": "right", "version": "${right.version}"}]:
+            self.put("b/pnpm-lock.yaml", [SAFE, {"package": bad}])
+            for command, mode in [("pr", ""), ("daily", ""), ("pr", "outage")]:
+                with self.subTest(bad=bad, command=command, mode=mode):
+                    code, summary, _ = self.run_audit(command, mode=mode)
+                    self.assertEqual(code, audit.BROKEN)
+                    self.assertIn("照会できない部品がある", summary)
+
+    def test_locks_in_the_same_directory_are_compared(self):
+        self.put("a/pom.xml", [OLD])
+        self.put("ci/deps-audit.toml", CONFIG + '[[lock]]\npath = "a/pom.xml"\nkind = "maven"\nusage = "x"\n')
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "同じディレクトリ")
+        self.assertEqual(self.run_audit("pr")[0], audit.OK)
+        self.put("a/pom.xml", [OLD, package("right", "1.0.0", vuln("GHSA-new"))])
+        self.assertEqual(self.run_audit("pr")[0], audit.FOUND)
+
+    def test_keycloak_version_must_match_the_image(self):
+        lock = {"path": "k/pom.xml", "kind": "maven", "usage": "x", "keycloak_dockerfile": "k/Dockerfile"}
+        self.put("k/pom.xml", "<keycloak.version>26.2.5</keycloak.version>")
+        self.put("k/Dockerfile", "ARG KEYCLOAK_VERSION=26.2.5\nFROM x AS y\nARG KEYCLOAK_VERSION\n")
+        audit.check_keycloak_version(self.root, [lock])
+        for dockerfile in ["ARG KEYCLOAK_VERSION=26.5.5\n", "FROM x\n"]:
+            with self.subTest(dockerfile=dockerfile):
+                self.put("k/Dockerfile", dockerfile)
+                with self.assertRaises(audit.Broken):
+                    audit.check_keycloak_version(self.root, [lock])
+
     # ---- 毎日 ----
 
     def test_daily_body_has_what_is_needed_to_fix(self):
@@ -260,6 +290,12 @@ class RunTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.put("ci/deps-audit.toml", CONFIG + bad)
                 self.assertEqual(self.run_audit("pr")[0], audit.BROKEN)
+        for value in ["[]", "false", '""', '" "']:
+            with self.subTest(usage=value):
+                self.put("ci/deps-audit.toml", CONFIG.replace('"道具"', value))
+                code, summary, _ = self.run_audit("pr")
+                self.assertEqual(code, audit.BROKEN)
+                self.assertIn("b/pnpm-lock.yaml", summary)
 
 
 class CollectTest(unittest.TestCase):
@@ -316,6 +352,16 @@ name = "lint-core"
         used = {f["package"]: f["usage"] for f in self.collect(
             package("loop", "1", vuln("GHSA-a")), package("lint-core", "1", vuln("GHSA-b")), uv_text=text)}
         self.assertEqual(used, {"loop": "本番", "lint-core": "開発・テストだけ"})
+
+    def test_local_uv_packages_are_not_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "uv.lock"
+            path.write_text('[[package]]\nname = "app"\nsource = { editable = "." }\n'
+                            '[[package]]\nname = "left"\nversion = "1"\nsource = { registry = "x" }\n')
+            app, left = {"package": {"name": "app", "version": ""}}, {"package": {"name": "left", "version": "1"}}
+            self.assertEqual(audit.checked(self.LOCK, [app, left], path), [left])
+            with self.assertRaises(audit.Broken):
+                audit.checked(self.LOCK, [app], path)
 
     def test_table_is_cut_before_the_issue_limit(self):
         found = [f for n in range(3000) for f in self.collect(package(f"p{n}", "1.0.0", vuln(f"GHSA-{n}")))]
@@ -394,6 +440,14 @@ class RepoTest(unittest.TestCase):
         found = {f for f in tracked if f.rsplit("/", 1)[-1] in names and not f.startswith("vendor/")}
         locks, _ = audit.load_config(REPO / audit.CONFIG)
         self.assertEqual({lock["path"] for lock in locks}, found)
+        audit.check_keycloak_version(REPO, locks)
+        self.assertIn("keycloak_dockerfile", next(lock for lock in locks if lock["kind"] == "maven"))
+
+    def test_runs_that_write_the_issue_share_one_group(self):
+        text = (REPO / ".github/workflows/deps-audit.yml").read_text(encoding="utf-8")
+        group = " ".join(text.split("group: >-", 1)[1].split("}}", 1)[0].split()) + " }}"
+        self.assertEqual(group, "deps-audit-${{ github.event_name == 'pull_request' && github.ref "
+                                "|| (inputs.dry_run && github.run_id) || 'issue' }}")
 
     def test_title_starts_like_the_rust_one_but_differs(self):
         rust = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")

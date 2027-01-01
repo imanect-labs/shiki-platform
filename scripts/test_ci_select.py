@@ -550,7 +550,8 @@ class DepsTest(unittest.TestCase):
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
 
     def test_deps_audit_runs_only_on_npm_python_java_locks(self):
-        for f in ["web/pnpm-lock.yaml", "eval/rag/uv.lock", "deploy/keycloak/guid-mapper/pom.xml", "ci/deps-audit.toml"]:
+        for f in ["web/pnpm-lock.yaml", "eval/rag/uv.lock", "deploy/keycloak/guid-mapper/pom.xml", "ci/deps-audit.toml",
+                  "deploy/keycloak/Dockerfile"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.deps_audit_changed(["crates/yui/src/lib.rs", f]))
                 self.assertFalse(ci.deps_changed([f]))

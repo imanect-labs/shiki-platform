@@ -8,6 +8,10 @@
 終了コード（daily / pr）: 0 = 問題なし、1 = 見つかった（pr は増えた）、2 = 検査が壊れている（ロックファイルや設定を
 読めない等）、3 = 調べる先のサービスに届かない（daily だけ。pr は警告を出して 0 にし、「無い」とは書かない）。
 
+手元で PR の検査を再現する（ロックファイルか ci/deps-audit.toml を変えたとき。base と比べて増えた分だけを見る）:
+  bash scripts/install-osv-scanner.sh /tmp/osv && git fetch origin main
+  python3 scripts/deps-audit.py pr --scanner /tmp/osv/osv-scanner --base "$(git merge-base origin/main HEAD)"
+
 重大度は GitHub の Advisory（GHSA）の評価を使い、無ければ CVSS で決める。依存は標準ライブラリのみ。
 """
 
@@ -53,9 +57,9 @@ class Broken(Exception):
 
 
 class Unavailable(Exception):
-    """ロックファイルは読めたが、脆弱性を調べるサービスに届かない。packages はロックファイルごとの部品の数。"""
+    """ロックファイルは読めたが、脆弱性を調べるサービスに届かない。packages はロックファイルごとの部品の一覧。"""
 
-    def __init__(self, message: str, packages: dict[str, int]):
+    def __init__(self, message: str, packages: dict[str, list[dict]]):
         super().__init__(message)
         self.packages = packages
 
@@ -75,8 +79,10 @@ def load_config(path: Path) -> tuple[list[dict], list[dict]]:
     if not all(isinstance(x, list) and all(isinstance(e, dict) for e in x) for x in (locks, ignores)):
         raise Broken(f"{path}: [[lock]]・[[ignore]] は二重の角括弧で書く")
     for lock in locks:
-        if set(lock) != {"path", "kind", "usage"} or lock["kind"] not in KINDS:
-            raise Broken(f"{path}: [[lock]] は path・kind（{'/'.join(KINDS)}）・usage を書く: {lock}")
+        if set(lock) - {"keycloak_dockerfile"} != {"path", "kind", "usage"}:
+            raise Broken(f"{path}: [[lock]] は path・kind・usage を書く: {lock}")
+        if not all(isinstance(v, str) and v.strip() for v in lock.values()) or lock["kind"] not in KINDS:
+            raise Broken(f"{path}: [[lock]] の値は空でない文字列、kind は {'/'.join(KINDS)} のどれか: {lock}")
     paths = [lock["path"] for lock in locks]
     if not paths or len(set(paths)) != len(paths):
         raise Broken(f"{path}: [[lock]] が無いか、同じ path が重複している")
@@ -91,6 +97,28 @@ def load_config(path: Path) -> tuple[list[dict], list[dict]]:
         if not isinstance(entry["locks"], list) or not entry["locks"] or not set(entry["locks"]) <= set(paths):
             raise Broken(f"{path}: [[ignore]] {name} の locks に、[[lock]] に無いものがある")
     return locks, ignores
+
+
+def check_keycloak_version(root: Path, locks: list[dict]) -> None:
+    """keycloak_dockerfile を書いたロックファイル（pom.xml）の版が、ビルドと実行に使う版と同じかを確かめる。
+
+    Dockerfile の KEYCLOAK_VERSION は、イメージの版と、Maven の keycloak.version の上書きの両方に使われる。
+    ずれていると、検査は使っていない版を調べる。"""
+    for lock in locks:
+        if "keycloak_dockerfile" not in lock:
+            continue
+        found = []
+        for name, pattern in ((lock["path"], r"<keycloak\.version>\s*([^<\s]+)\s*</keycloak\.version>"),
+                              (lock["keycloak_dockerfile"], r"(?m)^ARG KEYCLOAK_VERSION=(\S+)\s*$")):
+            try:
+                values = re.findall(pattern, (root / name).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as e:
+                raise Broken(f"{name} を読めない: {e}") from e
+            if len(values) != 1:
+                raise Broken(f"{name} から Keycloak の版を 1 つに決められない: {values}")
+            found.append((name, values[0]))
+        if found[0][1] != found[1][1]:
+            raise Broken("Keycloak の版がそろっていない（両方を同じ版にする）: " + "、".join(f"{n} は {v}" for n, v in found))
 
 
 # ---- 検査 ----
@@ -136,7 +164,7 @@ def interpret(code: int, stdout: str, stderr: str, files: dict[Path, str]) -> di
     # 4xx（429 を除く）は「client error」と出る。問い合わせの中身の誤りなので、サービスの不調に含めない。
     outage = [line for line in stderr.splitlines() if "vulnmatch/osvdev enricher:" in line and "client error:" not in line]
     if code == 127 and outage:
-        raise Unavailable(tail, {name: len(packages) for name, packages in found.items()})
+        raise Unavailable(tail, found)
     raise Broken(f"OSV-Scanner が想定外に落ちた（exit {code}）\n{tail}")
 
 
@@ -150,6 +178,32 @@ def scan(scanner: str, files: dict[Path, str]) -> dict[str, list[dict]]:
                 raise
             time.sleep(RETRY_WAIT)
     raise AssertionError("ここには来ない")
+
+
+LOCAL_SOURCES = {"virtual", "editable", "directory", "path"}
+
+
+def checked(lock: dict, packages: list[dict], path: Path) -> list[dict]:
+    """脆弱性を照会した部品だけにする。リポジトリの中の部品は外し、版が無くて照会できない部品があれば Broken。
+
+    版が無い部品も結果には並ぶ（OSV-Scanner は照会を黙って飛ばす）ので、そのまま数えると「調べて 0 件」に見える。"""
+    local: set[str] = set()
+    if lock["kind"] == "uv":
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        local = {p.get("name", "") for p in data.get("package", []) if LOCAL_SOURCES & set(p.get("source", {}))} - {""}
+    out, unknown = [], []
+    for p in packages:
+        info = p["package"]
+        name, version = info.get("name", ""), info.get("version", "")
+        if name in local or version.startswith(("link:", "file:")):
+            continue
+        if not info.get("commit") and (not name or not version or "${" in version):
+            unknown.append(name or "（名前なし）")
+        out.append(p)
+    if unknown or not out:
+        why = f"版か名前が無く、脆弱性を照会できない部品がある: {', '.join(unknown[:20])}" if unknown else "照会できる部品が無い"
+        raise Broken(f"{lock['path']}: {why}")
+    return out
 
 
 # ---- 脆弱性の整理 ----
@@ -369,7 +423,7 @@ HOW_TO = {
            "3. `uv sync --frozen` と、そのディレクトリの lint・テストを流す"],
     "maven": ["### Maven", "",
               "1. `pom.xml` の版（Keycloak の部品は `keycloak.version`）を直った版以上にする",
-              "2. Keycloak の部品は、`deploy/keycloak/Dockerfile` の Keycloak 本体の版と一緒に上げる（片方だけ上げない）",
+              "2. Keycloak の部品は、`deploy/keycloak/Dockerfile` の `KEYCLOAK_VERSION` も同じ版にする（ずれると検査が落ちる）",
               "3. `pom.xml` のあるディレクトリで `mvn verify` を流す"],
 }
 
@@ -463,6 +517,10 @@ def uv_text(lock: dict, path: Path) -> str | None:
     return path.read_text(encoding="utf-8") if lock["kind"] == "uv" else None
 
 
+def counts(root: Path, locks: list[dict], packages: dict[str, list[dict]]) -> dict[str, int]:
+    return {lock["path"]: len(checked(lock, packages[lock["path"]], root / lock["path"])) for lock in locks if lock["path"] in packages}
+
+
 def report_broken(args: argparse.Namespace, e: Exception) -> str:
     """想定外の例外も「壊れている」にする（Python の既定の終了コード 1 は「見つかった」と区別できない）。"""
     message = str(e) if isinstance(e, Broken) else "".join(traceback.format_exception(e))
@@ -485,12 +543,15 @@ def daily(args: argparse.Namespace) -> int:
     root = Path(args.root)
     today = args.today
     locks, ignores = load_config(root / CONFIG)
+    check_keycloak_version(root, locks)
     try:
         result = scan(args.scanner, {root / lock["path"]: lock["path"] for lock in locks})
     except Unavailable as e:
-        write(args.summary, summary(locks, e.packages, None, []) + "\n調べる先のサービスに届かず、脆弱性の有無は確かめられなかった。\n", "a")
+        write(args.summary, summary(locks, counts(root, locks, e.packages), None, []) + "\n調べる先のサービスに届かず、脆弱性の有無は確かめられなかった。\n", "a")
         print(f"::error::調べる先のサービスに届かない。脆弱性の有無は確かめられなかった\n{e}")
         return UNAVAILABLE
+    for lock in locks:
+        result[lock["path"]] = checked(lock, result[lock["path"]], root / lock["path"])
     findings = [f for lock in locks for f in collect(lock, result[lock["path"]], uv_text(lock, root / lock["path"]))]
     skipped = [f for f in findings if is_high(f) and is_ignored(f, ignores, today)]
     kept = [f for f in findings if f not in skipped]
@@ -537,6 +598,7 @@ def scan_with_base(scanner: str, files: dict[Path, str]) -> tuple[dict[str, list
 def pr(args: argparse.Namespace) -> int:
     root = Path(args.root)
     locks, ignores = load_config(root / CONFIG)
+    check_keycloak_version(root, locks)
     if git(root, "cat-file", "-e", f"{args.base}^{{commit}}").returncode != 0:
         raise Broken(f"比べる先のコミットが無い: {args.base}")
     with tempfile.TemporaryDirectory() as tmp:
@@ -546,18 +608,26 @@ def pr(args: argparse.Namespace) -> int:
             shown = git(root, "show", f"{args.base}:{lock['path']}")
             if shown.returncode == 0:
                 old = Path(tmp) / lock["path"]
-                old.parent.mkdir(parents=True)
+                old.parent.mkdir(parents=True, exist_ok=True)
                 old.write_bytes(shown.stdout)
                 files[old] = f"base:{lock['path']}"
         # base と head を 1 回で調べる（間に脆弱性の情報が増えて、差が PR のせいに見えないように）。
         try:
             result, unreadable = scan_with_base(args.scanner, files)
         except Unavailable as e:
-            text = summary(locks, e.packages, None, [])
+            text = summary(locks, counts(root, locks, e.packages), None, [])
             text += "\n調べる先のサービスに届かず、脆弱性の有無は確かめられなかった。PR は止めない（main は毎日の検査が見る）。\n"
             write(args.summary, text, "a")
             print(f"{text}\n::warning::調べる先のサービスに届かず、依存の脆弱性を確かめられなかった（PR は止めない）\n{e}")
             return OK
+        for lock in locks:
+            path = lock["path"]
+            result[path] = checked(lock, result[path], root / path)
+            if f"base:{path}" in result:
+                try:
+                    result[f"base:{path}"] = checked(lock, result[f"base:{path}"], Path(tmp) / path)
+                except Broken:
+                    unreadable.add(path)
     head = [f for lock in locks for f in collect(lock, result[lock["path"]], uv_text(lock, root / lock["path"]))]
     base = [f for lock in locks for f in collect(lock, result.get(f"base:{lock['path']}", []))]
     # base が読めなければ増えたかを比べられない。壊れたロックファイルを直す PR を止めないよう、警告だけにする。
@@ -580,6 +650,7 @@ def pr(args: argparse.Namespace) -> int:
     print(text)
     write(args.summary, text, "a")
     if new:
+        print("手元での再現の手順は scripts/deps-audit.py の先頭にある")
         print(f"::error::この PR で high 以上の脆弱性が {len(new)} 件増えた")
         return FOUND
     return OK

@@ -40,6 +40,8 @@ usage = "評価の道具だけ"
 path = "deploy/keycloak/guid-mapper/pom.xml"
 kind = "maven"
 usage = "本番"
+# ビルドは pom.xml の keycloak.version をこの Dockerfile の KEYCLOAK_VERSION で上書きする。版がずれたら検査を落とす。
+keycloak_dockerfile = "deploy/keycloak/Dockerfile"
 
 # すぐに直せない分の除外。1 件ずつ、次の 5 つを全部書く（欠けると検査が落ちる）。
 # 見直す日（review_by）を過ぎると除外は効かなくなり、毎日の検査が落ちて Issue に出る。

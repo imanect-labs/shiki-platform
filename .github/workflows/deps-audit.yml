@@ -22,7 +22,11 @@ on:
       - "scripts/install-osv-scanner.sh"
 
 concurrency:
-  group: deps-audit-${{ github.ref }}
+  # Issue に書く実行（定期と、dry_run でない手動）は、起動したブランチに関係なく 1 つの組にして、同時に動かさない
+  # （同時に動くと、Issue を 2 つ立てたり、同じ分を二重にコメントしたりする）。PR は PR ごと、手動の dry-run は実行ごと。
+  group: >-
+    deps-audit-${{ github.event_name == 'pull_request' && github.ref
+    || (inputs.dry_run && github.run_id) || 'issue' }}
   # Issue を書いている途中で止めない（PR の dry-run だけ、新しい push で古い run を止める）。
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
