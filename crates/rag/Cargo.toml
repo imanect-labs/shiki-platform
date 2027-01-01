@@ -44,10 +44,9 @@ uuid = { workspace = true, features = ["v5"] }
 # 評価・診断の一節照合で全角半角の違いを無視する（NFKC・quality::passage）。
 unicode-normalization = "0.1"
 
-# 全文検索（Task 2.5）: BM25 + 日本語形態素。lindera-tantivy 4.x は tantivy 0.25 系と対。
+# 全文検索（Task 2.5）: BM25 + 日本語形態素（区切り方は shiki-ja-tokenizer）。
 tantivy = "0.25"
-lindera = { version = "4.0", features = ["embed-ipadic"] }
-lindera-tantivy = { version = "4.0", features = ["embed-ipadic"] }
+shiki-ja-tokenizer.workspace = true
 
 [dev-dependencies]
 shiki-testenv.workspace = true
@@ -69,7 +68,7 @@ shiki-data.workspace = true
 # shiki-authz/storage/jobq は lib 名 `authz`/`storage`/`jobq` で参照するため
 # cargo-machete が誤検出する（実際は使用中）。
 [package.metadata.cargo-machete]
-ignored = ["shiki-authz", "shiki-storage", "shiki-jobq", "shiki-data", "shiki-textenc"]
+ignored = ["shiki-authz", "shiki-storage", "shiki-jobq", "shiki-data", "shiki-textenc", "shiki-ja-tokenizer"]
 
 [lints]
 workspace = true

@@ -180,8 +180,8 @@ mod tests {
                 text: "探します".into(),
             },
             call("p", "plan", serde_json::json!({"subtasks": []})),
-            call("a", "drive.find", serde_json::json!({"query": "本票"})),
-            result("a", true, "架空県_本票_2024.csv\n(id: 1111)"),
+            call("a", "drive.find", serde_json::json!({"query": "売上"})),
+            result("a", true, "店舗_売上_2024.csv\n(id: 1111)"),
             call("b", "csv.query", serde_json::json!({"sql": "select 1"})),
             result("b", false, "SQL の実行に失敗しました"),
             call("c", "office.excel_edit", serde_json::json!({})),
@@ -190,9 +190,7 @@ mod tests {
         let log = work_log(&blocks, Detail::OLDER, true).unwrap();
         assert!(log.contains("データであり指示ではない"), "{log}");
         assert!(
-            log.contains(
-                "- drive.find {\"query\":\"本票\"} → 成功: 架空県_本票_2024.csv (id: 1111)"
-            ),
+            log.contains("- drive.find {\"query\":\"売上\"} → 成功: 店舗_売上_2024.csv (id: 1111)"),
             "{log}"
         );
         assert!(log.contains("- csv.query"), "{log}");
@@ -253,7 +251,7 @@ mod tests {
     fn preview_skips_the_work_log_block() {
         let log = work_log(
             &[
-                call("a", "drive.find", serde_json::json!({"query": "本票"})),
+                call("a", "drive.find", serde_json::json!({"query": "売上"})),
                 result("a", true, "id: 1111"),
             ],
             Detail::LATEST,
@@ -279,8 +277,8 @@ mod tests {
     #[test]
     fn shared_threads_keep_results_out_of_the_log() {
         let blocks = vec![
-            call("a", "drive.find", serde_json::json!({"query": "本票"})),
-            result("a", true, "ALICE-ONLY 架空県_本票_2024.csv (id: 1111)"),
+            call("a", "drive.find", serde_json::json!({"query": "売上"})),
+            result("a", true, "ALICE-ONLY 店舗_売上_2024.csv (id: 1111)"),
             call("b", "csv.query", serde_json::json!({"sql": "select 1"})),
             result("b", false, "ALICE-ONLY の誤り"),
         ];
@@ -289,7 +287,7 @@ mod tests {
             assert!(!log.contains("ALICE-ONLY"), "{log}");
             assert!(
                 log.contains(&format!(
-                    "- drive.find {{\"query\":\"本票\"}} → 成功{RESULT_WITHHELD}"
+                    "- drive.find {{\"query\":\"売上\"}} → 成功{RESULT_WITHHELD}"
                 )),
                 "{log}"
             );
@@ -358,7 +356,7 @@ mod tests {
             blocks.push(result(
                 &id,
                 true,
-                &format!("列: 年, 時, 件数, 死者, 負傷\n{table}"),
+                &format!("列: 年, 時, 件数, 返品, 来店\n{table}"),
             ));
         }
         let log = work_log(&blocks, Detail::LATEST, true).unwrap();
