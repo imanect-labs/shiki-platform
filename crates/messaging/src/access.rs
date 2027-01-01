@@ -29,6 +29,11 @@ pub const DEFAULT_ACCESS_DAYS: i32 = 7;
 pub const MAX_ACCESS_DAYS: i32 = 30;
 /// 1 回の閲覧・エクスポートで返す発言の上限。
 const ADMIN_READ_LIMIT: i64 = 20_000;
+/// 1 回の閲覧・エクスポートで返す改訂（編集・削除の履歴）の上限。
+const ADMIN_READ_REVISION_LIMIT: i64 = 50_000;
+/// 1 回の閲覧・エクスポートで返す本文（発言と改訂のブロック）の総量の上限（バイト）。
+/// 全件を一度に持つので、件数だけでなく大きさにも上限を掛ける（超えたら期間を絞ってもらう・S9）。
+const ADMIN_READ_MAX_BYTES: i64 = 64 * 1024 * 1024;
 
 /// 組織のメッセージ設定。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -662,6 +667,48 @@ async fn admin_channel_name(
         .join(" ↔ "))
 }
 
+/// 期間内の改訂の件数と、発言と改訂の本文の総量が上限に収まるか（読み込む前に数える・S9）。
+/// 超えたら黙って切らずに失敗させる（期間全体を取得したと誤認させない）。
+async fn check_admin_read_size(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    channel: Uuid,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Result<(), Error> {
+    let (revisions, bytes): (i64, i64) = sqlx::query_as(
+        "WITH m AS ( \
+           SELECT id, blocks FROM channel_message \
+           WHERE tenant_id = $1 AND org = $2 AND channel_id = $3 AND created_at >= $4 \
+             AND created_at < $5 AND expired_at IS NULL ORDER BY created_at, id LIMIT $6) \
+         SELECT (SELECT count(*) FROM channel_message_revision r \
+                   WHERE r.tenant_id = $1 AND r.org = $2 AND r.message_id IN (SELECT id FROM m)), \
+                (SELECT COALESCE(sum(octet_length(blocks::text)), 0) FROM m)::bigint \
+                + (SELECT COALESCE(sum(octet_length(r.blocks::text)), 0) FROM channel_message_revision r \
+                   WHERE r.tenant_id = $1 AND r.org = $2 AND r.message_id IN (SELECT id FROM m))::bigint",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(channel)
+    .bind(from)
+    .bind(until)
+    .bind(ADMIN_READ_LIMIT + 1)
+    .fetch_one(conn)
+    .await?;
+    if revisions > ADMIN_READ_REVISION_LIMIT {
+        return Err(Error::Invalid(format!(
+            "期間内の編集・削除の履歴が {ADMIN_READ_REVISION_LIMIT} 件を超えています。期間を絞ってください"
+        )));
+    }
+    if bytes > ADMIN_READ_MAX_BYTES {
+        return Err(Error::Invalid(format!(
+            "期間内の本文が {} MB を超えています。期間を絞ってください",
+            ADMIN_READ_MAX_BYTES / 1024 / 1024
+        )));
+    }
+    Ok(())
+}
+
 /// 監査担当者の閲覧専用の読取（境界も削除の秘匿も掛けない・通常の経路からは呼ばない）。
 async fn admin_messages(
     conn: &mut PgConnection,
@@ -670,6 +717,7 @@ async fn admin_messages(
     from: DateTime<Utc>,
     until: DateTime<Utc>,
 ) -> Result<Vec<AdminMessage>, Error> {
+    check_admin_read_size(&mut *conn, ctx, channel, from, until).await?;
     #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
