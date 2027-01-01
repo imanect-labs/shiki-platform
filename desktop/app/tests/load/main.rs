@@ -41,6 +41,17 @@ fn wait_windows(app: &App, windows: &[&str]) {
     });
 }
 
+/// 移動の応答を待っているあいだに、次の移動を始める。
+/// 応答を待つ窓では、WebView2 が JavaScript の結果を返さないので、次の分も先に頼んでおく。
+fn go_to_then(app: &App, window: &str, first: &str, second: &str) {
+    app.act(
+        window,
+        &format!(
+            "location.href = '{first}'; setTimeout(() => {{ location.href = '{second}'; }}, 1500)"
+        ),
+    );
+}
+
 /// 案内が出ないことは、少し待って確かめる。
 fn assert_no_notice(app: &App, windows: &[&str]) {
     std::thread::sleep(Duration::from_secs(2));
@@ -212,9 +223,8 @@ fn only_real_stops_are_reported() {
     std::thread::sleep(Duration::from_secs(2));
     world.shiki.answer(first, false);
     assert_no_notice(&app, &["web"]);
-    go_to(&app, "web", "/slow");
+    go_to_then(&app, "web", "/slow", "/next");
     let second = world.shiki.wait_held("/slow", 1);
-    go_to(&app, "web", "/next");
     app.wait_url("web", &world.shiki.url("/next"));
     world.shiki.answer(second, false);
     assert_no_notice(&app, &["web"]);
@@ -308,12 +318,11 @@ fn moving_on_or_closing_a_window_drops_its_old_failure() {
 
     // 読み込みの途中で別の画面へ進んだ窓と、閉じた窓の失敗は知らせない。
     world.shiki.hold("/slow");
-    go_to(&app, "web", "/slow");
+    let login = world.login.url("/realms/shiki/account");
+    go_to_then(&app, "web", "/slow", &login);
     let moved = world.shiki.wait_held("/slow", 0);
     go_to(&app, "web-1", "/slow");
     let closed = world.shiki.wait_held("/slow", 1);
-    let login = world.login.url("/realms/shiki/account");
-    go_to(&app, "web", &login);
     app.wait_url("web", &login);
     app.close("web-1");
     wait_windows(&app, &["web"]);
