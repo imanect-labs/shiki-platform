@@ -1787,6 +1787,17 @@ impl rag::vector_store::VectorStore for OneHitVectors {
             vec![self.hit.clone()]
         })
     }
+    async fn list_chunks(
+        &self,
+        _ctx: &authz::AuthContext,
+        _after: Option<uuid::Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<rag::IndexedChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, rag::RagError> {
+        Ok(vec![])
+    }
     async fn purge_tenant(&self, _tenant_id: &str) -> Result<(), rag::RagError> {
         Ok(())
     }
@@ -1820,6 +1831,17 @@ impl rag::fulltext::FulltextIndex for NoFulltext {
         _scope_tags: &[String],
         _exclude: &[uuid::Uuid],
     ) -> Result<Vec<rag::vector_store::ScoredChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    fn list_chunks(
+        &self,
+        _ctx: &authz::AuthContext,
+        _after: Option<uuid::Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<rag::IndexedChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    fn list_tenants(&self) -> Result<Vec<String>, rag::RagError> {
         Ok(vec![])
     }
     fn purge_tenant(&self, _tenant_id: &str) -> Result<(), rag::RagError> {

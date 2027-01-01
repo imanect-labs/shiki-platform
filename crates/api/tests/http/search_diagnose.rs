@@ -130,6 +130,17 @@ impl VectorStore for EmptyVectors {
     ) -> Result<Vec<ScoredChunk>, RagError> {
         Ok(vec![])
     }
+    async fn list_chunks(
+        &self,
+        _ctx: &AuthContext,
+        _after: Option<Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<rag::IndexedChunk>, RagError> {
+        Ok(vec![])
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, RagError> {
+        Ok(vec![])
+    }
     async fn purge_tenant(&self, _tenant_id: &str) -> Result<(), RagError> {
         Ok(())
     }

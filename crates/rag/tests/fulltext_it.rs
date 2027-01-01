@@ -252,3 +252,70 @@ fn exclude_skips_already_fetched_chunks() {
         "取得済み chunk は除外される（バックフィル用）"
     );
 }
+
+/// 突き合わせ用の列挙: セグメントが分かれていても id の順に、消した文書を含めず、二重の文書は 2 件返す。
+#[test]
+fn list_chunks_pages_in_order_across_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let ft = TantivyFulltext::new(dir.path());
+    let a = ctx("a-corp");
+    assert!(ft.list_chunks(&a, None, 10).unwrap().is_empty());
+    assert!(ft.list_tenants().unwrap().is_empty());
+    // 1 件ずつ commit するので、セグメントは複数になる。
+    let nodes: Vec<Uuid> = (0..7).map(|_| Uuid::new_v4()).collect();
+    let mut want: Vec<Uuid> = nodes
+        .iter()
+        .map(|n| index_one(&ft, &a, *n, "本文です。", &[]))
+        .collect();
+    index_one(&ft, &ctx("b_corp"), Uuid::new_v4(), "他社の本文。", &[]);
+    ft.delete_node(&a, nodes[3]).unwrap();
+    let deleted = want.remove(3);
+    want.sort_unstable();
+
+    let list = |limit: usize| {
+        let mut got: Vec<Uuid> = Vec::new();
+        loop {
+            let page = ft.list_chunks(&a, got.last().copied(), limit).unwrap();
+            if page.is_empty() {
+                return got;
+            }
+            got.extend(page.iter().map(|c| c.chunk_id));
+        }
+    };
+    for limit in [1, 2, 100] {
+        assert_eq!(list(limit), want, "limit={limit}");
+    }
+    assert!(!want.contains(&deleted));
+    assert_eq!(ft.list_tenants().unwrap(), vec!["a-corp", "b_corp"]);
+
+    // 同じチャンクが別の文書として残っていたら 2 件に見える。
+    let twin = Uuid::new_v4();
+    ft.replace_node(
+        &a,
+        twin,
+        &[FulltextDoc {
+            chunk_id: want[0],
+            node_id: twin,
+            version: 1,
+            text: "二重。",
+            authz_tags: &[],
+        }],
+    )
+    .unwrap();
+    assert_eq!(list(2).len(), want.len() + 1);
+}
+
+/// 開いた後にディレクトリが消えても、次の書き込みで作り直す（再起動を待たない）。
+#[test]
+fn writing_recreates_an_index_removed_while_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let ft = TantivyFulltext::new(dir.path());
+    let a = ctx("a-corp");
+    index_one(&ft, &a, Uuid::new_v4(), "古い売上の本文。", &[]);
+    std::fs::remove_dir_all(dir.path().join("a-corp")).unwrap();
+    assert!(search_all(&ft, &a, "売上").is_empty());
+    assert!(ft.list_chunks(&a, None, 10).unwrap().is_empty());
+    let chunk = index_one(&ft, &a, Uuid::new_v4(), "新しい売上の本文。", &[]);
+    assert_eq!(search_all(&ft, &a, "売上"), vec![chunk]);
+    assert_eq!(ft.open_counts(), (1, 1));
+}

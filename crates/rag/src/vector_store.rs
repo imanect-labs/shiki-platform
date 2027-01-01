@@ -42,6 +42,14 @@ pub struct ScoredChunk {
     pub score: f32,
 }
 
+/// 索引に入っているチャンク 1 件（突き合わせ用。本文・ベクタ・タグは持たない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexedChunk {
+    pub chunk_id: Uuid,
+    pub node_id: Uuid,
+    pub version: i64,
+}
+
 /// dense 検索のパラメータ。
 pub struct VectorSearch<'a> {
     pub vector: &'a [f32],
@@ -91,6 +99,20 @@ pub trait VectorStore: Send + Sync {
         ctx: &AuthContext,
         query: &VectorSearch<'_>,
     ) -> Result<Vec<ScoredChunk>, RagError>;
+
+    /// 索引に入っているチャンクを、`chunk_id` の昇順で `after` の次から返す（Postgres との突き合わせ用）。
+    ///
+    /// `tenant_id = ctx.tenant_id` は検索と同じく実装が無条件に掛ける。**空が返ったら終わり**
+    /// （件数が `limit` より少ないことを終わりの合図にしない）。索引が無ければ空を返す。
+    async fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError>;
+
+    /// 索引に 1 件でもチャンクがあるテナントの一覧（運用の突き合わせ専用・利用者の要求からは呼ばない）。
+    async fn list_tenants(&self) -> Result<Vec<String>, RagError>;
 
     /// テナント消去（SAAS.2）: 当該テナントの全ベクタを削除する。
     async fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError>;

@@ -22,10 +22,10 @@
 //! 閉じ方の不変条件: 同じテナントの writer は**プロセス内で常に高々 1 本**（Tantivy のディレクトリ
 //! ロック）。writer は自分の Mutex の中でだけ開閉し、索引エントリは writer が閉じていて参照が
 //! 他に無いときだけマップから外すので、閉じかけの writer と新しい writer が並ぶことはない。
-//! ロック順は「テナントマップ → writer」で、マップを持ったまま writer を**待つ**のは purge だけ
+//! ロック順は「テナントマップ → writer」で、マップを持ったまま writer を**待つ**のは撤去（`retire`）だけ
 //! （他は `try_lock`）。writer を持ったままマップを待つ経路は無い。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -40,12 +40,12 @@ use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, INDEXED, STORED,
     STRING,
 };
-use tantivy::{Index, IndexReader, IndexWriter, TantivyDocument, Term};
+use tantivy::{DocSet, Index, IndexReader, IndexWriter, TantivyDocument, Term, TERMINATED};
 use uuid::Uuid;
 
 use crate::error::RagError;
 use crate::fulltext::{FulltextDoc, FulltextIndex};
-use crate::vector_store::{PreFilter, ScoredChunk};
+use crate::vector_store::{IndexedChunk, PreFilter, ScoredChunk};
 
 const TOKENIZER_NAME: &str = "lang_ja";
 /// IndexWriter のヒープ（テナントごと）。小規模テナント多数を想定した控えめな値。
@@ -274,6 +274,26 @@ impl TantivyFulltext {
         true
     }
 
+    /// マップから外した索引の writer を閉じ、古い `Arc` を持つ呼び出しにも書かせない。
+    ///
+    /// 書込中ならその完了を待ってから writer を閉じる（スレッドを残したままディレクトリを消さない・
+    /// 作り直さない）。writer を持ったままマップを待つ経路は無いので、マップを持ったまま待っても
+    /// デッドロックしない（モジュール冒頭のロック順）。
+    fn retire(&self, tenant: &TenantIndex) -> Result<(), RagError> {
+        let mut slot = tenant
+            .writer
+            .lock()
+            .map_err(|_| RagError::Fulltext("writer ロックが毒化しています".into()))?;
+        tenant.retired.store(true, Ordering::Relaxed);
+        if let Some(writer) = slot.take() {
+            self.open_writers.fetch_sub(1, Ordering::Relaxed);
+            if let Err(e) = writer.wait_merging_threads() {
+                tracing::warn!(error = %e, "撤去する Tantivy writer のクローズでマージが失敗");
+            }
+        }
+        Ok(())
+    }
+
     /// writer の上限に達していたら、最も長く書いていない他テナントの writer を閉じて空ける。
     ///
     /// **自分の writer の Mutex を持つ前に**呼ぶ（マップのロックを取るため・ロック順）。
@@ -393,9 +413,18 @@ impl TantivyFulltext {
             .lock()
             .map_err(|_| RagError::Fulltext("tenants ロックが毒化しています".into()))?;
         let now = self.now_ms();
+        let dir = self.tenant_dir(tenant_id);
         if let Some(t) = tenants.get(tenant_id) {
-            t.last_used.store(now, Ordering::Relaxed);
-            return Ok(Arc::clone(t));
+            if dir.join("meta.json").exists() {
+                t.last_used.store(now, Ordering::Relaxed);
+                return Ok(Arc::clone(t));
+            }
+            // 開いた後にディレクトリが消えた（稼働中に索引を空にした・復旧した）。開いたままの索引へ書くと
+            // 再起動するまで失敗し続けるので、捨てて新しく作る。
+            tracing::warn!("Tantivy: 開いていた索引のディレクトリが消えているため作り直します");
+            if let Some(stale) = tenants.remove(tenant_id) {
+                self.retire(&stale)?;
+            }
         }
         if tenants.len() >= self.limits.max_open_indexes {
             // 1 つ空ける（使用中・writer を開いているものは外さないので、超過はソフト）。
@@ -406,7 +435,6 @@ impl TantivyFulltext {
         // すると、同じテナントを 2 本が同時に開いたとき、遅れた側の `open_or_create` が先行側の
         // commit 後に空の meta.json を作り直して**索引を消し得る**。辞書は共有済み（`ja_tokenizer`）
         // なので、ロック下に残るのはディレクトリと meta の読取だけ。
-        let dir = self.tenant_dir(tenant_id);
         std::fs::create_dir_all(&dir).map_err(|e| {
             RagError::Fulltext(format!("index dir 作成失敗 {}: {e}", dir.display()))
         })?;
@@ -576,6 +604,95 @@ impl FulltextIndex for TantivyFulltext {
         Ok(out)
     }
 
+    fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError> {
+        if !self.tenant_index_exists(ctx.tenant_id()) {
+            return Ok(Vec::new());
+        }
+        let tenant = self.tenant_index(ctx.tenant_id())?;
+        let fields = tenant.fields;
+        let fail = |e: String| RagError::Fulltext(format!("索引の列挙に失敗: {e}"));
+        // chunk_id の語の辞書は昇順（小文字・ハイフン付きの UUID の文字列順は UUID の順と同じ）。セグメントごとに
+        // `after` の次から `limit` 語ずつ読んで合わせるので、索引の大きさによらずメモリは増えない。
+        let mut found: BTreeMap<Uuid, Vec<IndexedChunk>> = BTreeMap::new();
+        for segment in tenant.reader.searcher().segment_readers() {
+            let inverted = segment
+                .inverted_index(fields.chunk_id)
+                .map_err(|e| fail(e.to_string()))?;
+            let store = segment
+                .get_store_reader(1)
+                .map_err(|e| fail(e.to_string()))?;
+            let mut range = inverted.terms().range();
+            if let Some(after) = after {
+                range = range.gt(after.to_string().as_bytes());
+            }
+            let mut stream = range.into_stream().map_err(|e| fail(e.to_string()))?;
+            let mut live_terms = 0;
+            while live_terms < limit.max(1) && stream.advance() {
+                let chunk_id = std::str::from_utf8(stream.key())
+                    .ok()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .ok_or_else(|| fail("chunk_id が不正です".into()))?;
+                let mut postings = inverted
+                    .read_postings_from_terminfo(stream.value(), IndexRecordOption::Basic)
+                    .map_err(|e| fail(e.to_string()))?;
+                let mut live = false;
+                while postings.doc() != TERMINATED {
+                    let doc_id = postings.doc();
+                    postings.advance();
+                    if segment.is_deleted(doc_id) {
+                        continue;
+                    }
+                    live = true;
+                    let doc: TantivyDocument =
+                        store.get(doc_id).map_err(|e| fail(e.to_string()))?;
+                    let node_id = doc
+                        .get_first(fields.node_id)
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| Uuid::parse_str(s).ok());
+                    let version = doc.get_first(fields.version).and_then(|v| v.as_i64());
+                    let (Some(node_id), Some(version)) = (node_id, version) else {
+                        return Err(fail("索引文書の ID が不正です".into()));
+                    };
+                    found.entry(chunk_id).or_default().push(IndexedChunk {
+                        chunk_id,
+                        node_id,
+                        version,
+                    });
+                }
+                live_terms += usize::from(live);
+            }
+        }
+        Ok(found.into_values().take(limit.max(1)).flatten().collect())
+    }
+
+    fn list_tenants(&self) -> Result<Vec<String>, RagError> {
+        let fail = |e: std::io::Error| RagError::Fulltext(format!("索引の一覧に失敗: {e}"));
+        let entries = match std::fs::read_dir(&self.base_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(fail(e)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(fail)?;
+            if !entry.path().join("meta.json").exists() {
+                continue;
+            }
+            if let Some(tenant) = entry.file_name().to_str().and_then(decode_tenant_dir) {
+                out.push(tenant);
+            } else {
+                tracing::warn!("Tantivy: テナントの名前に戻せないディレクトリを飛ばします");
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
     fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError> {
         // マップを持ったまま消す（並行する open がディレクトリを作り直さないように）。
         let mut tenants = self
@@ -583,20 +700,7 @@ impl FulltextIndex for TantivyFulltext {
             .lock()
             .map_err(|_| RagError::Fulltext("tenants ロックが毒化しています".into()))?;
         if let Some(tenant) = tenants.remove(tenant_id) {
-            // 書込中ならその完了を待ってから writer を閉じる（スレッドを残したまま
-            // ディレクトリを消さない）。writer を持ったままマップを待つ経路は無いので
-            // ここで待ってもデッドロックしない（モジュール冒頭のロック順）。
-            let mut slot = tenant
-                .writer
-                .lock()
-                .map_err(|_| RagError::Fulltext("writer ロックが毒化しています".into()))?;
-            tenant.retired.store(true, Ordering::Relaxed);
-            if let Some(writer) = slot.take() {
-                self.open_writers.fetch_sub(1, Ordering::Relaxed);
-                if let Err(e) = writer.wait_merging_threads() {
-                    tracing::warn!(error = %e, "purge: Tantivy writer のクローズでマージが失敗");
-                }
-            }
+            self.retire(&tenant)?;
         }
         let dir = self.tenant_dir(tenant_id);
         if dir.exists() {
@@ -631,6 +735,27 @@ fn encode_tenant_dir(tenant_id: &str) -> String {
         }
     }
     out
+}
+
+/// [`encode_tenant_dir`] の逆（このエンコーディングで作れない名前は `None`）。
+fn decode_tenant_dir(dir: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(dir.len());
+    let mut rest = dir.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        if b != b'_' {
+            bytes.push(b);
+        } else if let Some(tail) = rest.strip_prefix(b"_") {
+            bytes.push(b'_');
+            rest = tail;
+        } else {
+            let hex = std::str::from_utf8(rest.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &rest[2..];
+        }
+    }
+    let tenant = String::from_utf8(bytes).ok()?;
+    (encode_tenant_dir(&tenant) == dir).then_some(tenant)
 }
 
 #[cfg(test)]
@@ -670,6 +795,13 @@ mod tests {
         // パス区切り・親参照が残らないこと。
         for e in &encoded {
             assert!(!e.contains('/') && !e.contains('\\') && !e.contains(".."));
+        }
+        // 逆に戻せること。作れない名前は戻さないこと。
+        for (tenant, dir) in cases.iter().zip(&encoded) {
+            assert_eq!(decode_tenant_dir(dir).as_deref(), Some(*tenant));
+        }
+        for bad in ["a.b", "a_", "a_2", "a_zz", "a_2E", "_ff"] {
+            assert_eq!(decode_tenant_dir(bad), None, "{bad}");
         }
         assert_eq!(encode_tenant_dir("a.b"), "a_2eb");
         assert_eq!(encode_tenant_dir("a_b"), "a__b");

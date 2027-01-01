@@ -441,6 +441,17 @@ impl rag::vector_store::VectorStore for BrokenVectorStore {
     ) -> Result<Vec<rag::ScoredChunk>, rag::RagError> {
         Err(rag::RagError::Vector(BROKEN.into()))
     }
+    async fn list_chunks(
+        &self,
+        _ctx: &AuthContext,
+        _after: Option<Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<rag::IndexedChunk>, rag::RagError> {
+        unreachable!("テストでは使わない")
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, rag::RagError> {
+        unreachable!("テストでは使わない")
+    }
     async fn purge_tenant(&self, _tenant_id: &str) -> Result<(), rag::RagError> {
         Ok(())
     }
