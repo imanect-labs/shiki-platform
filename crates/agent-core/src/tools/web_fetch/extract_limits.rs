@@ -312,7 +312,10 @@ mod tests {
     fn costly_pages_skip_scoring_but_keep_the_text() {
         let paragraph = "<p>本文として十分な長さを持つ、ふつうの段落です。</p>";
         let page = |depth: usize| {
-            let body = paragraph.repeat(1_000);
+            let body = format!(
+                "{}<p><a href=\"next\">次</a><img src=\"/fig.png\" alt=\"図\"></p>",
+                paragraph.repeat(1_000)
+            );
             format!(
                 "<body>{}{body}{}</body>",
                 "<div>".repeat(depth),
@@ -321,12 +324,17 @@ mod tests {
         };
         assert!(can_score(&parse(&page(8)).0, 0));
         assert_eq!(extract(&page(8)).extractor, "readability");
-        let deep = page(MAX_DEPTH - 1);
+        let deep = page(MAX_DEPTH - 2);
         assert!(!can_score(&parse(&deep).0, 0));
         let article = extract(&deep);
         assert_eq!(article.extractor, "fallback");
         assert!(!article.clipped);
         assert_eq!(article.markdown.matches("ふつうの段落").count(), 1_000);
+        // 本文特定を省いても、リンクと画像は本文特定をしたときと同じ絶対 URL になる。
+        for markdown in [extract(&page(8)).markdown, article.markdown] {
+            assert!(markdown.contains("[次](https://example.com/next)"));
+            assert!(markdown.contains("![図](https://example.com/fig.png)"));
+        }
     }
 
     /// `BASE_BYTES` ちょうどの長さのページ（余りは文字で埋める）。

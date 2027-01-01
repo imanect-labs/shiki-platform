@@ -73,12 +73,15 @@ pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
     clean(&doc);
     // 隠し要素を落とした後に正規化する（隠した数式の注釈を本文へ昇格させない）。
     let math = extract_dom::prepare(&doc);
+    let can_score = extract_limits::can_score(&doc, html.len());
+    if !can_score {
+        // 本文特定が行うはずだった URL の解決を、省くときはここで行う。
+        extract_dom::resolve_urls(&doc, url);
+    }
     // フォールバック用に掃除済み HTML を退避する（Readability は Document を消費する）。
     let cleaned = doc.html().to_string();
 
-    let article = extract_limits::can_score(&doc, html.len())
-        .then(|| readability_article(doc, url))
-        .flatten();
+    let article = can_score.then(|| readability_article(doc, url)).flatten();
     if let Some(article) = article {
         let (markdown, pruned) = finish(&article.content, &math);
         if markdown.chars().count() >= MIN_EXTRACTED_CHARS {

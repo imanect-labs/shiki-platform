@@ -89,8 +89,14 @@ pub(super) fn render(page: &Page, opts: &RenderOpts<'_>) -> String {
 
 /// 規模と出所の 1 行（**こちらが生成した値だけ**・封筒の外に置ける）。
 fn stats_line(page: &Page, total_chars: usize) -> String {
+    // 本文の後ろの注記は、履歴を畳むと消える。残る先頭の行にも短く書く。
+    let clipped = if page.clipped {
+        "（抽出の上限で途中まで・残りは読めない）"
+    } else {
+        ""
+    };
     format!(
-        "本文 {total_chars} 字 | {}/{}/{}",
+        "本文 {total_chars} 字{clipped} | {}/{}/{}",
         page.kind, page.extractor, page.encoding
     )
 }
@@ -228,6 +234,24 @@ mod tests {
         assert!(head.contains("記事タイトル"), "{head}");
         assert!(head.contains("https://example.com/a"), "{head}");
         assert!(head.contains("市場規模"), "{head}");
+    }
+
+    /// 抽出の上限で切ったことは、畳んだ後に残る先頭 400 バイトにも入る（題名と節の一覧も残る）。
+    #[test]
+    fn clipped_status_survives_the_400_byte_fold() {
+        let mut p = page(DOC);
+        p.clipped = true;
+        let out = render(&p, &opts("https://example.com/a"));
+        let head = &out[..out.floor_char_boundary(400)];
+        assert!(before_envelope(&out).contains("途中まで"), "{head}");
+        for text in [
+            "途中まで",
+            "https://example.com/a",
+            "記事タイトル",
+            "市場規模",
+        ] {
+            assert!(head.contains(text), "{text}: {head}");
+        }
     }
 
     #[test]
