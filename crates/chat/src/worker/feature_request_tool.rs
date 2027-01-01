@@ -51,9 +51,9 @@ impl Tool for FeatureRequestDraftTool {
         serde_json::json!({"type":"object","properties":{
             "title":{"type":"string","minLength":1,"maxLength":200,"description":"欲しい機能をひとことで"},
             "goal":{"type":"string","minLength":1,"maxLength":2000,"description":"本人がやりたかったこと"},
-            "hoped_result":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。本人が言ったことだけ。言っていなければ空文字"},
-            "current_way":{"type":"string","maxLength":2000,"description":"本人が普段その作業をどうやっているか（例: 手で 1 件ずつ印刷している）。本人がこの会話で話したときだけ書く。ヘルプを調べたこと・見つからなかったことは書かない。話していなければ空文字（ふつうは空文字になる）"}},
-            "required":["title","goal","hoped_result","current_way"],"additionalProperties":false})
+            "hoped_result":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。本人が言ったことだけを書く。言っていなければ、この項目を省く"},
+            "current_way":{"type":"string","maxLength":2000,"description":"本人が普段その作業をどうやっているか（例: 手で 1 件ずつ印刷している）。本人がこの会話で話したときだけ書く。ヘルプを調べたこと・見つからなかったことは書かない。話していなければ、この項目を省く（ふつうは省く）"}},
+            "required":["title","goal"],"additionalProperties":false})
     }
     async fn call(
         &self,
@@ -66,7 +66,9 @@ impl Tool for FeatureRequestDraftTool {
         struct Input {
             title: String,
             goal: String,
+            #[serde(default)]
             hoped_result: String,
+            #[serde(default)]
             current_way: String,
         }
         let input: Input = serde_json::from_value(input)

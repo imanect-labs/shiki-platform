@@ -93,7 +93,7 @@ async fn offer(name: &str, searched: bool, sharing: bool, with_help: bool) -> Op
     let text = format!(
         "calltool:{} {}",
         agent_core::ToolName::FeatureRequestDraft.as_str(),
-        serde_json::json!({"title":"毎週まとめたい","goal":SECRET,"hoped_result":"","current_way":""})
+        serde_json::json!({"title":"毎週まとめたい","goal":SECRET})
     );
     let post = store
         .post_message(
@@ -175,6 +175,9 @@ async fn form_is_offered_after_help_search_without_leaking_the_input() {
     let report = run.service.get(&run.ctx, id, "test").await.unwrap();
     assert_eq!(report.status, shiki_bug_report::BugReportStatus::Draft);
     assert_eq!(report.content.symptom, SECRET);
+    // 本人が話していない欄は省かせるので、空で残る。
+    assert_eq!(report.content.expected_behavior, "");
+    assert_eq!(report.content.steps_tried, "");
     assert!(run
         .events
         .iter()
