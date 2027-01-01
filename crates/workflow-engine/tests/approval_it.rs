@@ -469,10 +469,11 @@ impl Env {
 
     /// `held` の接続が、ほかの接続を待たせるまで待つ。
     async fn wait_blocked_by(&self, held: &mut sqlx::Transaction<'static, sqlx::Postgres>) {
-        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut **held)
-            .await
-            .unwrap();
+        self.wait_blocked_by_pid(backend_pid(held).await).await;
+    }
+
+    /// `holder` の接続が、ほかの接続を待たせるまで待つ。
+    async fn wait_blocked_by_pid(&self, holder: i32) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let waiting: bool = sqlx::query_scalar(
@@ -1032,6 +1033,14 @@ async fn decisions_wait_for_short_ledger_updates() {
     env.forget_run(run).await;
 }
 
+/// `tx` の接続の pid（誰がその Tx を待っているかを見るのに使う）。
+async fn backend_pid(tx: &mut sqlx::Transaction<'static, sqlx::Postgres>) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
 /// 受付でない更新が続けて重なっても、待つのは合計で上限まで（待ちごとに数え直さない）。
 #[tokio::test]
 async fn the_ledger_wait_is_bounded_across_successive_updates() {
@@ -1040,43 +1049,71 @@ async fn the_ledger_wait_is_bounded_across_successive_updates() {
     let run = env.start(&approval_ir(None)).await;
     let a = env.candidate().await.approval().unwrap().approval_id;
     let bounded =
-        ApprovalStore::new(env.pool.clone()).with_row_wait(std::time::Duration::from_secs(3));
+        ApprovalStore::new(env.pool.clone()).with_row_wait(std::time::Duration::from_secs(8));
 
-    // 1 つ目の更新が行を持ち、2 つ目がその後ろで待つ。
+    // 1 つ目が行を持ち、2 つ目の更新がその後ろで、判断がさらにその後ろで待つ。1 つ目はロックだけにする: 更新だと
+    // 行の版が変わり、commit の後に 2 つ目と判断のどちらが新しい版を先に取るかが決まらない（判断が先に取ると、
+    // このテストは 2 つ目を待って止まる）。
     let mut first = env
-        .hold_ledger(a, "UPDATE workflow_approval SET reconciled_at = now() WHERE tenant_id = $1 AND approval_id = $2")
+        .hold_ledger(
+            a,
+            "SELECT 1 FROM workflow_approval WHERE tenant_id = $1 AND approval_id = $2 FOR UPDATE",
+        )
         .await;
+    let mut second = env.pool.begin().await.unwrap();
+    let second_pid = backend_pid(&mut second).await;
     let second = tokio::spawn({
-        let (pool, tenant) = (env.pool.clone(), env.tenant.clone());
+        let tenant = env.tenant.clone();
         async move {
-            let mut tx = pool.begin().await.unwrap();
             sqlx::query("UPDATE workflow_approval SET updated_at = now() WHERE tenant_id = $1 AND approval_id = $2")
                 .bind(&tenant)
                 .bind(a)
-                .execute(&mut *tx)
+                .execute(&mut *second)
                 .await
                 .unwrap();
-            tx
+            second
         }
     });
     env.wait_blocked_by(&mut first).await;
-
-    // 判断が待ち始めてから 2.5 秒で 1 つ目を終え、2 つ目は判断が答えるまで持ち続ける。待ちごとに数え直すと、
-    // 答えるのは 5.5 秒後になる。
     let started = std::time::Instant::now();
-    let release = async {
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-        first.commit().await.unwrap();
-        second.await.unwrap()
+    let mut deciding = tokio::spawn({
+        let tenant = env.tenant.clone();
+        async move { bounded.begin_decision(&tenant, a).await.unwrap() }
+    });
+    env.wait_blocked_by_pid(second_pid).await;
+
+    // 判断が待っているのを見届けてから 4 秒で 1 つ目を終え、2 つ目は判断が答えるまで持ち続ける。判断は、今度は
+    // 2 つ目の終わりを待つ。待ちごとに数え直すと、答えるのは 12 秒より後になる。
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    first.commit().await.unwrap();
+    // 判断が先に行を取っていたら、2 つ目はその Tx を待って終わらない。止まらずに、行を放してから落とす。
+    let second = tokio::select! {
+        tx = second => tx.unwrap(),
+        start = &mut deciding => {
+            if let workflow_engine::DecisionStart::Open(d) = start.unwrap() {
+                d.rollback().await.unwrap();
+                panic!("2 つ目の更新より先に、判断が行を取った");
+            }
+            panic!("2 つ目の更新が行を取る前に、判断が答えた");
+        }
     };
-    let (start, second) = tokio::join!(bounded.begin_decision(&env.tenant, a), release);
+    env.wait_blocked_by_pid(second_pid).await;
+    // 答えが返らなければ、2 つ目を持ったまま止まらずに落とす。
+    let start = tokio::time::timeout(std::time::Duration::from_secs(30), &mut deciding)
+        .await
+        .expect("判断が上限を過ぎても答えない")
+        .unwrap();
     let waited = started.elapsed();
-    assert!(matches!(
-        start.unwrap(),
-        workflow_engine::DecisionStart::Busy
-    ));
+    match start {
+        workflow_engine::DecisionStart::Busy => {}
+        workflow_engine::DecisionStart::Open(d) => {
+            d.rollback().await.unwrap();
+            panic!("2 つ目の更新が行を持っているのに、判断を受け付けた");
+        }
+        _ => panic!("待ち切れなければ「判断中」になる"),
+    }
     assert!(
-        waited < std::time::Duration::from_secs(5),
+        waited < std::time::Duration::from_secs(11),
         "待ちの合計が上限を超えた: {waited:?}"
     );
     second.rollback().await.unwrap();
