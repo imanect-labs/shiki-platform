@@ -121,24 +121,39 @@ pub(super) fn assemble(
     ports: &Ports,
     max: Size,
 ) -> Result<Layout, LayoutError> {
-    let (mut best, mut hidden) = once(g, p, routes, ports, max, &[])?;
-    let mut roomy = vec![false; g.frames.len()];
-    // 足した枠は次から重ならないので、多くても枠の数だけくり返せば終わる。
-    while !hidden.is_empty() {
+    make_room(g.frames.len(), |roomy| {
+        once(g, p, routes, ports, max, roomy)
+    })
+}
+
+/// 名前のまわりに余白を取れなかった枠に、名前だけの場所を足していく。
+///
+/// `once` は、場所を足す枠を受け取って、結果と、余白を取れなかった枠の番号を返す。版面に入らなければ `Err`。
+fn make_room<T, E>(
+    frames: usize,
+    mut once: impl FnMut(&[bool]) -> Result<(T, Vec<usize>), E>,
+) -> Result<T, E> {
+    let mut roomy = vec![false; frames];
+    let (mut best, mut hidden) = once(&roomy)?;
+    // 1 回ごとに、場所を足す枠が必ず増える。増えなければ抜けるので、多くても枠の数だけくり返せば終わる。
+    while hidden.iter().any(|&f| !roomy[f]) {
         let mut all = roomy.clone();
         for &f in &hidden {
             all[f] = true;
         }
-        let Ok(next) = once(g, p, routes, ports, max, &all) else {
+        let Ok(next) = once(&all) else {
             break;
         };
         roomy = all;
         (best, hidden) = next;
     }
-    // 全部は入らなければ、1 つずつ足して、重なりの減るものを残す。
+    // 全部は入らなければ、1 つずつ足して、重なりの減るものを残す。もう足してある枠は、そのままにする。
     for f in hidden.clone() {
+        if roomy[f] {
+            continue;
+        }
         roomy[f] = true;
-        match once(g, p, routes, ports, max, &roomy) {
+        match once(&roomy) {
             Ok(next) if next.1.len() < hidden.len() => (best, hidden) = next,
             _ => roomy[f] = false,
         }
@@ -585,4 +600,69 @@ fn widen(bands: &mut [Band], i: usize, tracks: usize, gap: f64) {
     } else {
         0.0
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::make_room;
+
+    /// `once` の代わり。場所を足す枠の数の上限 `most` を超えたら断り、余白を取れない枠は `hidden` で決める。
+    /// 結果には、場所を足した枠をそのまま返す。計算した回数も返す。
+    fn run(
+        frames: usize,
+        most: usize,
+        hidden: impl Fn(&[bool], usize) -> bool,
+    ) -> (Result<Vec<bool>, ()>, usize) {
+        let mut calls = 0;
+        let result = make_room(frames, |roomy| {
+            calls += 1;
+            assert!(calls <= 3 * frames + 1, "終わらない");
+            if roomy.iter().filter(|&&r| r).count() > most {
+                return Err(());
+            }
+            let left = (0..frames).filter(|&f| hidden(roomy, f)).collect();
+            Ok((roomy.to_vec(), left))
+        });
+        (result, calls)
+    }
+
+    #[test]
+    fn frames_get_room_until_every_name_is_clear() {
+        assert_eq!(run(3, 3, |_, _| false), (Ok(vec![false; 3]), 1));
+        assert_eq!(run(3, 3, |roomy, f| !roomy[f]), (Ok(vec![true; 3]), 2));
+        // 1 つ足すと、次の枠がふさがる。
+        let chain = |roomy: &[bool], f: usize| !roomy[f] && (f == 0 || roomy[f - 1]);
+        assert_eq!(run(4, 4, chain), (Ok(vec![true; 4]), 5));
+    }
+
+    /// 場所を足しても、また余白を取れない枠があっても、同じ計算をくり返さずに終わる。
+    #[test]
+    fn frames_that_stay_hidden_do_not_loop_forever() {
+        // どの枠も、足しても変わらない。
+        assert_eq!(run(3, 3, |_, _| true), (Ok(vec![true; 3]), 2));
+        // 枠 0 だけが、足しても変わらない。ほかの枠の場所は残る。
+        let first_stays = |roomy: &[bool], f: usize| f == 0 || !roomy[f];
+        assert_eq!(run(3, 3, first_stays), (Ok(vec![true; 3]), 2));
+        // 枠 0 は変わらず、枠 2 は後からふさがり、そこに足すと版面に入らない。足してある枠の場所は無くさない。
+        let later = |roomy: &[bool], f: usize| f == 0 || (f == 2 && roomy[0]);
+        assert_eq!(run(3, 1, later), (Ok(vec![true, false, false]), 4));
+    }
+
+    #[test]
+    fn only_frames_that_fit_get_room() {
+        // 全部には足せなければ、入る 1 つにだけ足す。
+        assert_eq!(
+            run(3, 1, |roomy, f| !roomy[f]),
+            (Ok(vec![true, false, false]), 5)
+        );
+        // 足しても重なりが減らない枠には、足さない。
+        let second_only = |roomy: &[bool], f: usize| f == 0 || !roomy[f];
+        assert_eq!(run(2, 1, second_only), (Ok(vec![false, true]), 4));
+    }
+
+    #[test]
+    fn a_figure_that_never_fits_is_refused() {
+        let result: Result<(), &str> = make_room(2, |_| Err("入らない"));
+        assert_eq!(result, Err("入らない"));
+    }
 }
