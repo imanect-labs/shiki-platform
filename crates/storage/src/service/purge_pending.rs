@@ -65,6 +65,36 @@ enum RowOutcome {
     Deferred,
 }
 
+/// 片付ける候補。
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    tenant_id: String,
+    org: String,
+    id: Uuid,
+}
+
+/// この回ではもう選ばないもの。
+#[derive(Default)]
+struct Skip {
+    ids: Vec<Uuid>,
+    /// `object` を残した組織（`orgs` と同じ並び）。
+    tenants: Vec<String>,
+    orgs: Vec<String>,
+}
+
+impl Skip {
+    fn defer(&mut self, row: Candidate) {
+        let known = self.tenants.iter().zip(&self.orgs);
+        if !known
+            .clone()
+            .any(|(t, o)| *t == row.tenant_id && *o == row.org)
+        {
+            self.tenants.push(row.tenant_id);
+            self.orgs.push(row.org);
+        }
+    }
+}
+
 impl StorageService {
     /// 完全削除の片付け待ちを古い行から片付ける（テナント横断の保守処理）。
     ///
@@ -72,18 +102,24 @@ impl StorageService {
     /// [`PurgeSweep::failed`] に数えて続ける。DB に届かない（行を取れない・失敗を書けない）ときだけ `Err` を返す。
     pub async fn sweep_purge_pending(&self) -> Result<PurgeSweep, StorageError> {
         let mut report = PurgeSweep::default();
-        let mut seen: Vec<Uuid> = Vec::new();
+        let mut skip = Skip::default();
         let mut tried = 0;
         while tried < MAX_ROWS_PER_CYCLE {
-            let candidates = self.purge_candidates(&seen).await?;
+            let candidates = self.purge_candidates(&skip).await?;
             if candidates.is_empty() {
                 break;
             }
-            for (tenant_id, id) in candidates {
-                seen.push(id);
-                if tried < MAX_ROWS_PER_CYCLE && self.sweep_row(&tenant_id, id, &mut report).await?
-                {
-                    tried += 1;
+            for row in candidates {
+                skip.ids.push(row.id);
+                if tried >= MAX_ROWS_PER_CYCLE {
+                    break;
+                }
+                let Some(deferred) = self.sweep_row(&row, &mut report).await? else {
+                    continue;
+                };
+                tried += 1;
+                if deferred {
+                    skip.defer(row);
                 }
             }
         }
@@ -92,19 +128,26 @@ impl StorageService {
 
     /// 片付ける候補を古い順に選ぶ（ロックは取らない）。
     ///
-    /// hold のある組織の `object` は外す。選ぶと 1 回の上限を使い切り、ほかの組織の片付けが止まる。ここを通った後に
-    /// 取られた hold は、削除の直前の確かめ（`reclaim_unreferenced_raw`）が拾う。
-    async fn purge_candidates(&self, seen: &[Uuid]) -> Result<Vec<(String, Uuid)>, StorageError> {
+    /// 消せない組織の `object` は外す。選ぶと 1 回の上限を使い切り、ほかの組織の片付けが止まる。hold のある組織は
+    /// 表から、GC などで組織のロックを取れなかった組織は `skip` から分かる。ここを通った後に取られた hold は、
+    /// 削除の直前の確かめ（`reclaim_unreferenced_raw`）が拾う。
+    async fn purge_candidates(&self, skip: &Skip) -> Result<Vec<Candidate>, StorageError> {
         let mut tx = begin_cross_tenant_tx(&self.db, PURPOSE).await?;
+        // querylint: allow(scope/missing-predicate) テナントを横断する保守の掃除・begin_cross_tenant_tx で RLS を迂回する
         // tenant-sql: allow(テナントを横断する保守の掃除・begin_cross_tenant_tx で RLS を迂回する)
         let rows = sqlx::query_as(
-            "SELECT p.tenant_id, p.id FROM storage_purge_pending p \
+            "SELECT p.tenant_id, p.org, p.id FROM storage_purge_pending p \
              WHERE NOT (p.id = ANY($1)) \
-               AND NOT (p.kind = 'object' AND EXISTS (SELECT 1 FROM blob_storage_hold h \
-                 WHERE h.tenant_id = p.tenant_id AND h.org = p.org AND h.expires_at > now())) \
-             ORDER BY p.created_at LIMIT $2",
+               AND NOT (p.kind = 'object' AND (\
+                 EXISTS (SELECT 1 FROM blob_storage_hold h \
+                   WHERE h.tenant_id = p.tenant_id AND h.org = p.org AND h.expires_at > now()) \
+                 OR EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS d(tenant_id, org) \
+                   WHERE d.tenant_id = p.tenant_id AND d.org = p.org))) \
+             ORDER BY p.created_at LIMIT $4",
         )
-        .bind(seen)
+        .bind(&skip.ids)
+        .bind(&skip.tenants)
+        .bind(&skip.orgs)
         .bind(CANDIDATES_PER_SCAN)
         .fetch_all(&mut *tx)
         .await?;
@@ -112,26 +155,26 @@ impl StorageService {
         Ok(rows)
     }
 
-    /// 候補の 1 行を押さえて片付ける。ほかのレプリカが処理中か、もう片付いていれば `false`。
+    /// 候補の 1 行を押さえて片付ける。ほかのレプリカが処理中か、もう片付いていれば `None`、消せずに残したかを `Some` で返す。
     async fn sweep_row(
         &self,
-        tenant_id: &str,
-        id: Uuid,
+        candidate: &Candidate,
         report: &mut PurgeSweep,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<bool>, StorageError> {
         let mut tx = begin_cross_tenant_tx(&self.db, PURPOSE).await?;
         let row: Option<PurgeRow> = sqlx::query_as(
             "SELECT tenant_id, id, org, kind, node_id, node_kind, sha256, object_key \
-                 FROM storage_purge_pending WHERE tenant_id = $1 AND id = $2 \
-                 FOR UPDATE SKIP LOCKED",
+             FROM storage_purge_pending WHERE tenant_id = $1 AND org = $2 AND id = $3 \
+             FOR UPDATE SKIP LOCKED",
         )
-        .bind(tenant_id)
-        .bind(id)
+        .bind(&candidate.tenant_id)
+        .bind(&candidate.org)
+        .bind(candidate.id)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
             tx.rollback().await?;
-            return Ok(false);
+            return Ok(None);
         };
 
         // 片付けは savepoint の中で行う。DB の誤りで Tx が壊れても、失敗を同じ Tx に書ける。
@@ -149,6 +192,7 @@ impl StorageService {
                 }
             }
         };
+        let deferred = matches!(outcome, Ok(RowOutcome::Deferred));
         match outcome {
             Ok(RowOutcome::Deferred) => report.deferred += 1,
             Ok(RowOutcome::Done) => {
@@ -182,7 +226,7 @@ impl StorageService {
             }
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(deferred))
     }
 
     /// 1 行を片付ける（`conn` は掃除の Tx の savepoint）。

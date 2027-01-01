@@ -4241,13 +4241,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "storage_purge_pending",
-      "fingerprint": "431b8d5f7263445b"
-    },
-    {
-      "path": "crates/storage/src/service/purge_pending.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "storage_purge_pending",
       "fingerprint": "5bda42856798619e"
     },
     {
