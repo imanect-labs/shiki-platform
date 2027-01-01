@@ -41,6 +41,7 @@ impl StorageService {
             return Ok(HashMap::new());
         }
         let want: Vec<Uuid> = ids.iter().map(|(id, _)| *id).collect();
+        let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
         let rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
             "SELECT id, kind, name, content_type FROM node \
              WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL",
@@ -48,8 +49,9 @@ impl StorageService {
         .bind(&want)
         .bind(ctx.org())
         .bind(ctx.tenant_id())
-        .fetch_all(&self.db)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         // 求めた種類と違うもの（フォルダーの欄に入ったファイルの id など）は見えないものと同じに扱う。
         let rows: Vec<(Uuid, NodeKind, String, Option<String>)> = rows
             .into_iter()
@@ -93,5 +95,38 @@ impl StorageService {
                 )
             })
             .collect())
+    }
+
+    /// [`Self::node_labels`] から、**期限の切れた共有リンクがまだ外されていない**ものも除く（自分と祖先のリンクを見る）。
+    ///
+    /// AI へ渡す案内のように、名前が無くても困らず、期限の直後に見せたくない用途に使う。リンクを外すのは失効の
+    /// タイマーの仕事なので、ここでは何も書き換えない（監査の残らない失効を起こさない・途中で打ち切っても安全）。
+    /// ほかの共有で見える人からも、タイマーが外すまでの短い間は見えなくなる（見せない側に倒す）。
+    pub async fn node_labels_without_expired_links(
+        &self,
+        ctx: &AuthContext,
+        ids: &[(Uuid, NodeKind)],
+    ) -> Result<HashMap<Uuid, NodeLabel>, StorageError> {
+        let want: Vec<Uuid> = ids.iter().map(|(id, _)| *id).collect();
+        let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
+        let expired: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT c.descendant FROM node_closure c \
+             JOIN node_share_link l \
+               ON l.node_id = c.ancestor AND l.tenant_id = $1 AND l.org = $2 \
+             WHERE c.tenant_id = $1 AND c.org = $2 AND c.descendant = ANY($3) \
+               AND l.revoked_at IS NULL AND l.expires_at IS NOT NULL AND l.expires_at <= now()",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(&want)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let fresh: Vec<(Uuid, NodeKind)> = ids
+            .iter()
+            .filter(|(id, _)| !expired.contains(id))
+            .copied()
+            .collect();
+        self.node_labels(ctx, &fresh).await
     }
 }

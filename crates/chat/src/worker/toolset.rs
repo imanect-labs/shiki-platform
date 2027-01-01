@@ -24,15 +24,16 @@ impl ChatWorker {
         skills: &[crate::skill::AppliedSkill],
         attachments: &[AttachmentRef],
         user_urls: Vec<url::Url>,
-        retrieval: &Arc<agent_core::RetrievalRecorder>,
+        sink: &super::sink::WorkerSink,
     ) -> Result<Vec<Arc<dyn Tool>>, crate::ChatError> {
         let mut tools = self
-            .core_tools(skills, attachments, run, user_urls, retrieval)
+            .core_tools(skills, attachments, run, user_urls, sink.retrieval())
             .await?;
         // AI ワークフロー編集（説明文に発話ユーザーのモデル一覧を載せる・Task 10.13）と、ワークフローを探すツール。
         self.push_workflow_tools(&mut tools, ctx, run).await;
         // skill ツール（カタログ引き・#344 Task 10.11）。
-        self.push_skill_tool(&mut tools, ctx, run, skills).await;
+        self.push_skill_tool(&mut tools, ctx, run, skills, sink.hinted())
+            .await;
         // AI ドキュメント共同編集（ノート/スライド・Task 11P.4/11.3）＋下書き系＋Office 編集/CSV。
         self.push_collab_tools(&mut tools);
         self.push_office_and_csv_tools(&mut tools);
@@ -488,6 +489,7 @@ impl ChatWorker {
         tools: &mut Vec<Arc<dyn Tool>>,
         run: &ClaimedRun,
         cancel: Arc<std::sync::atomic::AtomicBool>,
+        hinted: crate::skill_places::hinted::Hinted,
     ) {
         /// 子が使えるツール（調査に必要な読み取りだけ）。ここに破壊系を足さないこと。
         const CHILD_TOOLS: [agent_core::ToolName; 9] = [
@@ -521,7 +523,7 @@ impl ChatWorker {
         let (run_id, fencing) = (run.run_id, run.fencing_token);
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                let kind = super::stream_map::to_child_stream_kind(&event);
+                let kind = super::stream_map::to_child_stream_kind(&hinted.hide(event));
                 if store
                     .append_stream_event(run_id, fencing, &kind)
                     .await
@@ -561,6 +563,7 @@ impl ChatWorker {
         ctx: &AuthContext,
         run: &ClaimedRun,
         skills: &[crate::skill::AppliedSkill],
+        hinted: &crate::skill_places::hinted::Hinted,
     ) {
         let (Some(artifacts), Some(catalog)) = (&self.skill_artifacts, &self.skill_catalog) else {
             return;
@@ -591,6 +594,7 @@ impl ChatWorker {
                     artifacts.clone(),
                     self.db.clone(),
                     self.places_storage().cloned(),
+                    hinted.clone(),
                     run,
                     entries,
                 ) {

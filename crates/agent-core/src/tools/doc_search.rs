@@ -38,7 +38,7 @@ const NO_RESULTS: &str = "検索結果はありませんでした（権限内に
 /// 検索フォルダと交わらない など）で文を変えると、見られない文書の存在を知らせてしまう。
 const NO_RESULTS_NARROWED: &str =
     "指定した folder_ids / file_ids の中に、検索結果はありませんでした（権限内に該当文書なし）。\
-     ほかの場所にある可能性があるので、folder_ids / file_ids を省いて探し直す。";
+     ほかの場所にある可能性がある。使う資料を限定する指示が無ければ、folder_ids / file_ids を省いて探し直す。";
 
 /// モデルが 1 回の検索で求められる件数の上限。設定の `max_top_k`（API 向け・既定 50）より
 /// 小さく抑える: 観測は丸ごとコンテキストに載るので、50 件だと 1 回で数万トークンになり得る。
@@ -185,7 +185,8 @@ fn context_text(results: &[SearchResult], for_tool: bool) -> String {
     // 引用の書き方を結果と一緒に示す（モデルは番号の書式を結果から真似る）。
     let mut s = if all_low {
         let next = if for_tool {
-            "言い換える → mode を keyword にする → 絞り込みを外す、の順で探し直し、\
+            "言い換える → mode を keyword にする → 絞り込みを外す（使う資料を限定する指示があれば外さない）、\
+             の順で探し直し、\
              それでも見つからなければ見つからなかったと伝える"
         } else {
             "低い結果だけを根拠に断定せず、見つからなかった可能性も伝える"
@@ -325,7 +326,7 @@ const DESCRIPTION: &str =
      省けば、読める文書の全体から探す。絞り込み専用で、読める範囲は広がらない。\n\
      - top_k: 返す件数（既定 8）。一覧を作る・網羅的に集めるときだけ増やす。\n\
      各結果には関連度（高 / 中 / 低）が付く。関連度が低い結果しか無いときは、言い換える → \
-     keyword にする → 絞り込みを外す、の順で探し直す。低い結果だけを根拠に断定しない。";
+     keyword にする → 絞り込みを外す（使う資料を限定する指示があれば外さない）、の順で探し直す。低い結果だけを根拠に断定しない。";
 /// `doc_read` があるときだけ説明の末尾に足す案内。
 const DOC_READ_HINT: &str =
     "\n断片だけでは判断できないとき（条文の全体・表の続き・前後の条件）は、\
@@ -512,7 +513,8 @@ impl Tool for DocSearchTool {
                 None => AuditTrail::from(trace_id),
             }
             .with_caller(rag::SearchCaller::DocSearch)
-            .with_source(self.source),
+            .with_source(self.source)
+            .with_requested(&input.narrow),
         )
         .await?;
         note(slot, &result);

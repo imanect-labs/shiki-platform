@@ -341,13 +341,12 @@ impl ChatWorker {
         )
         .await?;
         // skill が参考にするフォルダ・ファイルの名前は、発話した本人の権限で引く（束の権限は使わない）。
-        let trace = run.trace_id.as_deref();
-        crate::skill_places::attach(self.places_storage(), ctx, &mut skills, trace).await;
+        crate::skill_places::attach(self.places_storage(), ctx, &mut skills, sink.hinted()).await;
 
         // 提示ツール一式（共通＋ワークフロー・skill・ドキュメント/Office/CSV・データ）は
         // worker/toolset.rs に集約する。自律専用のツールは下で足す。
         let mut tools = self
-            .base_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
+            .base_tools(ctx, run, &skills, &attachments, user_urls, sink)
             .await?;
 
         let input_preview = history.last().map(message_preview).unwrap_or_default();
@@ -390,7 +389,7 @@ impl ChatWorker {
                 // 委譲（#391）は**自律プロファイルのみ**。子へ渡す read-only の allowlist は
                 // ここまでに積んだツールから拾うため、必ず他のツールを積んだ後に呼ぶ。
                 // cancel を共有して run 停止で子も止める。
-                self.push_subagent_tool(&mut tools, run, cancel.clone());
+                self.push_subagent_tool(&mut tools, run, cancel.clone(), sink.hinted().clone());
                 // 実行前フェーズの門（#400）: skill が `plan_first` を宣言した variant で
                 // 起動された run は、計画が承認されるまで**調査系ツールを提示しない**。
                 // ツールを積み終えた後に絞る（提示の最終形に対して効かせる）。
@@ -488,6 +487,16 @@ impl ChatWorker {
         let mut resume = resume_state(run, sink).await?;
         if let Some(checkpoint) = resume.as_mut() {
             super::history_images::refresh_checkpoint_images(checkpoint, &history);
+            // skill の案内も、保存したときではなく今の権限で引き直す（見られなくなった場所を渡さない）。
+            let storage = self.places_storage();
+            crate::skill_places::hinted::refresh_checkpoint(
+                storage,
+                ctx,
+                &skills,
+                sink.hinted(),
+                checkpoint,
+            )
+            .await;
         }
 
         let approver_ref = approver.as_ref().map(|a| a as &dyn agent_core::Approver);

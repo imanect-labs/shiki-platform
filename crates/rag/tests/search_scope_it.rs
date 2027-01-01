@@ -548,34 +548,39 @@ async fn search_narrowed_within_rechecks_the_tree_and_audits_empty_intersection(
     let got: Vec<Uuid> = out.results.iter().map(|r| r.file_id).collect();
     assert_eq!(got, vec![stays], "絞り込み先も検索時点の木で確かめる");
 
-    // 交わらない絞り込み → 0 件。監査は残る。
-    let before: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'rag.search'",
-    )
-    .bind(ctx.tenant_id())
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
-    let out = svc
-        .search_narrowed_within(
-            ctx,
-            query,
-            Some(5),
-            SearchMode::Dense,
-            &[&folders(&[b]), &folders(&[c])],
-            None,
+    // 監査には、実際に検索した範囲（交差）と、モデルが指定した範囲の両方が残る。交差で一部が消えても、
+    // 交わらず 0 件（検索しない）でも、指定は消えない。
+    for (bound, asked, searched) in [
+        (folders(&[b]), folders(&[a]), vec![b]),
+        (folders(&[b]), folders(&[a, c]), vec![b]),
+        (folders(&[b]), folders(&[c]), vec![]),
+    ] {
+        let out = svc
+            .search_narrowed_within(
+                ctx,
+                query,
+                Some(5),
+                SearchMode::Dense,
+                &[&bound, &asked],
+                rag::AuditTrail::default().with_requested(&asked),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.results.is_empty(), searched.is_empty());
+        let audited: serde_json::Value = sqlx::query_scalar(
+            "SELECT metadata FROM audit_log \
+             WHERE tenant_id = $1 AND action = 'rag.search' ORDER BY id DESC LIMIT 1",
         )
+        .bind(ctx.tenant_id())
+        .fetch_one(&env.pool)
         .await
         .unwrap();
-    assert!(out.results.is_empty());
-    let after: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'rag.search'",
-    )
-    .bind(ctx.tenant_id())
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
-    assert_eq!(after, before + 1, "交差が空でも rag.search を監査に残す");
+        assert_eq!(audited["scope"]["folders"], serde_json::json!(searched));
+        assert_eq!(
+            audited["requested_scope"]["folders"],
+            serde_json::json!(asked.folders)
+        );
+    }
 
     // 空の絞り込みは捨てる（残らなければ、読める全体を探す）。
     let out = svc

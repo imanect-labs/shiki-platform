@@ -22,6 +22,7 @@ mod isolated_db;
 mod rag_common;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +47,8 @@ use uuid::Uuid;
 
 /// 発話の先頭に付ける台本の印。後ろは `[{"name": …, "args": …}]`。
 const SCRIPT: &str = "SCRIPT:";
+/// 台本の中で、生成をいったん止める印（台本の最後に置く）。
+const WAIT: &str = "WAIT";
 const QUERY: &str = "本文";
 const DENIED: &str = "指定された文書にアクセスできません";
 /// 絞った検索が 0 件のときの文（見られない場所・検索フォルダの外・本当に無い、を区別しない）。
@@ -117,7 +120,9 @@ impl AuthzClient for Authz {
 type Requests = Arc<Mutex<Vec<Value>>>;
 
 /// 発話の台本どおりにツールを 1 つずつ呼び、尽きたら「終わり」と答えるモック。受け取った要求を控える。
-async fn scripted_provider() -> (String, Requests) {
+///
+/// 台本の [`WAIT`] では、`open` が立つまで 429 を返す（run が再試行の待ちに入り、続きから再開する）。
+async fn scripted_provider(open: Arc<AtomicBool>) -> (String, Requests) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let requests: Requests = Arc::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -125,7 +130,7 @@ async fn scripted_provider() -> (String, Requests) {
     let seen = Arc::clone(&requests);
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let seen = Arc::clone(&seen);
+            let (seen, open) = (Arc::clone(&seen), Arc::clone(&open));
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 65536];
@@ -143,6 +148,11 @@ async fn scripted_provider() -> (String, Requests) {
                     }
                 };
                 let delta = next_delta(&body);
+                if delta["wait"] == true && !open.load(Ordering::SeqCst) {
+                    let resp = "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
                 seen.lock().unwrap().push(body);
                 let sse = format!(
                     "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -173,6 +183,7 @@ fn next_delta(body: &Value) -> Value {
         .unwrap_or_default();
     let done = tool_results(body).len();
     match script.get(done).filter(|_| body["tools"].is_array()) {
+        Some(call) if call["name"] == WAIT => json!({ "content": "終わり", "wait": true }),
         Some(call) => json!({ "tool_calls": [{ "index": 0, "id": format!("call_{done}"),
             "type": "function",
             "function": { "name": call["name"], "arguments": call["args"].to_string() } }] }),
@@ -222,6 +233,7 @@ struct World {
     artifacts: Arc<artifact::ArtifactStore>,
     vector: Arc<FakeVectorStore>,
     requests: Requests,
+    open: Arc<AtomicBool>,
     inside: Uuid,
     outside: Uuid,
     hidden: Uuid,
@@ -276,7 +288,8 @@ impl World {
             Duration::from_secs(60),
             1024,
         ));
-        let (base_url, requests) = scripted_provider().await;
+        let open = Arc::new(AtomicBool::new(false));
+        let (base_url, requests) = scripted_provider(Arc::clone(&open)).await;
         let worker = ChatWorker::new(
             pool.clone(),
             store.clone(),
@@ -318,6 +331,7 @@ impl World {
             artifacts,
             vector,
             requests,
+            open,
             inside: Uuid::nil(),
             outside: Uuid::nil(),
             hidden: Uuid::nil(),
@@ -506,7 +520,18 @@ impl World {
             )
             .await
             .unwrap();
-        let mut rx = self.store.event_stream(self.ctx.tenant_id(), res.run_id, 0);
+        self.finished(res.run_id).await;
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .rfind(|r| system(r).contains("あなたはアシスタントです。"))
+            .cloned()
+            .expect("モデルが呼ばれること")
+    }
+
+    /// run が終わるまで待つ。
+    async fn finished(&self, run_id: Uuid) {
+        let mut rx = self.store.event_stream(self.ctx.tenant_id(), run_id, 0);
         loop {
             let next = tokio::time::timeout(Duration::from_secs(60), rx.next())
                 .await
@@ -517,12 +542,6 @@ impl World {
                 _ => {}
             }
         }
-        let requests = self.requests.lock().unwrap();
-        requests
-            .iter()
-            .rfind(|r| system(r).contains("あなたはアシスタントです。"))
-            .cloned()
-            .expect("モデルが呼ばれること")
     }
 
     /// `rag.search` の監査に残った、実際に検索した範囲（新しい順）。
@@ -624,6 +643,32 @@ async fn pinned_places_are_a_hint_and_never_a_limit() {
     assert_eq!(scopes[1]["folders"], json!(visible));
     assert_eq!(scopes[2], Value::Null);
 
+    // 画面へのイベントと保存したメッセージ（共有の相手・分岐・次の発話が読む）には、案内の ID も節も残らない。
+    let saved: String = sqlx::query_scalar(
+        "SELECT string_agg(content::text, '') FROM message WHERE thread_id = $1 AND role = 'assistant'",
+    )
+    .bind(thread)
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    let streamed: String = sqlx::query_scalar(
+        "SELECT string_agg(e.payload::text, '') FROM generation_event e \
+         JOIN generation_run r ON r.run_id = e.run_id \
+         WHERE r.thread_id = $1 AND e.type IN ('tool_call', 'tool_result')",
+    )
+    .bind(thread)
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    for text in [&saved, &streamed] {
+        assert!(text.contains("doc_search") && text.contains("規程に基づいて答える。"));
+        assert!(
+            !text.contains("参考にする場所\\n") && !text.contains("中のフォルダー"),
+            "{text}"
+        );
+        assert!(!text.contains(&visible[5].to_string()) && !text.contains(&w.hidden.to_string()));
+    }
+
     // 案内: 見られるものだけ。見られない・消えたものは ID も名前も出ない。
     let sys = system(&last);
     let hint = places_section(&sys).expect("ピンの system に案内がある");
@@ -706,6 +751,156 @@ async fn bundled_skill_places_use_the_speakers_own_permission() {
     let hint = places_section(&sys).expect("案内がある");
     assert!(hint.contains(&w.inside.to_string()));
     assert!(!sys.contains(&w.hidden.to_string()) && !sys.contains("見えないフォルダー"));
+}
+
+/// 途中で読み込んだスキルの案内は、共有が外れた後の発話に残らない（前の発話の作業記録にも入らない）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn places_seen_in_an_earlier_turn_are_gone_after_revocation() {
+    let Some(w) = World::new(false).await else {
+        return;
+    };
+    w.skill("kitei", &[w.inside], &[]).await;
+    let thread = w.thread(&[], None).await;
+    let load = json!({ "name": "skill", "args": { "name": "kitei" } });
+    let script = json!([load, search(json!({ "folder_ids": [w.inside] }))]);
+    let first = w.say(thread, &script).await;
+    let got = tool_results(&first);
+    assert!(got[0].contains("中のフォルダー") && got[0].contains(&w.inside.to_string()));
+
+    w.deny(ObjectType::Folder, w.inside);
+    w.deny(ObjectType::File, w.file_in);
+    // 参考にした文書の検索結果（folder_id を含む）は別の経路なので、スキルを読み直した結果だけを見る。
+    let second = w.say(thread, &json!([load])).await;
+    let results = tool_results(&second);
+    assert!(
+        results[0].contains("規程に基づいて答える。"),
+        "{}",
+        results[0]
+    );
+    assert!(!results[0].contains("参考にする場所"), "{}", results[0]);
+    let log: String = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(content)
+        .filter(|t| t.contains("<work_log>"))
+        .collect();
+    assert!(
+        log.contains("- skill") && log.contains("- doc_search"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("中のフォルダー") && !log.contains("## このスキルが"),
+        "{log}"
+    );
+    let call = log.lines().find(|l| l.starts_with("- doc_search")).unwrap();
+    let args = call.split(" → ").next().unwrap();
+    assert!(!args.contains(&w.inside.to_string()), "{args}");
+}
+
+/// 途中で止まった run の再開でも、保存した文脈の案内を今の権限で引き直す。止まっている間に共有が外れた場所は、
+/// 名前も ID もモデルに渡らない（前に自分で渡した引数からも消える）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_run_drops_places_revoked_while_it_waited() {
+    let Some(w) = World::new(false).await else {
+        return;
+    };
+    // 途中で読むスキルは A・B を、ピンするスキルは C を参考にする。A と C の共有が、待っている間に外れる。
+    let a = w.folder("参考 A").await;
+    let b = w.folder("参考 B").await;
+    let c = w.folder("参考 C").await;
+    w.skill("loaded", &[a, b], &[]).await;
+    let pin = w.skill("pinned", &[c], &[]).await;
+    let thread = w.thread(&[pin], None).await;
+    let script = json!([
+        { "name": "skill", "args": { "name": "loaded" } },
+        search(json!({ "folder_ids": [a, b, c] })),
+        { "name": WAIT },
+    ]);
+    let text = format!("{QUERY} {SCRIPT}{script}");
+    let res = w
+        .store
+        .post_message(
+            &w.ctx,
+            thread,
+            &text,
+            &[],
+            None,
+            Some(true),
+            true,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    // 生成が断られて、再試行の待ち（30 秒）に戻るまで待つ。処理中の可視期限（120 秒）とは長さで見分ける。
+    let waiting = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM job_queue WHERE payload->>'run_id' = $1 \
+             AND visible_at - now() BETWEEN interval '20 seconds' AND interval '45 seconds')",
+        )
+        .bind(res.run_id.to_string())
+        .fetch_one(&w.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), waiting)
+        .await
+        .expect("再試行の待ちに戻る");
+    let saved: Value =
+        sqlx::query_scalar("SELECT checkpoint FROM generation_run WHERE run_id = $1")
+            .bind(res.run_id)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+    assert!(
+        saved.to_string().contains("参考 A"),
+        "保存した文脈には案内がある"
+    );
+
+    w.deny(ObjectType::Folder, a);
+    w.deny(ObjectType::Folder, c);
+    w.requests.lock().unwrap().clear();
+    w.open.store(true, Ordering::SeqCst);
+    sqlx::query(
+        "UPDATE generation_run SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+    )
+    .bind(res.run_id)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE job_queue SET visible_at = now() WHERE payload->>'run_id' = $1")
+        .bind(res.run_id.to_string())
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    w.finished(res.run_id).await;
+
+    let requests = w.requests.lock().unwrap();
+    let request = requests
+        .iter()
+        .rfind(|r| system(r).contains("あなたはアシスタントです。"))
+        .expect("再開した要求");
+    let got = tool_results(request);
+    assert_eq!(got.len(), 2, "済んだ呼び出しはやり直さない: {got:#?}");
+    // 台本（利用者の発話）には ID が書いてあるので、それ以外を見る。
+    let messages = request["messages"].as_array().unwrap().iter();
+    let whole: String = messages
+        .filter(|m| m["role"] != "user")
+        .map(Value::to_string)
+        .collect();
+    for gone in [
+        a.to_string(),
+        c.to_string(),
+        "参考 A".into(),
+        "参考 C".into(),
+    ] {
+        assert!(!whole.contains(&gone), "{gone} は渡さない");
+    }
+    assert!(got[0].contains(&b.to_string()) && got[0].contains("参考 B"));
 }
 
 /// スキルごとに、自分のフォルダーだけが並ぶ。指定の無いスキルには案内が付かない。
