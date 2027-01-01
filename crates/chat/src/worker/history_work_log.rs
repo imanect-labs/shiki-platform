@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn ui_reference_is_not_recorded() {
         let find = [
-            call("a", "drive.find", serde_json::json!({"query": "本票"})),
+            call("a", "drive.find", serde_json::json!({"query": "売上"})),
             result("a", true, "id: 1111"),
         ];
         let reference = [
