@@ -266,3 +266,108 @@ test("取り直しに失敗しても表示中の一覧は残り、失敗とも�
   await page.waitForTimeout(1_500);
   expect(asked).toBe(before);
 });
+
+test("見えない会話ばかりで取り直しが途中で止まっても、読み込み済みの行は消えず、続きから照合する（#649）", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  await page.clock.install();
+  // 上限に届いた人の応答: 1 往復で候補を 10 ずつ見て、見える会話だけを返す（続きの位置は見た所まで）。
+  const base = Date.now();
+  const CANDIDATES = 200;
+  let visible = new Map([3, 58, 70].map((n) => [n, `共有の会話 ${n} 番`]));
+  let asked = 0;
+  await page.route(LIST, (route) => {
+    asked += 1;
+    const from = Number(new URL(route.request().url()).searchParams.get("cursor")?.slice(1) ?? 0);
+    const to = from + 10;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [...visible]
+          .filter(([n]) => n > from && n <= to)
+          .sort(([a], [b]) => a - b)
+          .map(([n, title]) => ({
+            id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+            title,
+            owner_name: "Alice",
+            my_role: "viewer",
+            updated_at: new Date(base - n * 60_000).toISOString(),
+          })),
+        next_cursor: to < CANDIDATES ? `c${to}` : null,
+      }),
+    });
+  });
+  const row = (n: number) => page.getByText(`共有の会話 ${n} 番`);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "共有された会話" }).click();
+  // 3 番は初めの 5 往復、58・70 番は次の 5 往復で見つかる。その次は 0 件なので「さらに読み込む」で止まる。
+  await expect(row(70)).toHaveCount(1);
+  await expect(page.getByText("続きはまだ見つかっていません。")).toBeVisible();
+
+  // 1 回目の取り直しは 50 番まで: 新しい行は出るが、その先の行は確かめていないので残す。
+  visible = new Map([
+    [1, "共有の会話 1 番"],
+    [3, "共有の会話 3 番"],
+    [55, "共有の会話 55 番"],
+    [70, "共有の会話 70 番"],
+  ]);
+  const before = asked;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(row(1)).toHaveCount(1);
+  for (const n of [3, 58, 70]) await expect(row(n)).toHaveCount(1);
+  await expect(row(55)).toHaveCount(0);
+  expect(asked - before).toBe(5);
+
+  // 間隔を空けた次の回は続きから照合し、外れた 58 番が消えて、途中に増えた 55 番が出る。
+  await page.clock.fastForward(31_000);
+  await expect(row(55)).toHaveCount(1);
+  await expect(row(58)).toHaveCount(0);
+  for (const n of [1, 3, 70]) await expect(row(n)).toHaveCount(1);
+  expect(asked - before).toBeLessThanOrEqual(10);
+});
+
+test("読み込み済みが 1 回の取り直しの量（500 件）を超えても、一覧は短くならない（#649）", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  await page.clock.install();
+  const base = Date.now();
+  let shared = Array.from({ length: 560 }, (_, i) => i + 1);
+  let bulk = true;
+  await page.route(LIST, (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const after = Number(q.get("cursor")?.slice(1) ?? 0);
+    const rest = shared.filter((n) => n > after);
+    // 初めの読み込みだけ 1 回で多く返し、下までスクロールする手間を省く。
+    const got = rest.slice(0, bulk ? 560 : Number(q.get("limit")));
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: got.map((n) => ({
+          id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+          title: `共有の会話 ${n} 番`,
+          owner_name: "Alice",
+          my_role: "viewer",
+          updated_at: new Date(base - n * 60_000).toISOString(),
+        })),
+        next_cursor: rest.length > got.length ? `c${got[got.length - 1]}` : null,
+      }),
+    });
+  });
+  const rows = page.getByText(/^共有の会話 \d+ 番$/);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "共有された会話" }).click();
+  await expect(rows).toHaveCount(560);
+
+  bulk = false;
+  shared = shared.filter((n) => n !== 10 && n !== 540);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  // 1 回目: 見た範囲の 10 番だけが消え、まだ見ていない 501 番より後ろは残る。
+  await expect(rows).toHaveCount(559);
+  await expect(page.getByText("共有の会話 540 番")).toHaveCount(1);
+  await page.clock.fastForward(31_000);
+  await expect(rows).toHaveCount(558);
+  await expect(page.getByText("共有の会話 540 番")).toHaveCount(0);
+});
