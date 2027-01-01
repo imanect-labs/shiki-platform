@@ -71,7 +71,11 @@ async fn serve_recording() -> (String, Seen) {
             ));
             Json(serde_json::json!({
                 "status": "ok",
-                "result": {"exists": true},
+                "result": {
+                    "exists": true,
+                    "collections": [{"name": "rag_chunks__m"}, {"name": "unrelated"}],
+                    "count": 3,
+                },
                 "blocks": [],
                 "used_ocr": false,
                 "vectors": [[0.1, 0.2]],
@@ -128,6 +132,8 @@ async fn exercise_qdrant(store: &QdrantVectorStore) {
         .await
         .unwrap();
     store.purge_tenant("a-corp").await.unwrap();
+    // RAG の collection だけを数える（無関係の collection は足さない）。
+    assert_eq!(store.count_tenant("a-corp").await.unwrap(), 3);
 }
 
 #[tokio::test]
