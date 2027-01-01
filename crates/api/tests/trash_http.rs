@@ -717,8 +717,16 @@ async fn folder_changes_route_binds_the_position_to_person_folder_and_tenant() {
     let next = |body: &Value| Some(body["next_cursor"].as_str().unwrap().to_owned());
 
     // 全件一覧 → 続き。
-    let (status, first) = get("bob", dir, None).await;
+    let (status, mut first) = get("bob", dir, None).await;
     assert_eq!(status, StatusCode::OK, "{first}");
+    // ほかのテストがドライブに書いている間は、空の応答で待たされることがある。
+    for _ in 0..30 {
+        if first["retry_after_secs"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first = get("bob", dir, next(&first)).await.1;
+    }
     assert_eq!(first["listing"], true);
     assert_eq!(first["has_more"], true);
     assert_eq!(first["folder"]["name"], "同期");

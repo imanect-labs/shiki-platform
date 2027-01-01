@@ -11,6 +11,17 @@ use crate::db_tenant::{begin_tenant_tx, TenantTx};
 /// 登録を見ずに書いているトランザクションが終わるのを、1 回の呼び出しで待つ間隔と回数。
 const READY_WAIT: Duration = Duration::from_millis(50);
 const READY_TRIES: usize = 20;
+/// 一覧を始められずに空で返した回数を数える。続いて増えるなら、ドライブの表に書いたまま終わらないトランザクションがある。
+///
+/// カウンタは呼ぶたびに今の global provider から引く（固定すると、provider の設定より前に呼ばれたとき no-op のまま残る）。
+fn count_start_wait() {
+    opentelemetry::global::meter("shiki.storage")
+        .u64_counter("storage.folder_changes.start_waits")
+        .with_description("フォルダの差分の一覧を、書き込みの終わりを待って始められなかった回数")
+        .build()
+        .add(1, &[]);
+}
+
 /// 1 回の呼び出しで番号を振る行数の上限（残りは次の呼び出しに回す）。
 const NUMBER_BATCH: i64 = 2_000;
 /// 全件一覧の前に、溜まった変更に番号を振る 1 回の行数と、回数の上限。
@@ -120,7 +131,10 @@ pub(super) async fn touch_barrier(
 /// StorageService を通さずにフォルダの editor を付け外しする所（会話の作業フォルダ）が、付け外しの後に呼ぶ。
 ///
 /// 相手がフォルダの変化を取っていれば、中を編集できるかの変化が次の呼び出しで届く。認可には関わらない印なので、残せ
-/// なくても付け外しは失敗にしない（ログに残す）。
+/// なくても付け外しは失敗にしない（1 回だけやり直し、だめならログに残す）。
+///
+/// 付け外しとは別のトランザクションなので、残す前にプロセスが落ちると取りこぼす。そのときの「編集できるか」の表示は、
+/// 次に中のものが変わるか、本人の権限が別に変わるまで古いまま（書き込みの認可は別にあり、影響しない）。
 pub async fn note_editor_change(
     pool: &PgPool,
     ctx: &AuthContext,
@@ -128,13 +142,17 @@ pub async fn note_editor_change(
     target: &ShareTarget,
 ) {
     let subject = target.local_subject();
-    let noted = async {
+    let note = || async {
         let mut tx = begin_tenant_tx(pool, ctx.tenant()).await?;
         touch_access(&mut tx, ctx.tenant_id(), ctx.org(), folder_id, &subject).await?;
         tx.commit().await?;
         Ok::<(), StorageError>(())
     };
-    if let Err(e) = noted.await {
+    let mut noted = note().await;
+    if noted.is_err() {
+        noted = note().await;
+    }
+    if let Err(e) = noted {
         tracing::warn!(
             error.kind = crate::span_err::storage_kind(&e),
             node_id = %folder_id,
@@ -201,9 +219,10 @@ async fn number_pending(
 impl StorageService {
     /// 差分を読むフォルダとして登録し、記録が揃ったら登録の id を返す。まだなら `None`。
     ///
-    /// 登録のコミットより前の状態を見て書いているトランザクションは、このフォルダの分の記録を省いている。その番号はどれも、
-    /// コミットの後に見た「次の番号」（`ready_xid`）より小さいので、それより前がすべて終わるのを待てば、省かれた書き込みは
-    /// 一覧に入り、その後の書き込みはすべて記録される（書く側は止めない）。
+    /// 登録のコミットより前の状態を見て書いているトランザクションは、このフォルダの分の記録を省いている。書き込みは、登録を
+    /// 見るより先に表のロック（`RowExclusiveLock`）を取り、終わるまで持つ。登録のコミットの後にそのロックを持っている
+    /// ものがすべて終われば、省かれた書き込みは一覧に入り、その後の書き込みはすべて記録される（書く側は止めない）。
+    /// 待つのはこの DB のドライブの表に書いているものだけで、ほかの表・ほかの DB の長いトランザクションは待たない。
     pub(super) async fn open_scope(
         &self,
         ctx: &AuthContext,
@@ -224,30 +243,44 @@ impl StorageService {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        // 別のトランザクションにする（登録のコミットの後の番号を取る）。今より先の番号は、復旧で巻き戻る前のもの。
-        let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
-        sqlx::query(
-            "UPDATE folder_change_scope SET ready_xid = pg_snapshot_xmax(pg_current_snapshot()) \
-             WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND NOT ready \
-               AND (ready_xid IS NULL OR ready_xid > pg_snapshot_xmax(pg_current_snapshot()))",
+        // 登録のコミットの後に見る。ここに出ない書き込みは、この後でロックを取ってから登録を見るので、記録を省かない。
+        let writers: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT l.virtualtransaction FROM pg_locks l \
+             WHERE l.locktype = 'relation' AND l.mode = 'RowExclusiveLock' \
+               AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database()) \
+               AND l.relation IN ('node'::regclass, 'node_closure'::regclass, 'folder_change'::regclass)",
         )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(folder_id)
-        .execute(&mut *tx)
+        .fetch_all(&self.db)
         .await?;
-        tx.commit().await?;
-        for _ in 0..READY_TRIES {
-            if let Some(id) = self.try_ready(ctx, folder_id).await? {
-                return Ok(Some(id));
+        for turn in 0..READY_TRIES {
+            if turn > 0 {
+                tokio::time::sleep(READY_WAIT).await;
             }
-            tokio::time::sleep(READY_WAIT).await;
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'virtualxid' AND virtualxid = ANY($1)",
+            )
+            .bind(&writers)
+            .fetch_one(&self.db)
+            .await?;
+            if waiting == 0 {
+                return self.mark_ready(ctx, folder_id).await;
+            }
+            if turn + 1 == READY_TRIES {
+                count_start_wait();
+                tracing::warn!(
+                    node_id = %folder_id,
+                    tenant_id = ctx.tenant_id(),
+                    writers = waiting,
+                    waited_ms = READY_WAIT.as_millis() * (READY_TRIES as u128 - 1),
+                    "フォルダの差分の一覧を始められません。ドライブへの書き込みのトランザクションが終わるのを待っています"
+                );
+            }
         }
         Ok(None)
     }
 
-    /// 待つべきトランザクションがすべて終わっていれば、登録を使える状態にして id を返す。
-    async fn try_ready(
+    /// 登録を使える状態にして id を返す。
+    async fn mark_ready(
         &self,
         ctx: &AuthContext,
         folder_id: Uuid,
@@ -255,8 +288,7 @@ impl StorageService {
         let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
         let opened = sqlx::query(
             "UPDATE folder_change_scope SET ready = true, used_at = now() \
-             WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND NOT ready \
-               AND ready_xid <= pg_snapshot_xmin(pg_current_snapshot())",
+             WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND NOT ready",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())

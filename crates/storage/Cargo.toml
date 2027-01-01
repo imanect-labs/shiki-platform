@@ -28,6 +28,7 @@ thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 sha2.workspace = true
+opentelemetry.workspace = true
 hex.workspace = true
 # 失効タイマの進捗/失敗ログ（#338）。
 tracing.workspace = true

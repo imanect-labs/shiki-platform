@@ -87,6 +87,7 @@ pub struct FolderChange {
 }
 
 /// 変化の 1 ページ。
+#[allow(clippy::struct_excessive_bools)] // 互いに独立した応答の印。
 #[derive(Debug)]
 pub struct FolderChangesPage {
     /// 範囲のフォルダの今の名前。
@@ -98,6 +99,8 @@ pub struct FolderChangesPage {
     pub next: String,
     /// まだ続きがある。
     pub has_more: bool,
+    /// 書き込みか権限の付け替えが終わるのを待って止めた（すぐに聞き直しても進まない）。
+    pub waiting: bool,
     /// 全件一覧の途中（この応答の中身は、今あるものの一覧）。
     pub listing: bool,
 }
@@ -280,6 +283,7 @@ impl StorageService {
                 entries: Vec::new(),
                 next: NOT_STARTED.into(),
                 has_more: true,
+                waiting: true,
                 listing: true,
             });
         }
@@ -293,6 +297,7 @@ impl StorageService {
             hidden: false,
         };
         let mut has_more = true;
+        let mut waiting = false;
         for _ in 0..MAX_ROUNDS {
             let step = if let Some(walk) = pos.walk.clone() {
                 self.walk_step(ctx, folder_id, walk, &mut pos, &mut out)
@@ -307,7 +312,10 @@ impl StorageService {
                     pos.at = scope.now.timestamp_micros();
                     break;
                 }
-                Step::Stop => break,
+                Step::Stop => {
+                    waiting = true;
+                    break;
+                }
                 // 全件一覧と、その後の変化を同じページに混ぜない。
                 Step::More if listing && pos.walk.is_none() => break,
                 Step::More if out.room() == 0 => break,
@@ -336,6 +344,7 @@ impl StorageService {
             next: serde_json::to_string(&pos)
                 .map_err(|e| StorageError::Integrity(format!("続きの位置を作れません: {e}")))?,
             has_more,
+            waiting,
             listing,
         })
     }

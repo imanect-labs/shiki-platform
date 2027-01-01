@@ -649,6 +649,12 @@ async fn the_first_listing_waits_for_writes_that_missed_the_registration() {
             .await
             .unwrap();
 
+        // ドライブに書いていない長いトランザクションは待たない（待つと、下の一覧が終わらない）。
+        let mut other = env.pool.begin().await.unwrap();
+        sqlx::query("CREATE TEMP TABLE unrelated AS SELECT pg_current_xact_id()")
+            .execute(&mut *other)
+            .await
+            .unwrap();
         let mut tx = env.pool.begin().await.unwrap();
         sqlx::query("UPDATE node SET name = 'slow2', version = version + 1 WHERE id = $1")
             .bind(slow)
@@ -658,7 +664,7 @@ async fn the_first_listing_waits_for_writes_that_missed_the_registration() {
         let mut c = Client::default();
         for _ in 0..2 {
             let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
-            assert!(page.entries.is_empty() && page.has_more && page.listing);
+            assert!(page.entries.is_empty() && page.has_more && page.listing && page.waiting);
         }
         tx.commit().await.unwrap();
         // ほかのテストの書き込みも待つので、一覧が始まるまで読む。
@@ -667,7 +673,7 @@ async fn the_first_listing_waits_for_writes_that_missed_the_registration() {
         }
         assert_eq!(c.items[&slow].1, "slow2");
         let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
-        assert!(page.has_more, "親のタプルを待つ");
+        assert!(page.has_more && page.waiting, "親のタプルを待つ");
         env.authz
             .write_tuple(&parent, Relation::Parent, &obj)
             .await

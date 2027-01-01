@@ -25,6 +25,10 @@ create table folder_change (
     primary key (tenant_id, org, folder_id, node_id, subject)
 );
 
+-- 読まれているフォルダの行は、変わるたびに番号が消え、読まれるたびに振られる（索引の列なので HOT にならない）。死んだ行を
+-- 溜めないよう、既定（2 割）より早く掃除する。
+alter table folder_change set (autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.05);
+
 -- 続きを番号の順に引く。
 create index folder_change_seq_idx on folder_change (tenant_id, org, folder_id, seq) where seq is not null;
 -- 番号の無い行を、そのフォルダの分だけ古い順に引く（1 つの行は、上とこれのどちらか一方にだけ入る）。
@@ -46,15 +50,15 @@ create policy shiki_tenant_isolation on folder_change
 -- 差分を読まれているフォルダ。ここにあるフォルダの分だけを記録する（誰も読んでいないフォルダのために、書き込みを重く
 -- しない）。初めて読むときに行を作り、しばらく読まれなければ folder_change_gc が消す。
 --
--- 行を作った時点で書き込み中だったトランザクションは、行を見ずに記録を省いているかもしれない。`ready_xid`（行のコミット
--- の後に見た、次に払い出されるトランザクション番号）より前のものがすべて終わってから `ready` にし、一覧はその後で読む。
+-- 行を作った時点で書き込み中だったトランザクションは、行を見ずに記録を省いているかもしれない。行のコミットの
+-- 後に、node・node_closure・folder_change を書くロックを持っているトランザクションがすべて終わってから `ready` にし、
+-- 一覧はその後で読む（CREATE INDEX CONCURRENTLY と同じ待ち方。ドライブに書いていないトランザクションは待たない）。
 create table folder_change_scope (
     tenant_id text        not null,
     org       text        not null,
     folder_id uuid        not null,
     -- 消して作り直した行と区別する（前の行の続きの位置は使わせない）。
     id        uuid        not null default gen_random_uuid(),
-    ready_xid xid8,
     ready     boolean     not null default false,
     used_at   timestamptz not null default now(),
     primary key (tenant_id, org, folder_id)

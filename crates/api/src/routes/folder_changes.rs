@@ -24,6 +24,8 @@ use crate::{
 
 /// 既定の 1 ページの件数。
 const DEFAULT_LIMIT: usize = 200;
+/// サーバーが待っているときに、次に聞くまで空けてもらう秒数。
+const WAIT_SECS: u32 = 2;
 /// 呼びすぎのときに待ってもらう秒数。
 const RETRY_AFTER_SECS: &str = "30";
 
@@ -104,6 +106,9 @@ pub struct FolderChangesResponse {
     pub next_cursor: String,
     /// まだ続きがある。偽になるまで読むと、今の状態になる（`entries` が空でも真のことがある）。
     pub has_more: bool,
+    /// 次に聞くまでに空ける秒数の目安。サーバーが、ほかの書き込みか、移動した項目の権限の付け替えが終わるのを待っている
+    /// ときだけ入る（このときは `has_more` が真で、`entries` は空のことがある）。すぐに聞き直しても進まない。
+    pub retry_after_secs: Option<u32>,
 }
 
 impl From<FolderChange> for FolderChangeEntry {
@@ -138,6 +143,10 @@ impl From<FolderChange> for FolderChangeEntry {
 /// `cursor` を付けないと、全件一覧（今ある中身の全部）から始まる。`has_more` が偽になるまで `next_cursor` で読み、
 /// 最後の `next_cursor` を取っておいて、次はそこから聞く。1 件は id ごとの今の状態で、途中の版は返さない。同じものが
 /// 二度届くことと、中のものが親のフォルダより先に届くことがある。自分がした変更も届く。
+///
+/// `retry_after_secs` が入っていたら、その秒数を空けてから `next_cursor` で続ける。初めて読むフォルダで、ドライブへの
+/// 書き込みが終わるのを待っているときと、中へ移した項目の権限がまだ付いていないとき（長くて 3 分ほど）に入る。前者は、
+/// その書き込みが終わるまで続く。
 ///
 /// 見えないフォルダは、無いフォルダと同じ 404。続きの位置が使えないとき（30 日を過ぎた・読めない・別の人や別のフォルダの
 /// もの）は 410 で、`cursor` を付けずにやり直す。
@@ -198,6 +207,7 @@ pub async fn folder_changes(
         entries: page.entries.into_iter().map(Into::into).collect(),
         next_cursor,
         has_more: page.has_more,
+        retry_after_secs: page.waiting.then_some(WAIT_SECS),
     }))
 }
 
