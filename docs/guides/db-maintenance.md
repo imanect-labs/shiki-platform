@@ -452,12 +452,16 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 失敗で終わらせる（利用者は、切り戻しの後に発話し直す）。
 
 ```sql
--- 新しい版をすべて止めてから
+-- 新しい版をすべて止めてから、migration の所有者で流す。退避先は専用のスキーマに置く（public に作ると、0113 の
+-- 既定の権限で実行時ロールが読み書きできてしまう）。
 BEGIN;
-CREATE TABLE sqlx_migrations_hold_0182 AS SELECT * FROM _sqlx_migrations WHERE version = 182;
-DELETE FROM _sqlx_migrations WHERE version = 182;
+CREATE SCHEMA shiki_rollback_hold;
+REVOKE ALL ON SCHEMA shiki_rollback_hold FROM PUBLIC;
+CREATE TABLE shiki_rollback_hold.migration_0182 AS
+    SELECT * FROM public._sqlx_migrations WHERE version = 182;
+DELETE FROM public._sqlx_migrations WHERE version = 182;
 -- 途中の run を旧版に引き継がせない
-UPDATE generation_run
+UPDATE public.generation_run
    SET status = 'failed', last_error = '旧版への切り戻し', lease_until = NULL,
        pending_approval = NULL, updated_at = now()
  WHERE status IN ('queued', 'running', 'waiting_approval');
@@ -468,8 +472,9 @@ COMMIT;
 
 ```sql
 BEGIN;
-INSERT INTO _sqlx_migrations SELECT * FROM sqlx_migrations_hold_0182;
-DROP TABLE sqlx_migrations_hold_0182;
+INSERT INTO public._sqlx_migrations SELECT * FROM shiki_rollback_hold.migration_0182;
+DROP TABLE shiki_rollback_hold.migration_0182;
+DROP SCHEMA shiki_rollback_hold;
 COMMIT;
 ```
 

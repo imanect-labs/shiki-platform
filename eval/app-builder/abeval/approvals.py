@@ -32,14 +32,25 @@ class ApprovalPolicy:
         return tool_name in self.approve_tools
 
 
+@dataclass(eq=False)
+class _Call:
+    """SSE で見た呼び出し 1 回（同じ id の別の回と区別する）。"""
+
+    id: str
+    name: object
+    input: object
+    approval_id: str | None = None
+    granted: bool = False
+
+
 @dataclass
 class ApprovalLog:
     """1 試行の承認の要求と決定（S9）。入力は key の名前だけを残す（値は会話の一部なので結果に入れない）。"""
 
     entries: list[dict] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
-    # 呼び出しの id ごとの、まだ結果の届いていない決定（承認したか・届いた順）。
-    _decided: dict[str, list[bool]] = field(default_factory=dict)
+    # 結果の届いていない呼び出し（SSE の `tool_call` の順。1 回の呼び出しに 1 つ）。
+    _open: list[_Call] = field(default_factory=list)
     # 呼び出しの id ごとに、届いた結果の 1 件ずつが承認されたものだったか（届いた順）。
     granted_results: dict[str, list[bool]] = field(default_factory=dict)
 
@@ -47,20 +58,38 @@ class ApprovalLog:
         return approval_id in self._seen
 
     def observe(self, event: Mapping) -> None:
-        """SSE のイベントから、ツールの結果が承認の後のものかを 1 件ずつ記録する。
+        """SSE のイベントから、呼び出し 1 回ごとに、承認の要求・決定・結果を対応付ける。
 
-        製品は、同じステップの呼び出しを順に決定し（承認の要求 → 承認の結果）、その後に結果を呼び出し順で出す。
-        同じ id の n 番目の決定は、n 番目の結果のもの。やり直し（`running`）では、前の試行の決定を持ち越さない。
+        呼び出しの id は使い回され得る。承認の要求は、ツール名と入力も同じ、まだ要求の無い最初の呼び出しのもの。
+        決定は要求の `approval_id` で、結果は呼び出しの順で対応付ける。やり直し（`running`）では、前の試行の
+        終わっていない呼び出しを持ち越さない。
         """
         kind = event.get("type")
-        key = str(event.get("tool_call_id"))
+        call_id = str(event.get("tool_call_id"))
         if kind == "status" and event.get("status") == "running":
-            self._decided.clear()
+            self._open.clear()
+        elif kind == "tool_call" and not event.get("via_subagent"):
+            self._open.append(_Call(str(event.get("id")), event.get("name"), event.get("input")))
+        elif kind == "approval_requested":
+            wanted = [
+                c
+                for c in self._open
+                if c.id == call_id and c.name == event.get("name") and c.approval_id is None
+            ]
+            call = next((c for c in wanted if c.input == event.get("input")), None)
+            if call is None and wanted:
+                call = wanted[0]
+            if call is not None:
+                call.approval_id = str(event.get("approval_id"))
         elif kind == "approval_resolved":
-            self._decided.setdefault(key, []).append(event.get("approved") is True)
+            for c in self._open:
+                if c.approval_id is not None and c.approval_id == str(event.get("approval_id")):
+                    c.granted = event.get("approved") is True
         elif kind == "tool_result":
-            decided = self._decided.get(key)
-            self.granted_results.setdefault(key, []).append(decided.pop(0) if decided else False)
+            call = next((c for c in self._open if c.id == call_id), None)
+            if call is not None:
+                self._open.remove(call)
+            self.granted_results.setdefault(call_id, []).append(bool(call and call.granted))
 
     def add(self, event: Mapping, run_id: str, approved: bool, error: str | None = None) -> dict:
         inp = event.get("input")

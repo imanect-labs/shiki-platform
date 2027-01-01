@@ -85,7 +85,7 @@ import { DisclosureMemoryProvider } from "./disclosure-memory";
 import { CitationSources } from "./citations/citation-sources";
 import { EvidenceTable, EvidenceToggle } from "./citations/evidence-table";
 import { SourcePanelAside, SourcePanelSheet } from "./citations/source-panel";
-import { type ToolActivityItem } from "./tool-activity";
+import { approvalRowKey, type ToolActivityItem } from "./tool-activity";
 import { AttachmentThumb, isImageAttachment, normalizeNodeId } from "./attachment-thumb";
 import { StreamWaitingLine, useStreamWaiting } from "./stream-waiting";
 import { PastWorkLoading } from "./past-work-toggle";
@@ -758,16 +758,20 @@ export function Conversation({
         restoreTimer.current = setTimeout(finishRestore, RESTORE_IDLE_MS);
       },
       onApprovalRequested: (req) =>
-        updateStream((s) => (s ? { ...s, approval: req, approvalPending: false } : s)),
+        updateStream((s) => {
+          if (!s) return s;
+          // 承認要求を、それが求めている 1 件の行に対応付ける（決定はこの行に付ける）。
+          const key = approvalRowKey(s.tools, req);
+          const tools = s.tools.map((t) => (t.key === key ? { ...t, approvalId: req.approval_id } : t));
+          return { ...s, tools, approval: req, approvalPending: false };
+        }),
       onApprovalResolved: (res) =>
         updateStream((s) => {
           if (!s) return s;
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
-          // 決定は呼び出しの順に 1 件ずつ届き、結果は同じステップの決定が済んでからまとめて届く。その呼び出し ID の、
-          // 実行中でまだ決定の付いていない最初の 1 件に対応付ける。
-          const i = s.tools.findIndex((t) => t.id === res.tool_call_id && t.running && !t.decided);
-          const tools = i < 0 ? s.tools : s.tools.slice();
-          if (i >= 0) tools[i] = { ...tools[i], decided: true, rejected: !res.approved };
+          const tools = s.tools.map((t) =>
+            res.approval_id !== null && t.approvalId === res.approval_id ? { ...t, rejected: !res.approved } : t,
+          );
           return s.approval && s.approval.approval_id === res.approval_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };

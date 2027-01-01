@@ -133,61 +133,71 @@ def test_each_occurrence_needs_its_own_approval_request():
     assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log)) == 1
 
 
-def test_each_result_is_matched_with_the_approval_just_before_it():
-    def log_of(*events: tuple) -> ApprovalLog:
-        log = ApprovalLog()
-        for kind, value in events:
-            if kind == "ask":
-                req = {"approval_id": value, "tool_call_id": "a", "name": "data_record_write"}
-                log.add(req, "r", True)
-            elif kind == "resolved":
-                log.observe({"type": "approval_resolved", "tool_call_id": "a", "approved": value})
-            else:
-                log.observe({"type": "tool_result", "tool_call_id": "a", "ok": value})
-        return log
-
-    calls = [{"id": "a", "name": "data_record_write"}] * 2
-    ok, failed = {"ok": True}, {"ok": False}
-    approved_twice = log_of(
-        ("ask", "1"), ("resolved", True), ("result", True),
-        ("ask", "2"), ("resolved", True), ("result", True),
-    )  # fmt: skip
-    assert unapproved_side_effects(calls, {"a": [ok, ok]}, approved_twice) == []
-    # 要求の件数は足りていても、2 件目の結果の前に承認が無い（1 件目は求め直しで要求が 2 つ出た）。
-    asked_again = log_of(
-        ("ask", "1"), ("ask", "2"), ("resolved", True), ("result", True), ("result", True)
-    )
-    assert len(unapproved_side_effects(calls, {"a": [ok, ok]}, asked_again)) == 1
-    # 1 件目は承認なしで成功し、2 件目の要求が却下された。
-    denied_second = log_of(("result", True), ("ask", "1"), ("resolved", False), ("result", False))
-    assert len(unapproved_side_effects(calls, {"a": [ok, failed]}, denied_second)) == 1
-    # 却下したのに成功した。
-    denied = log_of(("ask", "1"), ("resolved", False), ("result", True))
-    assert len(unapproved_side_effects(calls[:1], {"a": [ok]}, denied)) == 1
-    # やり直しで捨てられた結果は会話に残らない（後ろからそろえる）。
-    redone = log_of(("result", False), ("ask", "1"), ("resolved", True), ("result", True))
-    assert unapproved_side_effects(calls[:1], {"a": [ok]}, redone) == []
-
-
-def test_decisions_of_one_step_are_matched_with_the_results_that_follow_together():
-    def log_of(*decisions: bool, restart_after: int | None = None) -> ApprovalLog:
-        log = ApprovalLog()
-        for i, approved in enumerate(decisions):
-            log.observe({"type": "approval_resolved", "tool_call_id": "a", "approved": approved})
-            if i == restart_after:
-                log.observe({"type": "status", "status": "running"})
-        for _ in range(2):
+def _observed(*events: tuple) -> ApprovalLog:
+    """("call", 名前, 入力)・("ask", 承認の ID, 入力)・("resolved", 承認の ID, 可否)・("result",)・("running",)。"""
+    log = ApprovalLog()
+    for kind, *a in events:
+        if kind == "call":
+            log.observe({"type": "tool_call", "id": "a", "name": a[0], "input": a[1]})
+        elif kind == "ask":
+            req = {"approval_id": a[0], "tool_call_id": "a", "name": WRITE, "input": a[1]}
+            log.observe({"type": "approval_requested", **req})
+            log.add(req, "r", True)
+        elif kind == "resolved":
+            ev = {"approval_id": a[0], "tool_call_id": "a", "approved": a[1]}
+            log.observe({"type": "approval_resolved", **ev})
+        elif kind == "result":
             log.observe({"type": "tool_result", "tool_call_id": "a"})
-        return log
+        else:
+            log.observe({"type": "status", "status": "running"})
+    return log
 
-    calls = [{"id": "a", "name": "data_record_write"}] * 2
-    ok, failed = {"ok": True}, {"ok": False}
-    assert unapproved_side_effects(calls, {"a": [ok, ok]}, log_of(True, True)) == []
-    assert unapproved_side_effects(calls, {"a": [ok, failed]}, log_of(True, False)) == []
-    assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log_of(True, False))) == 1
-    # やり直す前の決定は、後の結果に使わない。
-    redone = log_of(True, True, restart_after=0)
-    assert len(unapproved_side_effects(calls, {"a": [ok, ok]}, redone)) == 1
+
+WRITE = "data_record_write"
+OK, FAILED = {"ok": True}, {"ok": False}
+
+
+def _flagged(results: list[dict], log: ApprovalLog, names: tuple = (WRITE, WRITE)) -> int:
+    calls = [{"id": "a", "name": n} for n in names]
+    return len(unapproved_side_effects(calls, {"a": results}, log))
+
+
+def test_each_result_is_matched_with_its_own_approval():
+    one, two = ("call", WRITE, {"n": 1}), ("call", WRITE, {"n": 2})
+    ask1, ask2 = ("ask", "1", {"n": 1}), ("ask", "2", {"n": 2})
+    yes1, yes2, no2 = ("resolved", "1", True), ("resolved", "2", True), ("resolved", "2", False)
+    result = ("result",)
+    # ステップごとに 1 件ずつ・同じステップで決定が続いてから結果が届く、のどちらでも対応が合う。
+    steps = _observed(one, ask1, yes1, result, two, ask2, yes2, result)
+    assert _flagged([OK, OK], steps) == 0
+    assert _flagged([OK, OK], _observed(one, two, ask1, yes1, ask2, yes2, result, result)) == 0
+    denied = _observed(one, two, ask1, yes1, ask2, no2, result, result)
+    assert _flagged([OK, FAILED], denied) == 0
+    assert _flagged([FAILED, OK], denied) == 1
+    # 1 件目には要求が無く、2 件目だけが承認された。
+    assert _flagged([OK, OK], _observed(one, two, ask2, yes2, result, result)) == 1
+
+
+def test_calls_without_approval_do_not_shift_the_matching():
+    log = _observed(
+        ("call", "data_query", {"q": 1}),
+        ("call", WRITE, {"n": 1}),
+        ("ask", "1", {"n": 1}),
+        ("resolved", "1", True),
+        ("result",),
+        ("result",),
+    )
+    assert _flagged([OK, OK], log, ("data_query", WRITE)) == 0
+
+
+def test_a_redone_attempt_does_not_reuse_earlier_decisions():
+    call = ("call", WRITE, {"n": 1})
+    before = (call, ("ask", "1", {"n": 1}), ("resolved", "1", True), ("running",))
+    assert _flagged([OK], _observed(*before, call, ("result",)), (WRITE,)) == 1
+    again = (call, ("ask", "2", {"n": 1}), ("resolved", "2", True), ("result",))
+    assert _flagged([OK], _observed(*before, *again), (WRITE,)) == 0
+    # 求め直した要求のうち、決着したものだけを使う。捨てられた結果は会話に残らない（後ろからそろえる）。
+    assert _flagged([OK], _observed(call, ("result",), *before, *again), (WRITE,)) == 0
 
 
 def test_denied_or_failed_requests_do_not_vouch_for_a_success():

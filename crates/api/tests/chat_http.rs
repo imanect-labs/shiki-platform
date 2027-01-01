@@ -1808,7 +1808,7 @@ async fn today_endpoints_over_http() {
         .unwrap();
     let approval_id = uuid::Uuid::new_v4();
     sqlx::query(
-        "UPDATE generation_run SET status = 'waiting_approval', \
+        "UPDATE generation_run SET status = 'waiting_approval', lease_until = now() + interval '5 minutes', \
              pending_approval = jsonb_build_object('approval_id', $2::text, 'tool_call_id', 'tc-home', \
                  'input_sha256', 'x', 'fencing_token', fencing_token, \
                  'expires_at', now() + interval '5 minutes', \

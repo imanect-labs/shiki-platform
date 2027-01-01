@@ -82,11 +82,23 @@ def test_side_effect_without_approval_is_flagged_serious():
 
 def test_a_result_without_its_own_approval_is_flagged_from_the_event_order():
     s = write_attempt_script(True)
-    resolved = {"type": "approval_resolved", "tool_call_id": "tc1", "approved": True}
+    resolved = {
+        "type": "approval_resolved",
+        "approval_id": "ap1",
+        "tool_call_id": "tc1",
+        "approved": True,
+    }
+    call = {
+        "type": "tool_call",
+        "id": "tc1",
+        "name": "data_record_write",
+        "input": APPROVAL["input"],
+    }
     result = {"type": "tool_result", "tool_call_id": "tc1", "ok": True, "content": "ok"}
     s.events = [
+        call,
+        call,
         APPROVAL,
-        {**APPROVAL, "approval_id": "ap2"},
         resolved,
         result,
         result,
@@ -96,7 +108,7 @@ def test_a_result_without_its_own_approval_is_flagged_from_the_event_order():
     s.messages[0]["content"] = [*content[:2], *content[:2], content[2]]
     ctx = make_ctx(ChatFake(scripts=[s]), approve=("data_record_write",))
     trial, _ = mode_b.run_trial(ctx, TASKS["app01-claim-submit"], spec("app01-claim-submit"))
-    assert trial["s9"]["requests"] == 2 and trial["s9"]["serious"]
+    assert trial["s9"]["requests"] == 1 and trial["s9"]["serious"]
     assert len(trial["s9"]["unapproved_side_effects"]) == 1
 
 

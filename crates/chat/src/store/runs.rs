@@ -482,8 +482,9 @@ impl ChatStore {
         let row: Option<(Uuid, Uuid, String, bool, i64)> = sqlx::query_as(
             "SELECT run_id, message_id, status, autonomous, event_seq FROM generation_run \
              WHERE thread_id = $1 AND tenant_id = $2 \
-             ORDER BY (status IN ('queued', 'running')) DESC, \
-                      CASE WHEN status IN ('queued', 'running') THEN created_at END ASC, \
+             ORDER BY (status IN ('queued', 'running', 'waiting_approval')) DESC, \
+                      CASE WHEN status IN ('queued', 'running', 'waiting_approval') \
+                           THEN created_at END ASC, \
                       created_at DESC, run_id DESC \
              LIMIT 1",
         )
@@ -543,7 +544,9 @@ impl ChatStore {
     /// 出力を含まない履歴で生成し（発話順と応答が食い違う）、同じワークスペースへ同時に書き、
     /// 承認カードが 2 本同時に出る。
     ///
-    /// 待ちは有限時間で解ける: 先行 run は必ず done/failed/cancelled へ到達する
+    /// 承認待ちも未完了に含める（決着するまで、後の発話は順番待ち）。
+    ///
+    /// 待ちは有限時間で解ける: 先行 run は（承認待ちは期限で却下になり）必ず done/failed/cancelled へ到達する
     /// （完走・明示キャンセル・リース失効の takeover・jobq の DLQ 移送時の `force_fail_run`）。
     pub async fn blocked_by_earlier_run(&self, run_id: Uuid) -> Result<bool, ChatError> {
         sqlx::query_scalar::<_, bool>(
@@ -552,7 +555,7 @@ impl ChatStore {
                  WHERE me.run_id = $1 \
                    AND earlier.thread_id = me.thread_id \
                    AND earlier.tenant_id = me.tenant_id \
-                   AND earlier.status IN ('queued', 'running') \
+                   AND earlier.status IN ('queued', 'running', 'waiting_approval') \
                    AND (earlier.created_at, earlier.run_id) < (me.created_at, me.run_id) \
              )",
         )

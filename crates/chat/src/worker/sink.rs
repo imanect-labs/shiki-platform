@@ -365,16 +365,16 @@ impl EventSink for WorkerSink {
             ..
         } = &event
         {
-            let request = IssuedApproval::issue(tool_call_id, name, input);
+            let request = IssuedApproval::issue(
+                tool_call_id,
+                name,
+                input,
+                crate::approver::APPROVAL_MAX_WAIT,
+            );
             approval_id = Some(request.approval_id);
             match self
                 .store
-                .set_pending_approval(
-                    self.run_id,
-                    self.fencing_token,
-                    &request,
-                    crate::approver::APPROVAL_MAX_WAIT,
-                )
+                .set_pending_approval(self.run_id, self.fencing_token, &request)
                 .await
             {
                 Ok(true) => self.current_approval.set(request),

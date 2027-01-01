@@ -501,6 +501,31 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
   await expect(card.getByRole("button", { name: "承認して続行" })).toBeEnabled();
   await decline(page);
 
+  // 下見は読めても、決まっている書き込み先の場所を読めなければ承認できない。確かめ直して読めたら承認できる。
+  const folderId = "33333333-3333-4333-8333-333333333333";
+  let readable = false;
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const base = body.effects.writes[0];
+    body.effects.writes.push({ ...base, target: "folder", target_id: folderId, target_name: null, decided_at_run: false });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(`**/nodes/${folderId}/breadcrumb`, (route) =>
+    readable
+      ? route.fulfill({ json: [{ id: folderId, name: "提出先のフォルダ", kind: "folder" }] })
+      : route.fulfill({ status: 500, body: "boom" }),
+  );
+  await askTry(page, s.workflowId, `【試運転】${uniqueName("書き込み先")}`);
+  await expect(card.getByTestId("approval-target-unread")).toBeVisible({ timeout: 30_000 });
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeDisabled();
+  readable = true;
+  await card.getByRole("button", { name: "もう一度確かめる" }).click();
+  await expect(summary).toContainText("提出先のフォルダ");
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeEnabled();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
   expect(await runsOf(page, s.workflowId)).toHaveLength(0);
   expect(await titlesOf(page, s.tableId)).toEqual([]);
 });

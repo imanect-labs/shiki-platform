@@ -70,9 +70,30 @@ export type ToolActivityItem = {
   /// 承認を求めた操作を利用者が却下した（`approval_resolved` の approved=false・ライブ限定）。確定した会話では
   /// tool_result の本文から読む（[`wasRejected`]）。
   rejected?: boolean;
-  /// 承認の決定が済んだ（決定を呼び出し 1 件ずつに対応付けるための印・ライブ限定）。
-  decided?: boolean;
+  /// この呼び出しに出た承認要求の ID（決定をこの 1 件に付けるため・ライブ限定）。
+  approvalId?: string;
 };
+
+/// 承認要求が求めている呼び出しの行（`key`）。呼び出し ID は使い回され得るので、ツール名と入力も同じ、まだ結果も
+/// 承認要求も無い最初の 1 件を選ぶ（要求は呼び出しの順に 1 件ずつ届く）。表示用に入力を伏せたツールもあるので、
+/// 入力が同じ行が無ければツール名までで選ぶ。
+export function approvalRowKey(
+  tools: ToolActivityItem[],
+  req: { tool_call_id: string; name: string; input: unknown },
+): string | null {
+  const open = tools.filter((t) => t.id === req.tool_call_id && t.name === req.name && t.running && !t.approvalId);
+  const wanted = canonical(req.input);
+  return (open.find((t) => canonical(t.input) === wanted) ?? open[0])?.key ?? null;
+}
+
+/// キーの並びに依らない JSON の文字列（入力の突き合わせ用）。
+function canonical(v: unknown): string {
+  return JSON.stringify(v, (_, x: unknown) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : x,
+  );
+}
 
 /// 利用者が承認を却下して実行しなかった操作か（3-A-8）。失敗ではないので赤い失敗として出さない。
 ///

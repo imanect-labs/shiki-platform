@@ -11,9 +11,10 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agent_core::{ApprovalDecision, ApprovalPolicy, Approver};
+use authz::TenantId;
 use uuid::Uuid;
 
 use crate::autonomous::{AutonomousMode, ModeClamp};
@@ -26,6 +27,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// 承認待ちの最大時間（既定・超過は deny）。ジョブを失った承認待ちの回収（sweeper）も、最後に
 /// 生きていた時刻からこれを過ぎた run を期限切れとして確定する。
 pub const APPROVAL_MAX_WAIT: Duration = Duration::from_mins(30);
+/// 枠を取り直した後の停止の確認で、DB を読み直す回数の上限。
+const STOP_CHECK_ATTEMPTS: u32 = 5;
 /// 承認待ちの上限で承認要求を待たずに却下したときの `failure_recovery` の action（R3-5）。
 pub const APPROVAL_OVERLOADED: &str = "approval_overloaded";
 
@@ -33,14 +36,13 @@ pub const APPROVAL_OVERLOADED: &str = "approval_overloaded";
 pub struct DbApprover {
     store: ChatStore,
     /// run のテナント（決定の検索を台帳の主キーで絞る）。
-    tenant_id: String,
+    tenant: TenantId,
     run_id: Uuid,
     fencing_token: i64,
     cancel: Arc<AtomicBool>,
     /// いま承認を求めている要求（承認要求を出した `WorkerSink` と共有する）。
     current: CurrentApproval,
     poll_interval: Duration,
-    max_wait: Duration,
     /// 自律 run の承認モード再評価コンテキスト（実行中トグル対応・#350）。非自律は `None`。
     mode: Option<ModeContext>,
     /// 実行中クランプ通知の dedup（同じ理由を毎回再送せず**遷移時のみ** SSE へ出す・#350）。
@@ -77,7 +79,7 @@ impl DbApprover {
     /// 本番構築（既定のポーリング/上限）。
     pub fn new(
         store: ChatStore,
-        tenant_id: &str,
+        tenant: &TenantId,
         run_id: Uuid,
         fencing_token: i64,
         cancel: Arc<AtomicBool>,
@@ -85,13 +87,12 @@ impl DbApprover {
     ) -> Self {
         DbApprover {
             store,
-            tenant_id: tenant_id.to_string(),
+            tenant: tenant.clone(),
             run_id,
             fencing_token,
             cancel,
             current,
             poll_interval: POLL_INTERVAL,
-            max_wait: APPROVAL_MAX_WAIT,
             mode: None,
             last_clamp: Mutex::new(None),
             extra_pre_authorized: HashSet::new(),
@@ -131,11 +132,10 @@ impl DbApprover {
         policy
     }
 
-    /// テスト用に間隔/上限を差し替える。
+    /// テスト用にポーリングの間隔を差し替える。
     #[must_use]
-    pub fn with_timing(mut self, poll_interval: Duration, max_wait: Duration) -> Self {
+    pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
-        self.max_wait = max_wait;
         self
     }
 
@@ -252,11 +252,40 @@ impl DbApprover {
             .filter(|r| r.covers(tool_call_id, name, input))
     }
 
+    /// 走行状態へ戻して決定を返す。
+    ///
+    /// 枠が空くのを待つ間に停止されていたら、承認済みでも実行せずに `Cancelled` を返す。
+    async fn resume_with(&self, decision: ApprovalDecision) -> ApprovalDecision {
+        self.resume_running().await;
+        if self.stopped().await {
+            return ApprovalDecision::Cancelled;
+        }
+        decision
+    }
+
+    /// 停止が求められているか（共有フラグか DB のフラグ）。DB を読めなければ少し読み直し、それでも
+    /// 読めなければ停止とみなす（確かめられないまま実行しない）。
+    async fn stopped(&self) -> bool {
+        for _ in 0..STOP_CHECK_ATTEMPTS {
+            if self.cancel.load(Ordering::Relaxed) {
+                return true;
+            }
+            match self.store.is_cancel_requested(self.run_id).await {
+                Ok(requested) => return requested,
+                Err(e) => {
+                    tracing::warn!(run_id = %self.run_id, error = %e, "停止の確認に失敗（読み直す）");
+                }
+            }
+            tokio::time::sleep(self.poll_interval).await;
+        }
+        true
+    }
+
     /// この承認要求への決定（未決・一時的な DB エラーは `None`）。対象が違う承認は使わない。
     async fn recorded_decision(&self, request: &IssuedApproval) -> Option<ApprovalDecision> {
         let decision = self
             .store
-            .poll_approval(&self.tenant_id, self.run_id, request.approval_id)
+            .poll_approval(&self.tenant, self.run_id, request.approval_id)
             .await
             .ok()??;
         if decision.approves(request) {
@@ -332,13 +361,12 @@ impl Approver for DbApprover {
         // 冪等。API はこれと照合する）。続けて承認待ちへ遷移（fencing 不一致なら no-op＝takeover 済み）。
         let _ = self
             .store
-            .set_pending_approval(self.run_id, self.fencing_token, &request, self.max_wait)
+            .set_pending_approval(self.run_id, self.fencing_token, &request)
             .await;
         let _ = self
             .store
             .set_run_status_fenced(self.run_id, self.fencing_token, RunStatus::WaitingApproval)
             .await;
-        let start = Instant::now();
         loop {
             // 明示キャンセル（共有フラグ or DB フラグ）で待機を打ち切る。
             let db_cancel = self
@@ -357,25 +385,26 @@ impl Approver for DbApprover {
                     .with_extra(mode.approval_policy())
                     .is_pre_authorized(name)
                 {
-                    self.resume_running().await;
-                    return ApprovalDecision::Approved;
+                    return self.resume_with(ApprovalDecision::Approved).await;
                 }
             }
             // この承認要求への決定が入っていれば適用する。
             if let Some(decision) = self.recorded_decision(&request).await {
-                self.resume_running().await;
-                return decision;
+                return self.resume_with(decision).await;
             }
             // 未決 or 一時的な DB エラーは次ループで再試行（待機継続）。
             // タイムアウトは既定 deny（承認なしに破壊系を実行しない）。
-            if start.elapsed() >= self.max_wait {
-                self.resume_running().await;
-                // 受付は閉じた（記録を消した・期限も過ぎた）ので新しい決定は入らない。期限内に受理された
-                // 決定があれば使う。
-                return self
+            if request.expired() {
+                // 受付は期限で閉じている（API も同じ期限を見る）。期限内に受理された決定があれば使う。
+                let _ = self
+                    .store
+                    .clear_pending_approval(self.run_id, self.fencing_token)
+                    .await;
+                let decision = self
                     .recorded_decision(&request)
                     .await
                     .unwrap_or(ApprovalDecision::Rejected);
+                return self.resume_with(decision).await;
             }
             tokio::time::sleep(self.poll_interval).await;
         }

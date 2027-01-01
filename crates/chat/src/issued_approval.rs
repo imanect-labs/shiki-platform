@@ -4,7 +4,9 @@
 //! 待機中のワーカーの照合をこの ID にそろえる。決定を使う前に、対象（ツール名・入力）も突き合わせる。
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -19,18 +21,36 @@ pub struct IssuedApproval {
     pub tool_name: String,
     /// 入力の SHA-256（16 進）。入力の本文は残さない。
     pub input_sha256: String,
+    /// 承認を求めた時刻。
+    pub requested_at: DateTime<Utc>,
+    /// 決定の期限。発行したときに 1 度だけ決める（受付も待つ側もこの値で閉じる）。
+    pub expires_at: DateTime<Utc>,
 }
 
 impl IssuedApproval {
-    /// 承認要求を新しい ID で発行する。
+    /// 承認要求を新しい ID で発行する。`max_wait` を過ぎたら決定を受け付けない。
     #[must_use]
-    pub fn issue(tool_call_id: &str, tool_name: &str, input: &serde_json::Value) -> Self {
+    pub fn issue(
+        tool_call_id: &str,
+        tool_name: &str,
+        input: &serde_json::Value,
+        max_wait: Duration,
+    ) -> Self {
+        let now = Utc::now();
         IssuedApproval {
             approval_id: Uuid::new_v4(),
             tool_call_id: tool_call_id.to_string(),
             tool_name: tool_name.to_string(),
             input_sha256: input_sha256(input),
+            requested_at: now,
+            expires_at: now + max_wait,
         }
+    }
+
+    /// 決定の期限を過ぎたか。
+    #[must_use]
+    pub fn expired(&self) -> bool {
+        Utc::now() >= self.expires_at
     }
 
     /// これから実行する操作が、この承認要求の対象と同じか。
@@ -93,11 +113,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const WAIT: Duration = Duration::from_mins(5);
+
     #[test]
     fn each_request_gets_its_own_id_and_covers_only_its_target() {
         let input = json!({ "cmd": "ls" });
-        let a = IssuedApproval::issue("tc", "shell", &input);
-        let b = IssuedApproval::issue("tc", "shell", &input);
+        let a = IssuedApproval::issue("tc", "shell", &input, WAIT);
+        let b = IssuedApproval::issue("tc", "shell", &input, WAIT);
         assert_ne!(a.approval_id, b.approval_id);
         assert!(a.covers("tc", "shell", &input));
         assert!(!a.covers("tc", "shell", &json!({ "cmd": "pwd" })));
@@ -107,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_decision_approves_only_the_recorded_target() {
-        let req = IssuedApproval::issue("tc", "shell", &json!({ "cmd": "ls" }));
+        let req = IssuedApproval::issue("tc", "shell", &json!({ "cmd": "ls" }), WAIT);
         let ok = RecordedDecision {
             approved: true,
             tool_name: "shell".into(),
@@ -135,7 +157,7 @@ mod tests {
     #[test]
     fn current_approval_is_shared_and_taken_once() {
         let current = CurrentApproval::default();
-        let req = IssuedApproval::issue("tc", "shell", &json!({}));
+        let req = IssuedApproval::issue("tc", "shell", &json!({}), WAIT);
         current.clone().set(req.clone());
         assert_eq!(current.get(), Some(req.clone()));
         assert_eq!(current.take(), Some(req));

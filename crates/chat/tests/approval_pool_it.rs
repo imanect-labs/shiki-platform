@@ -672,8 +672,8 @@ async fn sweeper_recovers_approval_runs_that_lost_their_job() {
                             "tc-1",
                             "data_record_write",
                             &serde_json::json!({}),
+                            chat::approver::APPROVAL_MAX_WAIT,
                         ),
-                        chat::approver::APPROVAL_MAX_WAIT,
                     )
                     .await
                     .unwrap();

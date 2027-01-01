@@ -8,9 +8,10 @@
 use super::*;
 use storage::audit::AuditAction;
 
-use authz::{AuthContext, Relation};
+use authz::{AuthContext, Relation, TenantId};
 use serde_json::json;
 use storage::audit::{record_on, AuditEntry, Chain, Decision};
+use storage::db_tenant::begin_tenant_tx;
 use uuid::Uuid;
 
 use crate::issued_approval::{IssuedApproval, RecordedDecision};
@@ -24,6 +25,8 @@ struct LockedRun {
     status: String,
     fencing_token: i64,
     cancel_requested: bool,
+    /// 持ち主のリースが生きているか（切れていれば、決定を待つワーカーはもういない）。
+    leased: bool,
     pending_approval: Option<sqlx::types::Json<serde_json::Value>>,
     trace_id: Option<String>,
 }
@@ -34,7 +37,9 @@ impl LockedRun {
     /// 要求を出した試行（`fencing_token`）が今の持ち主でなければ、待っているワーカーはもういない。
     /// 要求は状態が承認待ちに変わる直前に画面へ届くので、`running` でも受け付ける。
     fn waiting_for(&self, approval_id: Uuid) -> Option<IssuedApproval> {
-        if self.cancel_requested || !matches!(self.status.as_str(), "running" | "waiting_approval")
+        if self.cancel_requested
+            || !self.leased
+            || !matches!(self.status.as_str(), "running" | "waiting_approval")
         {
             return None;
         }
@@ -46,15 +51,10 @@ impl LockedRun {
         {
             return None;
         }
-        // 期限の無い・読めない記録は受け付けない。
-        let expires_at: chrono::DateTime<chrono::Utc> =
-            pending.get("expires_at")?.as_str()?.parse().ok()?;
-        if chrono::Utc::now() >= expires_at {
-            return None;
-        }
+        // 期限の無い・読めない記録は受け付けない（読めなければ None）。
         serde_json::from_value::<IssuedApproval>(pending.clone())
             .ok()
-            .filter(|p| p.approval_id == approval_id)
+            .filter(|p| p.approval_id == approval_id && !p.expired())
     }
 }
 
@@ -89,14 +89,17 @@ impl ChatStore {
         .await?;
         // 照合・台帳の INSERT・監査を、run 行のロックの下の **1 つのトランザクション**で確定する。照合してから
         // 書くまでの間に要求が失効・交代することも、監査だけ失敗して決定だけが残ることも無い。
-        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(|e| map_db(&e))?;
         // 破壊系ツールは run の **actor 権限**で実行される。承認者 ≠ actor だと、共有 thread の
         // 別編集者が他人の権限での破壊操作を承認できてしまう（confused-deputy）。
         // よって**承認は run の actor 本人に限定**する（起案者が自分の権限使用を確認する）。
         // 監査の trace_id は承認 POST のものではなく **run の trace_id** を使う（同じ trace_id で
         // 生成〜承認の判定を突き合わせられるように・#666）。run に無い（NULL）ときだけリクエストの値。
         let run: LockedRun = sqlx::query_as(
-            "SELECT actor, status, fencing_token, cancel_requested, pending_approval, trace_id \
+            "SELECT actor, status, fencing_token, cancel_requested, pending_approval, \
+                    trace_id, coalesce(lease_until > clock_timestamp(), false) AS leased \
              FROM generation_run \
              WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 FOR UPDATE",
         )
@@ -193,21 +196,25 @@ impl ChatStore {
     /// （呼び出し側が [`RecordedDecision::approves`] で突き合わせる）。
     pub async fn poll_approval(
         &self,
-        tenant_id: &str,
+        tenant: &TenantId,
         run_id: Uuid,
         approval_id: Uuid,
     ) -> Result<Option<RecordedDecision>, ChatError> {
+        let mut tx = begin_tenant_tx(&self.db, tenant)
+            .await
+            .map_err(|e| map_db(&e))?;
         let d: Option<(String, String, String)> = sqlx::query_as(
             // org-sql: allow(claim 済みの run の決定を台帳の主キーで引く)
             "SELECT decision, tool_name, input_sha256 FROM run_approval_decision \
              WHERE tenant_id = $1 AND run_id = $2 AND approval_id = $3",
         )
-        .bind(tenant_id)
+        .bind(tenant.as_str())
         .bind(run_id)
         .bind(approval_id)
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
+        tx.commit().await.map_err(|e| map_db(&e))?;
         Ok(
             d.map(|(decision, tool_name, input_sha256)| RecordedDecision {
                 approved: decision == "approved",
@@ -218,15 +225,15 @@ impl ChatStore {
     }
 
     /// 発行した承認要求を run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
-    /// `max_wait` を過ぎた要求への決定は受け付けない。
     pub async fn set_pending_approval(
         &self,
         run_id: Uuid,
         fencing_token: i64,
         request: &IssuedApproval,
-        max_wait: std::time::Duration,
     ) -> Result<bool, ChatError> {
-        let now = chrono::Utc::now();
+        let mut pending = serde_json::to_value(request)
+            .map_err(|e| ChatError::Internal(format!("pending approval: {e}")))?;
+        pending["fencing_token"] = json!(fencing_token);
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run SET pending_approval = $3, updated_at = now() \
@@ -234,15 +241,7 @@ impl ChatStore {
         )
         .bind(run_id)
         .bind(fencing_token)
-        .bind(sqlx::types::Json(json!({
-            "approval_id": request.approval_id,
-            "tool_call_id": request.tool_call_id,
-            "tool_name": request.tool_name,
-            "input_sha256": request.input_sha256,
-            "fencing_token": fencing_token,
-            "requested_at": now,
-            "expires_at": now + max_wait,
-        })))
+        .bind(sqlx::types::Json(pending))
         .execute(&self.db)
         .await
         .map_err(|e| map_db(&e))?;

@@ -299,10 +299,25 @@ test("同じステップの決定は、呼び出しの順に 1 件ずつ対応�
   test.setTimeout(120_000);
   await loginViaKeycloak(page);
   await page.goto("/");
-  const call = (name: string) => ({ type: "tool_call", id: "tc", name: "csv.write", input: { name, csv: "k\n1\n" }, step: 0 });
-  const decided = (approved: boolean) => ({ type: "approval_resolved", tool_call_id: "tc", approved });
+  const input = (name: string) => ({ name, csv: "k\n1\n" });
+  const call = (name: string) => ({ type: "tool_call", id: "tc", name: "csv.write", input: input(name), step: 0 });
+  // 承認の要らない呼び出しが同じステップの先頭に混じっても、決定はずれない。
+  const read = { type: "tool_call", id: "tc", name: "doc_search", input: { query: "規程" }, step: 0 };
+  const decided = (id: string, name: string, approved: boolean) => [
+    { type: "approval_requested", approval_id: id, tool_call_id: "tc", name: "csv.write", input: input(name), reason: "" },
+    { type: "approval_resolved", approval_id: id, tool_call_id: "tc", approved },
+  ];
   const result = (ok: boolean, content: string) => ({ type: "tool_result", tool_call_id: "tc", ok, content });
-  const events = [call("一つ目"), call("二つ目"), decided(true), decided(false), result(true, "作成しました"), result(false, "未実行")];
+  const events = [
+    read,
+    call("一つ目"),
+    call("二つ目"),
+    ...decided("11111111-1111-4111-8111-111111111111", "一つ目", true),
+    ...decided("22222222-2222-4222-8222-222222222222", "二つ目", false),
+    result(true, "1 件"),
+    result(true, "作成しました"),
+    result(false, "未実行"),
+  ];
   let connects = 0;
   await page.route("**/api/threads/*/stream*", async (route) => {
     if (connects++ > 0) return; // つなぎ直しには答えない（生成中のままにする）。
