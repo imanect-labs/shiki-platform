@@ -236,31 +236,9 @@ impl StorageService {
                 }
 
                 // 2. オブジェクトストア: テナントに属する **全 prefix** を削除する。
-                //    `{tenant_id}/` の外に置かれる種別があるので prefix を列挙する（fable5 レビュー）:
-                //    ミニアプリのバンドル実体は `miniapp-bundle/{tenant_id}/{sha}`（content_address.rs）で、
-                //    `{tenant_id}/` 走査では拾えず、顧客のアプリコードが撤去後も残っていた。
-                //    新しいキー種別を足すときは content_address.rs とここを対で更新する。
-                let mut objects_deleted: u64 = 0;
-                for prefix in [
-                    format!("{tenant_id}/"),
-                    format!("miniapp-bundle/{tenant_id}/"),
-                ] {
-                    let mut continuation: Option<String> = None;
-                    loop {
-                        let (keys, next) = self
-                            .store
-                            .list_prefix(&prefix, continuation.as_deref())
-                            .await?;
-                        if !keys.is_empty() {
-                            objects_deleted += keys.len() as u64;
-                            self.store.delete_batch(&keys).await?;
-                        }
-                        match next {
-                            Some(token) => continuation = Some(token),
-                            None => break,
-                        }
-                    }
-                }
+                //    `{tenant_id}/` の外に置かれる種別があるので prefix を列挙する（fable5 レビュー）。
+                //    一覧の正本は content_address::tenant_object_prefixes。
+                let objects_deleted = self.purge_tenant_objects(guard).await?;
 
                 // 3. DB 行を 1 txn で物理削除。対象は `tenant_id` を持つ**全テーブル**を
                 //    `information_schema` から導出し（FK 依存の子→親順）、保持するものだけを除く（#420）。
@@ -268,7 +246,10 @@ impl StorageService {
                 //    構造化データ・ワークフロー履歴が撤去後も残っていた（SAAS.2「完全削除」の未達）。
                 let tables = crate::tenant_scope::tenant_scoped_tables(&self.db).await?;
                 let int_tables = crate::tenant_scope::tenant_int_scoped_tables(&self.db).await?;
+                // テナント文脈を付ける。文脈が無いと行を見せない表（RLS の厳格なポリシー。不具合報告・検索の記録など）
+                // は、実行ロールでは 0 行しか消せず、黙って残る。
                 let mut tx = self.db.begin().await?;
+                crate::db_tenant::set_tenant(&mut tx, guard.tenant()).await?;
                 let mut rows_deleted: u64 = 0;
                 // 実際に消したテーブル数はループで数える（CodeRabbit）。`tables.len() - RETAINED.len()` は
                 // 「保持対象が必ず導出集合に含まれる」前提に依存し、改名や保持対象の追加で usize が
@@ -327,6 +308,32 @@ impl StorageService {
             }
             .await,
         )
+    }
+
+    /// オブジェクトストアから、テナントの実体を全 prefix ぶん消す（冪等）。消した件数を返す。
+    pub async fn purge_tenant_objects(
+        &self,
+        guard: &crate::blob_storage::TenantPurgeGuard,
+    ) -> Result<u64, StorageError> {
+        let mut deleted = 0;
+        for prefix in crate::content_address::tenant_object_prefixes(guard.tenant()) {
+            let mut continuation: Option<String> = None;
+            loop {
+                let (keys, next) = self
+                    .store
+                    .list_prefix(&prefix, continuation.as_deref())
+                    .await?;
+                if !keys.is_empty() {
+                    deleted += keys.len() as u64;
+                    self.store.delete_batch(&keys).await?;
+                }
+                match next {
+                    Some(token) => continuation = Some(token),
+                    None => break,
+                }
+            }
+        }
+        Ok(deleted)
     }
 
     // --- 内部ヘルパ ---

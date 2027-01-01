@@ -16,6 +16,14 @@ pub enum AuthzError {
 
     #[error("OpenFGA store '{0}' が見つからず、作成にも失敗しました")]
     StoreUnavailable(String),
+
+    /// テナントが撤去中・撤去済み、または保守（撤去・移行）の排他中なので、権限を付けなかった。
+    #[error("テナントが撤去中か保守中のため、権限を付けられません")]
+    TenantClosed,
+
+    /// テナントの状態を確かめられなかった（確かめられないときは付けない）。
+    #[error("テナントの状態を確かめられず、権限を付けませんでした: {0}")]
+    TenantCheck(String),
 }
 
 #[cfg(test)]

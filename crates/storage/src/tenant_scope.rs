@@ -271,6 +271,55 @@ pub async fn count_tenant_int_rows(
     Ok(counts)
 }
 
+/// 撤去後に残るテナントの行（撤去の確認用）。
+#[derive(Debug, Default)]
+pub struct TenantRows {
+    /// 消すはずの表に残る行（表名 → 件数。0 件の表は載せない）。
+    pub residue: BTreeMap<String, u64>,
+    /// 残してよい表（[`PURGE_RETAINED`]）の行（表名・理由・件数）。
+    pub retained: Vec<(&'static str, &'static str, u64)>,
+}
+
+/// テナントの行を、消すはずの表と残してよい表に分けて数える。
+///
+/// テナント文脈つきで読む。文脈が無いと 0 行に見える表（RLS の厳格なポリシー）があり、
+/// 残っているのに「0 件」と答えてしまうため。
+pub async fn tenant_rows(
+    pool: &PgPool,
+    tenant: &authz::TenantId,
+) -> Result<TenantRows, StorageError> {
+    let tables = tenant_scoped_tables(pool).await?;
+    let int_tables = tenant_int_scoped_tables(pool).await?;
+    let mut tx = crate::db_tenant::begin_tenant_tx(pool, tenant).await?;
+    let mut rows = TenantRows::default();
+    let by_id = tables.iter().map(|t| {
+        // querylint: allow(injection/format-sql) 表名は pg_catalog から導出し is_plain_ident を通したもの
+        let sql = format!("SELECT COUNT(*) FROM public.{t} WHERE tenant_id = $1");
+        (t, sql)
+    });
+    let by_int = int_tables.iter().map(|t| {
+        // querylint: allow(injection/format-sql) 表名は pg_catalog から導出し is_plain_ident を通したもの
+        let sql = format!(
+            "SELECT COUNT(*) FROM public.{t} WHERE tenant_int = \
+               (SELECT tenant_int FROM tenant_placement WHERE tenant_id = $1)"
+        );
+        (t, sql)
+    });
+    for (table, sql) in by_id.chain(by_int) {
+        let n: i64 = sqlx::query_scalar(&sql)
+            .bind(tenant.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+        let n = n.unsigned_abs();
+        if let Some((name, reason)) = PURGE_RETAINED.iter().find(|(name, _)| name == table) {
+            rows.retained.push((name, reason, n));
+        } else if n > 0 {
+            rows.residue.insert(table.clone(), n);
+        }
+    }
+    Ok(rows)
+}
+
 /// 各テーブルの当該テナント行数を数える（dry-run レポート用）。0 件のテーブルも返す
 /// ——「触れないテーブルがある」ことを運用者が確認できるようにするため。
 pub async fn count_tenant_rows(

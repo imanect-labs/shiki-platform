@@ -189,6 +189,29 @@ impl OpenFgaClient {
         })
     }
 
+    /// 既にある store に、モデルを書き換えずに接続する（撤去・残りの確認用）。
+    ///
+    /// [`connect`](Self::connect) と違い store もモデルも作らない。store が無ければエラーにする
+    /// （名前の打ち間違いで空の store を読み、「残りなし」と答えないため）。
+    pub async fn open_existing(
+        http: reqwest::Client,
+        config: &OpenFgaConfig,
+    ) -> Result<Self, AuthzError> {
+        let fga = FgaHttp::new(http, &config.base_url);
+        let store_id = fga
+            .find_store(&config.store_name)
+            .await?
+            .ok_or_else(|| AuthzError::StoreUnavailable(config.store_name.clone()))?;
+        let model_id = fga.latest_model_id(&store_id).await?.ok_or_else(|| {
+            AuthzError::InvalidModel("store に authorization model がありません".into())
+        })?;
+        Ok(OpenFgaClient {
+            fga,
+            store_id,
+            model_id,
+        })
+    }
+
     pub fn store_id(&self) -> &str {
         &self.store_id
     }
@@ -237,6 +260,8 @@ fn record_err<T>(r: Result<T, AuthzError>) -> Result<T, AuthzError> {
             AuthzError::Decode(_) => ("decode", None),
             AuthzError::InvalidModel(_) => ("invalid_model", None),
             AuthzError::StoreUnavailable(_) => ("store_unavailable", None),
+            AuthzError::TenantClosed => ("tenant_closed", None),
+            AuthzError::TenantCheck(_) => ("tenant_check", None),
         };
         tracing::error!(error.kind = kind, status, "認可の呼び出しに失敗");
     }

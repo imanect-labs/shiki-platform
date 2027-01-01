@@ -50,6 +50,14 @@ pub fn miniapp_bundle_key(tenant_id: &str, sha256: &str) -> String {
     format!("miniapp-bundle/{tenant_id}/{sha256}")
 }
 
+/// テナントの実体が置かれる**全 prefix**。撤去と、撤去後の残りの確認が使う。
+///
+/// キーの種類を足すときは、`{tenant_id}/` の下に置くか、ここに prefix を足す
+/// （`every_tenant_key_is_under_a_purged_prefix` が、このファイルのキー関数を突き合わせる）。
+pub fn tenant_object_prefixes(tenant: &authz::TenantId) -> [String; 2] {
+    [format!("{tenant}/"), format!("miniapp-bundle/{tenant}/")]
+}
+
 pub fn blob_object_key(tenant_id: &str, org: &str, sha256: &str) -> String {
     format!("{tenant_id}/{org}/{sha256}")
 }
@@ -77,6 +85,29 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// このファイルのキー関数（`pub fn …_key(tenant_id: …`）が組むキーは、必ず撤去の prefix に入る。
+    #[test]
+    fn every_tenant_key_is_under_a_purged_prefix() {
+        let tenant = authz::TenantId::parse("acme").unwrap();
+        let keys = [
+            miniapp_bundle_key("acme", "s"),
+            blob_object_key("acme", "o", "s"),
+            staging_object_key("acme", "o", "u"),
+            incoming_object_key("acme", "o", "u"),
+        ];
+        let prefixes = tenant_object_prefixes(&tenant);
+        for key in &keys {
+            assert!(prefixes.iter().any(|p| key.starts_with(p)), "{key}");
+        }
+        // キー関数を足したら上の一覧にも足す（足し忘れると、ここで数が合わない）。
+        let source = include_str!("content_address.rs");
+        let defined = source
+            .lines()
+            .filter(|l| l.starts_with("pub fn ") && l.contains("_key(tenant_id"))
+            .count();
+        assert_eq!(defined, keys.len());
+    }
 
     #[test]
     fn sha256_known_vectors() {

@@ -130,7 +130,19 @@ async fn run() -> anyhow::Result<()> {
     let tenants = Arc::new(TenantStore::new(db.clone()));
     dev_seed::dev_seed(&fga, &directory, &config.auth).await?;
     // authz は AppState と StorageService で同一インスタンスを共有する（単一チョークポイント）。
-    let authz: Arc<dyn AuthzClient> = Arc::new(fga);
+    // タプルを付ける前に必ずテナント撤去との柵を通す（撤去と重なった付与を残さない・#855）。
+    // 柵の接続は本体のプールと分ける（理由は tenant_fence のモジュール説明）。
+    let fence = storage::tenant_fence::TenantFence::connect_lazy(
+        db.connect_options()
+            .as_ref()
+            .clone()
+            .application_name("shiki-authz-fence"),
+        8,
+    );
+    let authz: Arc<dyn AuthzClient> = Arc::new(storage::tenant_fence::FencedAuthz::new(
+        Arc::new(fga),
+        fence,
+    ));
 
     // ストレージ: backend に応じて ObjectStore を選び StorageService を構築する（wiring）。
     let (object_store, storage) = wiring::wire_storage(&config, &db, &authz).await?;
