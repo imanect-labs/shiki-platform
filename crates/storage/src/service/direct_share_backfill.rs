@@ -10,10 +10,11 @@
 //!   `editor_via_link` に書くが、前の版は明示の共有と同じ viewer / editor に書いていて、再解錠しても失効しても
 //!   その旧いタプルは残る。タプルだけでは出自が分からないので、リンクで開いた形跡（台帳 `node_share_link_grant`・
 //!   via_link のタプル・解錠の監査のどれか）がある人は、明示の共有が続いていると監査（最後が `node.share`）で
-//!   確かめられるときだけ写す。会話の共有で付いた editor は監査が会話の側にあるので、そのフォルダを作業フォルダに
-//!   している会話の監査（最後が `thread.share`）と、会話の持ち主も見る。
-//! - **そのノードの持ち主自身のタプル**。chat は誰にも共有していない会話でも、作業フォルダの editor を会話の持ち主に
-//!   付ける（`grant_workspace_to_members`）。写すと自分だけのフォルダが「共有」に見える。
+//!   確かめられるときだけ写す。会話の共有で付いた権限は監査が会話の側にあるので、そのフォルダを作業フォルダに
+//!   している会話が付けた記録（`thread_workspace_share`）と、記録の無い前の版の editor のために、会話の監査（最後が
+//!   `thread.share`）と会話の持ち主も見る。
+//! - **そのノードの持ち主自身のタプル**。前の版の chat は、誰にも共有していない会話でも、作業フォルダの editor を
+//!   会話の持ち主に付けていた。写すと自分だけのフォルダが「共有」に見える。
 //!
 //! ゴミ箱のノードも対象にする。ゴミ箱に入れてもタプルは残り、復元するとそのまま共有に戻るため。
 //!
@@ -733,6 +734,12 @@ async fn insert(
                                   = jsonb_build_object('type', 'user', 'id', c.user_id) \
                               AND a.metadata ->> 'role' = c.relation \
                             ORDER BY a.id DESC LIMIT 1) \
+                 OR EXISTS (SELECT 1 FROM thread_workspace_share w \
+                              JOIN thread t ON t.tenant_id = $1 AND t.org = $2 \
+                                           AND t.id = w.thread_id AND t.deleted_at IS NULL \
+                             WHERE w.tenant_id = $1 AND w.applied_folder_id = c.node_id \
+                               AND w.target_type = 'user' AND w.target_id = c.user_id \
+                               AND w.granted = c.relation) \
                  OR (c.relation = 'editor' \
                      AND EXISTS (SELECT 1 FROM thread t \
                                   WHERE t.tenant_id = $1 AND t.org = $2 \
@@ -806,7 +813,7 @@ mod tests {
         );
     }
 
-    /// 持ち主自身の editor（会話の作業フォルダに chat が付ける）は共有に数えない。
+    /// 持ち主自身の editor（会話の作業フォルダに前の版の chat が付けた）は共有に数えない。
     #[test]
     fn skips_the_owner() {
         let tuples = [

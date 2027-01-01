@@ -50,8 +50,8 @@ impl StorageService {
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(
-            placement::until_settled(|consistency| {
-                self.try_soft_delete_folder(ctx, folder_id, condition, consistency, trace_id)
+            placement::until_settled(|| {
+                self.try_soft_delete_folder(ctx, folder_id, condition, trace_id)
             })
             .await,
         )
@@ -64,7 +64,6 @@ impl StorageService {
         ctx: &AuthContext,
         folder_id: Uuid,
         condition: FolderDeleteCondition,
-        consistency: Consistency,
         trace_id: Option<&str>,
     ) -> Result<Option<()>, StorageError> {
         let node = self.load_node(ctx, folder_id, false).await?;
@@ -75,14 +74,13 @@ impl StorageService {
         let placement =
             placement::Placement::read(&mut *self.db.acquire().await?, ctx, vec![folder_id])
                 .await?;
-        self.require_with(
+        self.require(
             ctx,
             Relation::Editor,
             &ctx.ns().folder(&folder_id.to_string()),
             AuditAction::FolderDelete,
             "folder",
             &folder_id.to_string(),
-            consistency,
             trace_id,
         )
         .await?;
@@ -169,8 +167,8 @@ impl StorageService {
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
         crate::span_err::storage(
-            placement::until_settled(|consistency| {
-                self.try_soft_delete_file(ctx, file_id, base_version, consistency, trace_id)
+            placement::until_settled(|| {
+                self.try_soft_delete_file(ctx, file_id, base_version, trace_id)
             })
             .await,
         )
@@ -183,7 +181,6 @@ impl StorageService {
         ctx: &AuthContext,
         file_id: Uuid,
         base_version: Option<i64>,
-        consistency: Consistency,
         trace_id: Option<&str>,
     ) -> Result<Option<()>, StorageError> {
         let node = self.load_node(ctx, file_id, false).await?;
@@ -193,14 +190,13 @@ impl StorageService {
         // 認可の前に配置を読む（行を押さえた後に突き合わせる）。
         let placement =
             placement::Placement::read(&mut *self.db.acquire().await?, ctx, vec![file_id]).await?;
-        self.require_with(
+        self.require(
             ctx,
             Relation::Editor,
             &ctx.ns().file(&file_id.to_string()),
             AuditAction::FileDelete,
             "file",
             &file_id.to_string(),
-            consistency,
             trace_id,
         )
         .await?;

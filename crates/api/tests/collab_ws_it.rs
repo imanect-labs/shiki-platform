@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use api::{
@@ -46,12 +46,15 @@ use yrs::{Doc, GetString, ReadTxn, Text, Transact, Update};
 /// (subject, relation) の付与集合を実行中に増減できる authz モック（剥奪切断の検証用）。
 struct RoleAuthz {
     grants: RwLock<HashSet<(String, Relation)>>,
+    /// 次の 1 回の判定の応答を遅らせる（判定はすぐ行い、答えだけが遅れて届く）。
+    slow_next: Mutex<Option<Duration>>,
 }
 
 impl RoleAuthz {
     fn new() -> Self {
         RoleAuthz {
             grants: RwLock::new(HashSet::new()),
+            slow_next: Mutex::new(None),
         }
     }
 
@@ -60,6 +63,13 @@ impl RoleAuthz {
             .write()
             .unwrap()
             .insert((subject.as_str().to_string(), relation));
+    }
+
+    fn revoke(&self, subject: &Subject, relation: Relation) {
+        self.grants
+            .write()
+            .unwrap()
+            .remove(&(subject.as_str().to_string(), relation));
     }
 
     fn revoke_all(&self, subject: &Subject) {
@@ -79,11 +89,16 @@ impl AuthzClient for RoleAuthz {
         _object: &FgaObject,
         _consistency: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(self
+        let allowed = self
             .grants
             .read()
             .unwrap()
-            .contains(&(subject.as_str().to_string(), relation)))
+            .contains(&(subject.as_str().to_string(), relation));
+        let wait = self.slow_next.lock().unwrap().take();
+        if let Some(wait) = wait {
+            tokio::time::sleep(wait).await;
+        }
+        Ok(allowed)
     }
 
     async fn write_tuple(
@@ -305,6 +320,23 @@ struct Harness {
     authz: Arc<RoleAuthz>,
     pool: PgPool,
     node_id: Uuid,
+    hub: Arc<collab::CollabHub>,
+    storage: Arc<storage::StorageService>,
+}
+
+fn context(id: &str) -> authz::AuthContext {
+    authz::AuthContext::new(
+        principal(id),
+        "acme".into(),
+        authz::TenantId::parse("default").unwrap(),
+    )
+}
+
+async fn node_of(h: &Harness) -> storage::Node {
+    h.storage
+        .get_metadata(&context("alice"), h.node_id, None)
+        .await
+        .unwrap()
 }
 
 /// subject 文字列（`user:<tenant>|<id>` 形式）を AuthContext と同じ経路で作る。
@@ -359,6 +391,11 @@ async fn seed_file_node(pool: &PgPool) -> Uuid {
 }
 
 async fn setup() -> Option<Harness> {
+    // 剥奪切断を短時間で検証するため再チェック間隔を 200ms に縮める。
+    setup_with(Duration::from_millis(200)).await
+}
+
+async fn setup_with(recheck: Duration) -> Option<Harness> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -427,14 +464,13 @@ async fn setup() -> Option<Harness> {
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone()));
     let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
-    // 剥奪切断を短時間で検証するため再チェック間隔を 200ms に縮める。
     let collab_hub = Arc::new(
         collab::CollabHub::new(
             pool.clone(),
             Arc::clone(&authz_dyn),
             Arc::clone(&storage_svc),
         )
-        .with_recheck_interval(Duration::from_millis(200)),
+        .with_recheck_interval(recheck),
     );
     let jwks = Arc::new(api::middleware::JwksCache::new(
         reqwest::Client::new(),
@@ -480,8 +516,8 @@ async fn setup() -> Option<Harness> {
         jwks,
         sessions,
         http: reqwest::Client::new(),
-        storage: storage_svc,
-        collab: collab_hub,
+        storage: Arc::clone(&storage_svc),
+        collab: Arc::clone(&collab_hub),
         tabular: tabular_svc,
         artifacts,
         data: data_store,
@@ -531,6 +567,8 @@ async fn setup() -> Option<Harness> {
         authz: authz_mock,
         pool,
         node_id,
+        hub: collab_hub,
+        storage: storage_svc,
     })
 }
 
@@ -752,6 +790,217 @@ async fn revocation_disconnects_session() {
         }
     }
     assert!(closed, "剥奪後にサーバから切断されること");
+}
+
+/// 閲覧に下げた直後の更新は、定期再チェックを待たずに捨てる（保存も配信もしない）。読み取りは続く。
+#[tokio::test]
+async fn demoted_session_cannot_save_before_the_periodic_recheck() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let (alice, bob) = (subject_of("alice"), subject_of("bob"));
+    for who in [&alice, &bob] {
+        h.authz.grant(who, Relation::Editor);
+        h.authz.grant(who, Relation::Viewer);
+    }
+    let mut ws_alice = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut ws_bob = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut ws_alice).await;
+    await_server_ready(&mut ws_bob).await;
+    let (doc_alice, doc_bob) = (Doc::new(), Doc::new());
+    edit_and_send(&mut ws_bob, &doc_bob, 0, "allowed").await;
+    assert!(
+        pump_until(&mut ws_alice, &doc_alice, |d| text_of(d) == "allowed").await,
+        "下げる前の編集は届くこと"
+    );
+
+    h.authz.revoke(&bob, Relation::Editor);
+    edit_and_send(&mut ws_bob, &doc_bob, 0, "EVIL").await;
+    // 同じ接続の応答を待つ（サーバは 1 接続のメッセージを順に処理するので、上の更新は処理済みになる）。
+    let doc_probe = Doc::new();
+    request_sync(&mut ws_bob, &doc_probe).await;
+    assert!(
+        pump_until(&mut ws_bob, &doc_probe, |d| text_of(d).contains("allowed")).await,
+        "閲覧として読めること"
+    );
+    assert_eq!(text_of(&doc_probe), "allowed", "サーバの内容に入らないこと");
+    let saved: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT payload FROM collab_update WHERE node_id = $1")
+            .bind(h.node_id)
+            .fetch_all(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(saved.len(), 1, "下げた後の更新は保存されないこと");
+
+    // 閲覧の接続は生きていて、ほかの人の編集が届く。alice には EVIL が配信されていない。
+    edit_and_send(&mut ws_alice, &doc_alice, 0, "next ").await;
+    assert!(
+        pump_until(&mut ws_bob, &doc_probe, |d| text_of(d) == "next allowed").await,
+        "閲覧の相手への配信は続くこと"
+    );
+    assert_eq!(text_of(&doc_alice), "next allowed");
+}
+
+/// 共有を外した相手には、定期再チェックを待たずに配信を止めて切断する。
+#[tokio::test]
+async fn revoked_session_stops_receiving_before_the_periodic_recheck() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let (alice, bob) = (subject_of("alice"), subject_of("bob"));
+    h.authz.grant(&alice, Relation::Editor);
+    h.authz.grant(&alice, Relation::Viewer);
+    h.authz.grant(&bob, Relation::Viewer);
+    let mut ws_alice = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut ws_bob = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut ws_alice).await;
+    await_server_ready(&mut ws_bob).await;
+
+    h.authz.revoke_all(&bob);
+    // 確認を使い回してよい時間（1 秒）を過ぎてから編集する。
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let doc_alice = Doc::new();
+    edit_and_send(&mut ws_alice, &doc_alice, 0, "secret").await;
+
+    let doc_bob = Doc::new();
+    let mut code = None;
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(5), ws_bob.next()).await
+    {
+        match msg {
+            TgMessage::Binary(bytes) => apply_server_message(&doc_bob, &bytes),
+            TgMessage::Close(frame) => {
+                code = frame.map(|f| u16::from(f.code));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(code, Some(4403), "切断されること");
+    assert_eq!(text_of(&doc_bob), "", "外した後の内容は届かないこと");
+}
+
+/// 接続が閉じるまでに届いた本文と、閉じたときの番号。
+async fn drain(ws: &mut Ws) -> (String, usize, Option<u16>) {
+    let (doc, mut frames) = (Doc::new(), 0);
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(8), ws.next()).await {
+        match msg {
+            TgMessage::Binary(bytes) => {
+                frames += 1;
+                apply_server_message(&doc, &bytes);
+            }
+            TgMessage::Close(frame) => {
+                return (text_of(&doc), frames, frame.map(|f| u16::from(f.code)))
+            }
+            _ => {}
+        }
+    }
+    (text_of(&doc), frames, None)
+}
+
+/// 権限の応答が遅れ、届いたときにはもう古ければ、それでは配信しない。
+#[tokio::test]
+async fn late_permission_answer_is_not_used() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let (alice, bob) = (subject_of("alice"), subject_of("bob"));
+    for relation in [Relation::Editor, Relation::Viewer] {
+        h.authz.grant(&alice, relation);
+        h.authz.grant(&bob, relation);
+    }
+    let mut ws_bob = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut ws_bob).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // bob への配信の前の確認が「編集できる」と答えかけたところで、共有が外れる。
+    let doc = h
+        .hub
+        .join(&context("alice"), &node_of(&h).await)
+        .await
+        .unwrap();
+    *h.authz.slow_next.lock().unwrap() = Some(Duration::from_millis(1500));
+    let source = Doc::new();
+    let text = source.get_or_insert_text("t");
+    text.insert(&mut source.transact_mut(), 0, "secret");
+    let update = source
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    doc.broadcast(
+        0,
+        yrs::sync::Message::Sync(yrs::sync::SyncMessage::Update(update)).encode_v1(),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        h.authz.slow_next.lock().unwrap().is_none(),
+        "確認が始まっていること"
+    );
+    h.authz.revoke_all(&bob);
+    let (text, _, code) = drain(&mut ws_bob).await;
+    assert_eq!((text.as_str(), code), ("", Some(4403)));
+    h.hub.leave(&doc).await;
+}
+
+/// 文書のロードを待つ間に共有が外れたら、最初のフレームも送らない。AI の読み取りも同じ。
+#[tokio::test]
+async fn permission_is_confirmed_after_loading() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let bob = subject_of("bob");
+    h.authz.grant(&bob, Relation::Viewer);
+    h.authz.grant(&subject_of("alice"), Relation::Viewer);
+    sqlx::query("UPDATE node SET name = id::text || '.md' WHERE id = $1")
+        .bind(h.node_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let node = node_of(&h).await;
+    sqlx::query(
+        "INSERT INTO collab_doc (node_id, org, tenant_id, saved_node_version) \
+         VALUES ($1, 'acme', 'default', $2)",
+    )
+    .bind(h.node_id)
+    .bind(node.version)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    // 文書の行を未確定のまま消して、ロード（行の確保）を待たせる。巻き戻すと続きが動く。
+    let block = || async {
+        let mut tx = h.pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM collab_doc WHERE node_id = $1")
+            .bind(h.node_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    };
+
+    let tx = block().await;
+    let mut ws = connect_ws(&h, "sid-bob").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.authz.revoke_all(&bob);
+    tx.rollback().await.unwrap();
+    let (_, frames, code) = drain(&mut ws).await;
+    assert_eq!((frames, code), (0, Some(4403)));
+
+    // 前の接続が離れて、文書がアンロードされるのを待つ。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.authz.grant(&bob, Relation::Viewer);
+    let ctx = context("bob");
+    assert!(
+        h.hub.read_note_markdown(&ctx, &node).await.is_ok(),
+        "外れなければ読めること"
+    );
+    let tx = block().await;
+    let (read, ()) = tokio::join!(h.hub.read_note_markdown(&ctx, &node), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        h.authz.revoke_all(&bob);
+        tx.rollback().await.unwrap();
+    });
+    assert!(
+        matches!(read, Err(collab::CollabError::Forbidden(_))),
+        "{read:?}"
+    );
 }
 
 /// relation が無い主体は WS ハンドシェイク前に HTTP で拒否される。

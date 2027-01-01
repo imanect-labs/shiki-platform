@@ -37,6 +37,11 @@ pub enum AccessMode {
 /// セッション中の権限再チェック間隔の既定値（PIT-37②・WOPI と同じ「定期再チェック」）。
 const DEFAULT_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// 配信や読み取りの前に、権限の確認を使い回してよい時間の上限。
+///
+/// 1 文字ごとの更新・カーソルの移動を、受け手の数だけ OpenFGA に問い合わせない。剥奪した相手への配信はこの時間で止まる。
+const MAX_READ_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// ライブドキュメントの共有ハブ。1 プロセスに 1 つ（AppState 常駐）。
 pub struct CollabHub {
     docs: tokio::sync::Mutex<HashMap<Uuid, DocEntry>>,
@@ -70,6 +75,11 @@ impl CollabHub {
 
     pub fn recheck_interval(&self) -> std::time::Duration {
         self.recheck_interval
+    }
+
+    /// 配信や読み取りの前に、権限の確認を使い回してよい時間。
+    pub(crate) fn read_age(&self) -> std::time::Duration {
+        self.recheck_interval.min(MAX_READ_AGE)
     }
 
     pub fn store(&self) -> &DocStore {
@@ -230,6 +240,38 @@ impl CollabHub {
         saver::save_doc(doc, &self.store, &self.storage).await
     }
 
+    /// 権限を確かめて参加する（AI の読み取り・編集）。呼ぶ側は、終わったら [`Self::leave`] を呼ぶ。
+    ///
+    /// ロードの前に確かめて、読めない文書をロードしない。ロードを待つ間に共有が外れることがあるので、使う直前にも確かめる。
+    async fn join_as(
+        &self,
+        ctx: &AuthContext,
+        node: &Node,
+        needed: AccessMode,
+    ) -> Result<Arc<LiveDoc>, CollabError> {
+        self.require_mode(ctx, node.id, needed).await?;
+        let doc = self.join(ctx, node).await?;
+        if let Err(e) = self.require_mode(ctx, node.id, needed).await {
+            self.leave(&doc).await;
+            return Err(e);
+        }
+        Ok(doc)
+    }
+
+    async fn require_mode(
+        &self,
+        ctx: &AuthContext,
+        node_id: Uuid,
+        needed: AccessMode,
+    ) -> Result<(), CollabError> {
+        match (needed, self.authorize(ctx, node_id).await?) {
+            (AccessMode::Editor, AccessMode::Viewer) => Err(CollabError::Forbidden(format!(
+                "editor 権限がありません: {node_id}"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// ノート本文を正規化 md で読む（`document.read`・Task 11P.4）。viewer 以上で可。
     pub async fn read_note_markdown(
         &self,
@@ -240,8 +282,7 @@ impl CollabHub {
             return Err(CollabError::NotFound(format!("note {}", node.id)));
         }
         // viewer 認可（読めなければ Forbidden→存在秘匿は呼び出し側で 404 化）。
-        self.authorize(ctx, node.id).await?;
-        let doc = self.join(ctx, node).await?;
+        let doc = self.join_as(ctx, node, AccessMode::Viewer).await?;
         let markdown = doc.to_markdown();
         self.leave(&doc).await;
         markdown
@@ -264,16 +305,7 @@ impl CollabHub {
             return Err(CollabError::NotFound(format!("note {}", node.id)));
         }
         // editor 権限（human と同一経路・fail-closed）。
-        match self.authorize(ctx, node.id).await? {
-            AccessMode::Editor => {}
-            AccessMode::Viewer => {
-                return Err(CollabError::Forbidden(format!(
-                    "editor 権限がありません: {}",
-                    node.id
-                )))
-            }
-        }
-        let doc = self.join(ctx, node).await?;
+        let doc = self.join_as(ctx, node, AccessMode::Editor).await?;
         let result = self.apply_ai_edit_locked(&doc, ctx, ops, mode).await;
         // AI 編集は一過性の参加。leave が最終接続なら保存＋アンロードまで面倒を見る。
         self.leave(&doc).await;
@@ -289,8 +321,7 @@ impl CollabHub {
         if node.kind != NodeKind::File || DocKind::from_name(&node.name) != Some(DocKind::Slide) {
             return Err(CollabError::NotFound(format!("slide {}", node.id)));
         }
-        self.authorize(ctx, node.id).await?;
-        let doc = self.join(ctx, node).await?;
+        let doc = self.join_as(ctx, node, AccessMode::Viewer).await?;
         let json = doc.serialize_content();
         self.leave(&doc).await;
         json
@@ -309,16 +340,7 @@ impl CollabHub {
         if node.kind != NodeKind::File || DocKind::from_name(&node.name) != Some(DocKind::Slide) {
             return Err(CollabError::NotFound(format!("slide {}", node.id)));
         }
-        match self.authorize(ctx, node.id).await? {
-            AccessMode::Editor => {}
-            AccessMode::Viewer => {
-                return Err(CollabError::Forbidden(format!(
-                    "editor 権限がありません: {}",
-                    node.id
-                )))
-            }
-        }
-        let doc = self.join(ctx, node).await?;
+        let doc = self.join_as(ctx, node, AccessMode::Editor).await?;
         let result = async {
             let (update, report) = doc.apply_ai_slide_edit(ops)?;
             doc.persist_ai_update(&self.store, &update, ctx).await?;

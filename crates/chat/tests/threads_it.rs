@@ -21,7 +21,7 @@ use authz::{
 };
 use chat::{
     ChatError, ChatStore, ChatWorker, ContentBlock, DbApprover, Role, RunStatus, StreamEventKind,
-    ThreadOrigin, ThreadRole, WorkerConfig,
+    ThreadOrigin, ThreadRole, WorkerConfig, WorkspaceAccess,
 };
 use futures::stream::StreamExt;
 use futures::FutureExt;
@@ -89,22 +89,26 @@ impl AuthzClient for AllowAll {
         &self,
         s: &Subject,
         r: Relation,
-        _o: &FgaObject,
+        o: &FgaObject,
     ) -> Result<bool, AuthzError> {
-        let subject = s.to_string();
-        let relation = r.as_str().to_string();
-        self.tuples
-            .lock()
-            .unwrap()
-            .retain(|t| !(t.user == subject && t.relation == relation));
-        Ok(true)
+        let mut tuples = self.tuples.lock().unwrap();
+        let before = tuples.len();
+        tuples.retain(|t| {
+            !(t.user == s.as_str() && t.relation == r.as_str() && t.object == o.as_str())
+        });
+        Ok(tuples.len() != before)
     }
     async fn read_tuples(
         &self,
-        _o: &FgaObject,
+        o: &FgaObject,
         _r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        Ok(self.tuples.lock().unwrap().clone())
+        let tuples = self.tuples.lock().unwrap();
+        Ok(tuples
+            .iter()
+            .filter(|t| t.object == o.as_str())
+            .cloned()
+            .collect())
     }
     async fn list_objects(
         &self,
@@ -567,7 +571,7 @@ async fn share_list_and_unshare_thread() {
     assert!(
         shares
             .iter()
-            .any(|(t, r)| *t == target && *r == ThreadRole::Viewer),
+            .any(|s| s.target == target && s.role == ThreadRole::Viewer),
         "共有相手が一覧に現れること: {shares:?}"
     );
 
@@ -580,20 +584,19 @@ async fn share_list_and_unshare_thread() {
     assert!(
         !after
             .iter()
-            .any(|(t, r)| *t == target && *r == ThreadRole::Viewer),
+            .any(|s| s.target == target && s.role == ThreadRole::Viewer),
         "解除後は一覧に現れないこと: {after:?}"
     );
 }
 
-/// editor 共有は自律ワークスペースフォルダにも editor を伝播し、viewer は伝播しない。unshare で剥奪（(a)）。
+/// 共有はワークスペースフォルダへ、編集なら viewer・許可した相手だけ editor を付け、閲覧なら付けない。解除で外れる。
 #[tokio::test]
-async fn share_thread_propagates_workspace_editor() {
+async fn share_thread_propagates_workspace_access() {
     let Some(pool) = setup().await else { return };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let authz = Arc::new(AllowAll::new());
     let store = store(&pool, authz.clone()).await;
     let c = ctx(&tenant);
-
     let thread = store
         .create_thread(&c, "ws共有", false, None, None)
         .await
@@ -604,99 +607,89 @@ async fn share_thread_propagates_workspace_editor() {
         .set_workspace_folder_if_absent(thread.id, c.tenant_id(), folder_id)
         .await
         .unwrap();
-    let folder_obj = c.ns().folder(&folder_id.to_string()).as_str().to_string();
-    let has_folder_editor = |subject: String| {
-        authz
-            .tuples
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t.user == subject && t.relation == "editor" && t.object == folder_obj)
-    };
 
-    let bob = ShareTarget::User { id: "bob".into() };
-    let bob_subject = bob.subject(&c.ns()).to_string();
-    store
-        .share_thread(&c, thread.id, &bob, ThreadRole::Editor, None)
-        .await
-        .unwrap();
-    assert!(
-        has_folder_editor(bob_subject.clone()),
-        "editor 共有でワークスペースフォルダに editor が付与される"
-    );
-
-    // viewer 共有はフォルダへ伝播しない（自律 run を起こせないため）。
-    let carol = ShareTarget::User { id: "carol".into() };
-    let carol_subject = carol.subject(&c.ns()).to_string();
-    store
-        .share_thread(&c, thread.id, &carol, ThreadRole::Viewer, None)
-        .await
-        .unwrap();
-    assert!(
-        !has_folder_editor(carol_subject),
-        "viewer 共有はワークスペースへ伝播しない"
-    );
-
-    // unshare でフォルダ editor も剥奪される。
-    store
-        .unshare_thread(&c, thread.id, &bob, ThreadRole::Editor, None)
-        .await
-        .unwrap();
-    assert!(
-        !has_folder_editor(bob_subject),
-        "unshare でワークスペースフォルダの editor が剥奪される"
-    );
+    for (id, role, access, expected) in [
+        ("bob", ThreadRole::Editor, None, vec!["viewer"]),
+        (
+            "dave",
+            ThreadRole::Editor,
+            Some(WorkspaceAccess::Editor),
+            vec!["editor"],
+        ),
+        ("carol", ThreadRole::Viewer, None, vec![]),
+    ] {
+        let target = ShareTarget::User { id: id.into() };
+        store
+            .share_thread_with_workspace(&c, thread.id, &target, role, access, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            folder_relations(&authz, &c, folder_id, id),
+            expected,
+            "{id}"
+        );
+        store
+            .unshare_thread(&c, thread.id, &target, role, None)
+            .await
+            .unwrap();
+        assert!(
+            folder_relations(&authz, &c, folder_id, id).is_empty(),
+            "{id} の解除でフォルダの権限が残らない"
+        );
+    }
 }
 
-/// grant_workspace_to_members は owner と（作成前に共有された）editor へフォルダ editor をバックフィルする（(a)）。
+/// sync_workspace は、作成前に共有された相手へ、許したとおりの権限を付ける。
 #[tokio::test]
-async fn backfill_grants_workspace_to_thread_members() {
+async fn sync_grants_workspace_to_thread_members() {
     let Some(pool) = setup().await else { return };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let authz = Arc::new(AllowAll::new());
     let store = store(&pool, authz.clone()).await;
     let c = ctx(&tenant);
-
     let thread = store
-        .create_thread(&c, "backfill", false, None, None)
+        .create_thread(&c, "sync", false, None, None)
         .await
         .unwrap();
-    // ワークスペース作成**前**に editor 共有（この時点ではフォルダが無く伝播されない）。
-    let bob = ShareTarget::User { id: "bob".into() };
-    let bob_subject = bob.subject(&c.ns()).to_string();
+    // ワークスペース作成**前**に editor 共有（この時点ではフォルダが無い）。
     store
-        .share_thread(&c, thread.id, &bob, ThreadRole::Editor, None)
+        .share_thread(
+            &c,
+            thread.id,
+            &ShareTarget::User { id: "bob".into() },
+            ThreadRole::Editor,
+            None,
+        )
         .await
         .unwrap();
-
-    // 初回自律 run 相当: フォルダを紐づけてからバックフィルする。
+    // 初回自律 run 相当: フォルダを紐づけてから反映する。
     let folder_id = uuid::Uuid::new_v4();
     store
         .set_workspace_folder_if_absent(thread.id, c.tenant_id(), folder_id)
         .await
         .unwrap();
-    store
-        .grant_workspace_to_members(&c, thread.id)
-        .await
-        .unwrap();
+    store.sync_workspace(&c, thread.id).await.unwrap();
+    assert_eq!(
+        folder_relations(&authz, &c, folder_id, "bob"),
+        vec!["viewer"]
+    );
+}
 
-    let folder_obj = c.ns().folder(&folder_id.to_string()).as_str().to_string();
-    let has_folder_editor = |subject: String| {
-        authz
-            .tuples
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t.user == subject && t.relation == "editor" && t.object == folder_obj)
-    };
-    assert!(
-        has_folder_editor(c.subject().to_string()),
-        "owner にフォルダ editor がバックフィルされる"
-    );
-    assert!(
-        has_folder_editor(bob_subject),
-        "作成前に共有された editor にもバックフィルされる"
-    );
+/// ユーザーがフォルダに直接持つ relation。
+fn folder_relations(
+    authz: &AllowAll,
+    c: &AuthContext,
+    folder_id: uuid::Uuid,
+    user: &str,
+) -> Vec<String> {
+    let folder = c.ns().folder(&folder_id.to_string());
+    let subject = c.ns().user(user);
+    let tuples = authz.tuples.lock().unwrap();
+    tuples
+        .iter()
+        .filter(|t| t.object == folder.as_str() && t.user == subject.as_str())
+        .map(|t| t.relation.clone())
+        .collect()
 }
 
 /// list_threads の keyset ページングが更新日降順で重複なく進む。

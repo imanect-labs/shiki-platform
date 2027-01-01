@@ -456,12 +456,17 @@ impl ChatWorker {
         &self,
         tools: &mut Vec<Arc<dyn Tool>>,
         workspace: Arc<dyn WorkspaceStore>,
+        writable: bool,
     ) {
         tools.push(Arc::new(FsListTool::new(workspace.clone())));
         tools.push(Arc::new(FsReadTool::new(workspace.clone())));
         tools.push(Arc::new(GrepTool::new(workspace.clone())));
         // 引用の実在照合（#409）: レポートの引用が証拠台帳にあるかを機械で確かめる。
         tools.push(Arc::new(agent_core::QuoteCheckTool::new(workspace.clone())));
+        if !writable {
+            // shell も出さない（結果のファイルを作業フォルダへ保存できない）。
+            return;
+        }
         tools.push(Arc::new(FsWriteTool::new(workspace.clone())));
         // 追記（#392）: 証拠台帳のような append-only メモを全文再送なしに伸ばす。
         tools.push(Arc::new(FsAppendTool::new(workspace.clone())));

@@ -383,7 +383,9 @@ impl ChatWorker {
                 // ワークスペースは遅延生成（使わない run で空フォルダを作らない・#392）。
                 let (workspace, system_workspace) =
                     self.lazy_workspace(ctx, run.thread_id, storage).await?;
-                self.push_autonomous_tools(&mut tools, workspace);
+                // 書き込めない人の実行には、書き込みの道具を最初から出さない（承認の後で失敗させない）。
+                let writable = self.store.workspace_writable(ctx, run.thread_id).await?;
+                self.push_autonomous_tools(&mut tools, workspace, writable);
                 // 委譲（#391）は**自律プロファイルのみ**。子へ渡す read-only の allowlist は
                 // ここまでに積んだツールから拾うため、必ず他のツールを積んだ後に呼ぶ。
                 // cancel を共有して run 停止で子も止める。
@@ -399,7 +401,10 @@ impl ChatWorker {
                     self.config.autonomous_max_tokens,
                     self.config.autonomous_max_cost_usd_micros,
                 );
-                opts.system = Some(autonomous_system_prompt(&self.config.system_prompt));
+                opts.system = Some(autonomous_system_prompt(
+                    &self.config.system_prompt,
+                    writable,
+                ));
                 self.config.model.clone_into(&mut opts.model);
                 // 承認 3 モード（#350・既定は承認必須）。実行中のトグルは approver の
                 // current_policy が各破壊系呼び出しの直前に反映する。

@@ -1015,6 +1015,66 @@ async fn copies_workspace_editors_despite_a_link_history() {
     .await;
 }
 
+/// 会話の共有で付いた作業フォルダの閲覧も、リンクで開いた形跡に関わらず写す。確かめるのは、会話が付けた記録。
+/// 記録の無い人（リンクで付いた前の版のタプル）は写さない。
+#[tokio::test]
+async fn copies_workspace_viewers_recorded_by_a_thread() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "作業").await;
+        let object = alice.ns().folder(&folder.to_string());
+        let link = e
+            .service
+            .create_share_link(
+                &alice,
+                folder,
+                GeneralAccessLevel::Organization,
+                ShareRole::Viewer,
+                None,
+                Some("password-1"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        for id in ["guest", "linked"] {
+            let ctx = e.member("t1", id).await;
+            e.service
+                .redeem_share_link(&ctx, &link.token, Some("password-1"), None)
+                .await
+                .unwrap();
+            e.fga
+                .write_tuple(&ctx.subject(), Relation::Viewer, &object)
+                .await
+                .unwrap();
+        }
+        let thread: Uuid = sqlx::query_scalar(
+            "INSERT INTO thread (tenant_id, org, owner, title, workspace_folder_id) \
+             VALUES ('t1', $1, 'alice', '会話', $2) RETURNING id",
+        )
+        .bind(ORG)
+        .bind(folder)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO thread_workspace_share \
+               (tenant_id, thread_id, target_type, target_id, access, granted, applied_folder_id) \
+             VALUES ('t1', $1, 'user', 'guest', 'viewer', 'viewer', $2)",
+        )
+        .bind(thread)
+        .bind(folder)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        sync_direct_shares(&e.pool, e.fga.as_ref(), &alice, folder)
+            .await
+            .unwrap();
+        assert_eq!(e.mirror(folder).await, [row("t1", "user:guest", "viewer")]);
+    })
+    .await;
+}
+
 /// 完全削除（ノードの行を押さえてから写しを消す）と重なっても、互いに待ち合わない。
 #[tokio::test]
 async fn sync_does_not_deadlock_with_a_purge() {

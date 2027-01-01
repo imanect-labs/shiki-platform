@@ -217,6 +217,7 @@ mod share_link_ratelimit;
 mod share_link_reconcile;
 mod share_link_redeem;
 mod share_link_util;
+mod share_provenance;
 mod share_state;
 mod shared_list;
 mod sharing;
@@ -243,6 +244,7 @@ pub use purge_empty::{
 };
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
+pub use share_provenance::{explicit_folder_share, lock_node_shares, share_audit_mark};
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use trash::FolderDeleteCondition;
 pub use workspace_io::WriteAtOutcome;

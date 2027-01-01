@@ -617,6 +617,48 @@ impl ThreadRole {
     }
 }
 
+/// 会話を共有した相手に許す、作業フォルダの権限。並びは狭い順（比較に使う）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAccess {
+    None,
+    Viewer,
+    Editor,
+}
+
+impl WorkspaceAccess {
+    /// DB と API の表記。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WorkspaceAccess::None => "none",
+            WorkspaceAccess::Viewer => "viewer",
+            WorkspaceAccess::Editor => "editor",
+        }
+    }
+
+    /// 表記から戻す（知らない値は `None`）。
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(WorkspaceAccess::None),
+            "viewer" => Some(WorkspaceAccess::Viewer),
+            "editor" => Some(WorkspaceAccess::Editor),
+            _ => None,
+        }
+    }
+
+    /// フォルダに付ける relation（「なし」は `None`）。
+    #[must_use]
+    pub const fn relation(self) -> Option<authz::Relation> {
+        match self {
+            WorkspaceAccess::None => None,
+            WorkspaceAccess::Viewer => Some(authz::Relation::Viewer),
+            WorkspaceAccess::Editor => Some(authz::Relation::Editor),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

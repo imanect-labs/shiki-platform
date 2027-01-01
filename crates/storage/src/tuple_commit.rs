@@ -130,8 +130,18 @@ pub(crate) fn node_creation_tuples(
     parent_folder: Option<Uuid>,
     object: &FgaObject,
 ) -> Vec<TupleKey> {
+    owned_creation_tuples(ctx, &ctx.subject(), parent_folder, object)
+}
+
+/// [`node_creation_tuples`] の、持ち主を選べる形。`owner` を確かめるのは呼ぶ側（`StorageService::require_new_owner`）。
+pub(crate) fn owned_creation_tuples(
+    ctx: &AuthContext,
+    owner: &Subject,
+    parent_folder: Option<Uuid>,
+    object: &FgaObject,
+) -> Vec<TupleKey> {
     let mut tuples = vec![TupleKey::new(
-        ctx.subject(),
+        owner.clone(),
         Relation::Owner,
         object.clone(),
     )];

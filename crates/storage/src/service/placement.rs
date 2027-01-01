@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use authz::{AuthContext, Consistency};
+use authz::AuthContext;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -84,18 +84,16 @@ async fn placement_rows(
 
 /// `attempt` が `None`（認可した後に配置が変わった）を返す間、間を空けて認可からやり直す。
 ///
-/// やり直しの認可は強い整合で問う（いま外れたばかりの継承を、古い答えで通さない）。
+/// 認可は毎回、最新の状態で確かめる（`StorageService::require`）。いま外れたばかりの継承を、古い答えで通さない。
 pub(super) async fn until_settled<T, F, Fut>(mut attempt: F) -> Result<T, StorageError>
 where
-    F: FnMut(Consistency) -> Fut,
+    F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<T>, StorageError>>,
 {
-    let mut consistency = Consistency::MinimizeLatency;
     for _ in 0..MAX_ATTEMPTS {
-        if let Some(done) = attempt(consistency).await? {
+        if let Some(done) = attempt().await? {
             return Ok(done);
         }
-        consistency = Consistency::HigherConsistency;
         tokio::time::sleep(RETRY_WAIT).await;
     }
     Err(StorageError::Conflict)

@@ -32,6 +32,7 @@ mod threads;
 mod trial_runs;
 mod ui_actions;
 mod ui_runs;
+mod workspace_access;
 mod yui_actions;
 
 pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
@@ -44,6 +45,7 @@ pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};
 pub use thread_manage::{MAX_PINNED, MAX_THREAD_TITLE_CHARS};
 pub use threads::ThreadOrigin;
 pub(crate) use trial_runs::{TrialKey, TrialRow, STALE_RESERVATION_SECS};
+pub use workspace_access::ThreadShare;
 pub use yui_actions::{YuiActionRequest, YuiAppDraft};
 
 use std::sync::Arc;

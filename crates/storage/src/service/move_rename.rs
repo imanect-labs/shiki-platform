@@ -33,7 +33,7 @@ impl StorageService {
         base_version: Option<i64>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        placement::until_settled(|consistency| {
+        placement::until_settled(|| {
             self.try_update_node(
                 ctx,
                 node_id,
@@ -41,7 +41,6 @@ impl StorageService {
                 new_name,
                 new_parent,
                 base_version,
-                consistency,
                 trace_id,
             )
         })
@@ -66,7 +65,6 @@ impl StorageService {
         new_name: Option<&str>,
         new_parent: Option<Option<Uuid>>,
         base_version: Option<i64>,
-        consistency: Consistency,
         trace_id: Option<&str>,
     ) -> Result<Option<Node>, StorageError> {
         if new_name.is_none() && new_parent.is_none() {
@@ -89,14 +87,13 @@ impl StorageService {
         let placement =
             placement::Placement::read(&mut *self.db.acquire().await?, ctx, placed).await?;
         // 対象ノードの editor 権限。
-        self.require_with(
+        self.require(
             ctx,
             Relation::Editor,
             &self_obj,
             action,
             expect.as_str(),
             &id_str,
-            consistency,
             trace_id,
         )
         .await?;
@@ -107,28 +104,26 @@ impl StorageService {
                     if p == node_id {
                         return Err(StorageError::Invalid("自分自身へは移動できません".into()));
                     }
-                    self.require_with(
+                    self.require(
                         ctx,
                         Relation::Editor,
                         &ctx.ns().folder(&p.to_string()),
                         action,
                         "folder",
                         &p.to_string(),
-                        consistency,
                         trace_id,
                     )
                     .await?;
                     self.ensure_folder(ctx, p).await?;
                 }
                 None => {
-                    self.require_with(
+                    self.require(
                         ctx,
                         Relation::Member,
                         &ctx.ns().organization(ctx.org()),
                         action,
                         "organization",
                         ctx.org(),
-                        consistency,
                         trace_id,
                     )
                     .await?;

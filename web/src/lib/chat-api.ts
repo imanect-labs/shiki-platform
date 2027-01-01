@@ -155,6 +155,11 @@ export type ThreadRole = "viewer" | "commenter" | "editor";
 export type ShareTarget = { type: "user"; id: string } | { type: "role"; id: string };
 /// 共有一覧の 1 件（表示名・email はサーバがテナント内ディレクトリから解決・#741）。
 export type ThreadShareEntry = components["schemas"]["ThreadShareEntry"];
+/// 会話を共有した相手に許す、作業フォルダーの権限。
+export type WorkspaceAccess = components["schemas"]["WorkspaceAccess"];
+/// 会話の作業フォルダーの状態と名前。
+export type ThreadWorkspaceInfo = components["schemas"]["ThreadWorkspaceInfo"];
+export type ThreadShares = components["schemas"]["ThreadSharesResponse"];
 
 // ── スレッド一覧の購読（サイドバー履歴）────────────────────────────────
 
@@ -1032,11 +1037,13 @@ export async function shareThread(
   threadId: string,
   target: ShareTarget,
   role: ThreadRole,
+  /// 省略すると、新しい共有は役割の既定、共有済みの相手は今のまま。
+  workspaceAccess?: WorkspaceAccess,
 ): Promise<void> {
   const res = await apiFetch(`/threads/${threadId}/shares`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, role }),
+    body: JSON.stringify({ target, role, workspace_access: workspaceAccess }),
   });
   if (!res.ok) throw new Error(`共有に失敗しました (${res.status})`);
 }
@@ -1054,11 +1061,8 @@ export async function unshareThread(
   if (!res.ok) throw new Error(`共有解除に失敗しました (${res.status})`);
 }
 
-export async function listThreadShares(threadId: string): Promise<ThreadShareEntry[]> {
-  const data = await ok<{ shares: ThreadShareEntry[] }>(
-    await apiFetch(`/threads/${threadId}/shares`),
-  );
-  return data.shares;
+export async function listThreadShares(threadId: string): Promise<ThreadShares> {
+  return ok<ThreadShares>(await apiFetch(`/threads/${threadId}/shares`));
 }
 
 /// content-block が空（生成前のプレースホルダ）か。復元判定に使う。
