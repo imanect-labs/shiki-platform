@@ -53,7 +53,14 @@ class TableTest(unittest.TestCase):
             seeds = fuzz / "seeds/fuzz_a"
             seeds.mkdir(parents=True)
             (seeds / "big").write_bytes(b"x" * (ft.SEED_TOTAL_BYTES + 1))
-            self.assertIn("超えている", "\n".join(ft.errors(Path(tmp), ft.parse(table(ROW)))))
+            found = "\n".join(ft.errors(Path(tmp), ft.parse(table(ROW))))
+            self.assertIn("超えている", found)
+            self.assertIn("探索に使える見本（10 バイト以下）が無い", found)
+            (seeds / "big").unlink()
+            (seeds / "bomb.gz").write_bytes(gzip.compress(b"\0" * (ft.SEED_UNPACKED_BYTES + 1)))
+            self.assertIn("大きすぎる", "\n".join(ft.errors(Path(tmp), ft.parse(table(ROW)))))
+            with self.assertRaises(ValueError):
+                ft.unpack_seeds(seeds, seeds)
 
     def test_limit_seeds_have_exactly_the_product_limit(self):
         def constant(path: str, name: str) -> int:
@@ -166,7 +173,7 @@ class RunTest(unittest.TestCase):
         with mock.patch.object(ft, "smoke", return_value=[]) as smoke:
             self.assertEqual(call("smoke", "--crate", "crates/script-runtime"), 0)
             self.assertEqual({t.crate for t in smoke.call_args.args[1]}, {"crates/script-runtime"})
-        for bad in (["run", "nope"], ["smoke", "--crate", "crates/nope"]):
+        for bad in (["run", "nope"], ["run", "--seconds", "0"], ["run", "--seconds", "-1"], ["smoke", "--crate", "crates/nope"]):
             with self.assertRaises(SystemExit):
                 call(*bad)
 
@@ -283,6 +290,13 @@ class SelectionTest(unittest.TestCase):
                 sel = ci.select(self.members, [f])
                 self.assertFalse(sel["full"] or sel["rust"] or sel["web"] or sel["python"] or sel["compose"])
                 self.assertFalse(ci.deps_changed([f]))
+
+    def test_unlisted_fuzz_directories_are_not_exempt(self):
+        for f in ["crates/chat/fuzz/Cargo.toml", "crates/chat/fuzz/src/lib.rs"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.select(self.members, [f])["rust"])
+                self.assertEqual(ci.full_if_changed([f]), (True, []))
+        self.assertTrue(ci.deps_changed(["crates/chat/fuzz/Cargo.toml"]))
 
     def test_workflow_wiring(self):
         text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")

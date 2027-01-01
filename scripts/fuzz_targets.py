@@ -26,6 +26,8 @@ TABLE = "ci/fuzz/README.md"
 # cargo-fuzz は nightly でしか動かない。日付で固定し、上げるときはここだけ直す。
 TOOLCHAIN = "nightly-2026-12-20"
 SEED_TOTAL_BYTES = 1_000_000
+# 展開した見本 1 件の上限。製品の上限で最も大きいもの（8 MiB）が入ればよい。小さな .gz が膨らんで CI のメモリを使い切らないように。
+SEED_UNPACKED_BYTES = 16 * 1024 * 1024
 # smoke は最適化なしで動かし、製品の上限いっぱいの見本も流すので、1 件の時間の上限をこの倍率で緩める。
 SMOKE_TIMEOUT_FACTOR = 6
 
@@ -93,10 +95,25 @@ def errors(root: Path, targets: list[Target]) -> list[str]:
         seeds = [p for p in seed_dir(root, target).glob("*") if p.is_file()]
         if not seeds:
             found.append(f"見本が無い: {seed_dir(root, target).relative_to(root)}")
+        else:
+            try:
+                if not any(len(read_seed(p)) <= target.max_len for p in seeds):
+                    found.append(f"探索に使える見本（{target.max_len} バイト以下）が無い: {seed_dir(root, target).relative_to(root)}")
+            except (ValueError, OSError, EOFError) as e:
+                found.append(f"見本を読めない: {e}")
         total += sum(p.stat().st_size for p in seeds)
     if total > SEED_TOTAL_BYTES:
         found.append(f"見本が合計 {total} バイトで、上限の {SEED_TOTAL_BYTES} バイトを超えている")
     return found
+
+
+def read_seed(path: Path) -> bytes:
+    """見本の中身（.gz は展開する）。上限を超える分は展開しない。"""
+    with (gzip.open(path) if path.suffix == ".gz" else path.open("rb")) as fh:
+        data = fh.read(SEED_UNPACKED_BYTES + 1)
+    if len(data) > SEED_UNPACKED_BYTES:
+        raise ValueError(f"見本が大きすぎる（展開後の上限は {SEED_UNPACKED_BYTES} バイト）: {path}")
+    return data
 
 
 def unpack_seeds(source: Path, dest: Path) -> list[Path]:
@@ -105,7 +122,7 @@ def unpack_seeds(source: Path, dest: Path) -> list[Path]:
     for number, path in enumerate(sorted(p for p in source.iterdir() if p.is_file())):
         packed = path.suffix == ".gz"
         copy = dest / f"{number:03}-{path.stem if packed else path.name}"
-        copy.write_bytes(gzip.decompress(path.read_bytes()) if packed else path.read_bytes())
+        copy.write_bytes(read_seed(path))
         out.append(copy)
     return out
 
@@ -164,6 +181,14 @@ def search(root: Path, targets: list[Target], seconds: int) -> list[str]:
     return failed
 
 
+def positive(text: str) -> int:
+    """libFuzzer は 0 以下の時間を「上限なし」とみなすので、受け付けない。"""
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("1 以上の整数で指定する")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -172,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     smoke_args.add_argument("--crate", help="このクレートの対象だけ")
     run_args = commands.add_parser("run")
     run_args.add_argument("target", nargs="*", help="対象の名前（省くと一覧のすべて）")
-    run_args.add_argument("--seconds", type=int, default=600, help="1 つあたりの秒数")
+    run_args.add_argument("--seconds", type=positive, default=600, help="1 つあたりの秒数")
     args = parser.parse_args(argv)
 
     if args.command == "toolchain":

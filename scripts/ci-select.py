@@ -24,6 +24,7 @@ select は、E2E と coverage を shard に分ける matrix（e2e_matrix・cover
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -90,8 +91,7 @@ DESKTOP_PREFIX = "desktop/"
 DESKTOP_WORKFLOW = ".github/workflows/desktop.yml"
 
 # fuzz（crates/*/fuzz・ルートの workspace の外）と、その一覧・実行スクリプト・ワークフロー。専用の fuzz ジョブだけが
-# 見るので、workspace のテストは選ばない。FUZZ_SHARED を変えたら、一覧のすべての対象を確かめる。
-FUZZ_CRATE_FILE = re.compile(r"crates/[^/]+/fuzz/")
+# 見るので、workspace のテストは選ばない。一覧に無いクレートの fuzz/ は fuzz ジョブが見ないので、この扱いにしない。FUZZ_SHARED を変えたら、一覧のすべての対象を確かめる。
 FUZZ_SHARED = (fuzz_targets.TABLE, "scripts/fuzz_targets.py", ".github/workflows/fuzz.yml")
 FUZZ_TEST = "scripts/test_fuzz_targets.py"
 # fuzz のビルドは、クレートのディレクトリから起動した cargo が親を辿って読む設定も使う。
@@ -223,8 +223,14 @@ def is_desktop(path: str) -> bool:
     return path.startswith(DESKTOP_PREFIX) or path == DESKTOP_WORKFLOW
 
 
+@functools.cache
+def fuzz_dirs() -> tuple[str, ...]:
+    """一覧に載っている対象のディレクトリ（crates/<名前>/fuzz/）。"""
+    return tuple({f"{t.crate}/fuzz/" for t in fuzz_targets.load()})
+
+
 def is_fuzz(path: str) -> bool:
-    return bool(FUZZ_CRATE_FILE.match(path)) or path in (*FUZZ_SHARED, FUZZ_TEST)
+    return path.startswith(fuzz_dirs()) or path in (*FUZZ_SHARED, FUZZ_TEST)
 
 
 def parse_lock(text: str) -> dict[str, dict]:
@@ -1172,7 +1178,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--deps", action="store_true",
                    help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
     p.add_argument("--full-if-changed", action="store_true",
-                   help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
+                   help="docs と fuzz 以外の変更があれば全量、それだけなら全量にしない（マージキュー）")
     p.add_argument("--root", default=".")
     p.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
     p.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"))
