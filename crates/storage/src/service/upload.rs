@@ -541,8 +541,5 @@ pub(crate) async fn lock_file_for_content(
     .fetch_optional(&mut *conn)
     .await?;
     let current = version.ok_or(StorageError::NotFound)?;
-    match base_version {
-        Some(base) if base != current => Err(StorageError::VersionConflict { current }),
-        _ => Ok(()),
-    }
+    trash::ensure_base_version(base_version, current)
 }
