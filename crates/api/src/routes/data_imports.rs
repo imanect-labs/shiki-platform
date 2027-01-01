@@ -233,14 +233,7 @@ async fn authorized_body(
     trace: Option<&str>,
     body: Body,
 ) -> Result<Body, ApiError> {
-    let editor = state.data.authorize_table(
-        ctx,
-        id,
-        authz::Relation::Editor,
-        storage::audit::AuditAction::DataRecordBulkImport,
-        trace,
-    );
-    match editor.await {
+    match state.data.authorize_bulk_import(ctx, id, trace).await {
         Ok(()) => Ok(body),
         Err(e) => {
             tokio::spawn(discard(body.into_data_stream()));

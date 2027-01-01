@@ -1,7 +1,8 @@
 //! 名前と id の長さの上限。
 
+use serde_json::Value;
+
 use super::ValidationError;
-use crate::ir::WorkflowIr;
 
 /// 誤りの文言に入れる名前の長さの上限（文字数）。
 pub(super) const MAX_SHOWN_CHARS: usize = 100;
@@ -19,10 +20,19 @@ pub(super) const MAX_LISTED: usize = 20;
 
 /// 誤りの文に並べる名前（[`MAX_LISTED`] 個まで・残りは数で言う）。名前はそれぞれ [`shorten`] で縮める。
 pub(super) fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>, separator: &str) -> String {
+    listed_as(names, separator, str::to_string)
+}
+
+/// [`listed`] の、縮めた名前を `show` で囲むなどして並べる形。
+pub(super) fn listed_as<'a>(
+    names: impl ExactSizeIterator<Item = &'a str>,
+    separator: &str,
+    show: impl Fn(&str) -> String,
+) -> String {
     let rest = names.len().saturating_sub(MAX_LISTED);
     let mut list = names
         .take(MAX_LISTED)
-        .map(shorten)
+        .map(|name| show(&shorten(name)))
         .collect::<Vec<_>>()
         .join(separator);
     if rest > 0 {
@@ -31,6 +41,27 @@ pub(super) fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>, separato
         list.push_str(" 個");
     }
     list
+}
+
+/// 誤りの文の長さの上限（文字数）。
+const MAX_MESSAGE_CHARS: usize = 2_000;
+
+/// 誤りの文を [`MAX_MESSAGE_CHARS`] までにする（名前の省略をしていない文も、ここで抑える）。
+pub(super) fn limit_message(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_MESSAGE_CHARS) {
+        message.truncate(end);
+        message.push('…');
+    }
+    message
+}
+
+/// 位置を [`MAX_PATH_BYTES`] までにする（超えるなら、収まる最も近い親の位置にする）。
+pub(super) fn limit_path(mut path: String) -> String {
+    while path.len() > MAX_PATH_BYTES {
+        let parent = path.rfind('/').unwrap_or(0);
+        path.truncate(parent);
+    }
+    path
 }
 
 /// 線の名前（`from -> to`）。
@@ -45,14 +76,14 @@ const MAX_PATH_BYTES: usize = 1024;
 ///
 /// [`MAX_PATH_BYTES`] を超える子へは下りず、その親に留まる（それより下の位置も、すべてその親で言う）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Pointer {
+pub(crate) struct Pointer {
     text: String,
     stopped: bool,
 }
 
 impl Pointer {
     /// `text` から始める（書いたままの JSON Pointer）。
-    pub(super) fn new(text: impl Into<String>) -> Self {
+    pub(crate) fn new(text: impl Into<String>) -> Self {
         Pointer {
             text: text.into(),
             stopped: false,
@@ -60,7 +91,7 @@ impl Pointer {
     }
 
     /// 子の位置（`~` と `/` をエスケープする）。
-    pub(super) fn child(&self, key: &str) -> Self {
+    pub(crate) fn child(&self, key: &str) -> Self {
         // エスケープで増えるのは `~` と `/` の 1 文字につき 1 バイト。
         let escaped = key.len() + key.matches(['~', '/']).count();
         if self.stopped || self.text.len() + 1 + escaped > MAX_PATH_BYTES {
@@ -76,7 +107,7 @@ impl Pointer {
         ))
     }
 
-    pub(super) fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
 }
@@ -84,22 +115,21 @@ impl Pointer {
 /// ノード id と parent の長さの上限（バイト・超えたらこの誤りだけを返す。形の決まりの 64 文字は V2 が確かめる）。
 const MAX_NODE_ID_BYTES: usize = 1024;
 
-/// ノード id と parent の長さの上限の誤り。
-pub(super) fn id_length_errors(ir: &WorkflowIr) -> Vec<ValidationError> {
-    let too_long = |s: &&str| s.len() > MAX_NODE_ID_BYTES;
-    let err = |code: &str, what: &str, id: &str| {
-        ValidationError::new(
-            code,
-            format!("{what} が長すぎます（64 文字まで）: {}", shorten(id)),
-        )
-    };
+/// ノード id と parent の長さの上限の誤り（`nodes` は IR の JSON の `nodes` の要素）。
+pub(super) fn id_length_errors(nodes: &[Value]) -> Vec<ValidationError> {
     let mut errors = Vec::new();
-    for n in &ir.nodes {
-        if let Some(id) = Some(n.id.as_str()).filter(too_long) {
-            errors.push(err("ir.bad_node_id", "ノード id", id));
-        }
-        if let Some(parent) = n.parent.as_deref().filter(too_long) {
-            errors.push(err("ir.bad_region", "parent", parent));
+    for n in nodes {
+        for (key, code, what) in [
+            ("id", "ir.bad_node_id", "ノード id"),
+            ("parent", "ir.bad_region", "parent"),
+        ] {
+            let text = n.get(key).and_then(Value::as_str).unwrap_or_default();
+            if text.len() > MAX_NODE_ID_BYTES {
+                errors.push(ValidationError::new(
+                    code,
+                    format!("{what} が長すぎます（64 文字まで）: {}", shorten(text)),
+                ));
+            }
         }
     }
     errors
@@ -155,7 +185,7 @@ mod tests {
         });
         let errs = validate(&ir, &Catalog::default()).unwrap_err();
         assert_eq!(errs.len(), 3, "{errs:?}");
-        let parsed = WorkflowIr::from_json(&ir).unwrap();
+        let parsed = crate::ir::WorkflowIr::from_json(&ir).unwrap();
         let warned = super::super::save_warnings(&parsed, &Catalog::default());
         assert_eq!(warned.len(), 2, "{warned:?}");
         for e in errs.iter().chain(&warned) {
@@ -191,6 +221,29 @@ mod tests {
         assert!(m.contains('…') && m.contains("vars: なし"), "{m}");
         let m = message(json!({ "$from": "nodes.q.output", "path": format!("/{long}") }));
         assert!(m.contains('…'), "{m}");
+    }
+
+    /// 誤りの文は上限の長さまで、位置は上限に収まる最も近い親までにする。
+    #[test]
+    fn messages_and_paths_are_limited() {
+        let at = "文".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(ValidationError::new("c", at.as_str()).message, at);
+        let over = ValidationError::new("c", format!("{at}字")).message;
+        assert_eq!(over, format!("{at}…"));
+        let key = "k".repeat(MAX_PATH_BYTES - "/p/".len());
+        let path = |p: String| ValidationError::new("c", "m").at_path(p).path.unwrap();
+        assert_eq!(path(format!("/p/{key}")), format!("/p/{key}"));
+        assert_eq!(path(format!("/p/{key}k/title")), "/p");
+    }
+
+    /// 囲んで並べる名前は、縮めても囲みが閉じる。
+    #[test]
+    fn listed_names_keep_their_brackets() {
+        for n in [MAX_SHOWN_CHARS - 1, MAX_SHOWN_CHARS, MAX_SHOWN_CHARS + 1] {
+            let name = "x".repeat(n);
+            let shown = listed_as([name.as_str()].into_iter(), "・", |s| format!("{{{s}}}"));
+            assert_eq!(shown, format!("{{{}}}", shorten(&name)));
+        }
     }
 
     /// 線の誤りは、長い名前を縮め、何本目の線かを位置で言う。

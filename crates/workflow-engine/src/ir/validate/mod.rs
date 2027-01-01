@@ -25,7 +25,8 @@ pub use exists::{
 };
 pub use http_keys::PLAIN_KEY_HEADER;
 mod lengths;
-use lengths::{id_length_errors, shorten};
+pub(crate) use lengths::Pointer;
+use lengths::{id_length_errors, limit_message, limit_path, shorten};
 mod input_refs;
 pub use input_refs::UNKNOWN_INPUT;
 mod llm;
@@ -98,7 +99,7 @@ impl ValidationError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         ValidationError {
             code: code.into(),
-            message: message.into(),
+            message: limit_message(message.into()),
             node_id: None,
             edge: None,
             path: None,
@@ -119,7 +120,7 @@ impl ValidationError {
 
     #[must_use]
     pub fn at_path(mut self, path: impl Into<String>) -> Self {
-        self.path = Some(path.into());
+        self.path = Some(limit_path(path.into()));
         self
     }
 }
@@ -284,21 +285,16 @@ pub fn validate(
     value: &serde_json::Value,
     catalog: &Catalog,
 ) -> Result<WorkflowIr, Vec<ValidationError>> {
+    // V7 のうち入口の上限は、読めるかどうかに関わらずほかの段より先に確かめ、超えたらその誤りだけを返す（D-147・BUG-222）。
+    let limits = entry_limit_errors(value);
+    if !limits.is_empty() {
+        return Err(limits);
+    }
     // V1: スキーマ（deny-unknown・型・必須）。読めなければ後段（構造に依存）へは進まず、全体・ブロック・線・
     // きっかけ・ブロックの設定・入力項目の誤りを、まとめて位置つきで返す（GAP-35）。
     let Ok(ir) = WorkflowIr::from_json(value) else {
         return Err(v1_schema::errors(value));
     };
-    // V7 のうちブロック・線の数と大きさの上限は、ほかの段より先に確かめ、超えたら上限の誤りだけを返す（読めない IR と
-    // 同じ・D-147）。大きな IR のブロックの設定や入力項目の pattern を、上限で止める前に読み切らない（BUG-222）。
-    let limits = size_limit_errors(ir.nodes.len(), ir.edges.len(), value);
-    if !limits.is_empty() {
-        return Err(limits);
-    }
-    let long_ids = id_length_errors(&ir);
-    if !long_ids.is_empty() {
-        return Err(long_ids);
-    }
 
     let mut errors = Vec::new();
     // ワークフロー名は安定参照名の契約 `^[a-z][a-z0-9-]{0,63}$`（workflow.start の名前解決に使う）。
@@ -383,8 +379,27 @@ const MAX_EDGES: usize = 500;
 /// IR の大きさの上限（V7・JSON のバイト数）。
 const MAX_IR_BYTES: usize = 1024 * 1024;
 
-/// V7 のうち、ブロック・線の数と IR の大きさの上限の誤り。読める IR は [`validate`] が、読めない IR は V1 が、ほかの段より
-/// 先に確かめる（同じ数・同じ文言・超えたら上限の誤りだけを返す）。
+/// 入口の上限（ブロック・線の数・IR の大きさ・id の長さ）の誤り。空なら上限の中。
+///
+/// [`validate`] がほかの段より先に確かめる。検証のほかに警告や出口を組み立てる口は、これが空のときだけ組み立てる。
+#[must_use]
+pub fn entry_limit_errors(value: &serde_json::Value) -> Vec<ValidationError> {
+    let items = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let nodes = items("nodes");
+    let limits = size_limit_errors(nodes.len(), items("edges").len(), value);
+    if limits.is_empty() {
+        id_length_errors(nodes)
+    } else {
+        limits
+    }
+}
+
+/// ブロック・線の数と IR の大きさの上限の誤り。
 fn size_limit_errors(
     nodes: usize,
     edges: usize,
@@ -415,7 +430,7 @@ fn size_limit_errors(
     errors
 }
 
-/// V7: 上限（ir.md §8）。ブロック・線の数と大きさは [`size_limit_errors`] が先に見る。
+/// V7: 上限（ir.md §8）。ブロック・線の数と大きさ・id の長さは [`entry_limit_errors`] が先に見る。
 fn v7_limits(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
     use crate::ir::expr::MAX_CONDITION_DEPTH;
 
