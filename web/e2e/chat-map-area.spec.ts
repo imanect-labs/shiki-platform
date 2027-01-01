@@ -69,6 +69,14 @@ test.describe("地図の範囲選択", () => {
     await input.fill("5");
     await expect(ask).toBeDisabled();
     await expect(bar).toContainText("10 m から 100 km まで");
+    // 小数・負・長すぎる桁は、黙って別の整数に直さず、打った字のまま誤りにする。
+    for (const wrong of ["1.5", "-500", "1000000", "1e3"]) {
+      await input.fill(wrong);
+      await expect(input).toHaveValue(wrong);
+      await expect(input).toHaveAttribute("aria-invalid", "true");
+      await expect(ask).toBeDisabled();
+    }
+    await expect(figure).toHaveAttribute("data-area", /,1000$/);
     await input.fill("７５０");
     await expect(figure).toHaveAttribute("data-area", /,750$/);
 

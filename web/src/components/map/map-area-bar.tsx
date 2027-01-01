@@ -28,12 +28,13 @@ export function MapAreaBar({
   const [text, setText] = React.useState(String(radius));
   React.useEffect(() => setText(String(radius)), [radius]);
   const applyText = (raw: string) => {
-    // 日本語入力の全角の数字も受ける。
-    const next = raw.normalize("NFKC").replace(/[^\d]/g, "").slice(0, 6);
+    // 日本語入力の全角の数字も受ける。数字でない字や長すぎる桁は、黙って削ると別の半径になるので、残して誤りにする。
+    const next = raw.normalize("NFKC").trim();
     setText(next);
-    if (next && validRadius(Number(next))) onRadius(Number(next));
+    const value = typedRadius(next);
+    if (value !== null) onRadius(value);
   };
-  const bad = !validRadius(Number(text.normalize("NFKC"))) || text.trim() === "";
+  const bad = typedRadius(text) === null;
   const errorId = React.useId();
   return (
     <div
@@ -122,6 +123,12 @@ export function MapAreaBar({
       ) : null}
     </div>
   );
+}
+
+/// 欄の文字を半径として読む。10 進の整数で範囲の中でなければ null（小数・負・指数の書き方は受けない）。
+function typedRadius(text: string): number | null {
+  const s = text.normalize("NFKC").trim();
+  return /^\d+$/.test(s) && validRadius(Number(s)) ? Number(s) : null;
 }
 
 const CHIP =
