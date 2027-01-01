@@ -179,6 +179,49 @@ function upsert(list: MessageView[], m: MessageView, opts: UpsertOpts = {}): Mes
   return next;
 }
 
+/// 取り直した発言を本流の一覧に反映する。返信（`parent_id` がある）は本流に足さない（スレッドの側で扱う）。
+/// 別のチャンネルの発言（取り直しの登録の後に表示先が変わった）も足さない。範囲外の最上位の発言は預かる。
+/// 読めなくなった（403・404）発言は外す（後から始めた取得の結果があればそちらに任せる）。
+function retriedIntoList(
+  list: MessageView[],
+  own: Fresh,
+  target: string | null,
+  h: History,
+  held: Held,
+  auth: UpsertOpts,
+): MessageView[] {
+  let acc = list;
+  own.forEach(({ m }, id) => {
+    if (m === null) acc = removeAuth(acc, id, auth);
+    else if (m.channel_id !== target || m.parent_id) return;
+    else if (inWindow(acc, h, m)) acc = upsert(acc, m, auth);
+    else hold(held, id);
+  });
+  return acc;
+}
+
+/// 取り直した発言を開いているスレッド（親 `open`）に反映する。親とその返信だけを足し・上書きし、スレッドに
+/// 無い親も足す（遅れて届いたスレッドの取得で親が抜けても戻す）。読めなくなった発言は外す。スレッドが
+/// まだ読み込まれていなければ触らない（スレッドの取得に任せる）。
+function retriedIntoThread(
+  thread: MessageView[],
+  own: Fresh,
+  open: string,
+  target: string | null,
+  auth: UpsertOpts,
+): MessageView[] {
+  if (thread.length === 0) return thread;
+  let acc = thread;
+  own.forEach(({ m }, id) => {
+    if (m === null) {
+      if (acc.some((x) => x.id === id)) acc = removeAuth(acc, id, auth);
+    } else if (m.channel_id === target && (m.id === open || m.parent_id === open)) {
+      acc = upsert(acc, m, auth);
+    }
+  });
+  return acc;
+}
+
 /// 世代 `seq` の取得で読めなくなった（403・404）発言を外す。より後に始めた取得が読めた版を反映していたら、
 /// そちらに任せる（外さない）。
 function removeAuth(list: MessageView[], id: string, opts: UpsertOpts): MessageView[] {
@@ -388,7 +431,11 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       !list.some((x) => x.id === id) ? list : m ? upsert(list, m, opts) : removeAuth(list, id, opts);
     setMessages(put);
     const open = threadRef.current;
-    if (open && (id === open || m?.parent_id === open)) setThread((t) => (t.length > 0 ? put(t) : t));
+    // スレッドには、親とその返信なら無くても足す（遅れて届いたスレッドの取得で抜けた親を戻す）。
+    if (open && (id === open || m?.parent_id === open))
+      setThread((t) =>
+        t.length === 0 ? t : m ? upsert(t, m, opts) : t.some((x) => x.id === id) ? removeAuth(t, id, opts) : t,
+      );
   }, []);
 
   const refreshChannel = React.useCallback(async () => {
@@ -527,21 +574,10 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       if (own.size === 0) return;
       const h = history.current;
       const hs = held.current;
-      setMessages((list) => {
-        let acc = list;
-        own.forEach(({ m }, id) => {
-          if (m === null) acc = removeAuth(acc, id, auth);
-          // 別のチャンネルの発言（取り直しの登録の後に表示先が変わった）は表示に足さない。
-          else if (m.channel_id !== target) return;
-          else if (inWindow(acc, h, m)) acc = upsert(acc, m, auth);
-          else hold(hs, id);
-        });
-        return acc;
-      });
-      // 開いているスレッドの親にも同じ結果を当てる（読めなくなったら外す）。
+      // 最上位の発言は本流の一覧へ、返信は開いているスレッドへだけ反映する（返信を本流に足さない）。
+      setMessages((list) => retriedIntoList(list, own, target, h, hs, auth));
       const open = threadRef.current;
-      const e = open ? own.get(open) : undefined;
-      if (open && e && (e.m === null || e.m.channel_id === target)) applyEverywhere(open, e.m, auth);
+      if (open) setThread((t) => retriedIntoThread(t, own, open, target, auth));
     });
   };
 
