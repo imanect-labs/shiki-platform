@@ -102,6 +102,17 @@ run_gate "compose port (二重 publish)" bash scripts/check-compose-ports.sh
 run_gate "test selector (scripts/ci-select.py の検査)" python3 -m unittest discover -s scripts -p 'test_*.py'
 run_gate "test selection tables (対応表・ALWAYS_RUN)" python3 scripts/ci-select.py check
 
+# 顧客が分かる言葉（CI には辞書が無いので、ここと Claude Code のフックだけで調べる）。出力は場所だけで、語は出ない。
+# 辞書が無いとき（外の貢献者）は止めないが、調べたようには見せない。
+run_gate "private terms (顧客が分かる言葉)" python3 scripts/check-private-terms.py commits --worktree
+PRIVATE_LOG="$LOGDIR/$(printf '%s' "private terms (顧客が分かる言葉)" | tr ' /:' '___').log"
+if grep -q '調べていない' "$PRIVATE_LOG"; then
+  echo "   ⚠️  辞書が無いので、具体名は調べていない"
+  RESULTS="${RESULTS/✅ private terms (顧客が分かる言葉)/⚠️  private terms 辞書が無いので、具体名は調べていない}"
+elif ! grep -q '当たりなし' "$PRIVATE_LOG"; then
+  sed 's/^/      /' "$PRIVATE_LOG"
+fi
+
 # ---------- Rust ----------
 if touches '^(crates/|Cargo\.(toml|lock)$)'; then
   run_gate "cargo fmt --check" cargo fmt --all --check
