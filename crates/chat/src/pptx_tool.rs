@@ -146,12 +146,15 @@ impl RunStop {
 #[async_trait::async_trait]
 impl StopSignal for RunStop {
     async fn requested(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
-            || self
-                .store
-                .is_cancel_requested(self.run_id)
-                .await
-                .unwrap_or(false)
+        if !self.cancel.load(Ordering::Relaxed) {
+            let recorded = self.store.is_cancel_requested(self.run_id).await;
+            if !recorded.unwrap_or(false) {
+                return false;
+            }
+            // 次のハートビートを待たずに run 全体へ伝える（続きの生成やほかの道具へ進ませない）。
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        true
     }
 }
 

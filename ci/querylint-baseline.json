@@ -1020,13 +1020,6 @@
       "path": "crates/chat/src/store/approval.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "run_approval",
-      "fingerprint": "a24842195d81fe4d"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "thread",
       "fingerprint": "5db4754656fddd8e"
     },

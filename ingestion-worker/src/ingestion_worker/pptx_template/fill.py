@@ -14,6 +14,7 @@ from pptx.oxml.ns import nsdecls, qn
 
 from . import measure
 from .clean import drop_animation_of, keep_only
+from .images import clean_images
 from .inherit import EMU_PER_PT, TextContext, text_box
 from .measure import Box
 from .model import (
@@ -36,6 +37,7 @@ _MAX_ALT = 200
 _MAX_PIXELS = 50_000_000
 # 1 つの枠に入りうる字数の上限（これより先は、測らずに入らないとする）。
 _MAX_FIT = 4000
+_SIZE_SLACK = 1024
 
 
 @dataclass
@@ -132,16 +134,24 @@ def fill(data: bytes, number: int, content: Content, output: bool, max_bytes: in
         return Filled(job.problems, job.notes, content, None, job.shown)
     drop_animation_of(page.slide, job.touched)
     keep_only(prs, page.slide)
+    left = clean_images(prs)
+    if left:
+        job.notes.append(
+            f"見本の画像（{'・'.join(left)}）に付いた作った人などの情報は、消せていません。"
+            "気になるときは、見本の画像を png か jpeg に替えてください。"
+        )
     out = io.BytesIO()
     prs.save(out)
     made = out.getvalue()
-    if len(made) > max_bytes:
+    # 作った時刻の字が変わるだけでも、圧縮した後の大きさは少しずれる。検査では余裕を見ておく。
+    size = len(made) + (0 if output else _SIZE_SLACK)
+    if size > max_bytes:
         message = (
             f"できるファイルが大きすぎます（最大 {max_bytes // (1024 * 1024)} MB）。"
             "渡す絵を減らすか、小さい画像に替えてください。"
         )
         return Filled([_problem("", "too_large", message)], job.notes, content, None, job.shown)
-    return Filled([], job.notes, content, made if output else None, job.shown, len(made))
+    return Filled([], job.notes, content, made if output else None, job.shown, size)
 
 
 def _problem(slot: str, code: str, message: str, **numbers: Any) -> dict[str, Any]:

@@ -677,6 +677,7 @@ async fn sweeper_recovers_approval_runs_that_lost_their_job() {
                         run.fencing_token,
                         "tc-1",
                         "data_record_write",
+                        &serde_json::json!({}),
                     )
                     .await
                     .unwrap();

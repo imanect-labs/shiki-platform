@@ -1878,7 +1878,13 @@ async fn approval_over_the_parking_cap_is_rejected_without_waiting() {
     let claimed = store.claim_run(run_id, "w1", 30).await.unwrap().unwrap();
     // WorkerSink が承認要求の SSE を出す前に記録する承認待ち（上限で却下したら消す）。
     store
-        .set_pending_approval(run_id, claimed.fencing_token, "tc-1", "data_record_write")
+        .set_pending_approval(
+            run_id,
+            claimed.fencing_token,
+            "tc-1",
+            "data_record_write",
+            &serde_json::json!({}),
+        )
         .await
         .unwrap();
 
@@ -1983,7 +1989,13 @@ async fn approval_decision_audit_carries_run_trace_id() {
                 .unwrap()
                 .unwrap();
             assert!(store
-                .set_pending_approval(res.run_id, claimed.fencing_token, tool_call_id, "shell")
+                .set_pending_approval(
+                    res.run_id,
+                    claimed.fencing_token,
+                    tool_call_id,
+                    "shell",
+                    &serde_json::json!({})
+                )
                 .await
                 .unwrap());
             res.run_id
@@ -2098,7 +2110,13 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert!(store
-        .set_pending_approval(res.run_id, claimed.fencing_token, "tc-x", "shell")
+        .set_pending_approval(
+            res.run_id,
+            claimed.fencing_token,
+            "tc-x",
+            "shell",
+            &serde_json::json!({})
+        )
         .await
         .unwrap());
 
@@ -2135,7 +2153,10 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
 
     assert!(r.is_err(), "監査の失敗は承認 API の失敗になる: {r:?}");
     assert_eq!(
-        store.poll_approval(res.run_id, "tc-x").await.unwrap(),
+        store
+            .poll_approval(res.run_id, "tc-x", &serde_json::json!({}))
+            .await
+            .unwrap(),
         None,
         "監査が書けなかった決定は台帳に残らない（ワーカーが再開しない）"
     );
@@ -2154,4 +2175,88 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(n, 1);
+}
+
+/// 承認した後・保存する前に run が再開し、同じ ID の呼び出しの中身が変わったら、前の承認を使わずに
+/// 承認を求め直す。中身が同じなら、前の承認のまま続ける。
+#[tokio::test]
+async fn an_approval_is_not_reused_for_a_changed_input() {
+    use agent_core::Approver as _;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration as StdDuration;
+
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll::new()), None)
+        .await
+        .unwrap();
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "再開", false, None, None)
+        .await
+        .unwrap();
+    let run_id = store
+        .post_message(&c, thread.id, "作って", &[], None, None, false, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let claim = || async {
+        sqlx::query(
+            "UPDATE generation_run SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        store
+            .claim_run(run_id, "w", 30)
+            .await
+            .unwrap()
+            .unwrap()
+            .fencing_token
+    };
+    let approver = |fencing| {
+        DbApprover::new(
+            store.clone(),
+            run_id,
+            fencing,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .with_timing(StdDuration::from_millis(20), StdDuration::from_millis(600))
+    };
+    let submit =
+        || store.submit_approval(&c, thread.id, run_id, "call_0", "pptx.create", true, None);
+    let old = serde_json::json!({ "values": [{ "name": "件数", "value": "5" }] });
+    let new = serde_json::json!({ "values": [{ "name": "件数", "value": "6" }] });
+    let yes = agent_core::ApprovalDecision::Approved;
+
+    let first = approver(claim().await);
+    let (decision, ()) = tokio::join!(first.decide("call_0", "pptx.create", &old), async {
+        while store.pending_approval(run_id).await.unwrap().is_none() {
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+        assert!(submit().await.unwrap());
+    });
+    assert_eq!(decision, yes);
+    assert!(
+        !submit().await.unwrap(),
+        "二重に送っても、決定済みとして受ける"
+    );
+
+    // 再起動: 同じ ID で、同じ中身ならそのまま続け、違う中身なら決定を待つ（誰も答えなければ却下）。
+    let resumed = approver(claim().await);
+    assert_eq!(resumed.decide("call_0", "pptx.create", &old).await, yes);
+    assert_eq!(
+        resumed.decide("call_0", "pptx.create", &new).await,
+        agent_core::ApprovalDecision::Rejected
+    );
+    // 新しい中身を承認すれば進む。
+    let again = approver(claim().await);
+    let (decision, ()) = tokio::join!(again.decide("call_0", "pptx.create", &new), async {
+        while store.pending_approval(run_id).await.unwrap().is_none() {
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+        assert!(submit().await.unwrap());
+    });
+    assert_eq!(decision, yes);
 }

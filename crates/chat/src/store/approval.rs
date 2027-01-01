@@ -28,6 +28,19 @@ fn map_db(e: &sqlx::Error) -> ChatError {
     ChatError::Internal(format!("db: {e}"))
 }
 
+/// 承認の台帳で 1 つの決定を指す鍵（`run_approval.tool_call_id` に入る値）。
+///
+/// 呼び出しの ID だけでは、run が再開して同じ ID の呼び出しの中身が変わったとき（資料の集計が新しい値に
+/// なったなど）に、前の中身への承認がそのまま使われる。利用者が見た入力のハッシュを鍵に含め、中身が違えば
+/// 決定の無い要求として承認を求め直す。
+fn ledger_key(tool_call_id: &str, input_sha256: &str) -> String {
+    format!("{tool_call_id}#{input_sha256}")
+}
+
+fn input_sha256(input: &serde_json::Value) -> String {
+    storage::content_address::sha256_hex(input.to_string().as_bytes())
+}
+
 impl ChatStore {
     /// ユーザーの承認/却下を記録する（API 経由・thread editor 権限）。
     ///
@@ -77,23 +90,30 @@ impl ChatStore {
         // 承認待ちのツール呼び出し（承認要求を出す前に run へ永続化済み）と照合する。承認待ちでない run・
         // 別の呼び出しの id への決定は記録しない（記録しても誰も拾わず、run は進まないまま残る・検証 C-P1-3）。
         // 監査・台帳のツール名はクライアントの申告ではなく run 側の値を使う。
-        let pending_name = pending
+        let asked = pending
             .as_ref()
             .filter(|p| p.get("tool_call_id").and_then(|v| v.as_str()) == Some(tool_call_id))
             .and_then(|p| {
-                p.get("tool_name")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
+                let text = |key: &str| p.get(key).and_then(|v| v.as_str());
+                // 入力のハッシュが無いのは、前の版のワーカーが出した要求。
+                let key = text("input_sha256").map_or_else(
+                    || tool_call_id.to_string(),
+                    |sha| ledger_key(tool_call_id, sha),
+                );
+                Some((text("tool_name")?.to_string(), key))
             });
-        let Some(tool_name) = pending_name else {
+        let Some((tool_name, decided_call)) = asked else {
             // 先勝ちで既に決定済み（承認待ちが消えた直後の二重送信）は no-op として受ける。
             let decided: Option<String> = sqlx::query_scalar(
                 "SELECT decision FROM run_approval \
-                  WHERE run_id = $1 AND tool_call_id = $2 AND tenant_id = $3",
+                  WHERE run_id = $1 AND tenant_id = $3 AND org = $4 \
+                    AND (tool_call_id = $2 OR starts_with(tool_call_id, $2 || '#')) \
+                  LIMIT 1",
             )
             .bind(run_id)
             .bind(tool_call_id)
             .bind(ctx.tenant_id())
+            .bind(ctx.org())
             .fetch_optional(&self.db)
             .await
             .map_err(|e| map_db(&e))?;
@@ -128,7 +148,7 @@ impl ChatStore {
         )
         .bind(run_id)
         .bind(thread_id)
-        .bind(tool_call_id)
+        .bind(&decided_call)
         .bind(tool_name)
         .bind(decision)
         .bind(&ctx.principal().id)
@@ -162,17 +182,19 @@ impl ChatStore {
     }
 
     /// あるツール呼び出しの決定を引く（待機中ワーカーのポーリング用・`Some(approved)`）。
+    /// 決定は、利用者が見た `input` へのものだけを返す（[`ledger_key`]）。
     pub async fn poll_approval(
         &self,
         run_id: Uuid,
         tool_call_id: &str,
+        input: &serde_json::Value,
     ) -> Result<Option<bool>, ChatError> {
         let d: Option<String> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカー内部の run_id で承認をポーリング)
             "SELECT decision FROM run_approval WHERE run_id = $1 AND tool_call_id = $2",
         )
         .bind(run_id)
-        .bind(tool_call_id)
+        .bind(ledger_key(tool_call_id, &input_sha256(input)))
         .fetch_optional(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
@@ -186,6 +208,7 @@ impl ChatStore {
         fencing_token: i64,
         tool_call_id: &str,
         tool_name: &str,
+        input: &serde_json::Value,
     ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
@@ -197,6 +220,7 @@ impl ChatStore {
         .bind(sqlx::types::Json(json!({
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
+            "input_sha256": input_sha256(input),
             "requested_at": chrono::Utc::now(),
         })))
         .execute(&self.db)

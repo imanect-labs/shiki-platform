@@ -485,14 +485,17 @@ async fn access_lost_while_the_worker_runs_saves_nothing() {
         .await
         .unwrap();
     for lost in [template, data, picture] {
-        let (made, ()) = tokio::join!(
-            env.create(&bob, template, &checked, (Some(data), None), "op"),
-            async {
-                env.hold.started.notified().await;
-                env.authz.deny(&bob, &bob.ns().file(&lost.to_string()));
-                env.hold.resume.notify_one();
-            }
-        );
+        let (made, ()) = soon(async {
+            tokio::join!(
+                env.create(&bob, template, &checked, (Some(data), None), "op"),
+                async {
+                    env.hold.started.notified().await;
+                    env.authz.deny(&bob, &bob.ns().file(&lost.to_string()));
+                    env.hold.resume.notify_one();
+                }
+            )
+        })
+        .await;
         assert!(matches!(made, Err(PptxError::NotFound)), "{made:?}");
         assert!(env.names().await.is_empty());
         env.authz.denied.lock().unwrap().clear();

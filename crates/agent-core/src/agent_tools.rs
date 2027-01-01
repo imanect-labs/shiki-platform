@@ -257,6 +257,14 @@ async fn run_sequential(
         if parallel.contains(&i) {
             continue;
         }
+        // 前の道具を動かしている間に止められていたら、残りは動かさない。
+        if sink.is_cancelled() {
+            return Ok(SequentialRun {
+                results,
+                cancelled: true,
+                recalled,
+            });
+        }
         // 読み戻し（保存済みの記録を読む・[`crate::archive`]）: 副作用は無く、承認ゲートの対象外。
         // 回数と 1 回の量はステップの枠で絞る。
         if let Some(archive) = phase

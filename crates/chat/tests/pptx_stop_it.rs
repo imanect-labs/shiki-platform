@@ -255,7 +255,7 @@ async fn a_stop_accepted_by_the_api_leaves_no_file_before_the_heartbeat() {
     };
     let checked = pptx.check(&c, template, &content, None).await.unwrap();
 
-    // ハートビートは無い: 共有フラグは最後まで立たない。
+    // ハートビートは無い: 共有フラグを立てるのは、DB の記録を見た RunStop だけ。
     let flag = Arc::new(AtomicBool::new(false));
     let stop = RunStop::new(store.clone(), run, flag.clone());
     let request = PptxCreate {
@@ -280,7 +280,7 @@ async fn a_stop_accepted_by_the_api_leaves_no_file_before_the_heartbeat() {
     .await
     .expect("20 秒以内に終わること");
     assert!(matches!(made, Err(PptxError::Stopped)), "{made:?}");
-    assert!(!flag.load(SeqCst));
+    assert!(flag.load(SeqCst), "見つけた停止を run 全体へ伝える");
     assert_eq!(worker.creating.load(SeqCst), 1, "送り直さない");
     let page = storage
         .list_children(

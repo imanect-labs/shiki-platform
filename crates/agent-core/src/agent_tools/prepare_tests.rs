@@ -217,3 +217,52 @@ async fn rejected_call_does_not_run() {
     assert_eq!(ran.asked.len(), 1);
     assert!(ran.executed.is_empty());
 }
+
+/// 前の道具を動かしている間に止められたら、同じステップの残りの道具は動かさない（承認も求めない）。
+#[tokio::test]
+async fn remaining_calls_do_not_run_after_a_stop() {
+    /// 1 つ動いたら、止められたと答える。
+    struct StopsAfterFirst(Arc<CheckedTool>);
+    #[async_trait::async_trait]
+    impl EventSink for StopsAfterFirst {
+        async fn emit(&mut self, _: AgentEvent) -> Result<(), AgentError> {
+            Ok(())
+        }
+        fn is_cancelled(&self) -> bool {
+            !self.0.executed.lock().unwrap().is_empty()
+        }
+    }
+    let tool = Arc::new(CheckedTool::default());
+    let dynamic: Arc<dyn Tool> = tool.clone();
+    let map: HashMap<&str, &Arc<dyn Tool>> = HashMap::from([("checked", &dynamic)]);
+    let mut opts = AgentOptions::chat(8);
+    opts.approval = ApprovalPolicy::allow_all();
+    let ctx = super::tests::ctx();
+    let phase = ToolPhase {
+        tool_map: &map,
+        tool_search: None,
+        ctx: &ctx,
+        trace_id: None,
+        opts: &opts,
+        approver: None,
+        recall: Default::default(),
+    };
+    let call = |id: &str| PendingCall {
+        id: id.into(),
+        name: "checked".into(),
+        input: serde_json::json!({ "text": id }),
+    };
+    let outcome = run_tool_calls(
+        &phase,
+        vec![call("1"), call("2")],
+        &mut Plan::default(),
+        &mut CitationLedger::default(),
+        &mut crate::help_cite::HelpCitationLedger::default(),
+        &mut StopsAfterFirst(tool.clone()),
+        &mut LoopDetector::default(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, ToolPhaseOutcome::Cancelled { .. }));
+    assert_eq!(tool.executed.lock().unwrap().len(), 1);
+}

@@ -9,7 +9,8 @@ import zipfile
 
 import pytest
 from lxml import etree
-from PIL import Image
+from PIL import Image, ImageCms
+from PIL.PngImagePlugin import PngInfo
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.opc.package import Part
@@ -19,7 +20,7 @@ from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Mm, Pt
 from pptx_samples import PAPERS, b64, box, describe, png, repack, save, section_list, template
 
-from ingestion_worker.pptx_template import measure, routes
+from ingestion_worker.pptx_template import images, measure, routes
 from ingestion_worker.settings import get_settings
 
 ROWS = [["10:00", "受付"], ["10:30", "体験"], ["11:30", "交流"], ["12:00", "片付け"]]
@@ -622,6 +623,87 @@ def test_phone_photo_in_a_multi_picture_file(client):
     assert shapes_of(prs.slides[0])["絵:picture"].image.content_type == "image/jpeg"
 
 
+def photo(kind: str, orientation: int = 1) -> bytes:
+    """撮った人・場所・縮小画像・コメントの付いた写真。"""
+    image = Image.new("RGB", (80, 40), "red")
+    image.putpixel((0, 0), (0, 0, 255))
+    exif = Image.Exif()
+    exif[0x013B] = "SECRET-artist"
+    exif[0x0112] = orientation
+    exif.get_ifd(0x8825)[1] = "SECRET-gps"
+    out = io.BytesIO()
+    if kind == "PNG":
+        info = PngInfo()
+        info.add_text("Author", "SECRET-text")
+        info.add_itxt("XML:com.adobe.xmp", "SECRET-xmp")
+        image.save(out, "PNG", pnginfo=info, exif=exif, dpi=(300, 300))
+    else:
+        image.save(out, "JPEG", exif=exif, comment="SECRET-comment", dpi=(300, 300))
+    return out.getvalue() + b"SECRET-trailer"
+
+
+@pytest.mark.parametrize("kind", ["JPEG", "PNG"])
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_pictures_carry_no_personal_information(client, kind, orientation):
+    """差し替えた絵にも、見本から残る絵にも、撮った人や場所の情報が残らない。"""
+    data = photo(kind, orientation)
+    assert data.count(b"SECRET") >= 4
+    prs = template()
+    left = prs.slides[0].shapes.add_picture(io.BytesIO(data), Mm(120), Mm(110), Mm(40), Mm(20))
+    left.name = "飾り"
+    prs.slide_layouts[6].part.get_or_add_image_part(io.BytesIO(data))
+    picture = {"slot": "picture", "data_base64": b64(data)}
+    out, done = made(fill(client, save(prs), pictures=[picture]))
+    for name, blob in parts(out).items():
+        assert b"SECRET" not in blob, name
+    shapes = shapes_of(done.slides[0])
+    with Image.open(io.BytesIO(data)) as before:
+        before.load()
+        # 見本の絵は、画素・解像度・向きの印がそのまま。
+        with Image.open(io.BytesIO(shapes["飾り"].image.blob)) as after:
+            assert after.tobytes() == before.tobytes()
+            assert after.info["dpi"] == pytest.approx(before.info["dpi"], abs=0.1)
+            if kind == "JPEG":
+                assert after.getexif().get(0x0112, 1) == orientation
+    with Image.open(io.BytesIO(shapes["絵:picture"].image.blob)) as placed:
+        assert placed.size == ((80, 40) if orientation == 1 else (40, 80))
+
+
+def test_colour_profile_survives():
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    for kind in ("JPEG", "PNG"):
+        out = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(out, kind, icc_profile=profile)
+        with Image.open(io.BytesIO(images.strip(out.getvalue()))) as image:
+            image.load()
+            assert image.info["icc_profile"] == profile
+
+
+def test_progressive_and_second_picture():
+    out = io.BytesIO()
+    frames = [Image.effect_noise((64, 64), 80).convert("RGB") for _ in range(2)]
+    frames[0].save(out, "JPEG", progressive=True, restart_marker_blocks=2)
+    with Image.open(io.BytesIO(images.strip(out.getvalue()))) as a, Image.open(out) as b:
+        assert a.tobytes() == b.tobytes()
+    both = io.BytesIO()
+    frames[0].save(both, "MPO", save_all=True, append_images=frames[1:])
+    assert len(images.strip(both.getvalue())) < len(both.getvalue()) * 0.6
+    heads = (b"\xff\xd8\xff", b"\xff\xd8\x00\x00\x00", b"\x89PNG\r\n\x1a\n\0", b"GIF89a", b"")
+    for broken in heads:
+        assert images.strip(broken) is None
+
+
+def test_picture_kept_with_its_information_is_reported(client):
+    """落とせない形式の見本の画像は、黙って残さずに知らせる。"""
+    prs = template()
+    gif = io.BytesIO()
+    Image.new("P", (8, 8)).save(gif, "GIF", comment=b"someone")
+    gif.seek(0)
+    prs.slides[0].shapes.add_picture(gif, Mm(120), Mm(110))
+    notes = fill(client, save(prs), output=False)["notes"]
+    assert any("GIF" in n and "消せていません" in n for n in notes)
+
+
 def test_slot_wrapped_by_powerpoint_is_reported(client):
     prs = template()
     wrap(shapes_of(prs.slides[0])["文:lead"]._element)
@@ -761,8 +843,10 @@ def test_size_of_the_result_is_checked_before_approval(client, monkeypatch):
         assert result["data_base64"] is None
     result = fill(client, data, output=False)
     assert result["problems"] == [] and result["data_base64"] is None
-    # 検査で返した大きさは、作ったファイルの大きさと同じ（呼び出し側が保存の上限と見比べる）。
-    assert abs(result["size_bytes"] - len(made(fill(client, data))[0])) < 16
+    # 検査で返した大きさは、作ったファイルの大きさを下回らない（呼び出し側が保存の上限と見比べる）。
+    # 作るたびに少しずれうるので、検査では余裕を足して返す。
+    size = len(made(fill(client, data))[0])
+    assert size < result["size_bytes"] <= size + 1100
 
 
 def test_renamed_parts_do_not_escape_the_checks(client):
