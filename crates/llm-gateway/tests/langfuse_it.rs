@@ -159,6 +159,7 @@ fn annotation<'a>(
 ) -> TraceAnnotation<'a> {
     TraceAnnotation {
         trace_id,
+        tenant_id: "acme",
         annotation_id: id,
         tags,
         scores,
@@ -194,7 +195,12 @@ async fn annotate_trace_sends_only_tags_and_numeric_scores() {
 
     assert_eq!(batch[0]["type"], "trace-create");
     assert_eq!(batch[0]["id"], "msg-1-tags");
-    assert_eq!(keys(&batch[0]["body"]), vec!["id", "tags"]);
+    // metadata はテナントの印だけ（印だけが届いて trace ができても、テナントの撤去で消せるようにする）。
+    assert_eq!(keys(&batch[0]["body"]), vec!["id", "metadata", "tags"]);
+    assert_eq!(
+        batch[0]["body"]["metadata"],
+        serde_json::json!({ "tenant_id": "acme" })
+    );
     assert_eq!(batch[0]["body"]["id"], "trace-abc");
     assert_eq!(
         batch[0]["body"]["tags"],
@@ -214,7 +220,7 @@ async fn annotate_trace_sends_only_tags_and_numeric_scores() {
     assert_eq!(batch[1]["body"]["id"], "msg-1-rag_outcome");
     // 本文を運ぶフィールドがどこにも無い。
     let text = all[0].to_string();
-    for f in ["input", "output", "metadata", "comment"] {
+    for f in ["input", "output", "comment"] {
         assert!(
             !text.contains(&format!("\"{f}\"")),
             "{f} を送らないこと: {text}"
@@ -422,6 +428,7 @@ async fn ingest_gives_up_when_endpoint_stalls() {
                         let rejected = client
                             .annotate_trace(TraceAnnotation {
                                 trace_id: "trace-abc",
+                                tenant_id: "acme",
                                 annotation_id: "msg-stall",
                                 tags: &tags,
                                 scores: &[],

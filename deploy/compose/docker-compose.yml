@@ -718,6 +718,8 @@ services:
       SHIKI__LLM__LANGFUSE__BASE_URL: ${SHIKI__LLM__LANGFUSE__BASE_URL:-http://langfuse:3000}
       SHIKI__LLM__LANGFUSE__PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-pk-lf-shiki-dev}
       SHIKI__LLM__LANGFUSE__SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-sk-lf-shiki-dev}
+      # Langfuse v2 の保存先。テナントの撤去で記録を消すのに使う（v2 の公開 API では消せない）。
+      SHIKI__LLM__LANGFUSE__DATABASE_URL: ${SHIKI__LLM__LANGFUSE__DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/langfuse}
       # チャット（Phase 3）。生成ワーカーを有効化（接続非依存生成）。
       SHIKI__CHAT__ENABLED: ${SHIKI__CHAT__ENABLED:-true}
       SHIKI__CHAT__WORKER_CONCURRENCY: ${SHIKI__CHAT__WORKER_CONCURRENCY:-4}

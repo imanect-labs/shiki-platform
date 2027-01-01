@@ -64,9 +64,11 @@ pub struct GenerationTrace<'a> {
 /// 既存の trace に付ける印（タグ・数値スコア）。本文（input / output）は持たない。
 ///
 /// 生成の計装（[`GenerationTrace`]）とは別に、回答が確定した後で送る。trace-create は id で
-/// upsert されるので、id と tags 以外のフィールドは送らない（質問・応答・名前を上書きしない）。
+/// upsert されるので、id・tags・テナントの印以外のフィールドは送らない（質問・応答・名前を上書きしない）。
 pub struct TraceAnnotation<'a> {
     pub trace_id: &'a str,
+    /// この印だけが届いて trace が新しくできても、撤去で見つけられるように trace に付ける。
+    pub tenant_id: &'a str,
     /// この印を一意に指す id（回答の message_id）。score とイベントの id に使い、再送で重複させない。
     pub annotation_id: &'a str,
     /// 固定の語彙のタグ（例 `rag:zero`）。
@@ -113,8 +115,8 @@ pub fn annotation_batch(a: &TraceAnnotation<'_>, timestamp: &str) -> Value {
             "id": format!("{}-tags", a.annotation_id),
             "type": "trace-create",
             "timestamp": timestamp,
-            // id と tags だけ（upsert で他のフィールドを消さない・本文を増やさない）。
-            "body": { "id": a.trace_id, "tags": a.tags },
+            // id・tags と tenant_id だけ（metadata は併合されるので、他の項目を消さない・本文を増やさない）。
+            "body": { "id": a.trace_id, "tags": a.tags, "metadata": { "tenant_id": a.tenant_id } },
         }));
     }
     for (name, value) in a.scores {
@@ -249,7 +251,8 @@ impl LangfuseClient {
                 "output": t.usage.completion_tokens,
                 "unit": "TOKENS",
             },
-            "metadata": { "provider": t.provider },
+            // tenant_id は trace にもあるが、trace の登録だけが失敗しても撤去で見つけられるように両方に付ける。
+            "metadata": { "provider": t.provider, "tenant_id": t.metadata.get("tenant_id") },
         });
         if let Some(started) = t.started_at {
             gen_body["startTime"] = json!(started.to_rfc3339());

@@ -29,6 +29,7 @@ pub mod decision;
 pub mod gateway;
 pub mod health;
 pub mod langfuse;
+pub mod langfuse_store;
 pub mod limits;
 pub mod model;
 pub mod provider;
@@ -54,6 +55,7 @@ pub use decision::{
     decide_error_kind, Answer, ChoiceOption, DecideCall, DecideErrorKind, DecideFailure,
     DecideRequest, DecideResponse, DecisionMethod, DecisionProvider, Question, QuestionKind,
 };
+pub use gateway::TraceGate;
 pub use gateway::{
     GenerationRecord, LlmGateway, ProviderInfo, UsageSource, WorkflowEditorSettings,
 };

@@ -201,6 +201,20 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 資格情報ファイルに残る接続が `tenant` の利用者のものか（撤去後の確認）。ファイルが無ければ `false`。
+///
+/// # Errors
+///
+/// ファイルはあるが読めないとき（残っていないとは言えない）。
+pub fn credential_belongs_to(
+    path: &std::path::Path,
+    tenant: &authz::TenantId,
+) -> std::io::Result<bool> {
+    Ok(store::load(path)?
+        .and_then(|c| c.owner)
+        .is_some_and(|o| tenant == o.tenant_id.as_str()))
+}
+
 impl ChatGptAccount {
     /// 資格情報ファイルを読んで組む。読めないファイルは未接続として始める（LLM 全体は止めない）。
     pub fn open(http: reqwest::Client, settings: ChatGptSettings) -> Self {
@@ -432,10 +446,37 @@ impl ChatGptAccount {
     /// 接続を外す。本人以外は外せない。先に外して保存し、リフレッシュトークンの失効は
     /// 裏で best-effort に送る（認証サーバが遅くても切断そのものは待たせない・打ち切られない）。
     pub async fn disconnect(&self, ctx: &AuthContext) -> Result<(), ChatGptError> {
-        let mut creds = self.creds.lock().await;
+        let creds = self.creds.lock().await;
         if creds.owner.as_ref().is_some_and(|o| !o.matches(ctx)) {
             return Err(ChatGptError::OtherUser);
         }
+        self.clear(creds)?;
+        if let Some(owner) = Owner::of(ctx) {
+            lock(&self.pending).remove(&owner);
+        }
+        Ok(())
+    }
+
+    /// 連携した本人が `tenant` の利用者なら接続を外す（テナント撤去）。外したら `true`。
+    pub async fn forget_tenant(&self, tenant: &authz::TenantId) -> Result<bool, ChatGptError> {
+        lock(&self.pending).retain(|owner, _| tenant != owner.tenant_id.as_str());
+        let creds = self.creds.lock().await;
+        if creds
+            .owner
+            .as_ref()
+            .is_none_or(|o| tenant != o.tenant_id.as_str())
+        {
+            return Ok(false);
+        }
+        self.clear(creds)?;
+        Ok(true)
+    }
+
+    /// 資格情報を消して保存し、リフレッシュトークンの失効を裏で送る。
+    fn clear(
+        &self,
+        mut creds: tokio::sync::MutexGuard<'_, Credentials>,
+    ) -> Result<(), ChatGptError> {
         let revoke = creds
             .client_id
             .clone()
@@ -444,9 +485,6 @@ impl ChatGptAccount {
         next.clear_connection();
         self.commit(&mut creds, next)?;
         drop(creds);
-        if let Some(owner) = Owner::of(ctx) {
-            lock(&self.pending).remove(&owner);
-        }
         if let Some((client_id, refresh_token)) = revoke {
             let (http, auth_base) = (self.http.clone(), self.settings.auth_base.clone());
             tokio::spawn(async move {
