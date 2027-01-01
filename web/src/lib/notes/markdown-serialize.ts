@@ -92,18 +92,21 @@ function renderBlock(node: PMNode): string {
     case "paragraph": {
       // 段落の先頭行がブロック記法（見出し #・箇条書き -/+・番号 1.）に一致すると、
       // 素テキストで貼り戻したとき別ブロックに再解釈される。先頭行だけエスケープして
-      // 往復で意味が変わらないようにする（強制改行の後の行頭は、すぐ下で見る）。
-      // 強制改行の後の行頭も、別のブロック（引用・リスト・水平線・フェンスなど）や下線の見出し
-      // （`---`・`===`）にしない（Rust の `render_paragraph` と同じ）。改行ごとに 1 行ずつ見る。
-      // `--` は、項目の先頭でも記号の `-` とつながって水平線になるので、どの行でも見る。
-      return renderInlineChildren(node)
-        .split("\n")
-        .map((line, i) =>
-          /^\s*-+\s*$/.test(line) || (i > 0 && /^\s*=+\s*$/.test(line))
-            ? line.replace(/[-=]/, "\\$&")
-            : escapeBlockStart(line),
-        )
-        .join("\n");
+      // 往復で意味が変わらないようにする（継続行は同一段落に属するので対象外）。
+      let rendered = renderInlineChildren(node);
+      // literalText は素の文字に読み戻せる記号を残すので、強制改行の後の行頭も
+      // [`escapeLiteralLineStart`] で引用・箇条書き・水平線・フェンスにならないようにする
+      // （先頭行は下の escapeBlockStart が見る）。
+      if (current.literalText) {
+        rendered = rendered.replace(
+          /(\\\n)([^\n]*)/g,
+          (_, br: string, line: string) => br + escapeLiteralLineStart(line),
+        );
+      }
+      const nl = rendered.indexOf("\n");
+      return nl === -1
+        ? escapeBlockStart(rendered)
+        : escapeBlockStart(rendered.slice(0, nl)) + rendered.slice(nl);
     }
     case "heading": {
       const level = clampLevel(node.attrs.level);
@@ -154,16 +157,14 @@ function renderTaskList(node: PMNode): string {
     .join("\n");
 }
 
-/// リスト 1 項目を描画する。継続行はリストの記号の幅ぶんインデント（CommonMark 準拠・Rust と同じ）。
-/// チェックの `[x] ` は本文の側なので幅に数えない。
+/// リスト 1 項目を描画する。継続行はマーカー幅ぶんインデント（CommonMark 準拠・Rust と同じ）。
 function renderListItem(item: PMNode, marker: string): string {
   const inner = renderListItemBody(item);
-  const cont = " ".repeat(marker.startsWith("- ") ? 2 : marker.length);
+  const cont = " ".repeat(marker.length);
   const lines = inner.split("\n");
   return lines
     .map((line, i) => {
-      // 空の項目は記号だけにする（末尾の空白があると、読み直しで段落の文字になる。Rust と同じ）。
-      if (i === 0) return line.length === 0 ? marker.trimEnd() : `${marker}${line}`;
+      if (i === 0) return `${marker}${line}`;
       return line.length === 0 ? "" : `${cont}${line}`;
     })
     .join("\n");
@@ -174,21 +175,14 @@ function renderListItemBody(item: PMNode): string {
   const children = collectBlocks(item.content);
   const parts: string[] = [];
   children.forEach((child, i) => {
-    const sep = i === 0 ? "" : canFollowParagraph(child) ? "\n" : "\n\n";
+    const isNestedList =
+      child.type.name === "bulletList" ||
+      child.type.name === "orderedList" ||
+      child.type.name === "taskList";
+    const sep = i > 0 && !isNestedList ? "\n\n" : i > 0 ? "\n" : "";
     parts.push(sep + renderBlock(child));
   });
   return parts.join("");
-}
-
-/// 空行なしで段落の次の行に置いても、リストとして読まれるか。1 以外から始まる番号付きリストと、
-/// 最初の項目が空のリストは、段落の続きの文字として読まれるので空行が要る（Rust と同じ）。
-function canFollowParagraph(node: PMNode): boolean {
-  if (node.type.name === "taskList") return true;
-  if (node.type.name !== "bulletList" && node.type.name !== "orderedList") return false;
-  if (node.type.name === "orderedList" && numberAttr(node.attrs.start, 1) !== 1) return false;
-  const first = node.firstChild?.firstChild;
-  if (!first) return false;
-  return first.type.name !== "paragraph" || renderInlineChildren(first).trim().length > 0;
 }
 
 /// GFM テーブルを描画する（ヘッダ＋区切り＋データ行）。
@@ -355,7 +349,7 @@ function escapeBlockStart(line: string): string {
     const escaped = escapeLiteralLineStart(line);
     if (escaped !== line) return escaped;
   }
-  const marker = /^(\s*)(#{1,6}|[\-+])(\s|$)/.exec(line);
+  const marker = /^(\s*)([#\-+])(\s|$)/.exec(line);
   if (marker) {
     return `${marker[1]}\\${line.slice(marker[1].length)}`;
   }

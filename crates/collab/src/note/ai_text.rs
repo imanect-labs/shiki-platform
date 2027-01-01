@@ -26,7 +26,7 @@ use yrs::{
 };
 
 use super::ai_edit::EditMode;
-use super::ast::{Block, Inline};
+use super::ast::Block;
 use super::md_parse::parse_markdown;
 use super::sections::{section, visible_text};
 use super::yjs_map::is_on;
@@ -143,110 +143,9 @@ struct Hit {
     /// 一致がその段落・見出しの文字全体か（強制改行も他の要素も無い）。
     whole_block: bool,
     /// Markdown の記号を外した語句で一致したか（差し替える側も同じく外す）。
-    unmarked: bool,
+    bare: bool,
     /// コードブロックの中か（コードの文字は書式＝提案の印を持てない）。
     in_code: bool,
-}
-
-/// 探す語句 1 つ。
-struct Needle {
-    text: String,
-    /// Markdown の記号（`**`・行頭の `- ` 等）を外して作ったか（差し替える側も同じく外す）。
-    /// エスケープを解いただけなら false（`replace` は差し替える文字そのものなので触らない）。
-    unmarked: bool,
-    /// 見出し・リストの項目・引用の中の、先頭の文字としてだけ当てるか（行頭の記号に見合う場所）。
-    at_head: bool,
-}
-
-/// `find` の読み方を、先に試す順に並べる。AI は `document.read` の Markdown から写すので、
-/// 本文の文字とは、記号やエスケープ（`\-`・`\*` 等）の分だけ違うことがある。
-///
-/// 1. 渡された文字どおりと、行の中の Markdown として読んだ文字。行頭に記号（`## `・`- [ ] ` 等）
-///    があれば、それを外した文字で始まる見出し・項目・引用も
-/// 2. 行頭の記号を外した文字（場所は問わない）
-/// 3. 記号を文字として全部外したもの（`**` が片方だけのとき等）
-///
-/// 同じ組の読み方は合わせて数え、一意でなければ選ばない。
-fn readings(find: &str) -> Vec<Vec<Needle>> {
-    let line = strip_line_marker(find);
-    let mut exact = inline_readings(find, false);
-    let mut out = Vec::new();
-    if line != find && !line.is_empty() {
-        // 見出しの `#` の後は、`- ` などもすべて見出しの文字。
-        let head = find.trim().trim_start_matches('#').trim();
-        let head = if find.trim_start().starts_with('#') {
-            head
-        } else {
-            line
-        };
-        exact.extend(
-            inline_readings(head, true)
-                .into_iter()
-                .map(|n| Needle { at_head: true, ..n }),
-        );
-        out.push(inline_readings(line, true));
-    }
-    out.insert(0, exact);
-    // エスケープ付きの語句から記号だけを外すと、別の文字列に化ける（`\``.` → `\.`）。
-    if !find.contains('\\') {
-        let text = strip_markdown(find);
-        if !text.is_empty() {
-            out.push(vec![Needle {
-                text,
-                unmarked: true,
-                at_head: false,
-            }]);
-        }
-    }
-    out
-}
-
-/// 文字どおりと、行の中の Markdown として読んだ文字（同じなら 1 つ）。
-fn inline_readings(s: &str, unmarked: bool) -> Vec<Needle> {
-    let mut out = vec![Needle {
-        text: s.to_string(),
-        unmarked,
-        at_head: false,
-    }];
-    // 表のセルでは、コードの中の `|` にも `\` が付く。
-    for source in [s.to_string(), s.replace("\\|", "|")] {
-        let Some((text, marked)) = inline_text(&source) else {
-            continue;
-        };
-        if !text.trim().is_empty() && out.iter().all(|n| n.text != text) {
-            out.push(Needle {
-                text,
-                unmarked: unmarked || marked,
-                at_head: false,
-            });
-        }
-    }
-    out
-}
-
-/// 行の中の Markdown として読んだ文字と、書式が付いていたか（1 つの段落に収まらなければ None）。
-fn inline_text(s: &str) -> Option<(String, bool)> {
-    // 行頭の記号をブロックとして読まないよう、前に 1 語置いて読み、後で外す。
-    const HEAD: &str = "a ";
-    let body = s.trim();
-    let blocks = parse_markdown(&format!("{HEAD}{body}"));
-    let [Block::Paragraph(inlines)] = blocks.as_slice() else {
-        return None;
-    };
-    let mut text = String::new();
-    let mut marked = false;
-    for inline in inlines {
-        let Inline::Text { text: run, marks } = inline else {
-            return None;
-        };
-        text.push_str(run);
-        marked |= !marks.is_plain();
-    }
-    // 前後の空白は、渡されたとおりに残す。
-    let start = s.len() - s.trim_start().len();
-    let end = s.trim_end().len();
-    let text = text.strip_prefix(HEAD)?;
-    Some((format!("{}{text}{}", &s[..start], &s[end..]), marked))
 }
 
 /// 重なりも含めた一致の開始位置（「ababa」の「aba」は 0 と 2 の 2 件）。一意かどうかを
@@ -282,6 +181,12 @@ fn find_unique(
         Some(h) => section(txn, fragment, h)?,
         None => (0, fragment.len(txn)),
     };
+    // 本文の文字どおりで探し、無ければ Markdown の記号（`**`・行頭の `- ` 等）を外して探す。
+    let mut needles = vec![find.to_string()];
+    let bare = strip_markdown(find);
+    if !bare.is_empty() && bare != find {
+        needles.push(bare);
+    }
     // 最上位のブロックは 1 回の走査で辿る（`get(i)` は先頭から数え直すので O(n²) になる）。
     let tops: Vec<(u32, XmlElementRef)> = fragment
         .children(txn)
@@ -294,14 +199,17 @@ fn find_unique(
         })
         .collect();
     let root = Parent::Root(fragment.clone());
-    for needles in readings(find) {
+    for (i, needle) in needles.iter().enumerate() {
         let mut found = Found::default();
         for (top, el) in &tops {
-            collect(txn, &root, *top, el, &needles, &mut found);
+            collect(txn, &root, *top, el, needle, &mut found);
         }
         match (found.first, found.tops.len()) {
             (None, _) => {}
-            (Some(hit), 1) => return Ok(hit),
+            (Some(mut hit), 1) => {
+                hit.bare = i > 0;
+                return Ok(hit);
+            }
             (Some(_), n) => {
                 let mut places: Vec<String> = sections_of(txn, fragment, &found.tops)
                     .into_iter()
@@ -332,13 +240,13 @@ struct Found {
     tops: Vec<u32>,
 }
 
-/// 最上位の要素 `el` の中の段落・見出し・コードを辿り、`needles` の一致を集める。
+/// 最上位の要素 `el` の中の段落・見出し・コードを辿り、`needle` の一致を集める。
 fn collect(
     txn: &TransactionMut<'_>,
     root: &Parent,
     top: u32,
     el: &XmlElementRef,
-    needles: &[Needle],
+    needle: &str,
     found: &mut Found,
 ) {
     let mut path = vec![(root.clone(), top)];
@@ -348,7 +256,7 @@ fn collect(
     loop {
         if let Some(el) = next.take() {
             if matches!(&**el.tag(), "paragraph" | "heading" | "codeBlock") {
-                collect_in_block(txn, &el, &path, top, needles, found);
+                collect_in_block(txn, &el, &path, top, needle, found);
                 path.pop();
             } else {
                 let children = el.children(txn).enumerate();
@@ -378,20 +286,12 @@ fn collect_in_block(
     el: &XmlElementRef,
     path: &[(Parent, u32)],
     top: u32,
-    needles: &[Needle],
+    needle: &str,
     found: &mut Found,
 ) {
     let in_code = &**el.tag() == "codeBlock";
     let children: Vec<XmlOut> = el.children(txn).collect();
     let single = children.len() == 1;
-    // 行頭に記号が付く場所か（見出し・リストの項目・引用）。
-    let has_marker = &**el.tag() == "heading"
-        || path.iter().any(|(parent, _)| {
-            matches!(
-                parent.tag().as_deref(),
-                Some("listItem" | "taskItem" | "blockquote")
-            )
-        });
     for child in children {
         let XmlOut::Text(text) = child else {
             continue;
@@ -399,41 +299,19 @@ fn collect_in_block(
         let Some(segment) = Segment::read(txn, text) else {
             continue;
         };
-        // 読み方ごとの一致の開始位置（昇順）と長さ。
-        let mut seen: Vec<(Vec<usize>, usize)> = Vec::new();
-        for needle in needles {
-            let len = needle.text.len();
-            let mut starts = overlapping_matches(&segment.plain, &needle.text);
-            if needle.at_head {
-                starts.retain(|s| *s == 0 && has_marker);
-            }
-            // 前の読み方の一致に丸ごと入っているものは、同じ場所の読み替えなので数えない。
-            // 一部だけ重なるものは別の場所として数える。
-            let fresh: Vec<usize> = starts
-                .iter()
-                .copied()
-                .filter(|s| {
-                    !seen.iter().any(|(prev, prev_len)| {
-                        let i = prev.partition_point(|p| p <= s);
-                        i > 0 && s + len <= prev[i - 1] + prev_len
-                    })
-                })
-                .collect();
-            seen.push((starts, len));
-            for start in fresh {
-                found.tops.push(top);
-                if found.first.is_none() {
-                    found.first = Some(Hit {
-                        top,
-                        path: path.to_vec(),
-                        whole_block: single && len == segment.plain.len(),
-                        start,
-                        found: needle.text.clone(),
-                        segment: segment.clone(),
-                        unmarked: needle.unmarked,
-                        in_code,
-                    });
-                }
+        for start in overlapping_matches(&segment.plain, needle) {
+            found.tops.push(top);
+            if found.first.is_none() {
+                found.first = Some(Hit {
+                    top,
+                    path: path.to_vec(),
+                    whole_block: single && needle.len() == segment.plain.len(),
+                    start,
+                    found: needle.to_string(),
+                    segment: segment.clone(),
+                    bare: false,
+                    in_code,
+                });
             }
         }
     }
@@ -454,14 +332,13 @@ pub(super) fn replace_text(
     let hit = find_unique(txn, fragment, find, heading)?;
     // `## 課題` → `## 主な課題` のように記号ごと渡されたら、入れる側の記号も外す
     // （外さないと見出しの文字に `## ` が入る）。
-    let adjusted = if hit.unmarked {
-        strip_markdown(replace)
-    } else if hit.found == find {
-        replace.to_string()
+    let bare;
+    let replace = if hit.bare {
+        bare = strip_markdown(replace);
+        bare.as_str()
     } else {
-        unescape_shared(find, replace)
+        replace
     };
-    let replace = adjusted.as_str();
     let old = hit.found.as_str();
     if old == replace {
         return Ok(());
@@ -706,15 +583,6 @@ fn common_affix(a: &str, b: &str) -> (usize, usize) {
 /// AI が document.read の Markdown から写した記号（行頭の `#`・`- [ ] `・`1. `・`> `、
 /// 強調の `**` 等）を外す。本文の文字どおりで見つからないときだけ使う。
 fn strip_markdown(s: &str) -> String {
-    strip_line_marker(s)
-        .replace("**", "")
-        .replace("__", "")
-        .replace("~~", "")
-        .replace('`', "")
-}
-
-/// 行頭の記号（`#`・`> `・`- [ ] `・`1. ` 等）と前後の空白を外す。
-fn strip_line_marker(s: &str) -> &str {
     let mut t = s.trim();
     t = t.trim_start_matches('#').trim_start();
     t = t.strip_prefix("> ").unwrap_or(t);
@@ -730,43 +598,10 @@ fn strip_line_marker(s: &str) -> &str {
             t = rest;
         }
     }
-    t
-}
-
-/// `find` から写した前後の共通部分だけ、エスケープ（`\` ＋ ASCII の記号）を解いた `replace`。
-/// 変えた部分は差し替える文字そのものなので、`\` も残す。
-fn unescape_shared(find: &str, replace: &str) -> String {
-    let (mut prefix, mut suffix) = common_affix(find, replace);
-    // 境目がエスケープの途中（`\` と記号の間）なら、その記号ごと変えた部分に含める。
-    let escaping = |s: &str| s.len() - s.trim_end_matches('\\').len();
-    if escaping(&replace[..prefix]) % 2 == 1 {
-        prefix -= 1;
-    }
-    let cut = |s: &str| escaping(&s[..s.len() - suffix]) % 2 == 1;
-    if suffix > 0 && (cut(find) || cut(replace)) {
-        suffix -= replace[replace.len() - suffix..]
-            .chars()
-            .next()
-            .map_or(0, char::len_utf8);
-    }
-    let end = replace.len() - suffix;
-    let unescape = |s: &str| {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            let escaped = (c == '\\')
-                .then(|| chars.next_if(char::is_ascii_punctuation))
-                .flatten();
-            out.push(escaped.unwrap_or(c));
-        }
-        out
-    };
-    format!(
-        "{}{}{}",
-        unescape(&replace[..prefix]),
-        &replace[prefix..end],
-        unescape(&replace[end..])
-    )
+    t.replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+        .replace('`', "")
 }
 
 /// 各 `tops`（昇順）より前で一番近い見出しの文字（本文を 1 回だけ前から辿る）。
@@ -805,7 +640,7 @@ fn offset(n: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{common_affix, strip_markdown, unescape_shared, widen_to_words};
+    use super::{common_affix, strip_markdown, widen_to_words};
 
     #[test]
     fn common_affix_keeps_the_shared_parts_on_char_boundaries() {
@@ -836,27 +671,6 @@ mod tests {
             ("田中".into(), "鈴木".into())
         );
         assert_eq!(cut("Q3 report", "Q4 report"), ("Q3".into(), "Q4".into()));
-    }
-
-    #[test]
-    fn only_the_shared_part_of_the_replacement_is_unescaped() {
-        for (find, replace, expected) in [
-            (r"\- C", r"\- D", "- D"),
-            (r"\- C", r"C:\#資料", r"C:\#資料"),
-            (r"1\. 規則", r"区切りは \.", r"区切りは \."),
-            (r"1\. 規則", r"1\. \.", r"1. \."),
-            (r"a\*", r"b\*", "b*"),
-            (r"a\*", r"a\_", r"a\_"),
-            (r"\*a", r"\_a", r"\_a"),
-            (r"x\*", r"x*", "x*"),
-            (r"\\a", r"\\b", r"\b"),
-        ] {
-            assert_eq!(
-                unescape_shared(find, replace),
-                expected,
-                "{find} → {replace}"
-            );
-        }
     }
 
     #[test]

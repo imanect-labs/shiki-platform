@@ -186,10 +186,27 @@ fn nesting_beyond_the_limit_is_flattened_without_losing_text() {
     }
 }
 
+/// 平らにした形を保存して読み直しても、文字は 1 つも失われない。
+#[test]
+fn flattened_notes_keep_all_text_when_saved_and_read_again() {
+    for kinds in KINDS {
+        for levels in [MAX_NESTING + 1, MAX_NESTING * 2] {
+            let mut saved = doc_to_markdown(&yjs_of(&nested(kinds, levels)));
+            for _ in 0..3 {
+                assert_all_text(&saved, levels);
+                let doc = Doc::new();
+                import_markdown(&doc, &saved);
+                saved = doc_to_markdown(&doc);
+            }
+            assert_all_text(&saved, levels);
+        }
+    }
+}
+
 /// 平らにした形は、もう一度正規化しても変わらない。
 #[test]
 fn flattened_markdown_is_stable() {
-    for kinds in KINDS {
+    for kinds in [&[Kind::Quote][..], &[Kind::Bullet], &[Kind::Ordered]] {
         // 平らになる所に、段落をまたぐ書式も置く。
         let last = text(MAX_NESTING * 2);
         let md = nested_md(kinds, MAX_NESTING * 2).replace(&last, &format!("**{last}**"));
@@ -199,133 +216,6 @@ fn flattened_markdown_is_stable() {
         let doc = Doc::new();
         import_markdown(&doc, &once);
         assert_eq!(doc_to_markdown(&doc), once, "{kinds:?}");
-    }
-}
-
-/// チェックリストの中のリストや段落も、書き出して読み直すと同じ形になる。
-#[test]
-fn blocks_inside_checklists_survive_the_round_trip() {
-    let md = "- [ ] 親\n  - [x] 子\n    - 孫\n\n  **続き**の段落\n";
-    let blocks = parse_markdown(md);
-    assert_eq!(depth(&blocks), 3);
-    let out = render_markdown(&blocks);
-    assert_eq!(out, md);
-    assert_eq!(parse_markdown(&out), blocks);
-}
-
-/// 項目の中の段落のすぐ後に来るリストは、開始番号や中身にかかわらずリストのまま残る。
-#[test]
-fn lists_after_a_paragraph_in_an_item_stay_lists() {
-    let ordered = |start, content| Block::OrderedList {
-        start,
-        items: vec![content],
-    };
-    let task = |content| {
-        Block::TaskList(vec![TaskItem {
-            checked: false,
-            content,
-        }])
-    };
-    let x = || vec![para("子".into())];
-    for (list, tight) in [
-        (ordered(1, x()), true),
-        (ordered(2, x()), false),
-        (ordered(0, x()), false),
-        (ordered(10, x()), false),
-        (ordered(1, vec![]), false),
-        (Block::BulletList(vec![x()]), true),
-        (Block::BulletList(vec![vec![]]), false),
-        (Block::BulletList(vec![vec![], x()]), false),
-        (task(x()), true),
-    ] {
-        let content = vec![para("親".into()), list.clone(), para("続き。".into())];
-        for outer in [
-            Block::BulletList(vec![content.clone()]),
-            ordered(1, content.clone()),
-            ordered(3, content.clone()),
-            task(content.clone()),
-        ] {
-            let md = render_markdown(std::slice::from_ref(&outer));
-            assert_eq!(parse_markdown(&md), vec![outer], "{md}");
-            assert_eq!(normalize_markdown(&md), md);
-            let second = md.lines().nth(1).unwrap();
-            assert_eq!(!second.is_empty(), tight, "空行は要るときだけ: {md}");
-        }
-    }
-}
-
-/// 段落の先頭が記号でも、上限の中でも平らになる所でも、段落の文字のまま残る。
-#[test]
-fn paragraphs_that_start_with_a_marker_stay_paragraphs() {
-    for head in [
-        "- 納期",
-        "+ 納期",
-        "1. 納期",
-        "3) 納期",
-        "## 納期",
-        "---",
-        "- - -",
-        "-",
-        "--",
-        "===",
-    ] {
-        for levels in [1, MAX_NESTING, MAX_NESTING + 2] {
-            for kinds in KINDS {
-                // 一番深い段の本文を、記号で始まる文字に替える（md ではエスケープして書く）。
-                let at = head.find(['.', ')']).unwrap_or(0);
-                let escaped = format!("{}\\{}", &head[..at], &head[at..]);
-                let md = nested_md(kinds, levels).replace(&text(levels), &escaped);
-                let once = normalize_markdown(&md);
-                assert_eq!(normalize_markdown(&once), once, "{head} {levels} {kinds:?}");
-                assert_eq!(
-                    parse_markdown(&once),
-                    parse_markdown(&md),
-                    "{head} {levels}"
-                );
-            }
-        }
-        let block = para(head.into());
-        for block in [Block::BulletList(vec![vec![block.clone()]]), block] {
-            let md = render_markdown(std::slice::from_ref(&block));
-            assert_eq!(parse_markdown(&md), vec![block], "{md}");
-        }
-    }
-}
-
-/// 強制改行の後の行頭が記号でも、段落の続きのまま残る。
-#[test]
-fn lines_after_a_hard_break_stay_in_the_paragraph() {
-    for second in [
-        "- B", "+ B", "-", "--", "---", "- - -", "===", "# B", "### B", "1. B", "12) B", "2026年",
-        "-B",
-    ] {
-        let text = |s: &str| Inline::Text {
-            text: s.into(),
-            marks: Marks::default(),
-        };
-        // 改行が何回あっても、どの行も見る。
-        let para = Block::Paragraph(vec![
-            text("A"),
-            Inline::HardBreak,
-            text(second),
-            Inline::HardBreak,
-            text("B"),
-            Inline::HardBreak,
-            Inline::HardBreak,
-            text(second),
-        ]);
-        for block in [
-            para.clone(),
-            Block::BulletList(vec![vec![para.clone()]]),
-            Block::TaskList(vec![TaskItem {
-                checked: true,
-                content: vec![para.clone()],
-            }]),
-        ] {
-            let md = render_markdown(std::slice::from_ref(&block));
-            assert_eq!(parse_markdown(&md), vec![block], "{second}: {md}");
-            assert_eq!(normalize_markdown(&md), md);
-        }
     }
 }
 

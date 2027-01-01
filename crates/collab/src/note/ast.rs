@@ -100,7 +100,7 @@ pub fn render_markdown(blocks: &[Block]) -> String {
 fn render_block(out: &mut String, block: &Block, prefix: &str) {
     match block {
         Block::Paragraph(inlines) => {
-            push_prefixed_lines(out, prefix, &render_paragraph(inlines));
+            push_prefixed_lines(out, prefix, &render_inlines(inlines));
         }
         Block::Heading { level, content } => {
             let hashes = "#".repeat((*level).clamp(1, 6) as usize);
@@ -147,20 +147,19 @@ fn render_block(out: &mut String, block: &Block, prefix: &str) {
         }
         Block::BulletList(items) => {
             for item in items {
-                render_list_item(out, prefix, "- ", 2, item);
+                render_list_item(out, prefix, "- ", item);
             }
         }
         Block::OrderedList { start, items } => {
             for (i, item) in items.iter().enumerate() {
                 let marker = format!("{}. ", start + i as u64);
-                render_list_item(out, prefix, &marker, marker.len(), item);
+                render_list_item(out, prefix, &marker, item);
             }
         }
         Block::TaskList(items) => {
             for item in items {
                 let marker = if item.checked { "- [x] " } else { "- [ ] " };
-                // チェックの `[x] ` は本文の側なので、継続行は箇条書きの記号 `- ` の幅に揃える。
-                render_list_item(out, prefix, marker, 2, &item.content);
+                render_list_item(out, prefix, marker, &item.content);
             }
         }
         Block::Table(table) => {
@@ -193,14 +192,18 @@ fn render_block(out: &mut String, block: &Block, prefix: &str) {
 }
 
 /// リスト 1 項目（複数ブロック可・ネスト可）を描画する。
-/// 継続行は `indent`（リストの記号の幅）ぶんインデントする（CommonMark 準拠）。
-fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize, item: &[Block]) {
-    let cont = format!("{prefix}{}", " ".repeat(indent));
+/// 継続行はマーカー幅ぶんインデントする（CommonMark 準拠）。
+fn render_list_item(out: &mut String, prefix: &str, marker: &str, item: &[Block]) {
+    let cont = format!("{prefix}{}", " ".repeat(marker.len()));
     let mut inner = String::new();
     for (i, b) in item.iter().enumerate() {
         // 段落直後のネストリストは tight（空行なし）で続ける（正規形）。
         // それ以外のブロック間は空行区切り（loose）。
-        if i > 0 && !can_follow_paragraph(b) {
+        let tight_list = matches!(
+            b,
+            Block::BulletList(_) | Block::OrderedList { .. } | Block::TaskList(_)
+        );
+        if i > 0 && !tight_list {
             inner.push('\n');
         }
         render_block(&mut inner, b, "");
@@ -225,76 +228,6 @@ fn render_list_item(out: &mut String, prefix: &str, marker: &str, indent: usize,
         out.push_str(prefix);
         out.push_str(marker.trim_end());
         out.push('\n');
-    }
-}
-
-/// 段落を描画する。行頭がブロックの記号に一致するときは、その記号をエスケープして、読み直しても
-/// 同じ段落になるようにする。
-fn render_paragraph(inlines: &[Inline]) -> String {
-    let rendered = render_inlines(inlines);
-    let mut out = String::with_capacity(rendered.len());
-    for (i, line) in rendered.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        match block_marker_at(line, i > 0) {
-            Some(at) => {
-                out.push_str(&line[..at]);
-                out.push('\\');
-                out.push_str(&line[at..]);
-            }
-            None => out.push_str(line),
-        }
-    }
-    out
-}
-
-/// 段落の行がブロックとして読まれるときの、エスケープする位置（バイト）。`*`・`>`・`` ` ``・`~` は
-/// [`escape_inline`] が済ませているので、見出し・`-`/`+`/番号のリスト・水平線（`--` を含む）と、続きの
-/// 行（`continued`）では下線の見出し（`===`）も見る。
-fn block_marker_at(line: &str, continued: bool) -> Option<usize> {
-    let text = line.trim_start();
-    let start = line.len() - text.len();
-    let ends = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
-    let run = |c: char| text.len() - text.trim_start_matches(c).len();
-    let hashes = run('#');
-    if (1..=6).contains(&hashes) && ends(&text[hashes..]) {
-        return Some(start);
-    }
-    if text.starts_with(['-', '+']) && ends(&text[1..]) {
-        return Some(start);
-    }
-    let only = |c: char| !text.is_empty() && text.trim_end().chars().all(|x| x == c);
-    // `--` は、項目の先頭でも記号の `-` とつながって水平線になる。
-    if only('-') || (continued && only('=')) {
-        return Some(start);
-    }
-    let rule = text.chars().all(|c| matches!(c, '-' | ' ' | '\t'));
-    if text.starts_with('-') && rule && text.matches('-').count() >= 3 {
-        return Some(start);
-    }
-    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if (1..=9).contains(&digits)
-        && text[digits..].starts_with(['.', ')'])
-        && ends(&text[digits + 1..])
-    {
-        return Some(start + digits);
-    }
-    None
-}
-
-/// 空行なしで段落の次の行に置いても、リストとして読まれるか。1 以外から始まる番号付きリストと、
-/// 最初の項目が空のリストは、段落の続きの文字として読まれる（CommonMark）ので空行が要る。
-fn can_follow_paragraph(block: &Block) -> bool {
-    let first = match block {
-        Block::BulletList(items) | Block::OrderedList { start: 1, items } => items.first(),
-        Block::TaskList(_) => return true,
-        _ => return false,
-    };
-    match first.and_then(|item| item.first()) {
-        Some(Block::Paragraph(inlines)) => !render_inlines(inlines).trim().is_empty(),
-        Some(_) => true,
-        None => false,
     }
 }
 
@@ -326,16 +259,8 @@ fn render_inlines_single_line(inlines: &[Inline]) -> String {
         match inline {
             Inline::Text { text, marks } => {
                 let rendered = render_marked_text(text, marks).replace('\n', " ");
-                // セル内の | はテーブル構造を壊すためエスケープする。コードの外の文字は
-                // [`escape_inline`] が済ませているので、残り（コードの中・リンク先）だけを見る。
-                let mut prev = ' ';
-                for c in rendered.chars() {
-                    if c == '|' && (marks.code || prev != '\\') {
-                        out.push('\\');
-                    }
-                    out.push(c);
-                    prev = c;
-                }
+                // セル内の | はテーブル構造を壊すためエスケープする。
+                out.push_str(&rendered.replace('|', "\\|"));
             }
             Inline::HardBreak => out.push(' '),
         }
