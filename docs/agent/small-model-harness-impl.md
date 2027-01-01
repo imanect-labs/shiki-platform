@@ -27,7 +27,7 @@
 | `crates/agent-core/src/vocab.rs` | 語彙 | `MetaToolName::{RecallRead, RecallSearch}`（ts-rs で `bindings/MetaToolName.ts`） |
 | `crates/llm-gateway/src/providers/openai.rs` | Chat Completions アダプタ | 読めない引数を `{}` に潰さず生の文字列で渡す・`delta.reasoning` も思考として読む |
 | `crates/llm-gateway/src/providers/timeouts.rs` | 本文の読み取り | 本文の読み取りの失敗に `cut by provider` の印を付ける（`retry.rs` が送り直す） |
-| `crates/chat/src/worker/history_work_log.rs` | 作業記録 | メタツール（`MetaToolName::parse` が通るもの）は記録しない |
+| `crates/chat/src/worker/history_work_log.rs` | 作業記録 | メタツール（`MetaToolName::parse` が通るもの）と `ui_reference` は記録しない |
 | `web/src/lib/tool-display.ts` | ツールの表示 | `recall_read`・`recall_search` の表示 |
 
 ## 2. 1 ステップの流れ
