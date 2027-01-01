@@ -13,6 +13,7 @@ import {
   LayoutTemplate,
   MoreVertical,
   Pencil,
+  Presentation,
   ScanText,
   Share2,
   Trash2,
@@ -46,6 +47,7 @@ export type NodeAction =
   | "versions"
   | "reindex"
   | "analysis"
+  | "importslide"
   | "template"
   | "delete";
 
@@ -94,6 +96,10 @@ function actionGroups(node: NodeResponse): { tiles: ActionDef[]; rows: ActionDef
       { action: "rename", label: "名前を変更", icon: Pencil },
     ],
     rows: [
+      // PowerPoint は自前のスライドに取り込める（元の見た目のまま・#2038）。
+      ...(node.name.toLowerCase().endsWith(".pptx")
+        ? [{ action: "importslide", label: "スライドに取り込む", icon: Presentation } satisfies ActionDef]
+        : []),
       { action: "move", label: "移動", icon: FolderInput },
       { action: "newversion", label: "新しいバージョン", icon: FilePlus2 },
       { action: "versions", label: "版履歴", icon: History },
@@ -255,6 +261,7 @@ export function NodeActionsMenu({
 
 const DESKTOP_ORDER: MenuAction[] = [
   "open",
+  "importslide",
   "download",
   "rename",
   "move",
@@ -263,6 +270,7 @@ const DESKTOP_ORDER: MenuAction[] = [
   "versions",
   "reindex",
   "analysis",
+  "template",
   "copyid",
 ];
 

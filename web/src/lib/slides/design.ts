@@ -650,6 +650,17 @@ ${r} > [class*="layout-"] {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   padding: 72px 96px; background: ${bgOverride ? "transparent" : bg};
 }
+/* 取り込んだ pptx（#2038）は元の位置と大きさのまま絶対配置する。版面の余白と、テーマが要素に付ける飾り（段落の間・
+   表の罫線と先頭列の太字・画像の角丸・強調の色）を外し、要素の style に書いた見た目だけで描く。 */
+${r} > .layout-free { padding: 0; display: block; }
+${r} .layout-free :is(p, h1, h2, h3, h4, ul, ol, li, table, blockquote) { margin: 0; }
+${r} .layout-free table { width: auto; font-size: inherit; line-height: 1.2; }
+${r} .layout-free :is(th, td) {
+  padding: 0; border: none; width: auto; color: inherit; font-weight: inherit; vertical-align: top; text-align: left;
+}
+${r} .layout-free :is(th, td):empty::before { content: none; }
+${r} .layout-free img { max-width: none; border-radius: 0; }
+${r} .layout-free :is(strong, b, a) { color: inherit; }
 /* 表紙と章扉は全面をグラデーションの色面にし、題を左下に置く（右上は地の光と章番号に空ける）。 */
 ${r} .layout-title, ${r} .layout-section {
   justify-content: flex-end; padding-bottom: 112px;
