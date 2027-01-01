@@ -1,28 +1,39 @@
-//! 手元に残す設定。つなぐアドレスだけを持つ（秘密情報は置かない）。
+//! 手元に残す設定。つなぐアドレスと、一度だけの知らせを出したかを持つ（秘密情報は置かない）。
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 use shiki_desktop_policy::ServerAddress;
 use tauri::{AppHandle, Manager};
 
+use crate::disk;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
     address: Option<String>,
+    /// 窓を閉じても動いていることを、もう知らせたか。
+    #[serde(default)]
+    residency_told: bool,
 }
 
 pub struct Settings {
     /// 設定の置き場所が分からない環境では `None`（毎回アドレスを聞く）。
     path: Option<PathBuf>,
     address: Option<ServerAddress>,
+    residency_told: bool,
 }
 
 impl Settings {
     pub fn load(app: &AppHandle) -> Self {
         let path = dir(app).map(|dir| dir.join("settings.json"));
-        let address = path.as_deref().and_then(read);
-        Self { path, address }
+        let file = path.as_deref().and_then(read).unwrap_or_default();
+        Self {
+            path,
+            // 今の決まりで許さないアドレスなら、入れ直してもらう。
+            address: file.address.and_then(|a| ServerAddress::parse(&a).ok()),
+            residency_told: file.residency_told,
+        }
     }
 
     pub fn address(&self) -> Option<&ServerAddress> {
@@ -30,17 +41,36 @@ impl Settings {
     }
 
     /// 書き込みに失敗しても、動いているあいだは新しいアドレスを使う。「もう一度」が前の接続先を開かないように。
-    pub fn set_address(&mut self, address: ServerAddress) -> io::Result<()> {
-        let written = match &self.path {
-            Some(path) => write(path, &address),
-            None => Ok(()),
-        };
+    pub fn set_address(&mut self, address: ServerAddress) {
         self.address = Some(address);
-        written
+        self.save();
+    }
+
+    /// まだ知らせていなければ `true`。次からは、アプリを開き直しても `false`。
+    pub fn tell_residency_once(&mut self) -> bool {
+        if std::mem::replace(&mut self.residency_told, true) {
+            return false;
+        }
+        self.save();
+        true
+    }
+
+    fn save(&self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let file = File {
+            address: self.address.as_ref().map(|a| a.as_str().to_owned()),
+            residency_told: self.residency_told,
+        };
+        match serde_json::to_vec_pretty(&file) {
+            Ok(bytes) => disk::save(path, bytes),
+            Err(error) => eprintln!("設定を保存できませんでした: {error}"),
+        }
     }
 }
 
-fn dir(app: &AppHandle) -> Option<PathBuf> {
+pub fn dir(app: &AppHandle) -> Option<PathBuf> {
     #[cfg(feature = "e2e")]
     if let Some(dir) = crate::e2e::dir() {
         return Some(dir);
@@ -48,20 +78,9 @@ fn dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok()
 }
 
-/// 読めない・壊れている・今の決まりで許さないアドレスなら、無かったことにして入れ直してもらう。
-fn read(path: &Path) -> Option<ServerAddress> {
-    let file: File = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
-    ServerAddress::parse(&file.address?).ok()
-}
-
-fn write(path: &Path, address: &ServerAddress) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let file = File {
-        address: Some(address.as_str().to_owned()),
-    };
-    fs::write(path, serde_json::to_vec_pretty(&file)?)
+/// 読めない・壊れているなら、無かったことにする。
+fn read(path: &Path) -> Option<File> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 #[cfg(test)]
@@ -77,10 +96,31 @@ mod tests {
         let mut settings = Settings {
             path: Some(file.join("settings.json")),
             address: ServerAddress::parse("https://old.example.com").ok(),
+            residency_told: false,
         };
         let new = ServerAddress::parse("https://new.example.com").unwrap();
-        assert!(settings.set_address(new.clone()).is_err());
+        settings.set_address(new.clone());
+        disk::finish();
+        assert!(!file.join("settings.json").exists());
         assert_eq!(settings.address(), Some(&new));
         fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_file_from_the_first_version_is_still_read() {
+        let file: File = serde_json::from_str(r#"{"address":"https://a.example.com"}"#).unwrap();
+        assert_eq!(file.address.as_deref(), Some("https://a.example.com"));
+        assert!(!file.residency_told);
+    }
+
+    #[test]
+    fn the_notice_is_given_once() {
+        let mut settings = Settings {
+            path: None,
+            address: None,
+            residency_told: false,
+        };
+        assert!(settings.tell_residency_once());
+        assert!(!settings.tell_residency_once());
     }
 }
