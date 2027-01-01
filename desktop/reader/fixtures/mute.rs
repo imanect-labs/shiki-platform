@@ -1,8 +1,10 @@
 //! 試験用の、パスワードかどうかに答えない入力欄。値を尋ねられたら、窓の題名を `ASKED` に変えて知らせる。
-//! 入れた文字を、欄の中の文の部品としても出す。
+//! 入れた文字を、欄の中の文の部品としても出す。欄の種類は、入力欄か文書のどちらか。
 #![allow(dead_code)]
 // UI Automation の定数の名前は、Microsoft のまま使う。
 #![allow(non_upper_case_globals)]
+
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use windows::core::{implement, w, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -13,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const TITLE: &str = "Quiet";
 pub const FIELD: &str = "Mute field";
+
+static CONTROL: AtomicI32 = AtomicI32::new(0);
 
 #[implement(IRawElementProviderSimple, IValueProvider)]
 struct Field(HWND);
@@ -32,7 +36,7 @@ impl IRawElementProviderSimple_Impl for Field_Impl {
 
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
         Ok(match id {
-            UIA_ControlTypePropertyId => VARIANT::from(UIA_EditControlTypeId.0),
+            UIA_ControlTypePropertyId => VARIANT::from(CONTROL.load(Ordering::Relaxed)),
             UIA_NamePropertyId => VARIANT::from(FIELD),
             UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId => VARIANT::from(true),
             // 「対応していない」と答える。UI Automation は、ほかの答えで補わない。
@@ -83,8 +87,14 @@ unsafe extern "system" fn frame(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-/// 画面を作って、閉じられるまで動かす。
-pub fn run() {
+/// 画面を作って、閉じられるまで動かす。`document` なら、欄を文書の種類で出す。
+pub fn run(document: bool) {
+    let control = if document {
+        UIA_DocumentControlTypeId
+    } else {
+        UIA_EditControlTypeId
+    };
+    CONTROL.store(control.0, Ordering::Relaxed);
     unsafe {
         let instance = GetModuleHandleW(None).unwrap().into();
         for (name, handle) in [

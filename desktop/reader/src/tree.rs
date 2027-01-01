@@ -393,9 +393,9 @@ impl Tree {
             });
         }
 
-        // 見出しの中に閉じるボタンの付いたタブは、開いている文書やページを表す。並びに 1 つでもあれば、並び全体を
+        // 見出しに閉じるボタンの付いたタブは、開いている文書やページを表す。並びに 1 つでもあれば、並び全体を
         // 伏せる（狭いタブは閉じるボタンを隠すことがある）。選ばれたタブがページの中身まで子に持つアプリ（WPF）が
-        // あるので、見出しの外にあるボタンは数えない。数えると、ふつうの設定画面のタブまで伏せてしまう。
+        // あるので、見出しに少しも掛からないボタンは数えない。数えると、ふつうの設定画面のタブまで伏せてしまう。
         let mut strips = std::collections::HashSet::new();
         for (n, node) in self.nodes.iter().enumerate() {
             let Some(tab) = tabs[n] else { continue };
@@ -404,7 +404,7 @@ impl Tree {
             // 読んでいない所（入れ物の奥や、並びの残り）に、閉じるボタンがあるかもしれない。
             let hides = node.unread > 0 && (n == tab || touches(node.raw.rect, header));
             let rest = strip.map_or(self.unread, |strip| self.nodes[strip].unread);
-            let closes = node.raw.kind == Kind::Button && centered(node.raw.rect, header);
+            let closes = node.raw.kind == Kind::Button && touches(node.raw.rect, header);
             if hides || closes || rest > 0 {
                 strips.insert(strip);
             }
@@ -425,17 +425,7 @@ impl Tree {
     }
 }
 
-/// 部品の真ん中が、タブの見出しの中にあるか。位置が分からなければ、中にあるものとして扱う（伏せる側に倒す）。
-fn centered(part: Option<Rect>, header: Option<Rect>) -> bool {
-    let (Some(part), Some(header)) = (part, header) else {
-        return true;
-    };
-    let (x, y) = (part.x + part.width / 2, part.y + part.height / 2);
-    (header.x..header.x + header.width).contains(&x)
-        && (header.y..header.y + header.height).contains(&y)
-}
-
-/// 入れ物が、タブの見出しに少しでも掛かっているか。位置が分からなければ、掛かっているものとして扱う。
+/// 部品が、タブの見出しに少しでも掛かっているか。位置が分からなければ、掛かっているものとして扱う。
 fn touches(part: Option<Rect>, header: Option<Rect>) -> bool {
     let (Some(a), Some(b)) = (part, header) else {
         return true;

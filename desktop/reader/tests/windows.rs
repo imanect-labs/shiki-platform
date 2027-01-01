@@ -37,7 +37,8 @@ fn act_as() {
     match role.as_str() {
         "win32" => win32::run(),
         "web" => support::web::run(),
-        "mute" => mute::run(),
+        "mute" => mute::run(false),
+        "mute-document" => mute::run(true),
         _ => {
             if let Some(hwnd) = role.strip_prefix("low:") {
                 low::read(hwnd.parse().unwrap());
@@ -323,13 +324,32 @@ fn answers_soon(app: &App) {
     );
 }
 
+/// 部品を 1 万個並べた画面を開き、初めて読むときから測る。
+///
+/// 初めて尋ねられた WPF は、並びの全部の部品の用意をするので、相手が応えるまでの時間は機械で変わる。CI のログに出す。
+fn ten_thousand(arguments: &[&str]) -> (App, Reader) {
+    let app = App::wpf(&[&["-Many", "10000"], arguments].concat());
+    // 読まずに待つ。読んで待つと、初めての読み取りが測れない。
+    wait("画面の用意", || (title(&app) == "READY").then_some(()));
+    let mut reader = reader();
+    let began = Instant::now();
+    let got = reader.read(app.window(), &Options::new(Depth::Names));
+    let took = began.elapsed();
+    in_time(took, &got);
+    assert!(matches!(got, Ok(_) | Err(Error::NotResponding)), "{got:?}");
+    let began = Instant::now();
+    unsafe { SendMessageW(app.hwnd(), 0, None, None) };
+    let _ = writeln!(
+        std::io::stderr(),
+        "初めての読み取り {arguments:?}: 戻るまで {took:?}、その後に相手が応えるまで {:?}、{got:?}",
+        began.elapsed()
+    );
+    (app, reader)
+}
+
 #[test]
 fn ten_thousand_parts_come_back_in_time() {
-    let app = App::wpf(&["-Many", "10000", "-Title", "MANY"]);
-    let mut reader = reader();
-    let names = Options::new(Depth::Names);
-    // 画面を組み立てている間は応答しない。
-    wait("画面の用意", || reader.read(app.window(), &names).ok());
+    let (app, mut reader) = ten_thousand(&[]);
     for depth in [Depth::Names, Depth::Contents, Depth::Names] {
         let began = Instant::now();
         let got = reader.read(app.window(), &Options::new(depth)).unwrap();
@@ -342,10 +362,8 @@ fn ten_thousand_parts_come_back_in_time() {
 
 #[test]
 fn ten_thousand_texts_do_not_freeze_the_app() {
-    let app = App::wpf(&["-Many", "10000", "-Texts", "-Title", "TEXTS"]);
-    let mut reader = reader();
+    let (app, mut reader) = ten_thousand(&["-Texts"]);
     let names = Options::new(Depth::Names);
-    wait("画面の用意", || reader.read(app.window(), &names).ok());
     // 「名前だけ」では返さない文ばかりが並んでいても、途中でやめられる。
     for _ in 0..3 {
         let began = Instant::now();
@@ -402,24 +420,27 @@ fn title(app: &App) -> String {
 
 #[test]
 fn a_field_that_does_not_say_whether_it_is_secret_is_never_asked_for_its_value() {
-    let app = App::open(&mut role("mute"));
-    let mut reader = reader();
-    let all = wait("答えない欄", || {
-        let got = reader
-            .read(app.window(), &patient(Depth::Contents))
-            .unwrap();
-        got.elements
-            .iter()
-            .any(|e| e.name == mute::FIELD)
-            .then_some(got)
-    });
-    let field = named(&all, Kind::TextBox, mute::FIELD);
-    assert_eq!(field.value, None);
-    assert_eq!(reader.check(field.id).unwrap().value, None);
-    reader.changes(all.generation).unwrap();
-    assert!(!everything(&all).contains("MARK"));
-    // 値を尋ねられていたら、題名が変わっている。
-    assert_eq!(title(&app), mute::TITLE);
+    // 文書の種類で出す欄も、同じに扱う。
+    for (name, kind) in [("mute", Kind::TextBox), ("mute-document", Kind::Document)] {
+        let app = App::open(&mut role(name));
+        let mut reader = reader();
+        let all = wait("答えない欄", || {
+            let got = reader
+                .read(app.window(), &patient(Depth::Contents))
+                .unwrap();
+            got.elements
+                .iter()
+                .any(|e| e.name == mute::FIELD)
+                .then_some(got)
+        });
+        let field = named(&all, kind, mute::FIELD);
+        assert_eq!(field.value, None);
+        assert_eq!(reader.check(field.id).unwrap().value, None);
+        reader.changes(all.generation).unwrap();
+        assert!(!everything(&all).contains("MARK"));
+        // 値を尋ねられていたら、題名が変わっている。
+        assert_eq!(title(&app), mute::TITLE);
+    }
 }
 
 /// 速さの目標の記録。機械による差が大きいので、値では落とさない。CI のログに出す。

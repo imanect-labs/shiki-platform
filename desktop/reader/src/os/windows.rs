@@ -264,8 +264,9 @@ impl Backend {
             || (kind == Kind::Document && content);
         let mut value = None;
         // 文字を入れる欄では、ふつうの欄だと確かめられたときだけ、値を尋ねて中を読む（入れた文字を、中の文の部品として
-        // 出すアプリがありうる）。つまみは文字を入れる欄ではなく、文書には伏せ字の形が無い。
-        let field = matches!(kind, Kind::TextBox | Kind::ComboBox);
+        // 出すアプリがありうる）。文書の種類で出す欄もあるので、Web の文書でなければ同じに扱う。つまみは文字を入れる欄では
+        // ない。
+        let field = has_value && kind != Kind::Slider;
         let sealed = kind == Kind::Password
             || (field
                 && self.depth == Depth::Contents

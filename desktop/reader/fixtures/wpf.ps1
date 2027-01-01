@@ -115,4 +115,8 @@ if ($Report) {
   $timer.Add_Tick($write)
   $timer.Start()
 }
+if ($Many -gt 0) {
+  # 並べ終わって表示されたことを、読まれる前に知らせる。
+  $window.Add_ContentRendered({ $window.Title = 'READY' })
+}
 $window.ShowDialog() | Out-Null

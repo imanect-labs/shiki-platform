@@ -152,7 +152,7 @@ fn buttons_inside_a_document_tab_do_not_repeat_its_name() {
 #[test]
 fn tabs_that_hold_their_page_are_not_taken_for_documents() {
     // 選ばれたタブが、ページの中身を子に持つ（WPF）。ページは見出しの下にある。
-    let page = |close: bool| {
+    let page = |close: Option<i32>| {
         let mut nodes = vec![
             (None, at(raw(Kind::Tab, "Printer"), 0, 0, 80, 20)),
             (None, at(raw(Kind::Tab, "General"), 80, 0, 80, 20)),
@@ -166,17 +166,22 @@ fn tabs_that_hold_their_page_are_not_taken_for_documents() {
                 at(raw(Kind::TextBox, "Printer name"), 10, 70, 90, 20),
             ),
         ];
-        if close {
-            nodes.push((Some(0), at(raw(Kind::Button, "x"), 64, 4, 12, 12)));
+        if let Some(x) = close {
+            nodes.push((Some(0), at(raw(Kind::Button, "x"), x, 4, 16, 12)));
         }
         names(tree("", nodes), Depth::Names, &Limits::default()).0
     };
     assert_eq!(
-        page(false),
+        page(None),
         ["Printer", "Add printer", "Printer name", "General"]
     );
-    // 見出しの中に閉じるボタンがあれば文書のタブなので、ページの中の同じ名前も伏せる。
-    assert_eq!(page(true), ["", "", "", "x", ""]);
+    // 見出しに閉じるボタンがあれば文書のタブなので、ページの中の同じ名前も伏せる。見出しの端から、はみ出していても
+    // 同じ（80 は見出しの右端）。
+    for x in [60, 74, 79, -15] {
+        assert_eq!(page(Some(x)), ["", "", "", "x", ""], "{x}");
+    }
+    // 見出しから離れていれば、ページのボタン。
+    assert_eq!(page(Some(200))[0], "Printer");
 }
 
 #[test]
