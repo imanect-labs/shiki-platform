@@ -418,7 +418,35 @@ button この計画で開始`,
 ];
 
 /// 狭い画面で崩れやすい形（長いラベル・行や列が多い）。
+/// 格子に並べた架空の地点。
+function mapRows(count: number): string {
+  return Array.from(
+    { length: count },
+    (_, i) => `- 地点 ${i + 1} | ${(35 + Math.floor(i / 12) * 0.02).toFixed(4)} | ${(139 + (i % 12) * 0.02).toFixed(4)}`,
+  ).join("\n");
+}
+
 export const STRESS: YuiSample[] = [
+  {
+    id: "map-over-limit",
+    title: "map 地図（上限を超える地点）",
+    text: block("120 か所と、読めない行が 2 つあります。", `map 点検の記録\n${mapRows(120)}\n- 位置不明 | 不明 | 不明\n- 緯度が範囲の外 | 135.5 | 35.5`),
+  },
+  {
+    id: "map-single",
+    title: "map 地図（地点が 1 つ）",
+    text: block("1 か所です。", `map 集合場所\n- 本社 | 34.6937 | 135.5023 | ${"長い説明。".repeat(50)}\nnote: 位置は概算です`),
+  },
+  {
+    id: "map-dateline",
+    title: "map 地図（日付変更線をまたぐ）",
+    text: block("2 か所です。", "map 拠点\n- 西の拠点 | -17.8 | 178\n- 東の拠点 | -13.8 | -172\nroute: 西の拠点 -> 東の拠点"),
+  },
+  {
+    id: "map-at-limit",
+    title: "map 地図（ちょうど上限）",
+    text: block("50 か所です。", `map 点検の記録\n${mapRows(50)}`),
+  },
   {
     id: "bar-long-labels",
     title: "bar 長い項目名（行が少なくても横向きになる）",

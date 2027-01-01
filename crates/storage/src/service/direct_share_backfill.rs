@@ -10,11 +10,30 @@
 //!   `editor_via_link` に書くが、前の版は明示の共有と同じ viewer / editor に書いていて、再解錠しても失効しても
 //!   その旧いタプルは残る。タプルだけでは出自が分からないので、リンクで開いた形跡（台帳 `node_share_link_grant`・
 //!   via_link のタプル・解錠の監査のどれか）がある人は、明示の共有が続いていると監査（最後が `node.share`）で
-//!   確かめられるときだけ写す。
+//!   確かめられるときだけ写す。会話の共有で付いた editor は監査が会話の側にあるので、そのフォルダを作業フォルダに
+//!   している会話の監査（最後が `thread.share`）と、会話の持ち主も見る。
 //! - **そのノードの持ち主自身のタプル**。chat は誰にも共有していない会話でも、作業フォルダの editor を会話の持ち主に
 //!   付ける（`grant_workspace_to_members`）。写すと自分だけのフォルダが「共有」に見える。
 //!
 //! ゴミ箱のノードも対象にする。ゴミ箱に入れてもタプルは残り、復元するとそのまま共有に戻るため。
+//!
+//! # 古い行を消す
+//!
+//! 会話の共有が写しを合わせる前の版は、作業フォルダのタプルだけを変えていた。その版で外した共有の行は残り、付けた共有の
+//! 行は無い。そこで、足すだけでなく、OpenFGA にタプルの無い行を消す。消すのは、そのノードの共有のロック
+//! （[`super::share_lease`]）を取って読み直してからで、同時の共有が書いた行は消さない（[`align`]）。
+//!
+//! タプルが 1 本も無いノードの行は消さない。ノードには必ず持ち主のタプルがあるので、つなぐ先のストアを間違えている。
+//!
+//! 前の版のサーバーが動いているうちに済んでしまうと、その後の変更は残る。入れ替えが終わってから
+//! `shiki-admin resync-direct-shares` でもう一度走らせる（docs/guides/tenant-ops.md）。
+//!
+//! # 会話の共有の後で合わせる
+//!
+//! 会話の共有・解除・削除と自動の付与（chat）は、作業フォルダのタプルを OpenFGA に直接書く。終わった後に
+//! [`sync_direct_shares`] を呼び、そのフォルダの写しをいまのタプルに合わせる。何が変わったかは渡さず、ロックの中で
+//! 読み直して合わせるので、呼ばれる順や重なりに依らない。失敗しても権限は変わらず、次に合わせるときに直る。会話を
+//! 削除した後など、次が無いフォルダは `shiki-admin resync-direct-shares` で直す。
 //!
 //! # 1 回だけ・1 本だけ
 //!
@@ -38,29 +57,30 @@
 //!
 //! 写しは一覧の表示だけに使い、認可は OpenFGA で決まるので、次のずれは権限に影響しない。
 //!
-//! - タプルを読んでから行を書くまでの間に解除された共有は、写しに残りうる（「共有」と出続ける）。同じ相手・同じ役割を
-//!   もう一度解除すると、タプルが無くても行は消える。
-//! - 会話の共有・解除（chat）は OpenFGA だけを変え、写しには書かない。埋め戻した後に会話の共有を外しても、作業フォルダの
-//!   行は残る（ドライブの側で同じ相手を解除すると消える）。埋め戻した後の会話の共有も写らない。
-//! - リンクで開いた形跡のある人への明示の共有は、監査が保持期間で消えているか、会話の共有で付いたもの（監査は会話の
-//!   側に残る）なら確かめられず、写らない。形跡のほうが全部消えていれば、旧いタプルを明示の共有として写す。
-//! - 版を入れ替えている間に、0181 より前の版のサーバーが付けた共有は、読み終えたノードなら写らない。共有し直すと入る。
+//! - リンクで開いた形跡のある人への明示の共有は、監査が保持期間で消えていれば確かめられず、写らない。形跡のほうが
+//!   全部消えていれば、旧いタプルを明示の共有として写す。
+//! - 会話の共有の後の合わせ直しに失敗したか、その前に処理が打ち切られたら、次に合わせるまで古いまま出る。
+//! - 版を入れ替えている間に、0181 より前の版のサーバー（会話の共有は、写しを合わせるようになる前の版）が
+//!   付けた共有は、読み終えたノードなら写らない。共有し直すと入る。
 
 use std::collections::{BTreeMap, HashSet};
 use std::{sync::Arc, time::Duration};
 
-use authz::{AuthzClient, Namespace, ReadTupleKey, Relation, TenantId};
+use authz::{AuthContext, AuthzClient, Namespace, ReadTupleKey, Relation, TenantId};
 use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::node_fga_object;
+use super::share_lease::ShareLease;
 use crate::audit::AuditAction;
 use crate::blob_storage::BlobStorage;
 use crate::error::StorageError;
 use crate::model::{NodeKind, ShareRole, ShareTarget};
 
 /// 済んだ印（`maintenance_schedule.job_name`）。advisory lock のキーも兼ねる。
-const JOB_NAME: &str = "storage_node_direct_share_backfill";
+///
+/// `_v2`: 古い行も消すようになった版。足すだけだった版で済んでいても、もう一度走らせる。
+const JOB_NAME: &str = "storage_node_direct_share_backfill_v2";
 /// 1 ページのノード数。
 const PAGE: i64 = 200;
 /// タプルの読み取りの並行数の上限（起動直後の OpenFGA を、利用者の認可と取り合わない）。
@@ -75,18 +95,22 @@ const PAGE_RETRY: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(10),
 ];
+/// [`sync_direct_shares`] 全体の上限（会話の共有の応答を長く待たせない）。
+const SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 /// ほかの 1 台が走らせているか、失敗したときに、次に見に行くまで。
 const WAIT: Duration = Duration::from_mins(1);
 
 /// [`backfill_direct_shares`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectShareBackfill {
-    /// 最後まで写し、印を残した。
+    /// 最後まで写した。印を残す（`empty` が `nodes` と同じときを除く）。
     Done {
-        /// 確かめたノードの数。
+        /// 確かめたノードの数（撤去したテナントの分は除く）。
         nodes: u64,
         /// 足した行の数。
         copied: u64,
+        /// タプルが 1 本も無かったノードの数（全部なら、つなぐ先のストアを間違えている）。
+        empty: u64,
     },
     /// 前に済んでいるので何もしなかった。
     AlreadyDone,
@@ -95,7 +119,7 @@ pub enum DirectShareBackfill {
 }
 
 /// 埋め戻すノード 1 件。
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct NodeRef {
     id: Uuid,
     tenant_id: String,
@@ -122,8 +146,17 @@ pub fn spawn_direct_share_backfill(
     tokio::spawn(async move {
         loop {
             match backfill_direct_shares(&db, authz.as_ref()).await {
-                Ok(DirectShareBackfill::Done { nodes, copied }) => {
-                    tracing::info!(nodes, copied, "既にある直接の共有を写しへ埋め戻しました");
+                Ok(DirectShareBackfill::Done {
+                    nodes,
+                    copied,
+                    empty,
+                }) => {
+                    tracing::info!(
+                        nodes,
+                        copied,
+                        empty,
+                        "既にある直接の共有を写しへ埋め戻しました"
+                    );
                     return;
                 }
                 Ok(DirectShareBackfill::AlreadyDone) => return,
@@ -189,14 +222,26 @@ async fn run(db: &PgPool, authz: &dyn AuthzClient) -> Result<DirectShareBackfill
 
     let mut progress = Progress::default();
     while copy_page_with_retry(db, authz, &mut progress).await? {}
-    // ロックの接続で書く。接続が切れてロックを失っていれば印を残さず、やり直す。
-    sqlx::query("INSERT INTO maintenance_schedule (job_name) VALUES ($1) ON CONFLICT DO NOTHING")
+    let Progress {
+        nodes,
+        copied,
+        empty,
+        ..
+    } = progress;
+    // どのノードにもタプルが無ければ、ストアを間違えている。印を残さず、正しいストアでの次の起動に任せる。
+    if nodes == 0 || empty < nodes {
+        // ロックの接続で書く。接続が切れてロックを失っていれば印を残さず、やり直す。
+        sqlx::query(
+            "INSERT INTO maintenance_schedule (job_name) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
         .bind(JOB_NAME)
         .execute(&mut *lock)
         .await?;
+    }
     Ok(DirectShareBackfill::Done {
-        nodes: progress.nodes,
-        copied: progress.copied,
+        nodes,
+        copied,
+        empty,
     })
 }
 
@@ -270,8 +315,11 @@ struct Progress {
     after: Uuid,
     /// いまのページで確定したノード（やり直しで読み直さない）。
     settled: HashSet<Uuid>,
+    /// 確定したが、まだ共有のロックの下で確かめ直していないノード（失敗しても、ここからやり直す）。
+    recheck: Vec<NodeRef>,
     nodes: u64,
     copied: u64,
+    empty: u64,
 }
 
 /// 次の 1 ページを写し、ノードが残っていなければ `false` を返す。一時的な失敗で頭からやり直さないよう、同じページを
@@ -304,6 +352,7 @@ async fn copy_page(
     authz: &dyn AuthzClient,
     progress: &mut Progress,
 ) -> Result<bool, StorageError> {
+    recheck_nodes(db, authz, progress).await?;
     let page = next_page(db, progress.after).await?;
     let Some(last) = page.last().map(|n| n.id) else {
         return Ok(false);
@@ -322,14 +371,137 @@ async fn copy_page(
         let tenant = TenantId::parse(tenant).map_err(|e| StorageError::Integrity(e.to_string()))?;
         for unit in scope.chunks(READ_CONCURRENCY) {
             // 確定するたびに数える（後の単位が失敗しても、やり直しで二度読まず、件数も落とさない）。
-            progress.copied += copy_unit(db, authz, &tenant, &org, unit).await?;
-            progress.nodes += unit.len() as u64;
+            let done = copy_unit(db, authz, &tenant, &org, unit).await?;
+            progress.copied += done.copied;
+            progress.empty += done.empty;
+            progress.nodes += done.nodes;
             progress.settled.extend(unit.iter().map(|n| n.id));
+            let recheck = unit.iter().filter(|n| done.recheck.contains(&n.id));
+            progress.recheck.extend(recheck.cloned());
+            recheck_nodes(db, authz, progress).await?;
         }
     }
     progress.after = last;
     progress.settled.clear();
     Ok(true)
+}
+
+/// 確かめ直しの残りを片付ける。
+async fn recheck_nodes(
+    db: &PgPool,
+    authz: &dyn AuthzClient,
+    progress: &mut Progress,
+) -> Result<(), StorageError> {
+    while let Some(node) = progress.recheck.last() {
+        align(db, authz, node).await?;
+        progress.recheck.pop();
+    }
+    Ok(())
+}
+
+/// ノードの写しを、OpenFGA のいまのタプルに合わせる（表示用。権限は変えない）。
+///
+/// chat が作業フォルダのタプルを変えた後に呼ぶ。消えたノードなら何もしない。
+///
+/// # Errors
+///
+/// DB か OpenFGA の失敗と、[`SYNC_TIMEOUT`] の時間切れ。写しが古いまま残るだけなので、呼ぶ側は元の操作を失敗にしない。
+#[tracing::instrument(
+    name = "storage.sync_direct_shares",
+    skip_all,
+    fields(tenant_id = ctx.tenant_id(), node_id = %node_id),
+)]
+pub async fn sync_direct_shares(
+    db: &PgPool,
+    authz: &dyn AuthzClient,
+    ctx: &AuthContext,
+    node_id: Uuid,
+) -> Result<(), StorageError> {
+    let sync = async {
+        let mut tx = crate::db_tenant::begin_tenant_tx(db, ctx.tenant()).await?;
+        // org-sql: allow(作業フォルダの組織を知るために主キーで引く。テナントは絞り、写しはその組織に書く)
+        let node: Option<NodeRef> = sqlx::query_as(
+            "SELECT id, tenant_id, org, kind FROM node WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(node_id)
+        .bind(ctx.tenant_id())
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        match node {
+            Some(node) => align(db, authz, &node).await,
+            None => Ok(()),
+        }
+    };
+    let synced = tokio::time::timeout(SYNC_TIMEOUT, sync)
+        .await
+        .unwrap_or(Err(StorageError::Locked));
+    crate::span_err::storage(synced)
+}
+
+/// ノード 1 つの写しを、共有のロックを取って読み直したタプルに合わせる（古い行を消し、無い行を足す）。
+///
+/// ドライブの付け外しも同じロックの中で写しを書くので、同時の付け外しの行を消したり、古い行を足したりしない。
+async fn align(db: &PgPool, authz: &dyn AuthzClient, node: &NodeRef) -> Result<(), StorageError> {
+    let tenant = &TenantId::parse(node.tenant_id.clone())
+        .map_err(|e| StorageError::Integrity(e.to_string()))?;
+    let org = node.org.as_str();
+    let ctx = super::system_ctx(tenant.as_str(), org, "system:direct-share-backfill")?;
+    let mut lease = ShareLease::acquire(db, &ctx, node.id).await?;
+    let result = async {
+        let read = tokio::time::timeout(READ_TIMEOUT, read_node(authz, node))
+            .await
+            .map_err(|_| StorageError::Integrity("タプルの読み取りが時間切れです".into()))??;
+        if read.empty {
+            tracing::warn!(node_id = %node.id, "タプルが 1 本も無いので、共有の写しに触れません");
+            return Ok(());
+        }
+        let rows: Vec<(Uuid, Candidate)> =
+            read.candidates.into_iter().map(|c| (node.id, c)).collect();
+        let (subjects, relations): (Vec<String>, Vec<String>) = read.held.into_iter().unzip();
+        let mut tx = sqlx::Connection::begin(lease.conn()?).await?;
+        crate::db_tenant::set_tenant(&mut tx, tenant).await?;
+        // 写しより先にノードの行を押さえる。完全削除もノード → 写しの順に押さえるので、逆にするとデッドロックする。
+        let live: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
+        )
+        .bind(node.id)
+        .bind(tenant.as_str())
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if live.is_none() {
+            // 完全に削除された（写しも一緒に消えている）。
+            return Ok(());
+        }
+        let removed = sqlx::query(
+            "DELETE FROM node_direct_share s \
+              WHERE s.tenant_id = $1 AND s.org = $2 AND s.node_id = $3 \
+                AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) AS h (subject, relation) \
+                                 WHERE h.subject = s.subject AND h.relation = s.relation)",
+        )
+        .bind(tenant.as_str())
+        .bind(org)
+        .bind(node.id)
+        .bind(&subjects)
+        .bind(&relations)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let added = if rows.is_empty() {
+            0
+        } else {
+            insert(&mut tx, tenant, org, &rows).await?.len()
+        };
+        tx.commit().await?;
+        if removed > 0 || added > 0 {
+            tracing::info!(node_id = %node.id, removed, added, "共有の写しを合わせました");
+        }
+        Ok(())
+    }
+    .await;
+    lease.release().await;
+    result
 }
 
 /// 1 つのテナント・組織の、並べて読める数（[`READ_CONCURRENCY`]）までのノードを写す。
@@ -345,7 +517,7 @@ async fn copy_unit(
     tenant: &TenantId,
     org: &str,
     unit: &[NodeRef],
-) -> Result<u64, StorageError> {
+) -> Result<UnitDone, StorageError> {
     let mut tx = crate::db_tenant::begin_tenant_tx(db, tenant).await?;
     match BlobStorage::protect_lifecycle_on(&mut tx, tenant).await {
         Ok(()) => {}
@@ -358,7 +530,7 @@ async fn copy_unit(
             .fetch_one(&mut *tx)
             .await?;
             return if gone {
-                Ok(0)
+                Ok(UnitDone::default())
             } else {
                 Err(StorageError::Locked)
             };
@@ -383,26 +555,74 @@ async fn copy_unit(
     }
 
     let read = futures::future::try_join_all(unit.iter().map(|node| read_node(authz, node)));
-    let rows: Vec<(Uuid, Candidate)> = tokio::time::timeout(READ_TIMEOUT, read)
+    let nodes = tokio::time::timeout(READ_TIMEOUT, read)
         .await
-        .map_err(|_| StorageError::Integrity("タプルの読み取りが時間切れです".into()))??
+        .map_err(|_| StorageError::Integrity("タプルの読み取りが時間切れです".into()))??;
+    let ids: Vec<Uuid> = nodes.iter().map(|n| n.id).collect();
+    let empty = nodes.iter().filter(|n| n.empty).count() as u64;
+    let existing: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT node_id, subject, relation FROM node_direct_share \
+         WHERE tenant_id = $1 AND org = $2 AND node_id = ANY($3)",
+    )
+    .bind(tenant.as_str())
+    .bind(org)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut recheck: HashSet<Uuid> = existing
         .into_iter()
-        .flat_map(|(id, found)| found.into_iter().map(move |c| (id, c)))
+        .filter(|(id, subject, relation)| {
+            let key = (subject.clone(), relation.clone());
+            nodes
+                .iter()
+                .any(|n| n.id == *id && !n.empty && !n.held.contains(&key))
+        })
+        .map(|(id, ..)| id)
+        .collect();
+    let rows: Vec<(Uuid, Candidate)> = nodes
+        .into_iter()
+        .flat_map(|n| n.candidates.into_iter().map(move |c| (n.id, c)))
         .collect();
     let copied = if rows.is_empty() {
-        0
+        Vec::new()
     } else {
         insert(&mut tx, tenant, org, &rows).await?
     };
     tx.commit().await?;
-    Ok(copied)
+    // 読んでから書くまでの間に解除された共有を足したかもしれないので、足したノードも確かめ直す。
+    recheck.extend(&copied);
+    Ok(UnitDone {
+        nodes: unit.len() as u64,
+        copied: copied.len() as u64,
+        empty,
+        recheck,
+    })
 }
 
-/// ノードの直接のタプルを読み、写す候補を返す。
-async fn read_node(
-    authz: &dyn AuthzClient,
-    node: &NodeRef,
-) -> Result<(Uuid, Vec<Candidate>), StorageError> {
+/// [`copy_unit`] の結果。
+#[derive(Default)]
+struct UnitDone {
+    /// タプルを読んだノードの数（撤去したテナントのノードは読まない）。
+    nodes: u64,
+    copied: u64,
+    empty: u64,
+    /// 共有のロックの下で確かめ直すノード。
+    recheck: HashSet<Uuid>,
+}
+
+/// ノードの直接のタプルから読み取ったもの。
+struct NodeShares {
+    id: Uuid,
+    /// タプルが 1 本も無い（ノードには必ず持ち主のタプルがあるので、読めていないのと同じに扱う）。
+    empty: bool,
+    /// 写す候補。
+    candidates: Vec<Candidate>,
+    /// 直接の共有のタプル全部（写しの `subject`・`relation` の形）。ここに無い行は古い。
+    held: HashSet<(String, String)>,
+}
+
+/// ノードの直接のタプルを読み、写す候補と、残してよい行を返す。
+async fn read_node(authz: &dyn AuthzClient, node: &NodeRef) -> Result<NodeShares, StorageError> {
     let kind = NodeKind::parse(&node.kind)
         .ok_or_else(|| StorageError::Integrity(format!("不正な kind: {}", node.kind)))?;
     // 識別子は、その行のテナントの名前空間で組む。
@@ -410,7 +630,20 @@ async fn read_node(
     let tuples = authz
         .read_tuples(&node_fga_object(&ns, kind, node.id), None)
         .await?;
-    Ok((node.id, candidates(&ns, &tuples)))
+    let held = tuples
+        .iter()
+        .filter_map(|t| {
+            let role = Relation::parse(&t.relation).and_then(ShareRole::from_relation)?;
+            let target = ShareTarget::parse_subject(&ns, &t.user)?;
+            Some((target.local_subject(), role.relation().as_str().to_owned()))
+        })
+        .collect();
+    Ok(NodeShares {
+        id: node.id,
+        empty: tuples.is_empty(),
+        candidates: candidates(&ns, &tuples),
+        held,
+    })
 }
 
 /// ノードの直接のタプルから、写す候補を選ぶ（モジュールの doc の「写さないもの」）。
@@ -445,13 +678,15 @@ fn candidates(ns: &Namespace<'_>, tuples: &[ReadTupleKey]) -> Vec<Candidate> {
 
 /// 候補のうち、共有リンクだけで付いたのではないものを写す（モジュールの doc の「写さないもの」）。
 ///
+/// 足した行のノードを返す（行の数だけ並ぶ）。
+///
 /// ノードの行を `FOR KEY SHARE` で押さえてから書く（完全削除が先なら書かず、後なら書いた行も一緒に消える）。
 async fn insert(
     conn: &mut PgConnection,
     tenant: &TenantId,
     org: &str,
     rows: &[(Uuid, Candidate)],
-) -> Result<u64, StorageError> {
+) -> Result<Vec<Uuid>, StorageError> {
     let nodes: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
     let subjects: Vec<&str> = rows.iter().map(|(_, c)| c.subject.as_str()).collect();
     let relations: Vec<&str> = rows.iter().map(|(_, c)| c.relation).collect();
@@ -468,7 +703,7 @@ async fn insert(
     .await?;
     // 台帳は取り消し済みの行も形跡に数える。node_id の索引は生きている行にしか無いので、ノードのリンクから主キー
     // （link_id, user_id）で引く。監査の役割は、書いていない古い行も形跡に数える。
-    let copied = sqlx::query(
+    let copied = sqlx::query_scalar(
         "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
          SELECT $1, $2, c.node_id, c.subject, c.relation \
            FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::bool[]) \
@@ -497,8 +732,22 @@ async fn insert(
                               AND a.metadata -> 'target' \
                                   = jsonb_build_object('type', 'user', 'id', c.user_id) \
                               AND a.metadata ->> 'role' = c.relation \
-                            ORDER BY a.id DESC LIMIT 1)) \
-         ON CONFLICT DO NOTHING",
+                            ORDER BY a.id DESC LIMIT 1) \
+                 OR (c.relation = 'editor' \
+                     AND EXISTS (SELECT 1 FROM thread t \
+                                  WHERE t.tenant_id = $1 AND t.org = $2 \
+                                    AND t.workspace_folder_id = c.node_id AND t.deleted_at IS NULL \
+                                    AND (t.owner = c.user_id \
+                                         OR $12 = (SELECT a.action FROM audit_log a \
+                                                    WHERE a.tenant_id = $1 AND a.org = $2 \
+                                                      AND a.object_type = 'thread' \
+                                                      AND a.object_id = t.id::text \
+                                                      AND a.action IN ($12, $13) AND a.decision = 'allow' \
+                                                      AND a.metadata -> 'target' \
+                                                          = jsonb_build_object('type', 'user', 'id', c.user_id) \
+                                                      AND a.metadata ->> 'role' = c.relation \
+                                                    ORDER BY a.id DESC LIMIT 1))))) \
+         ON CONFLICT DO NOTHING RETURNING node_id",
     )
     .bind(tenant.as_str())
     .bind(org)
@@ -511,9 +760,10 @@ async fn insert(
     .bind(AuditAction::NodeShareLinkRedeem.as_str())
     .bind(AuditAction::NodeShare.as_str())
     .bind(AuditAction::NodeUnshare.as_str())
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    .bind(AuditAction::ThreadShare.as_str())
+    .bind(AuditAction::ThreadUnshare.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(copied)
 }
 

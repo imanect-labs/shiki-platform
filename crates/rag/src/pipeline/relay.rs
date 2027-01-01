@@ -65,6 +65,19 @@ async fn relay_batch(
             ids.push(event.id);
             continue;
         }
+        // 自身だけを消したフォルダの delete（`subtree_count` が 1）は、索引から除くファイルが無い。中に残るのは先に
+        // ゴミ箱へ入ったものだけで、それぞれの delete が済ませるので、展開させずに ack だけする。
+        if event.op == "delete"
+            && event.payload.get("kind").and_then(|k| k.as_str()) == Some("folder")
+            && event
+                .payload
+                .get("subtree_count")
+                .and_then(serde_json::Value::as_u64)
+                == Some(1)
+        {
+            ids.push(event.id);
+            continue;
+        }
         let message = IngestMessage {
             tenant_id: event.tenant_id.clone(),
             org: event.org.clone(),

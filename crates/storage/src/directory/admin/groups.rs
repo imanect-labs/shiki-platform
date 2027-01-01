@@ -59,18 +59,6 @@ impl DirectoryAdminStore {
         tx.commit().await?;
         Ok(groups)
     }
-
-    pub async fn complete_group_snapshot(
-        &self,
-        ctx: &AuthContext,
-        ids: &[String],
-    ) -> Result<(), StorageError> {
-        let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
-        sqlx::query("UPDATE directory_ad_group SET active = false WHERE tenant_id = $1 AND org = $2 AND active AND NOT(group_id = ANY($3))")
-            .bind(ctx.tenant_id()).bind(ctx.org()).bind(ids).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(())
-    }
 }
 
 impl DirectoryAdminStore {
