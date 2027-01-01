@@ -8,6 +8,8 @@
 //! - サーバーが何台あっても、同じ端末を 2 台が確かめない（台帳の札と、確かめた時刻を見る）。
 //! - 始めから失敗が続けば（Keycloak に届かないなど）、その回は止める。
 //!
+//! 期限の切れた登録のコードと引換券も、ここで片付ける（新しい発行が無いテナントにも残さない）。
+//!
 //! 見回りと見回りの間だけ無効にされたものには気づけない（契約 §6）。
 
 use std::time::Duration;
@@ -48,6 +50,9 @@ async fn run_once(state: &AppState) {
     let Some(runtime) = state.devices.as_deref() else {
         return;
     };
+    if let Err(e) = runtime.ledger.purge_expired().await {
+        tracing::warn!(error = %e, "期限の切れた登録のコードと引換券を片付けられません");
+    }
     let older_than = Utc::now() - STALE_AFTER;
     match runtime.ledger.unverified_owners(older_than, BATCH).await {
         Ok(owners) => check_owners(state, owners).await,

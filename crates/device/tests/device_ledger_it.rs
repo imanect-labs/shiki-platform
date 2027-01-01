@@ -19,7 +19,7 @@ use device::{
 use futures::future::join_all;
 use secrets::LocalKeyFileProvider;
 use sha2::{Digest, Sha256};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool};
 use uuid::Uuid;
 
 const VERIFIER: &str = "test-code-verifier-0123456789-0123456789-01";
@@ -568,6 +568,30 @@ async fn the_watch_picks_one_device_per_unverified_owner() {
     assert_eq!(mine(now).await, 0, "90 日使っていない端末は見回らない");
 }
 
+/// この接続の、サーバー側の番号。
+async fn pid(conn: &mut PgConnection) -> i32 {
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()");
+    pid.fetch_one(conn).await.unwrap()
+}
+
+/// `holder` のロックを待つ接続が現れるまで待ち、その番号を返す。
+async fn waiting_on(db: &PgPool, holder: i32) -> i32 {
+    for _ in 0..1000 {
+        let waiting: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+        )
+        .bind(holder)
+        .fetch_optional(db)
+        .await
+        .unwrap();
+        if let Some(pid) = waiting {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("誰もロックを待っていない");
+}
+
 impl Env {
     /// 本人が認めた登録のコードを使い切り、台帳に書く手前まで進める。
     async fn claim(&self, user: &str, k: u8) -> Consumed {
@@ -609,6 +633,7 @@ async fn stopping_the_user_waits_for_a_registration_being_written() {
     let c = e.claim(&user, 1).await;
     // 登録を、使い切った行のロックを取った後（同じ人の登録を並べる所）で止める。
     let mut gate = e.db.begin().await.unwrap();
+    let gate_pid = pid(&mut gate).await;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("desktop_device:{}|{user}", e.tenant.as_str()))
         .execute(&mut *gate)
@@ -617,14 +642,18 @@ async fn stopping_the_user_waits_for_a_registration_being_written() {
     let register = e
         .ledger
         .register(&c, &c.principal, &c.upstream_token, "11", "1.0");
+    // 登録が門で待ち、止める処理が登録を待つのを、DB で確かめてから門を開ける。
+    let (at_gate, arrived) = tokio::sync::oneshot::channel();
     let stop = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        arrived.await.unwrap();
         e.ledger
             .revoke_subject(&user, RevokeReason::UserDisabled)
             .await
     };
     let open = async {
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        let register_pid = waiting_on(&e.db, gate_pid).await;
+        at_gate.send(()).unwrap();
+        waiting_on(&e.db, register_pid).await;
         gate.commit().await.unwrap();
     };
     let (registered, stopped, ()) = tokio::join!(register, stop, open);
@@ -654,13 +683,70 @@ async fn stopping_the_user_is_all_or_nothing_across_tenants() {
             .execute(&mut *hold)
             .await
             .unwrap();
+        let hold_pid = pid(&mut hold).await;
+        let blocked = async {
+            let stop_pid = waiting_on(&a.db, hold_pid).await;
+            assert!(a.reload(&one).await.revoked_at.is_none());
+            assert!(b.reload(&two).await.revoked_at.is_none());
+            // 確定の前に接続が切れても、どちらも止まっていない。
+            sqlx::query("SELECT pg_terminate_backend($1)")
+                .bind(stop_pid)
+                .execute(&a.db)
+                .await
+                .unwrap();
+        };
         let stop = a.ledger.revoke_subject(&user, RevokeReason::UserDisabled);
-        let cut = tokio::time::timeout(Duration::from_millis(300), stop).await;
-        assert!(cut.is_err());
+        let (stopped, ()) = tokio::join!(stop, blocked);
+        assert!(stopped.is_err());
+        hold.rollback().await.unwrap();
         assert!(a.reload(&one).await.revoked_at.is_none());
         assert!(b.reload(&two).await.revoked_at.is_none());
-        hold.rollback().await.unwrap();
     }
     let stop = a.ledger.revoke_subject(&user, RevokeReason::UserDisabled);
     assert_eq!(stop.await.unwrap().len(), 2);
+}
+
+/// 同じ通知をもう一度受けても、止めるのはその時刻までに登録したものだけ。
+#[tokio::test]
+async fn a_repeated_notice_stops_only_what_came_before_it() {
+    let Some(e) = env().await else { return };
+    let user = Uuid::new_v4().to_string();
+    let (old, _) = e.register("o1", &user, 1).await;
+    let notice = chrono::Utc::now();
+    let (new, _) = e.register("o1", &user, 2).await;
+    let pending = e.code("o1", &user, 3).await;
+    for expected in [1, 0] {
+        let stop = e
+            .ledger
+            .revoke_subject_before(&user, RevokeReason::Logout, notice);
+        assert_eq!(stop.await.unwrap().len(), expected);
+    }
+    assert!(e.reload(&old).await.revoked_at.is_some());
+    assert!(e.reload(&new).await.revoked_at.is_none());
+    assert!(e.ledger.code_owner(&pending).await.is_ok());
+}
+
+/// 期限の切れた確認待ちは、そのテナントで次の発行が無くても消える。
+#[tokio::test]
+async fn expired_grants_are_purged_for_every_tenant() {
+    let Some(e) = env().await else { return };
+    let (stale, live) = (e.code("o1", "u1", 1).await, e.code("o1", "u2", 2).await);
+    sqlx::query(
+        "UPDATE desktop_device_grant SET expires_at = now() - interval '1 second' \
+         WHERE tenant_id = $1 AND user_id = 'u1'",
+    )
+    .bind(e.tenant.as_str())
+    .execute(&e.db)
+    .await
+    .unwrap();
+    e.ledger.purge_expired().await.unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT user_id FROM desktop_device_grant WHERE tenant_id = $1")
+            .bind(e.tenant.as_str())
+            .fetch_all(&e.db)
+            .await
+            .unwrap();
+    assert_eq!(left, ["u2"]);
+    assert!(e.ledger.code_owner(&stale).await.is_err());
+    assert!(e.ledger.code_owner(&live).await.is_ok());
 }

@@ -68,6 +68,7 @@ create table desktop_device_grant (
     user_id          text        not null,
     secret_hash      bytea       not null check (length(secret_hash) = 32),
     thumbprint       text        not null,
+    created_at       timestamptz not null default now(),
     expires_at       timestamptz not null,
     -- web だけ。
     device_id        uuid,

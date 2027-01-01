@@ -5,7 +5,12 @@
 
 use std::time::Duration;
 
-use axum::{http::StatusCode, middleware, routing::put, Router};
+use axum::{
+    http::StatusCode,
+    middleware,
+    routing::{on, MethodFilter, MethodRouter},
+    Router,
+};
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 
 use super::http_util::{cors_layer, make_request_span, record_response};
@@ -19,15 +24,33 @@ use crate::{
     telemetry,
 };
 
-const DEVICE_POLICY: &str = "/org-admin/devices/policy";
+/// 登録した PC の機能が無効でも、画面が「使えない」と知るために GET だけを残すパス。
+const DEVICE_DISPLAY: [&str; 2] = ["/me/devices", "/org-admin/devices/policy"];
 
-/// 登録した PC の機能が無効なら配線しないルートか。画面が「使えない」と知るための 2 つの GET だけは残す。
+/// 登録した PC の機能が無効なら配線しないルートか。
 fn needs_devices(decl: &RouteDecl) -> bool {
-    let shown = ["/me/devices", DEVICE_POLICY].contains(&decl.path) && decl.methods == ["GET"];
+    let shown = DEVICE_DISPLAY.contains(&decl.path) && decl.methods == ["GET"];
     let desktop = ["/auth/device/", "/me/devices", "/org-admin/devices"]
         .iter()
         .any(|p| decl.path.starts_with(p));
     matches!(decl.policy, AccessPolicy::DeviceKey | AccessPolicy::Device) || (desktop && !shown)
+}
+
+/// GET のほかのメソッドを 404 にする。GET だけを残すと、HEAD は GET に届き、ほかは 405 になるので、無いルートと同じ
+/// 答えにそろえる。
+fn only_get() -> MethodRouter<AppState> {
+    let others = [
+        MethodFilter::POST,
+        MethodFilter::PUT,
+        MethodFilter::PATCH,
+        MethodFilter::DELETE,
+        MethodFilter::OPTIONS,
+        MethodFilter::TRACE,
+    ];
+    let others = others
+        .into_iter()
+        .fold(MethodFilter::HEAD, MethodFilter::or);
+    on(others, || async { StatusCode::NOT_FOUND })
 }
 
 /// アプリの axum ルータを構築する（テストからも利用）。
@@ -59,11 +82,10 @@ pub fn build_router(state: AppState) -> Router {
         }
         // 登録した PC: `device.enabled` でなければ配線しない（同じく 404）。
         if state.devices.is_none() && needs_devices(&decl) {
-            // 同じパスに GET が残ると、残りのメソッドは 405 になる。ほかと同じ 404 にそろえる。
-            if decl.path == DEVICE_POLICY && decl.methods == ["PUT"] {
-                public = public.route(decl.path, put(|| async { StatusCode::NOT_FOUND }));
-            }
             continue;
+        }
+        if state.devices.is_none() && DEVICE_DISPLAY.contains(&decl.path) {
+            public = public.route(decl.path, only_get());
         }
         let method_router = (decl.handler)();
         match decl.policy {

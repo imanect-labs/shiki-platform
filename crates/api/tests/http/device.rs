@@ -47,6 +47,8 @@ struct IdpState {
     accounts: HashMap<String, Account>,
     groups: HashMap<String, String>,
     refreshes: usize,
+    /// 受け取った refresh（答えを遅らせている間のものも数える）。
+    arrived: usize,
     issued: Vec<String>,
     /// 管理の API で全部のログインを終えた利用者。
     logged_out: Vec<String>,
@@ -137,7 +139,11 @@ async fn idp_token(
     {
         return Json(json!({"access_token": "admin", "expires_in": 60})).into_response();
     }
-    let delay = idp.lock().delay;
+    let delay = {
+        let mut s = idp.lock();
+        s.arrived += usize::from(form.contains_key("refresh_token"));
+        s.delay
+    };
     tokio::time::sleep(delay).await;
     let mut s = idp.lock();
     let (user, typ) = if let Some(code) = form.get("code") {
@@ -406,6 +412,24 @@ impl Server {
         .unwrap()
     }
 
+    /// Keycloak のログアウトの通知を作る。
+    fn logout_notice(&self, user: &str, extra: Value) -> String {
+        let mut claims = json!({"iss": "http://localhost/realms/shiki", "aud": "shiki-web",
+            "sub": user, "iat": now(), "jti": Uuid::new_v4(),
+            "events": {"http://schemas.openid.net/event/backchannel-logout": {}}});
+        let all = claims.as_object_mut().unwrap();
+        all.extend(extra.as_object().unwrap().clone());
+        sign(&claims)
+    }
+
+    async fn notify(&self, notice: &str) -> StatusCode {
+        let req = Request::post("/auth/backchannel-logout")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("logout_token={notice}")))
+            .unwrap();
+        self.app.clone().oneshot(req).await.unwrap().status()
+    }
+
     /// ふつうのブラウザ（か、`cookies` を持つ WebView）でログインする。
     async fn browser_login(&self, user: &str, cookies: &str) -> Answer {
         let start = self.send("GET", "/auth/login", &[], None).await;
@@ -634,6 +658,14 @@ impl Pc {
 
     /// 更新する（§4.1）。
     async fn refresh(&mut self, server: &Server) -> Answer {
+        // 続けて更新すると Keycloak に聞かないので、前の確かめから時間がたったことにする。
+        let aged = "UPDATE desktop_device SET verified_at = verified_at - interval '1 minute' \
+                    WHERE device_id = $1";
+        server.sql(aged, &self.device_id).await;
+        self.refresh_now(server).await
+    }
+
+    async fn refresh_now(&mut self, server: &Server) -> Answer {
         let body = json!({"device_id": self.device_id, "refresh_token": self.refresh_token,
             "os_version": "11.1", "app_version": "1.1.0"});
         let answer = self.post_with_key(server, "/device/token", body).await;
@@ -1429,6 +1461,19 @@ async fn signing_out_everywhere_can_be_retried() {
         204
     );
     assert_eq!(web.status(&s).await, 401);
+    // 失敗も、やり直しも、行った人と持ち主つきで監査に残る。
+    let outcomes: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT actor, metadata->>'owner', metadata->>'outcome' FROM audit_log \
+         WHERE tenant_id = 'default' AND org = $1 AND object_id = $2 \
+           AND action = 'device.sign_out_all' ORDER BY id",
+    )
+    .bind(&s.org)
+    .bind(&pc.device_id)
+    .fetch_all(&s.db)
+    .await
+    .unwrap();
+    let by = |outcome: &str| (user.clone(), user.clone(), outcome.to_string());
+    assert_eq!(outcomes, [by("failed"), by("done")]);
 }
 
 /// `sub` だけの backchannel logout は全部の PC を止め、`sid` つき（ふつうのログアウト）は PC を止めない。
@@ -1438,21 +1483,7 @@ async fn a_logout_notice_for_the_whole_user_stops_the_devices() {
     let user = s.user();
     let pc = Pc::register(&s, &user).await;
     let (web, _) = pc.open_web(&s).await;
-    let notify = async |extra: Value| {
-        let mut claims = json!({"iss": "http://localhost/realms/shiki", "aud": "shiki-web",
-            "sub": user, "iat": now(), "jti": Uuid::new_v4(),
-            "events": {"http://schemas.openid.net/event/backchannel-logout": {}}});
-        claims
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        let token = sign(&claims);
-        let req = Request::post("/auth/backchannel-logout")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from(format!("logout_token={token}")))
-            .unwrap();
-        s.app.clone().oneshot(req).await.unwrap().status()
-    };
+    let notify = async |extra: Value| s.notify(&s.logout_notice(&user, extra)).await;
     let sid = json!({"sid": format!("sso-{user}")});
     assert_eq!(notify(sid).await, StatusCode::OK);
     assert_eq!(
@@ -1468,6 +1499,73 @@ async fn a_logout_notice_for_the_whole_user_stops_the_devices() {
         .any(|(a, _, r)| a == "device.revoke" && r == "logout"));
 }
 
+/// 台帳へ書けなかった通知は、もう一度受けたときに済ませる。済んだ通知の再送は、後から登録した PC を止めない。
+#[tokio::test]
+async fn a_failed_logout_notice_is_finished_when_it_comes_again() {
+    let Some(s) = server().await else { return };
+    let user = s.user();
+    let pc = Pc::register(&s, &user).await;
+    s.sql(
+        "UPDATE desktop_device SET registered_at = now() - interval '1 minute' \
+         WHERE device_id = $1",
+        &pc.device_id,
+    )
+    .await;
+    let notice = s.logout_notice(&user, json!({}));
+    let hold = Hold::device(&s, &pc.device_id).await;
+    let (first, ()) = tokio::join!(s.notify(&notice), hold.break_waiter(&s));
+    assert_eq!(first, StatusCode::SERVICE_UNAVAILABLE);
+    hold.tx.rollback().await.unwrap();
+    assert_eq!(pc.me(&s).await.status, StatusCode::OK);
+    assert_eq!(s.notify(&notice).await, StatusCode::OK);
+    assert_eq!(pc.me(&s).await.code(), (401, "device_revoked"));
+
+    // 裏の試し直しも終わるのを待ってから、登録し直す。
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let again = Pc::register(&s, &user).await;
+    assert_eq!(s.notify(&notice).await, StatusCode::OK);
+    assert_eq!(again.me(&s).await.status, StatusCode::OK);
+}
+
+/// 相関 Cookie は署名していない。中身を書き換えられても、コードを PC の外へ送らない。
+#[tokio::test]
+async fn a_forged_login_cookie_never_sends_the_code_elsewhere() {
+    let Some(s) = server().await else { return };
+    let forge = |start: &Answer, field: &str, value: &str| {
+        let flow = start.cookie("shiki_oidc_flow").unwrap();
+        let mut flow: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(flow).unwrap()).unwrap();
+        flow["device"][field] = json!(value);
+        URL_SAFE_NO_PAD.encode(flow.to_string())
+    };
+    let pc = Pc::new();
+    for (field, value) in [
+        ("redirect_uri", "https://evil.example/callback"),
+        ("redirect_uri", "http://127.0.0.1:50000/callback?x=1"),
+        ("code_challenge", "short"),
+        ("device_name", ""),
+    ] {
+        for code in ["offline", "denied"] {
+            let start = s.send("GET", &pc.login_uri(), &[], None).await;
+            let state = query(start.location(), "state").unwrap();
+            let cookie = format!("shiki_oidc_flow={}", forge(&start, field, value));
+            let user = s.user();
+            let result = match code {
+                "offline" => format!("code={user}~offline"),
+                _ => "error=access_denied".into(),
+            };
+            let uri = format!("/auth/callback?{result}&state={state}");
+            let answer = s.send("GET", &uri, &[("cookie", &cookie)], None).await;
+            assert!(answer.cookie("shiki_device_pending").is_none());
+            let to = answer.location();
+            assert!(!to.contains("evil.example"), "{field}: {to}");
+            if code == "offline" {
+                assert_eq!(to, "/login", "{field}");
+            }
+        }
+    }
+}
+
 /// 要求が途中で切れても、確かめは最後まで進む（札が残って、次の更新が待たされない）。
 #[tokio::test]
 async fn a_dropped_request_does_not_leave_the_renewal_half_done() {
@@ -1475,19 +1573,175 @@ async fn a_dropped_request_does_not_leave_the_renewal_half_done() {
     let user = s.user();
     let mut pc = Pc::register(&s, &user).await;
     let before = s.idp.lock().refreshes;
-    s.idp.lock().delay = Duration::from_millis(300);
-    let cut = tokio::time::timeout(Duration::from_millis(150), pc.refresh(&s)).await;
-    assert!(cut.is_err(), "要求を途中で切る");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    s.idp.lock().delay = Duration::from_millis(500);
+    let arrived = s.idp.lock().arrived;
+    tokio::select! {
+        _ = pc.refresh(&s) => panic!("要求が途中で切れていない"),
+        () = eventually(async || s.idp.lock().arrived > arrived) => {}
+    }
+    let id: Uuid = pc.device_id.parse().unwrap();
+    eventually(async || {
+        let left: bool = sqlx::query_scalar(
+            "SELECT renewing_until IS NULL FROM desktop_device WHERE device_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+        left
+    })
+    .await;
     assert_eq!(s.idp.lock().refreshes, before + 1);
-    let left: Option<bool> = sqlx::query_scalar(
-        "SELECT renewing_until IS NULL FROM desktop_device WHERE device_id = $1",
+}
+
+/// アプリが短い間隔で更新を繰り返しても、そのたびに Keycloak へは聞かない。
+#[tokio::test]
+async fn rapid_refreshes_do_not_reach_keycloak() {
+    let Some(s) = server().await else { return };
+    let mut pc = Pc::register(&s, &s.user()).await;
+    let before = s.idp.lock().refreshes;
+    for _ in 0..3 {
+        assert_eq!(pc.refresh_now(&s).await.status, StatusCode::OK);
+    }
+    // トークンの期限は、前の確かめから数える（省いた分だけ、無効化が効くのを遅らせない）。
+    s.sql(
+        "UPDATE desktop_device SET verified_at = now() - interval '20 seconds' \
+         WHERE device_id = $1",
+        &pc.device_id,
     )
-    .bind(pc.device_id.parse::<Uuid>().unwrap())
-    .fetch_one(&s.db)
-    .await
-    .unwrap();
-    assert_eq!(left, Some(true));
+    .await;
+    let answer = pc.refresh_now(&s).await;
+    let left = answer.body["expires_in"].as_i64().unwrap();
+    assert!((275..=280).contains(&left), "{left}");
+    let claims = jwt_claims(&answer.text("access_token"));
+    assert!(claims["exp"].as_i64().unwrap() <= now() + left);
+    assert_eq!(s.idp.lock().refreshes, before);
+    assert_eq!(pc.refresh(&s).await.status, StatusCode::OK);
+    assert_eq!(s.idp.lock().refreshes, before + 1);
+}
+
+/// 正しい資格情報を持たない相手の証明では、Redis に何も書かない。
+#[tokio::test]
+async fn strangers_cannot_fill_the_replay_store() {
+    let Some(s) = server().await else { return };
+    let owner = Pc::register(&s, &s.user()).await;
+    let stranger = Pc::new();
+    let handle = format!("{}.default", "A".repeat(43));
+    let refresh = json!({"device_id": owner.device_id, "refresh_token": owner.refresh_token});
+    for (path, body) in [
+        (
+            "/device/register",
+            json!({"code": handle, "code_verifier": VERIFIER, "os_version": "1", "app_version": "1"}),
+        ),
+        ("/device/token", refresh),
+        ("/device/web-session", json!({"ticket": handle})),
+    ] {
+        let proof = stranger.proof("POST", path, None);
+        let headers = [("dpop", proof.as_str())];
+        let answer = s.send("POST", path, &headers, Some(body)).await;
+        assert_eq!(answer.code(), (400, "invalid_grant"), "{path}");
+        let jti = jwt_claims(&proof)["jti"].as_str().unwrap().to_string();
+        let key = format!("device-proof:{}:{jti}", stranger.thumbprint());
+        let fresh = s.sessions.register_jti(&key, Duration::from_secs(1)).await;
+        assert!(fresh.unwrap(), "{path}");
+    }
+}
+
+/// 条件がそろうまで待つ。
+async fn eventually(mut ready: impl AsyncFnMut() -> bool) {
+    for _ in 0..1500 {
+        if ready().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("待っても条件がそろわない");
+}
+
+/// 端末の行を押さえ、台帳へ書けなくする。
+struct Hold {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    pid: i32,
+}
+
+impl Hold {
+    async fn device(s: &Server, device: &str) -> Hold {
+        let mut tx = s.db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM desktop_device WHERE device_id = $1 FOR UPDATE")
+            .bind(device.parse::<Uuid>().unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()");
+        let pid = pid.fetch_one(&mut *tx).await.unwrap();
+        Hold { tx, pid }
+    }
+
+    /// この行を待つ接続が現れるまで待つ。
+    async fn waiter(&self, s: &Server) -> i32 {
+        let found = Mutex::new(None);
+        eventually(async || {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+            )
+            .bind(self.pid)
+            .fetch_optional(&s.db)
+            .await
+            .unwrap();
+            *found.lock().unwrap() = pid;
+            pid.is_some()
+        })
+        .await;
+        found.into_inner().unwrap().unwrap()
+    }
+
+    /// 待っている接続を切る（台帳への書き込みが失敗する）。
+    async fn break_waiter(&self, s: &Server) {
+        let pid = self.waiter(s).await;
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .execute(&s.db)
+            .await
+            .unwrap();
+    }
+}
+
+/// 無効だと分かった後は、要求が切れても、利用者が先に有効に戻されても、端末を止め切る。
+#[tokio::test]
+async fn a_dropped_request_still_stops_a_disabled_user() {
+    let Some(s) = server().await else { return };
+    let user = s.user();
+    let old = Pc::register(&s, &user).await;
+    let new = Pc::new();
+    let code = new.code(&s, &user).await;
+    s.idp.set(&user, Account::Disabled);
+    let hold = Hold::device(&s, &old.device_id).await;
+    tokio::select! {
+        _ = new.send_code(&s, &code) => panic!("要求が途中で切れていない"),
+        _ = hold.waiter(&s) => {}
+    }
+    s.idp.set(&user, Account::Ok);
+    hold.tx.rollback().await.unwrap();
+    eventually(async || old.me(&s).await.code() == (401, "device_revoked")).await;
+}
+
+/// 台帳へ書けなかったら、確かめたテナントを先に止め、ほかのテナントは裏で試し直して止める。
+#[tokio::test]
+async fn a_failed_stop_is_retried_until_every_tenant_is_done() {
+    let Some(here) = server().await else { return };
+    let other = format!("t-{}", Uuid::new_v4().simple());
+    let there = server_in(&other, here.idp.clone()).await.unwrap();
+    let user = here.user();
+    let mut a = Pc::register(&here, &user).await;
+    let b = Pc::register(&there, &user).await;
+    here.idp.set(&user, Account::Disabled);
+    let hold = Hold::device(&here, &b.device_id).await;
+    let (answer, ()) = tokio::join!(a.refresh(&here), hold.break_waiter(&here));
+    assert_eq!(answer.code(), (401, "device_revoked"));
+    assert_eq!(b.me(&there).await.status, StatusCode::OK);
+    here.idp.set(&user, Account::Ok);
+    hold.tx.rollback().await.unwrap();
+    eventually(async || b.me(&there).await.code() == (401, "device_revoked")).await;
 }
 
 /// 組織の管理者は、自分の組織の PC だけを見て、外せる（認可のモックは、誰でも自分の組織の管理者にする）。
@@ -1571,6 +1825,12 @@ async fn an_admin_cannot_sign_out_someone_who_left() {
         let answer = admin.call(&s, "POST", &uri, everywhere()).await;
         assert_eq!(answer.code(), refused, "{by}");
         assert!(s.idp.lock().logged_out.is_empty());
+        let denied = ("device.sign_out_all", "deny", "owner_left_organization");
+        let audits = s.audits(&pc.device_id).await;
+        let denied = audits
+            .iter()
+            .filter(|(a, d, r)| (&**a, &**d, &**r) == denied);
+        assert_eq!(denied.count(), 2, "{by}");
         let session = s.sessions.get("default", &web.session_id).await.unwrap();
         assert!(session.is_some(), "{by}");
     }
@@ -1665,11 +1925,15 @@ async fn closed_environments_have_no_device_routes() {
         ("/auth/device/pending", &["GET", "POST"]),
         ("/auth/device/confirm", &["GET", "POST"]),
         ("/org-admin/devices", &["GET"]),
-        ("/org-admin/devices/policy", &["PUT"]),
+        ("/org-admin/devices/policy", &[]),
+        ("/me/devices", &[]),
         (&format!("/org-admin/devices/{id}/revoke"), &["POST"]),
         (&format!("/me/devices/{id}/revoke"), &["POST"]),
     ] {
-        for method in methods {
+        // 表示の判定の 2 つは、GET のほかが 404。
+        let display = ["/me/devices", "/org-admin/devices/policy"].contains(&uri);
+        let others = ["HEAD", "POST", "PUT", "PATCH", "DELETE"];
+        for method in if display { &others[..] } else { methods } {
             let (status, _) = send_with_session(app.clone(), method, uri, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
             let req = Request::builder().method(*method).uri(uri);

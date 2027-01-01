@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use authz::{Principal, TenantId};
 use chrono::{DateTime, Utc};
-use device::{Device, DeviceState, Renewal, RevokeReason};
+use device::{Device, DeviceState, Renewal};
 use serde_json::json;
 use storage::audit::{AuditAction, Decision};
 use tracing::Instrument as _;
 
-use super::{audit, audit_owner_revoked, owner_context, DeviceApiError, DeviceRuntime};
+use super::{audit, owner_context, stop::stop_disabled_user, DeviceApiError, DeviceRuntime};
 use crate::{
     extract::{resolve_org, resolve_tenant_id},
     middleware::claims,
@@ -26,9 +26,6 @@ use crate::{
 
 /// Keycloak を待つ長さ（台帳の札の 30 秒より短くする）。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(15);
-/// 無効になった利用者を台帳に書けなかったときの、間隔と回数（10 分）。
-const STOP_EVERY: Duration = Duration::from_secs(5);
-const STOP_TRIES: usize = 120;
 /// 別の要求が確かめている間に見直す間隔と回数（合わせて約 5 秒）。
 const BUSY_POLL: Duration = Duration::from_millis(200);
 const BUSY_TRIES: u32 = 25;
@@ -236,7 +233,7 @@ async fn ask_keycloak(
             });
         }
         Err(Unconfirmed::Disabled) => {
-            stop_disabled_user(state, runtime, &device.tenant, user_id, trace_id).await?;
+            stop_disabled_user(state, &device.tenant, user_id, trace_id).await?;
             return Err(DeviceApiError::DeviceRevoked);
         }
         Err(Unconfirmed::Unreachable) => {
@@ -249,49 +246,6 @@ async fn ask_keycloak(
         Err(Unconfirmed::TenantRetired) => "tenant_retired",
     };
     sign_out(state, runtime, &device, reason, trace_id).await
-}
-
-/// 無効になった人の全端末と Web のセッションを、どのテナントのものも止める。
-///
-/// 台帳への記録は全テナントで 1 回に確定する。書けなければ、確かめたテナントの分だけでも止め、残りは裏で書けるまで
-/// 試す（利用者が先に有効に戻されても、無効だったことを失わない）。
-pub(crate) async fn stop_disabled_user(
-    state: &AppState,
-    runtime: &DeviceRuntime,
-    tenant: &TenantId,
-    user_id: &str,
-    trace_id: Option<&str>,
-) -> Result<(), DeviceApiError> {
-    let reason = RevokeReason::UserDisabled;
-    let everywhere = runtime.ledger.revoke_subject(user_id, reason).await;
-    let sessions = state.sessions.delete_by_subject(user_id).await;
-    match everywhere {
-        Ok(revoked) => audit_owner_revoked(state, &revoked, reason, trace_id).await,
-        Err(e) => {
-            tracing::error!(error = %e, "無効になった利用者の端末を、全テナントでは止められません（裏で続ける）");
-            tokio::spawn(keep_stopping(state.clone(), user_id.to_owned()));
-            let here = runtime.ledger.revoke_user(tenant, user_id, reason).await?;
-            audit_owner_revoked(state, &here, reason, trace_id).await;
-        }
-    }
-    sessions?;
-    Ok(())
-}
-
-/// [`stop_disabled_user`] の続き。全テナントで止められるまで試す。
-async fn keep_stopping(state: AppState, user_id: String) {
-    let Some(runtime) = state.devices.as_deref() else {
-        return;
-    };
-    let reason = RevokeReason::UserDisabled;
-    for _ in 0..STOP_TRIES {
-        tokio::time::sleep(STOP_EVERY).await;
-        if let Ok(revoked) = runtime.ledger.revoke_subject(&user_id, reason).await {
-            audit_owner_revoked(&state, &revoked, reason, None).await;
-            return;
-        }
-    }
-    tracing::error!("無効になった利用者の端末を、全テナントでは止められませんでした");
 }
 
 /// 端末を再ログイン待ちにする。

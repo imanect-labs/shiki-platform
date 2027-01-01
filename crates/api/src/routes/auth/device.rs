@@ -59,27 +59,29 @@ pub struct DeviceLoginQuery {
 impl DeviceLoginQuery {
     /// 決まりどおりの引数だけを通す。
     fn into_login(self) -> Option<Login> {
-        let name_len = self.device_name.chars().count();
-        let ok = is_loopback_callback(&self.redirect_uri)
-            && (8..=256).contains(&self.state.len())
-            && self.state.bytes().all(|b| b.is_ascii_graphic())
-            && self.code_challenge_method == "S256"
-            // S256 の値は、鍵の指紋と同じ 32 バイトの base64url。
-            && KeyThumbprint::parse(&self.code_challenge).is_some()
-            && KeyThumbprint::parse(&self.dpop_jkt).is_some()
-            && (1..=80).contains(&name_len)
-            && !self.device_name.chars().any(char::is_control)
-            && !self.device_name.trim().is_empty();
-        let platform = Platform::parse(&self.platform)?;
-        ok.then_some(Login {
+        let login = Login {
             redirect_uri: self.redirect_uri,
             state: self.state,
             code_challenge: self.code_challenge,
             thumbprint: self.dpop_jkt,
             device_name: self.device_name,
-            platform,
-        })
+            platform: Platform::parse(&self.platform)?,
+        };
+        (self.code_challenge_method == "S256" && is_valid(&login)).then_some(login)
     }
+}
+
+/// アプリからの引数が決まりどおりか。相関 Cookie は署名していないので、読み戻したものも必ず確かめる。
+fn is_valid(login: &Login) -> bool {
+    is_loopback_callback(&login.redirect_uri)
+        && (8..=256).contains(&login.state.len())
+        && login.state.bytes().all(|b| b.is_ascii_graphic())
+        // S256 の値は、鍵の指紋と同じ 32 バイトの base64url。
+        && KeyThumbprint::parse(&login.code_challenge).is_some()
+        && KeyThumbprint::parse(&login.thumbprint).is_some()
+        && (1..=80).contains(&login.device_name.chars().count())
+        && !login.device_name.chars().any(char::is_control)
+        && !login.device_name.trim().is_empty()
 }
 
 /// `http://127.0.0.1:<port>/callback` だけ（コードを PC の外へ送らせない）。
@@ -95,7 +97,10 @@ fn is_loopback_callback(uri: &str) -> bool {
 
 /// アプリの待ち受けへの戻り先。
 fn back_to_app(login: &Login, key: &str, value: &str) -> String {
-    // 引数は検証済みなので、組み立ては失敗しない。失敗しても外へは送らず、ログイン画面に戻す。
+    // PC の外へは、何があっても送らない。
+    if !is_loopback_callback(&login.redirect_uri) {
+        return "/login".into();
+    }
     reqwest::Url::parse_with_params(
         &login.redirect_uri,
         &[(key, value), ("state", login.state.as_str())],
@@ -149,6 +154,10 @@ pub(super) async fn finish(
     refresh_token: Option<&str>,
 ) -> Result<(CookieJar, Redirect), ApiError> {
     let runtime = state.devices.as_deref().ok_or(ApiError::NotFound)?;
+    if !is_valid(&login) {
+        tracing::warn!("PC の登録のログインの控えが、決まりどおりではありません");
+        return Ok((jar, Redirect::to("/login")));
+    }
     let org = resolve_org(principal, tenant, &state.config.auth);
     let checked = match refresh_token.filter(|t| is_offline(t)) {
         None => Err("offline_not_allowed"),

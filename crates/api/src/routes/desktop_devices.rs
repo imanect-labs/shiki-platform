@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Tenancy,
-    device::{audit_revoked, DeviceRuntime},
+    device::{audit, audit_revoked, DeviceRuntime},
     error::ApiError,
     extract::{group_layout, org_of_groups, AuthContextExt, SessionAccessToken, TraceIdExt},
     keycloak_account::KeycloakAccount,
@@ -232,7 +232,7 @@ pub async fn revoke_my_device(
         None => return Err(ApiError::NotFound),
     }
     if req.sign_out_everywhere {
-        sign_out_everywhere(&state, runtime, &device, Some(&token)).await?;
+        sign_out_everywhere(&state, runtime, &ctx, &device, Some(&token), &trace).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -318,7 +318,16 @@ pub async fn revoke_org_device(
     // PC は登録した組織の管理者が外せるが、全部のログインは今の所属先にも効くので、今この組織にいる人に限る。
     // やり直し（PC はもう外れている）でも、毎回確かめる。断るときは PC も外さない。
     if req.sign_out_everywhere {
-        require_current_member(&state, &ctx, &device.principal.id).await?;
+        let allowed = require_current_member(&state, &ctx, &device.principal.id).await;
+        if let Err(e) = allowed {
+            let reason = match &e {
+                ApiError::ForbiddenJson(body) => body["code"].as_str().unwrap_or("forbidden"),
+                _ => "unavailable",
+            };
+            let detail = json!({ "owner": device.principal.id, "reason": reason });
+            audit_sign_out(&state, &ctx, &device, Decision::Deny, detail, &trace).await;
+            return Err(e);
+        }
     }
     let revoked = runtime
         .ledger
@@ -331,7 +340,7 @@ pub async fn revoke_org_device(
         None => return Err(ApiError::NotFound),
     }
     if req.sign_out_everywhere {
-        sign_out_everywhere(&state, runtime, &device, None).await?;
+        sign_out_everywhere(&state, runtime, &ctx, &device, None, &trace).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -410,7 +419,38 @@ async fn is_current_member(
 ///
 /// Shiki のセッションだけを消しても、Keycloak のログインが残っていればパスワードなしで入り直せるので、先にそちらを
 /// 終える。失敗したら何も消さずに失敗を返す（やり直せる）。
+/// 成功も失敗も、やり直しも、毎回監査に残す。
 async fn sign_out_everywhere(
+    state: &AppState,
+    runtime: &DeviceRuntime,
+    ctx: &authz::AuthContext,
+    device: &Device,
+    own_token: Option<&str>,
+    trace: &TraceIdExt,
+) -> Result<(), ApiError> {
+    let done = end_all_logins(state, runtime, device, own_token).await;
+    let outcome = if done.is_ok() { "done" } else { "failed" };
+    let detail = json!({ "owner": device.principal.id, "outcome": outcome });
+    audit_sign_out(state, ctx, device, Decision::Allow, detail, trace).await;
+    done
+}
+
+/// 全部のログインを切る操作を監査に残す。`ctx` は行った人で、端末を登録した組織に残す（失効と同じ）。
+async fn audit_sign_out(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    device: &Device,
+    decision: Decision,
+    detail: serde_json::Value,
+    trace: &TraceIdExt,
+) {
+    let (who, org) = (ctx.principal().clone(), device.org.clone());
+    let ctx = authz::AuthContext::new(who, org, device.tenant.clone());
+    let (action, id) = (AuditAction::DeviceSignOutAll, device.id.to_string());
+    audit(state, &ctx, action, &id, decision, trace.as_deref(), detail).await;
+}
+
+async fn end_all_logins(
     state: &AppState,
     runtime: &DeviceRuntime,
     device: &Device,

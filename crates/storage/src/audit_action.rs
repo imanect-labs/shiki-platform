@@ -236,6 +236,7 @@ audit_actions! {
     DevicePolicyUpdate = "device.policy.update", "PC の登録の可否を変更", Admin;
     DeviceRegister = "device.register", "PC を登録", System;
     DeviceRevoke = "device.revoke", "PC の登録を解除", System;
+    DeviceSignOutAll = "device.sign_out_all", "PC の持ち主の全部のログインを切る", System;
     DeviceToken = "device.token", "PC の接続を更新", System;
     DeviceWebSession = "device.web_session", "PC で本体画面にログイン", System;
     FileBlocksRead = "file.blocks.read", "ファイルの本文を読む", File;

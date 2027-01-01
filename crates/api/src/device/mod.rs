@@ -3,12 +3,14 @@
 //! - [`DeviceRuntime`] — 台帳とトークンの鍵。`device.enabled` が無ければ `AppState::devices` は `None` で、
 //!   端末のルートは配線されない。
 //! - [`renew`] — 利用者がまだ有効かを Keycloak で確かめる。
+//! - [`stop`] — 利用者を止める。
 //! - [`watch`] — 端末からの要求が無くても、利用者が無効になったことに気づくための見回り。
 //! - [`session`] — 端末に結び付いた Web のセッションの確かめ。
 
 pub mod error;
 pub mod renew;
 pub mod session;
+pub(crate) mod stop;
 pub mod watch;
 
 use std::sync::Arc;

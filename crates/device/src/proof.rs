@@ -14,7 +14,8 @@ pub const MAX_CLOCK_SKEW_SECS: i64 = 60;
 pub const REPLAY_WINDOW_SECS: u64 = 2 * MAX_CLOCK_SKEW_SECS.unsigned_abs() + 30;
 
 const PROOF_TYPE: &str = "dpop+jwt";
-const JTI_LEN: std::ops::RangeInclusive<usize> = 16..=128;
+/// 128 bit を base64url にした長さ（22 文字）から。
+const JTI_LEN: std::ops::RangeInclusive<usize> = 22..=128;
 /// P-256 の座標 1 つの長さ（バイト）。
 const COORDINATE_LEN: usize = 32;
 

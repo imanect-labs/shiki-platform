@@ -174,6 +174,18 @@ impl DeviceLedger {
             .collect()
     }
 
+    /// 期限の切れた確認待ち・コード・引換券を、封をしたトークンごと消す（全テナント）。
+    pub async fn purge_expired(&self) -> Result<(), DeviceError> {
+        let mut tx = begin_cross_tenant_tx(&self.db, "desktop_device_purge").await?;
+        // tenant-sql: allow(期限切れの片付けは全テナントでまとめて行う)
+        // querylint: allow(scope) 期限切れの片付けは全テナントでまとめて行う
+        sqlx::query("DELETE FROM desktop_device_grant WHERE expires_at <= now()")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Keycloak に届かなかった。少しの間だけ次の確かめを待たせる（並んだ要求が続けて聞きに行かない）。
     pub async fn abandon_renewal(&self, device: &Device) -> Result<(), DeviceError> {
         let mut tx = begin_tenant_tx(&self.db, &device.tenant).await?;

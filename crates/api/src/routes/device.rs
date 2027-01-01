@@ -15,17 +15,19 @@ use device::{token::ACCESS_TOKEN_TTL_SECS, AccessClaims, Consumed, Device, Handl
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use storage::audit::{AuditAction, Decision};
+use tracing::Instrument as _;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
     device::{
         audit, owner_context,
-        renew::{confirm_user, renew, stop_disabled_user, Ask, Unconfirmed},
+        renew::{confirm_user, renew, Ask, Unconfirmed},
+        stop::stop_disabled_user,
         DeviceApiError, DeviceRuntime,
     },
     extract::TraceIdExt,
-    middleware::device::usable,
+    middleware::device::{accept_once, usable},
     routes::auth::{session_cookies, webview_cookie},
     server::{AccessPolicy, RouteDecl},
     session::{new_opaque_token, DeviceBinding, SessionRecord},
@@ -49,6 +51,9 @@ pub(crate) fn device_route_decls() -> Vec<RouteDecl> {
         }),
     ]
 }
+
+/// トークンの更新で、確かめ直さずに済ませる長さ。
+const REFRESH_FRESH: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 type Body<T> = Result<Json<T>, JsonRejection>;
 
@@ -146,7 +151,11 @@ fn no_store(response: impl IntoResponse) -> Response {
     response
 }
 
-fn access_token(runtime: &DeviceRuntime, device: &Device) -> Result<String, DeviceApiError> {
+fn access_token(
+    runtime: &DeviceRuntime,
+    device: &Device,
+    issued_at: i64,
+) -> Result<String, DeviceApiError> {
     let claims = AccessClaims {
         device_id: device.id,
         user_id: device.principal.id.clone(),
@@ -156,7 +165,7 @@ fn access_token(runtime: &DeviceRuntime, device: &Device) -> Result<String, Devi
     };
     Ok(runtime
         .token_key
-        .issue(&runtime.origin, &claims, Utc::now().timestamp())?)
+        .issue(&runtime.origin, &claims, issued_at)?)
 }
 
 /// ログインを終えた本人の PC を登録する。
@@ -185,12 +194,13 @@ pub async fn register(
     let code = Handle::parse(&req.code).ok_or(DeviceApiError::InvalidGrant)?;
     // 断ったときに誰のコードかを監査へ残すため、使う前に読む。
     let owner = runtime.ledger.code_owner(&code).await?;
-    let registered =
-        register_confirmed(&state, runtime, &code, &proof, &req, trace.as_deref()).await;
+    let tenant = code.tenant.clone();
+    accept_once(&state, &proof).await?;
+    let registered = register_confirmed(&state, code, proof.clone(), req, &trace).await;
     let (device, refresh) = match registered {
         Ok(v) => v,
         Err(e) => {
-            let ctx = authz::AuthContext::new(owner.principal, owner.org, code.tenant.clone());
+            let ctx = authz::AuthContext::new(owner.principal, owner.org, tenant);
             audit(
                 &state,
                 &ctx,
@@ -221,7 +231,7 @@ pub async fn register(
     let response = RegisterDeviceResponse {
         device_id: device.id,
         refresh_token: refresh.expose(),
-        access_token: access_token(runtime, &device)?,
+        access_token: access_token(runtime, &device, Utc::now().timestamp())?,
         token_type: "DPoP".into(),
         expires_in: ACCESS_TOKEN_TTL_SECS,
     };
@@ -232,26 +242,35 @@ pub async fn register(
 ///
 /// ログインから登録までは、確認の画面とコードで最長 11 分あく。その間に無効になった人・組織を移った人に、
 /// 端末と最初のトークンを渡さない。
+///
+/// 要求が途中で切れても最後まで行う。無効だと分かった後に止まると、そのことを失う。
 async fn register_confirmed(
     state: &AppState,
-    runtime: &DeviceRuntime,
-    code: &Handle,
-    proof: &VerifiedProof,
-    req: &RegisterDeviceRequest,
-    trace_id: Option<&str>,
+    code: Handle,
+    proof: VerifiedProof,
+    req: RegisterDeviceRequest,
+    trace: &TraceIdExt,
 ) -> Result<(Device, Handle), DeviceApiError> {
-    let ledger = &runtime.ledger;
-    let consumed = ledger
-        .consume_code(code, &req.code_verifier, &proof.thumbprint)
-        .await?;
-    let registered = register_consumed(state, runtime, &consumed, req, trace_id).await;
-    if registered.is_err() {
-        // 断る理由は変えない。消せなくても、期限が来れば通らない。
-        if let Err(e) = ledger.discard(&consumed).await {
-            tracing::warn!(error = %e, "使い切った登録のコードを消せません");
+    let (state, trace_id) = (state.clone(), trace.as_deref().map(str::to_owned));
+    let work = async move {
+        let runtime = runtime(&state)?;
+        let ledger = &runtime.ledger;
+        let consumed = ledger
+            .consume_code(&code, &req.code_verifier, &proof.thumbprint)
+            .await?;
+        let registered =
+            register_consumed(&state, runtime, &consumed, &req, trace_id.as_deref()).await;
+        if registered.is_err() {
+            // 断る理由は変えない。消せなくても、期限が来れば通らない。
+            if let Err(e) = ledger.discard(&consumed).await {
+                tracing::warn!(error = %e, "使い切った登録のコードを消せません");
+            }
         }
-    }
-    registered
+        registered
+    };
+    tokio::spawn(work.in_current_span())
+        .await
+        .unwrap_or(Err(DeviceApiError::TemporarilyUnavailable))
 }
 
 async fn register_consumed(
@@ -268,7 +287,7 @@ async fn register_consumed(
         Ok(v) => v,
         Err(Unconfirmed::Unreachable) => return Err(DeviceApiError::TemporarilyUnavailable),
         Err(Unconfirmed::Disabled) => {
-            stop_disabled_user(state, runtime, &consumed.tenant, user_id, trace_id).await?;
+            stop_disabled_user(state, &consumed.tenant, user_id, trace_id).await?;
             return Err(DeviceApiError::InvalidGrant);
         }
         Err(_) => return Err(DeviceApiError::InvalidGrant),
@@ -334,6 +353,7 @@ pub async fn refresh_token(
     if device.thumbprint != proof.thumbprint {
         return Err(refuse(device, DeviceApiError::InvalidGrant).await);
     }
+    accept_once(&state, &proof).await?;
     if let Err(e) = usable(runtime, &device) {
         return Err(refuse(device, e).await);
     }
@@ -355,16 +375,25 @@ pub async fn refresh_token(
         runtime,
         device,
         Ask {
+            // アプリが短い間隔で繰り返しても、そのたびに Keycloak へは聞かない。
+            fresh_after: Some(Utc::now() - REFRESH_FRESH),
             versions,
             ..Ask::NOW
         },
         trace_id,
     )
     .await?;
+    // 確かめを省いたときは、前の確かめから数える。利用者が無効になってからトークンが使える長さを延ばさない。
+    let now = Utc::now();
+    let age = match renewed.tokens {
+        Some(_) => 0,
+        None => (now - renewed.device.verified_at).num_seconds(),
+    };
+    let age = age.clamp(0, REFRESH_FRESH.num_seconds());
     let response = DeviceTokenResponse {
-        access_token: access_token(runtime, &renewed.device)?,
+        access_token: access_token(runtime, &renewed.device, now.timestamp() - age)?,
         token_type: "DPoP".into(),
-        expires_in: ACCESS_TOKEN_TTL_SECS,
+        expires_in: ACCESS_TOKEN_TTL_SECS - age,
     };
     Ok(no_store(Json(response)))
 }
@@ -439,6 +468,7 @@ pub async fn redeem_web_ticket(
         .ledger
         .redeem_web_ticket(&ticket, &proof.thumbprint)
         .await?;
+    accept_once(&state, &proof).await?;
     // セッションに持たせる本人のトークンを、ここで新しく受け取る。
     let renewed = renew(&state, runtime, device, Ask::NOW, trace.as_deref()).await?;
     let (device, tokens) = (

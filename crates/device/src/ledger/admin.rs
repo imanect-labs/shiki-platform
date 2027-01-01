@@ -187,14 +187,39 @@ impl DeviceLedger {
         sub: &str,
         reason: RevokeReason,
     ) -> Result<Vec<RevokedDevice>, DeviceError> {
+        self.stop_subject(sub, reason, None).await
+    }
+
+    /// [`Self::revoke_subject`] を、`before` までに始まったものに限って行う。
+    ///
+    /// 同じ通知をもう一度受けたとき用。前に済んでいれば何もせず、その後に登録し直した端末も止めない。
+    pub async fn revoke_subject_before(
+        &self,
+        sub: &str,
+        reason: RevokeReason,
+        before: DateTime<Utc>,
+    ) -> Result<Vec<RevokedDevice>, DeviceError> {
+        self.stop_subject(sub, reason, Some(before)).await
+    }
+
+    async fn stop_subject(
+        &self,
+        sub: &str,
+        reason: RevokeReason,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<Vec<RevokedDevice>, DeviceError> {
         let mut tx = begin_cross_tenant_tx(&self.db, "desktop_device_stop_user").await?;
         // 端末より先に消す。登録が書いている途中なら、ここで終わりを待ち、次の文がその端末も止める。
         // tenant-sql: allow(利用者は全テナントで 1 人。止めるときは、どのテナントの途中の登録も消す)
         // querylint: allow(scope) 利用者はテナントを持たない。検証済みの sub だけで引く
-        sqlx::query("DELETE FROM desktop_device_grant WHERE user_id = $1")
-            .bind(sub)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM desktop_device_grant WHERE user_id = $1 \
+               AND ($2::timestamptz IS NULL OR created_at <= $2)",
+        )
+        .bind(sub)
+        .bind(before)
+        .execute(&mut *tx)
+        .await?;
         // querylint: allow(scope) 利用者はテナントを持たない。検証済みの sub だけで引く
         let rows = sqlx::query_as(
             "UPDATE desktop_device SET revoked_at = now(), revoked_reason = $2, \
@@ -202,10 +227,12 @@ impl DeviceLedger {
                  upstream_nonce = NULL, encrypted_dek = NULL, dek_nonce = NULL, \
                  key_provider = NULL, enc_version = NULL \
              WHERE user_id = $1 AND revoked_at IS NULL \
+               AND ($3::timestamptz IS NULL OR registered_at <= $3) \
              RETURNING tenant_id, org, device_id, user_id",
         )
         .bind(sub)
         .bind(reason.as_str())
+        .bind(before)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;

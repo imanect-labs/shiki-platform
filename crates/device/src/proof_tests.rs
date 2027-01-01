@@ -6,7 +6,7 @@ use ring::{
 use serde_json::{json, Value};
 
 const NOW: i64 = 1_800_000_000;
-const JTI: &str = "test-jti-0123456789";
+const JTI: &str = "test-jti-0123456789-0123";
 
 /// 端末の役。契約の文書のとおりに証明を作る。
 struct Device(EcdsaKeyPair);
@@ -115,7 +115,7 @@ fn rejects_a_changed_payload() {
     let proof = device.proof(&payload());
     let mut parts: Vec<&str> = proof.split('.').collect();
     let changed =
-        URL_SAFE_NO_PAD.encode(payload_with("jti", json!("another-jti-0123456")).to_string());
+        URL_SAFE_NO_PAD.encode(payload_with("jti", json!("another-jti-0123456789")).to_string());
     parts[1] = &changed;
     assert_eq!(check(&parts.join("."), None), Err(ProofError::BadSignature));
 }
@@ -236,9 +236,9 @@ fn rejects_malformed_proofs() {
     ];
     for bad in [
         payload_with("jti", Value::Null),
-        payload_with("jti", json!("short")),
+        payload_with("jti", json!("x".repeat(21))),
         payload_with("jti", json!("x".repeat(129))),
-        payload_with("jti", json!("has a space 0123456")),
+        payload_with("jti", json!("has a space 0123456789")),
         payload_with("iat", Value::Null),
         payload_with("htu", Value::Null),
     ] {

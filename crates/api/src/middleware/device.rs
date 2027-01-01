@@ -27,6 +27,9 @@ const PROOF_HEADER: &str = "dpop";
 const TOKEN_SCHEME: &str = "DPoP ";
 
 /// 鍵の証明だけを求める。通れば [`VerifiedProof`] を載せる。
+///
+/// 誰でも作れる鍵で通るので、ここでは何も書かない。使い回しは、ハンドラがコード・更新用の情報・引換券を確かめた後に
+/// [`accept_once`] で断る。
 pub async fn require_device_key(
     State(state): State<AppState>,
     mut req: Request,
@@ -37,15 +40,7 @@ pub async fn require_device_key(
     if req.headers().contains_key(header::AUTHORIZATION) {
         return Err(DeviceApiError::InvalidRequest);
     }
-    let proof = verify(
-        &state,
-        runtime,
-        req.method(),
-        req.uri().path(),
-        req.headers(),
-        None,
-    )
-    .await?;
+    let proof = verify(runtime, req.method(), req.uri().path(), req.headers(), None)?;
     req.extensions_mut().insert(proof);
     Ok(next.run(req).await)
 }
@@ -66,17 +61,16 @@ pub async fn require_device(
         .token_key
         .verify(&runtime.origin, &token, Utc::now().timestamp())?;
     let proof = verify(
-        &state,
         runtime,
         req.method(),
         req.uri().path(),
         req.headers(),
         Some(&token),
-    )
-    .await?;
+    )?;
     if proof.thumbprint != claims.thumbprint {
         return Err(DeviceApiError::InvalidToken);
     }
+    accept_once(&state, &proof).await?;
     let tenant = authz::TenantId::parse(claims.tenant_id.as_str())
         .map_err(|_| DeviceApiError::InvalidToken)?;
     let device = runtime
@@ -124,9 +118,8 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
-/// 証明を検証し、使い回しを断る。
-async fn verify(
-    state: &AppState,
+/// 証明を検証する（どこにも書かない）。
+fn verify(
     runtime: &DeviceRuntime,
     method: &Method,
     path: &str,
@@ -138,7 +131,7 @@ async fn verify(
     let url = format!("{}/api{}", runtime.origin, path)
         .parse()
         .map_err(|_| DeviceApiError::InvalidRequest)?;
-    let verified = device::verify_proof(
+    Ok(device::verify_proof(
         proof,
         &ProofExpectation {
             method: method.as_str(),
@@ -146,18 +139,18 @@ async fn verify(
             access_token,
             now: Utc::now().timestamp(),
         },
-    )?;
-    let key = format!(
-        "device-proof:{}:{}",
-        verified.thumbprint.as_str(),
-        verified.jti
-    );
+    )?)
+}
+
+/// 証明の使い回しを断る。Redis に書くので、正しい資格情報を持つ相手だと分かってから呼ぶ。
+pub(crate) async fn accept_once(
+    state: &AppState,
+    proof: &VerifiedProof,
+) -> Result<(), DeviceApiError> {
+    let key = format!("device-proof:{}:{}", proof.thumbprint.as_str(), proof.jti);
     let first = state
         .sessions
         .register_jti(&key, Duration::from_secs(REPLAY_WINDOW_SECS))
         .await?;
-    if !first {
-        return Err(DeviceApiError::InvalidProof);
-    }
-    Ok(verified)
+    first.then_some(()).ok_or(DeviceApiError::InvalidProof)
 }
