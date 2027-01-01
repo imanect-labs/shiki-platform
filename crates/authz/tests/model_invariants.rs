@@ -167,6 +167,29 @@ fn public_wildcard_is_accepted_only_by_storage_viewer() {
 }
 
 #[test]
+fn membership_relations_accept_only_users_and_nested_roles() {
+    // 組織の member / admin / audit_viewer は人に直接付ける。ロールや自動化の主体に広げると、管理者・監査担当の
+    // 範囲が付与の記録から読み取れなくなる。ロールの入れ子は role#member だけ。
+    let m = model();
+    let mut found: Vec<String> = assignables(&m)
+        .into_iter()
+        .filter(|(ty, _, _)| ty == "organization" || ty == "role")
+        .map(|(ty, rel, s)| format!("{ty}#{rel}@{s}"))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "organization#admin@user",
+            "organization#audit_viewer@user",
+            "organization#member@user",
+            "role#member@role#member",
+            "role#member@user"
+        ]
+    );
+}
+
+#[test]
 fn org_admin_and_auditor_never_reach_content() {
     // PIT-65・#634: admin / audit_viewer は閲覧権に連鎖させない。付与先としても、書き換え規則の
     // 参照（`admin from org` 等）としても、organization 型の外に現れないこと。
