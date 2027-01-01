@@ -14,13 +14,14 @@ fn object_store_kind(e: &ObjectStoreError) -> &'static str {
     }
 }
 
-fn storage_kind(e: &StorageError) -> &'static str {
+pub(crate) fn storage_kind(e: &StorageError) -> &'static str {
     match e {
         StorageError::Forbidden => "forbidden",
         StorageError::NotFound => "not_found",
         StorageError::Conflict => "conflict",
         StorageError::IdempotencyConflict => "idempotency_conflict",
         StorageError::VersionConflict { .. } => "version_conflict",
+        StorageError::FolderNotEmpty => "folder_not_empty",
         StorageError::Locked => "locked",
         StorageError::Invalid(_) => "invalid",
         StorageError::Integrity(_) => "integrity",
@@ -45,6 +46,7 @@ fn is_client_error(e: &StorageError) -> bool {
         | StorageError::Conflict
         | StorageError::IdempotencyConflict
         | StorageError::VersionConflict { .. }
+        | StorageError::FolderNotEmpty
         | StorageError::Locked
         | StorageError::Invalid(_) => true,
         StorageError::Integrity(_)

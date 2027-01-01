@@ -28,57 +28,36 @@
 
 use std::time::{Duration, Instant};
 
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgPool};
 use storage::event::{
-    claim_undelivered, gc_delivered_registered, mark_delivered, mark_delivered_seq, mark_processed,
-    outbox_backlog, register_ack_consumer, register_consumer, RAG_ACK_CONSUMER,
+    claim_undelivered, claim_undelivered_after, gc_delivered_registered, mark_delivered,
+    mark_delivered_seq, mark_processed, outbox_backlog, register_ack_consumer, register_consumer,
+    ClaimLock, RAG_ACK_CONSUMER,
 };
 use uuid::Uuid;
 
-/// テスト専用のデータベース（マイグレーション済み）。最後に [`IsolatedDb::drop_db`] で消す。
-struct IsolatedDb {
-    admin: PgPool,
-    name: String,
+#[path = "../../chat/tests/isolated_db/mod.rs"]
+mod isolated_db;
+
+use isolated_db::IsolatedDb;
+
+/// テスト専用のデータベース（マイグレーション済み）と、その pool。落とすと（成功でも panic でも）
+/// データベースが消えるので、テストの終わりまで持つ。
+struct TestDb {
     pool: PgPool,
+    _db: IsolatedDb,
 }
 
-impl IsolatedDb {
+impl TestDb {
     async fn create() -> Option<Self> {
-        let Ok(base) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
-            return None;
-        };
-        let admin = PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&base)
-            .await
-            .expect("connect");
-        let name = format!("shiki_outbox_gc_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
-            .execute(&admin)
-            .await
-            .expect("create database");
-        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
-        let options: PgConnectOptions = base.parse().expect("db url");
+        let db = IsolatedDb::create("shiki_outbox_gc").await?;
         let pool = PgPoolOptions::new()
             .max_connections(6)
-            .connect_with(options.database(&name))
+            .connect(db.url())
             .await
             .expect("connect isolated");
-        sqlx::migrate!("../../migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
-        Some(Self { admin, name, pool })
-    }
-
-    async fn drop_db(self) {
-        self.pool.close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
-            .execute(&self.admin)
-            .await
-            .expect("drop database");
+        Some(Self { pool, _db: db })
     }
 }
 
@@ -137,7 +116,7 @@ async fn backend_pid(conn: &mut sqlx::PgConnection) -> i32 {
 /// 配送済みのイベント」を消してしまう（新規コンシューマはそのイベントを永久に受け取れない）。
 #[tokio::test]
 async fn registered_gc_counts_a_registration_it_waited_for() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -187,8 +166,6 @@ async fn registered_gc_counts_a_registration_it_waited_for() {
         .collect();
     tx.rollback().await.unwrap();
     assert_eq!(got, vec![event]);
-    drop(pool);
-    db.drop_db().await;
 }
 
 /// 配送の記録は、並行 GC が消している最中のイベントで FK 違反にならず、残りを記録する。
@@ -197,7 +174,7 @@ async fn registered_gc_counts_a_registration_it_waited_for() {
 /// FK 違反で落ちる（バッチ全体が巻き戻り、同じバッチの他イベントの採番も失われる）。
 #[tokio::test]
 async fn delivery_marks_skip_an_event_deleted_concurrently() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -272,15 +249,13 @@ async fn delivery_marks_skip_an_event_deleted_concurrently() {
             );
         }
     }
-    drop(pool);
-    db.drop_db().await;
 }
 
 /// 購読ストリームへ採番した台帳行が保持期間内の行は、全コンシューマが配送済み・RAG ack 済みでも
 /// GC されない。保持期間を過ぎれば GC される。
 #[tokio::test]
 async fn stream_rows_within_retention_survive_gc() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -337,9 +312,6 @@ async fn stream_rows_within_retention_survive_gc() {
         0,
         "保持期間を過ぎた行は GC される"
     );
-    drop(conn);
-    drop(pool);
-    db.drop_db().await;
 }
 
 async fn count_left(pool: &PgPool, ids: &[i64]) -> i64 {
@@ -362,7 +334,7 @@ async fn gc_all(pool: &PgPool) -> u64 {
 /// いない配備で outbox が 1 行も消えず無制限に増えた（54 万行・974MB）。
 #[tokio::test]
 async fn gc_without_rag_collects_rows_delivered_to_every_consumer() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -481,15 +453,13 @@ async fn gc_without_rag_collects_rows_delivered_to_every_consumer() {
         1,
         "未配送の行は残る"
     );
-    drop(pool);
-    db.drop_db().await;
 }
 
 /// RAG が有効（ack コンシューマが登録済み）の配備: 全台帳コンシューマへ配送済みでも `processed_at` が
 /// 立つまで GC しない（従来の挙動）。滞留の原因は ack 待ちとして示す。
 #[tokio::test]
 async fn gc_with_rag_registered_waits_for_processed_at() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -532,19 +502,23 @@ async fn gc_with_rag_registered_waits_for_processed_at() {
     }
     assert_eq!(gc_all(&pool).await, 1, "ack 済みの行だけ消える");
     assert_eq!(count_left(&pool, &ids[1..]).await, 1);
-    drop(pool);
-    db.drop_db().await;
 }
 
 async fn hinted(pool: &PgPool, hints: &storage::event::ClaimHints, consumer: &str) -> Vec<i64> {
     let mut tx = pool.begin().await.unwrap();
-    let got: Vec<i64> =
-        storage::event::claim_undelivered_hinted(&mut tx, hints, consumer, consumer, 100)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
+    let got: Vec<i64> = storage::event::claim_undelivered_hinted(
+        &mut tx,
+        hints,
+        consumer,
+        consumer,
+        100,
+        ClaimLock::Exclusive,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|e| e.id)
+    .collect();
     mark_delivered(&mut tx, consumer, &got).await.unwrap();
     tx.commit().await.unwrap();
     got
@@ -554,7 +528,7 @@ async fn hinted(pool: &PgPool, hints: &storage::event::ClaimHints, consumer: &st
 /// 読んでいた）。新しい書込と、後からコミットした小さい id の行は取りこぼさない。
 #[tokio::test]
 async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -614,8 +588,139 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
         vec![e2],
         "後からコミットした小さい id の行も届く"
     );
-    drop(pool);
-    db.drop_db().await;
+}
+
+/// 採番行のロックで直列化した claim（[`ClaimLock::Serialized`]）は、他のコンシューマの処理中の行も取れ、
+/// 相手にも飛ばさせない。行ロックで排他する claim どうしの二重取得の防止と、処理中の行を GC が消さない
+/// ことは保つ（#1613）。直列化した claim どうしは、採番行のロックが先行の Tx の終わりを待つので二重に取らない。
+#[tokio::test]
+async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let (exclusive, serialized) = ("exclusive", "serialized");
+    {
+        let mut tx = pool.begin().await.unwrap();
+        register_consumer(&mut tx, exclusive).await.unwrap();
+        // 採番行は先に作ってコミットしておく。未作成だと、並行の Tx は行ロックではなく、行を作る INSERT の
+        // 一意制約で待ってしまい、`lock_consumer_seq` の `FOR UPDATE` を確かめられない。
+        storage::event::lock_consumer_seq(&mut tx, serialized, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // id を 1 つ捨てて、走査の下限（`after_id`）を正の値にできるようにする。
+    let after_e0: i64 = sqlx::query_scalar("SELECT nextval('storage_event_outbox_id_seq')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(after_e0 > 0);
+    let e1 = insert_event(&pool, &tenant).await;
+    let ids = |v: Vec<storage::OutboxEvent>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+    // 掴む順のどちらでも、走査の下限があっても（溜まっている間のテールからの走査）、直列化した claim と
+    // 他のコンシューマの claim は飛ばし合わない。
+    for (serialized_first, after) in [(true, 0), (false, 0), (true, after_e0), (false, after_e0)] {
+        let lock = ClaimLock::Exclusive;
+        let mut s = pool.begin().await.unwrap();
+        let mut x = pool.begin().await.unwrap();
+        let mut rag = pool.begin().await.unwrap();
+        if !serialized_first {
+            assert_eq!(
+                ids(claim_undelivered_after(&mut x, exclusive, after, 10, lock)
+                    .await
+                    .unwrap()),
+                vec![e1]
+            );
+        }
+        storage::event::lock_consumer_seq(&mut s, serialized, None)
+            .await
+            .unwrap();
+        let got = storage::event::claim_undelivered_after(
+            &mut s,
+            serialized,
+            after,
+            10,
+            ClaimLock::Serialized,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(got), vec![e1], "直列化した claim は飛ばさない");
+        if serialized_first {
+            assert_eq!(
+                ids(claim_undelivered_after(&mut x, exclusive, after, 10, lock)
+                    .await
+                    .unwrap()),
+                vec![e1],
+                "直列化した claim は他のコンシューマに飛ばさせない"
+            );
+        }
+        // 行ロックで排他する claim どうし（同じコンシューマの並行を含む）は今までどおり飛ばす。
+        assert!(
+            claim_undelivered_after(&mut rag, exclusive, after, 10, lock)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(storage::event::claim(&mut rag, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        for tx in [s, x, rag] {
+            tx.rollback().await.unwrap();
+        }
+    }
+    // RAG の relay の claim どうしも二重に取らない。
+    let mut a = pool.begin().await.unwrap();
+    let mut b = pool.begin().await.unwrap();
+    assert_eq!(
+        ids(storage::event::claim(&mut a, 10).await.unwrap()),
+        vec![e1]
+    );
+    assert!(storage::event::claim(&mut b, 10).await.unwrap().is_empty());
+    a.rollback().await.unwrap();
+    b.rollback().await.unwrap();
+    // 登録済みの全コンシューマへ配送済み＝GC の対象になっても、処理中の行は消えない。
+    {
+        let mut tx = pool.begin().await.unwrap();
+        mark_delivered(&mut tx, exclusive, &[e1]).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut s = pool.begin().await.unwrap();
+    storage::event::lock_consumer_seq(&mut s, serialized, None)
+        .await
+        .unwrap();
+    let got =
+        storage::event::claim_undelivered_after(&mut s, serialized, 0, 10, ClaimLock::Serialized)
+            .await
+            .unwrap();
+    assert_eq!(ids(got), vec![e1]);
+    assert_eq!(gc_all(&pool).await, 0, "処理中の行は GC しない");
+    // 同じコンシューマの並行のリレーは採番行のロックで待ち、先行の配送記録を見てから claim する。
+    let mut s2 = pool.begin().await.unwrap();
+    let pid = backend_pid(&mut s2).await;
+    let second = tokio::spawn(async move {
+        storage::event::lock_consumer_seq(&mut s2, serialized, None)
+            .await
+            .unwrap();
+        let got = storage::event::claim_undelivered_after(
+            &mut s2,
+            serialized,
+            0,
+            10,
+            ClaimLock::Serialized,
+        )
+        .await
+        .unwrap();
+        s2.rollback().await.unwrap();
+        got.len()
+    });
+    wait_until_blocked(&pool, pid).await;
+    mark_delivered(&mut s, serialized, &[e1]).await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(second.await.unwrap(), 0, "並行のリレーは二重に取らない");
+    assert_eq!(gc_all(&pool).await, 1, "処理が終われば GC する");
 }
 
 /// 別のコンシューマの claim が掴んでいる行を `SKIP LOCKED` で飛ばした空振りでは「全て配送済み」と確定せず、
@@ -631,7 +736,7 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
 /// `xmin ≥ 0` かつ最初の材料と異なるので、空振りのたびに確定の条件を満たす。
 #[tokio::test]
 async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -693,15 +798,13 @@ async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
         storage::event::ClaimPlan::Skip,
         "配送し終えたら確定する"
     );
-    drop(pool);
-    db.drop_db().await;
 }
 
 /// 飛ばした未配送の行が範囲の先頭側（[`hinted_claim_does_not_settle_past_a_row_another_consumer_holds`]）
 /// ではなく、先頭の数十行より後ろにあっても見落とさない（未配送の確認は先頭の一部を見た後、末尾から探す）。
 #[tokio::test]
 async fn hinted_claim_does_not_settle_past_a_held_row_beyond_the_head() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -757,8 +860,6 @@ async fn hinted_claim_does_not_settle_past_a_held_row_beyond_the_head() {
     }
     holder.rollback().await.unwrap();
     assert_eq!(hinted(&pool, &hints, consumer).await, vec![last]);
-    drop(pool);
-    db.drop_db().await;
 }
 
 /// Task 15.6: 購読ストリームの配信位置は consumer ごとに穴のない連番で、並行の採番でも重複・欠落しない。
@@ -769,7 +870,7 @@ async fn hinted_claim_does_not_settle_past_a_held_row_beyond_the_head() {
 /// 待つ。このテストは台帳 consumer を通さずに採番するため、GC から守られない。
 #[tokio::test]
 async fn stream_delivery_seq_is_gapless_per_consumer_and_retained() {
-    let Some(db) = IsolatedDb::create().await else {
+    let Some(db) = TestDb::create().await else {
         return;
     };
     let pool = db.pool.clone();
@@ -832,6 +933,4 @@ async fn stream_delivery_seq_is_gapless_per_consumer_and_retained() {
         assert!(entries.windows(2).all(|w| w[1].seq == w[0].seq + 1));
     }
     // 保持期間内の行が GC されないことは `stream_rows_within_retention_survive_gc` で確かめる。
-    drop(pool);
-    db.drop_db().await;
 }

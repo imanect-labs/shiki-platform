@@ -3,6 +3,7 @@
 //! `service.rs`（親）が持つ struct/フィールド/自由関数を `use super::*` で参照する。
 
 // 分割した impl ブロック。親 `service.rs` の struct/フィールド/自由関数/型 import を総取りする。
+use super::upload::lock_parent_for_create;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
@@ -177,25 +178,12 @@ impl StorageService {
         let tx_result: Result<Node, StorageError> = async {
             let mut tx = self.db.begin().await?;
             // 親の生存を **txn 内で行ロックして再確認**する（pre-txn の ensure_folder 後に親が
-            // soft-delete される race を防ぐ。削除済み親の下に生存子を作らない）。
+            // soft-delete される race を防ぐ。削除済み親の下に生存子を作らない）。ファイルの作成と同じく、
+            // 親と祖先を id の昇順に FOR SHARE で押さえる（ロックの順を移動・論理削除・完全削除にそろえる。
+            // 親だけを FOR UPDATE で押さえ、closure の挿入で祖先に FOR KEY SHARE を取りに行くと、祖先を
+            // id の昇順に押さえる移動と互いに待ち合ってデッドロックになりうる）。
             if let Some(p) = parent_id {
-                let parent_live: Option<String> = sqlx::query_scalar(
-                    "SELECT kind FROM node \
-                     WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
-                     FOR UPDATE",
-                )
-                .bind(p)
-                .bind(ctx.org())
-                .bind(ctx.tenant_id())
-                .fetch_optional(&mut *tx)
-                .await?;
-                match parent_live.as_deref() {
-                    Some("folder") => {}
-                    Some(_) => {
-                        return Err(StorageError::Invalid("親がフォルダではありません".into()))
-                    }
-                    None => return Err(StorageError::NotFound),
-                }
+                lock_parent_for_create(&mut tx, ctx, p).await?;
             }
             // system は**親から継承**する（#392）。親が system なら配下も一律 system になり、
             // 「隠し領域の中に見えるフォルダ」という食い違いが構造的に起きない。

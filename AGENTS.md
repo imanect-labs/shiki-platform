@@ -33,6 +33,8 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 - **human に必ず確認する:** OpenFGA relation schema（ポリシ決定）／トレイト境界の変更／タスクの優先順位／外部に出る操作（PR 作成・push 先の変更・デプロイ）／破壊的操作。
 - **UI 変更は実際に起動して目で確かめる**（`pr` スキルの手順）。「動くはず」で出さない。余白・状態遷移・ローディング・エラー表示・キーボード操作まで詰め、妥協した箇所は PR に明記する。
 - **ドキュメントと実装の乖離は勝手に直さない。** 正本は docs/ 側なので、human に修正を提案する。
+- **特定の顧客に寄せない。** 本体（コード・migration・AI への説明・ひな形・テスト・docs）に、1 社だけの様式・用語・分類・手順を入れず、設定・スキル・データの側で受ける。依頼文が寄っているときは黙って作らず、寄っている点と一般化した案を先に示す（目安は `architecture-invariants` スキル）。
+- **顧客が分かることを書かない。** このリポジトリは公開。顧客名と、組み合わせると推測できる事情（業種と地域、案件、打ち合わせ、受け取った資料）を、コード・コミット・ブランチ名・PR・Issue・コメントに書かない。既にある記述を見つけたら、公開の場所には書かず、場所と直し方を human に直接伝える。
 - **範囲を勝手に広げない。** ただし着手中のタスクの範囲内で見つけた前フェーズの不備は直す。
 - **Issue は確認なしで作ってよい。** ただし作った Issue は、作業の最後に必ず human へ報告する（番号・題名・URL）。本文には、作成時に対応していた PR（番号か URL。まだ PR が無ければ「なし」と書き、対応中の Issue やタスクを添える）と、可能なら Claude Code のスレッドを特定できる情報（セッション URL など）を書く。
 - コミット・PR・応答は日本語。コミットメッセージは命令形で簡潔に（例: `feat(storage): フォルダ共有の ReBAC タプル付与を追加`）。
@@ -54,7 +56,7 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 - 新規 migration は既存の最大番号 +1。番号重複は新規 DB でだけ壊れるため CI で弾いている。
 - E2E spec・ページ・クレートを足したら `ci/scenarios.toml`（PR の CI が回す E2E を選ぶ表）に載せる。載せ忘れは `python3 scripts/ci-select.py check` が落とす（直し方は `pr` スキルの `references/gates.md`）。
 - `vendor/` は所有フォーク。品質ゲート（1000 行 / カバレッジ / clippy / machete）の対象外で、`docs/sandbox/fork-policy.md`（secure-exec）／`docs/jtd/fork-policy.md`（openjtd）に従う。サンドボックス由来の入力・アップロードされた文書バイナリは敵対的として扱う。
-- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
+- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`・`desktop`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
 - tenant・org の表を読み書きする SQL は `tenant_id = <パラメータ>`（org の表なら `org = <パラメータ>` も）を AND の等式で書く。JOIN 先にも明示する。CI の querylint（`imanect-labs/querylint`・社内発の OSS）が構文木で検査し、既存分は `ci/querylint-baseline.json` で見逃している。直し方は `pr` スキルの `references/gates.md`。
 
 ## 検証コマンド（`.github/workflows/ci.yml` が正）
