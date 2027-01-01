@@ -35,9 +35,9 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-#[path = "../../storage/tests/permission_matrix/fga_store.rs"]
-mod fga_store;
-use fga_store::FgaStore;
+#[path = "../../storage/tests/permission_matrix/cleanup.rs"]
+mod cleanup;
+use cleanup::{connect_openfga, with_cleanup};
 
 struct AllowAll;
 
@@ -1108,22 +1108,21 @@ async fn install_import_uninstall_over_http() {
 /// 利用量 API（/apps/{id}/usage）の owner ゲートと応答形状（Task 9.15）。
 #[tokio::test]
 async fn app_usage_endpoint_requires_owner() {
-    let Some(pool) = setup().await else { return };
-    let sessions = Arc::new(MemorySessionStore::new());
-    sessions
-        .put(
-            "default",
-            "sid-usage",
-            &session_record("csrf"),
-            Duration::from_secs(3600),
-        )
-        .await
-        .unwrap();
-    let Some(store) = FgaStore::open().await else {
-        return;
-    };
-    let fga = Arc::clone(&store.authz);
-    let body = async move {
+    with_cleanup(|cleanup| async move {
+        let Some(pool) = setup().await else { return };
+        let Some(fga) = connect_openfga(&cleanup).await else {
+            return;
+        };
+        let sessions = Arc::new(MemorySessionStore::new());
+        sessions
+            .put(
+                "default",
+                "sid-usage",
+                &session_record("csrf"),
+                Duration::from_secs(3600),
+            )
+            .await
+            .unwrap();
         let mut state = state_with(pool.clone(), sessions);
         state.app_usage = Arc::new(app_platform::AppUsageStore::new(pool, Arc::clone(&fga)));
         let app = build_router(state);
@@ -1155,8 +1154,8 @@ async fn app_usage_endpoint_requires_owner() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body["capabilities"].is_array());
         assert!(body["llm"].is_array());
-    };
-    store.run(body, async {}).await;
+    })
+    .await;
 }
 
 /// skill の publish → 同意インストール → カタログ掲載 → V4 skill 照合（10.11/10.1b・#344）

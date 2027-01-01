@@ -18,14 +18,16 @@ use std::{
 
 use authz::{AuthContext, AuthzClient, ObjectType, Relation};
 use permission_matrix::{
-    check, connect, ctx, held_by, join, keys, member, read, rows, tuples, unique, write,
-    write_after, Case, Op, Outcome, Services, Standing,
+    check, connect, ctx, held_by, join, keys, member, new_tenant, purge_objects, read, rows,
+    tuples, unique, with_cleanup, write, write_after, Case, Cleanup, Op, Outcome, Standing,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use storage::{
-    content_address::sha256_hex, object_store::S3Config, GeneralAccessLevel, ObjectStore,
-    S3ObjectStore, ShareRole, ShareTarget, StorageError, StorageService, UploadTicket,
+    content_address::{blob_object_key, sha256_hex},
+    object_store::S3Config,
+    GeneralAccessLevel, Node, ObjectStore, ObjectStoreError, S3ObjectStore, ShareRole, ShareTarget,
+    StorageError, StorageService, UploadTicket,
 };
 use uuid::Uuid;
 
@@ -37,6 +39,8 @@ const TEXT: &str = "text/plain";
 const NEW: &[u8] = b"new content";
 /// 確定の行が、準備で送っておく中身（[`Drive::stage`]）。
 const STAGED: &[u8] = b"staged";
+/// アップロードで作るファイルの名前。
+const UPLOADED: &str = "up.txt";
 
 /// 対象のファイル・フォルダに付ける役割。
 const ROLES: [Standing; 4] = [
@@ -103,24 +107,22 @@ static AT_ROOT: &[Op<Drive, 2>] = &[
 
 #[tokio::test]
 async fn drive_operations_follow_the_role_on_the_node() {
-    let Some((services, env)) = setup().await else {
-        return;
-    };
-    let (tenant, objects) = (env.tenant.clone(), Arc::clone(&env.store));
-    services
-        .run(&[tenant], Some(objects), check(env, ROLES, BY_ROLE))
-        .await;
+    with_cleanup(|cleanup| async move {
+        if let Some(env) = setup(&cleanup).await {
+            check(env, ROLES, BY_ROLE).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn placing_at_the_root_requires_org_membership() {
-    let Some((services, env)) = setup().await else {
-        return;
-    };
-    let (tenant, objects) = (env.tenant.clone(), Arc::clone(&env.store));
-    services
-        .run(&[tenant], Some(objects), check(env, MEMBERSHIP, AT_ROOT))
-        .await;
+    with_cleanup(|cleanup| async move {
+        if let Some(env) = setup(&cleanup).await {
+            check(env, MEMBERSHIP, AT_ROOT).await;
+        }
+    })
+    .await;
 }
 
 fn outcome<T>(result: Result<T, StorageError>) -> Outcome {
@@ -140,9 +142,8 @@ struct Env {
     tenant: String,
 }
 
-async fn setup() -> Option<(Services, Arc<Env>)> {
-    let services = connect().await?;
-    let (pool, authz) = (services.pool.clone(), Arc::clone(&services.authz));
+async fn setup(cleanup: &Cleanup) -> Option<Arc<Env>> {
+    let (pool, authz) = connect(cleanup).await?;
     let env_or = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let endpoint = env_or("STORAGE_TEST_S3_ENDPOINT", "http://localhost:9000");
     let store: Arc<dyn ObjectStore> = Arc::new(S3ObjectStore::new(&S3Config {
@@ -157,6 +158,8 @@ async fn setup() -> Option<(Services, Arc<Env>)> {
         cors_allowed_origins: vec![],
     }));
     store.ensure_bucket().await.expect("バケット準備");
+    let tenant = new_tenant(cleanup, &pool);
+    purge_objects(cleanup, &store, &tenant);
     let service = StorageService::new(
         pool.clone(),
         Arc::clone(&store),
@@ -165,14 +168,13 @@ async fn setup() -> Option<(Services, Arc<Env>)> {
         Duration::from_mins(15),
         1024 * 1024,
     );
-    let env = Arc::new(Env {
+    Some(Arc::new(Env {
         pool,
         authz,
         store,
         service,
-        tenant: unique("t"),
-    });
-    Some((services, env))
+        tenant,
+    }))
 }
 
 /// 組織 1 つ分のドライブ。`host` が全部を作り、`actor` が操作を呼ぶ。
@@ -193,8 +195,17 @@ struct Drive {
     own_folder: Uuid,
     nested_file: Uuid,
     nested_folder: Uuid,
-    /// 確定の行の準備（開始の ID と、送ったバイトのキー）。
-    staged: OnceLock<(Uuid, String)>,
+    /// 確定の行の準備。
+    staged: OnceLock<Staged>,
+}
+
+/// 確定だけを残したアップロード。
+struct Staged {
+    upload_id: Uuid,
+    /// 送信したバイトのキー。
+    key: String,
+    parent: Option<Uuid>,
+    target: Option<Uuid>,
 }
 
 impl Case for Drive {
@@ -315,9 +326,8 @@ impl Case for Drive {
         let prefix = format!("{}/{}/", self.host.tenant_id(), self.host.org());
         let objects = keys(self.env.store.as_ref(), &prefix).await;
         state.insert("objects".into(), json!(objects));
-        if let Some((_, staging_key)) = self.staged.get() {
-            let bytes = self.env.store.get_object(staging_key).await.ok();
-            state.insert("staged".into(), json!(bytes));
+        if let Some(staged) = self.staged.get() {
+            state.insert("staged".into(), json!(self.object(&staged.key).await));
         }
         let ns = self.host.ns();
         for (name, object) in [
@@ -406,7 +416,7 @@ impl Drive {
     ) -> Result<UploadTicket, StorageError> {
         let (sha, size) = (sha256_hex(content), content.len() as i64);
         self.svc()
-            .begin_upload(by, parent, "up.txt", TEXT, &sha, size, target, None)
+            .begin_upload(by, parent, UPLOADED, TEXT, &sha, size, target, None)
             .await
     }
 
@@ -416,7 +426,7 @@ impl Drive {
             .begin(&self.host, parent, target, STAGED)
             .await
             .expect("アップロードの開始");
-        let staging_key: String = sqlx::query_scalar(
+        let key: String = sqlx::query_scalar(
             "UPDATE pending_upload SET created_by = $3 \
              WHERE tenant_id = $1 AND upload_id = $2 RETURNING staging_key",
         )
@@ -428,36 +438,87 @@ impl Drive {
         .expect("開始した人の付け替え");
         self.env
             .store
-            .put_object(&staging_key, STAGED.to_vec(), TEXT)
+            .put_object(&key, STAGED.to_vec(), TEXT)
             .await
             .expect("バイトの送信");
         self.staged
-            .set((ticket.upload_id, staging_key))
+            .set(Staged {
+                upload_id: ticket.upload_id,
+                key,
+                parent,
+                target,
+            })
+            .ok()
             .expect("準備は 1 回だけ");
     }
 
-    /// [`Self::stage`] の続きを `actor` が確定する。通ったら、中身が入り、開始の行と送信したバイトが消えたことも見る。
+    /// [`Self::stage`] の続きを `actor` が確定する。通ったら、保存された結果も見る。
     async fn finalize(&self) -> Outcome {
-        let (upload_id, staging_key) = self.staged.get().expect("stage が先に走る");
+        let staged = self.staged.get().expect("stage が先に走る");
         let node = match self
             .svc()
-            .finalize_upload(&self.actor, *upload_id, None)
+            .finalize_upload(&self.actor, staged.upload_id, None)
             .await
         {
             Ok(node) => node,
             Err(e) => return outcome::<()>(Err(e)),
         };
-        let pending = rows(&self.env.pool, "pending_upload", &self.actor).await;
-        let staged = keys(self.env.store.as_ref(), staging_key).await;
-        if node.blob_sha256 != Some(sha256_hex(STAGED))
-            || pending != json!([])
-            || !staged.is_empty()
-        {
-            return Outcome::Failed(format!(
-                "確定の後始末が違う: {node:?} 開始の行={pending} 送信したバイト={staged:?}"
-            ));
+        match self.check_finalized(&node, staged).await {
+            Ok(()) => PASS,
+            Err(why) => Outcome::Failed(format!("{why}: {node:?}")),
         }
-        PASS
+    }
+
+    /// 置くと決めた所に新しい版が保存され、開始の行と送信したバイトが消えたか。
+    async fn check_finalized(&self, node: &Node, staged: &Staged) -> Result<(), String> {
+        let placed = match staged.target {
+            Some(file) => node.id == file && node.version > self.edited,
+            None => node.parent_id == staged.parent && node.name == UPLOADED,
+        };
+        if !placed {
+            return Err("置く所が違う".into());
+        }
+        let sha = sha256_hex(STAGED);
+        let saved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM node n JOIN node_version v \
+               ON v.node_id = n.id AND v.version = n.version \
+              AND v.tenant_id = n.tenant_id AND v.org = n.org \
+             WHERE n.tenant_id = $1 AND n.org = $2 AND n.id = $3 AND n.version = $4 \
+               AND n.parent_id IS NOT DISTINCT FROM $5 \
+               AND n.blob_sha256 = $6 AND v.blob_sha256 = $6 AND n.deleted_at IS NULL)",
+        )
+        .bind(self.actor.tenant_id())
+        .bind(self.actor.org())
+        .bind(node.id)
+        .bind(node.version)
+        .bind(staged.parent)
+        .bind(&sha)
+        .fetch_one(&self.env.pool)
+        .await
+        .expect("保存された版");
+        if !saved {
+            return Err("ノードと版が保存されていない".into());
+        }
+        let key = blob_object_key(self.actor.tenant_id(), self.actor.org(), &sha);
+        if self.object(&key).await.as_deref() != Some(STAGED) {
+            return Err("保存された中身が違う".into());
+        }
+        if rows(&self.env.pool, "pending_upload", &self.actor).await != json!([]) {
+            return Err("開始の行が残っている".into());
+        }
+        if self.object(&staged.key).await.is_some() {
+            return Err("送信したバイトが残っている".into());
+        }
+        Ok(())
+    }
+
+    /// 実体の中身（無ければ `None`。読み取りの誤りは、無いこととは分けて落とす）。
+    async fn object(&self, key: &str) -> Option<Vec<u8>> {
+        match self.env.store.get_object(key).await {
+            Ok(bytes) => Some(bytes),
+            Err(ObjectStoreError::NotFound(_)) => None,
+            Err(e) => panic!("実体を読めない: {e}"),
+        }
     }
 }
 

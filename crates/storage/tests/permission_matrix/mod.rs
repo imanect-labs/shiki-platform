@@ -12,15 +12,17 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use authz::{AuthContext, AuthzClient, Consistency, FgaObject, Principal, Relation, Subject};
-use fga_store::FgaStore;
+use cleanup::connect_openfga;
+pub(crate) use cleanup::{with_cleanup, Cleanup};
 use serde_json::Value;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::ObjectStore;
 use uuid::Uuid;
 
 #[path = "../../../gui/tests/common/mod.rs"]
+mod rows_cleanup;
+
 mod cleanup;
-mod fga_store;
 
 /// 同時に確かめる組の数（DB の接続と OpenFGA に負荷をかけすぎない範囲で、待ち時間を縮める）。
 ///
@@ -202,21 +204,14 @@ pub(crate) async fn check<C: Case, const N: usize>(
     );
 }
 
-/// 実 Postgres と、このテスト専用のストアを持つ実 OpenFGA。
-pub(crate) struct Services {
-    pub(crate) pool: PgPool,
-    pub(crate) authz: Arc<dyn AuthzClient>,
-    store: FgaStore,
-}
-
-/// 接続先につなぐ。未設定なら `None`。
+/// 実 Postgres と、このテスト専用のストアを持つ実 OpenFGA につなぐ。接続先が未設定なら `None`。
 #[allow(clippy::print_stderr)]
-pub(crate) async fn connect() -> Option<Services> {
+pub(crate) async fn connect(cleanup: &Cleanup) -> Option<(PgPool, Arc<dyn AuthzClient>)> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
     };
-    let store = FgaStore::open().await?;
+    let authz = connect_openfga(cleanup).await?;
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&db_url)
@@ -226,39 +221,29 @@ pub(crate) async fn connect() -> Option<Services> {
         .run(&pool)
         .await
         .expect("マイグレーション適用");
-    Some(Services {
-        pool,
-        authz: Arc::clone(&store.authz),
-        store,
-    })
+    Some((pool, authz))
 }
 
-impl Services {
-    /// 本体を走らせ、落ちても `tenants` の行・`objects` の実体・OpenFGA のストアを片付けてから落とす。
-    pub(crate) async fn run<F>(
-        self,
-        tenants: &[String],
-        objects: Option<Arc<dyn ObjectStore>>,
-        body: F,
-    ) where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        let pool = self.pool;
-        let cleanup = async {
-            for tenant in tenants {
-                cleanup::purge_tenant_rows(&pool, tenant).await;
-                let Some(objects) = &objects else { continue };
-                let prefix = format!("{tenant}/");
-                objects
-                    .delete_batch(&keys(objects.as_ref(), &prefix).await)
-                    .await
-                    .expect("実体の削除");
-                let left = keys(objects.as_ref(), &prefix).await;
-                assert!(left.is_empty(), "実体が残っている: {left:?}");
-            }
-        };
-        self.store.run(body, cleanup).await;
-    }
+/// ほかのテストと混ざらないテナント（行は後で消す）。
+pub(crate) fn new_tenant(cleanup: &Cleanup, pool: &PgPool) -> String {
+    let tenant = unique("t");
+    let (pool, purged) = (pool.clone(), tenant.clone());
+    cleanup.add(format!("{tenant} の行"), async move {
+        rows_cleanup::purge_tenant_rows(&pool, &purged).await;
+    });
+    tenant
+}
+
+/// `tenant` の実体を後で消し、空になったことを確かめる。
+#[allow(dead_code)] // 実体を置く表だけが使う。
+pub(crate) fn purge_objects(cleanup: &Cleanup, objects: &Arc<dyn ObjectStore>, tenant: &str) {
+    let (objects, prefix) = (Arc::clone(objects), format!("{tenant}/"));
+    cleanup.add(format!("{prefix} の実体"), async move {
+        let found = keys(objects.as_ref(), &prefix).await;
+        objects.delete_batch(&found).await.expect("実体の削除");
+        let left = keys(objects.as_ref(), &prefix).await;
+        assert!(left.is_empty(), "実体が残っている: {left:?}");
+    });
 }
 
 /// `prefix` の下にある実体のキー（並びをそろえて返す）。

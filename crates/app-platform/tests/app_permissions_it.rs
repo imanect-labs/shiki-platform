@@ -21,7 +21,8 @@ use async_trait::async_trait;
 use authz::{AuthContext, AuthzClient, Relation};
 use data::{DataStore, RefResolver};
 use permission_matrix::{
-    check, connect, ctx, member, read, rows, tuples, unique, write, Case, Op, Outcome, Standing,
+    check, connect, ctx, member, new_tenant, read, rows, tuples, unique, with_cleanup, write, Case,
+    Op, Outcome, Standing,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -50,38 +51,34 @@ static BY_ROLE: &[Op<Apps, 4>] = &[
 
 #[tokio::test]
 async fn managing_an_app_follows_the_role_on_it() {
-    let Some(services) = connect().await else {
-        return;
-    };
-    let (pool, authz) = (services.pool.clone(), Arc::clone(&services.authz));
-    let tenant = unique("t");
-    let code = Arc::new(MiniAppCodeStore::new(
-        Arc::new(ArtifactStore::new(pool.clone(), Arc::clone(&authz))),
-        Registry::new(pool.clone()),
-    ));
-    let env = Arc::new(Env {
-        installs: InstallService::new(
-            pool.clone(),
+    with_cleanup(|cleanup| async move {
+        let Some((pool, authz)) = connect(&cleanup).await else {
+            return;
+        };
+        let code = Arc::new(MiniAppCodeStore::new(
+            Arc::new(ArtifactStore::new(pool.clone(), Arc::clone(&authz))),
             Registry::new(pool.clone()),
-            Arc::clone(&code),
-            Arc::new(DataStore::new(
+        ));
+        let data = DataStore::new(pool.clone(), Arc::clone(&authz), Arc::new(NoRefs));
+        let env = Arc::new(Env {
+            installs: InstallService::new(
                 pool.clone(),
+                Registry::new(pool.clone()),
+                Arc::clone(&code),
+                Arc::new(data),
                 Arc::clone(&authz),
-                Arc::new(NoRefs),
-            )),
-            Arc::clone(&authz),
-            None,
-            vec![],
-        ),
-        usage: AppUsageStore::new(pool.clone(), Arc::clone(&authz)),
-        code,
-        pool,
-        authz,
-        tenant: tenant.clone(),
-    });
-    services
-        .run(&[tenant], None, check(env, ROLES, BY_ROLE))
-        .await;
+                None,
+                vec![],
+            ),
+            usage: AppUsageStore::new(pool.clone(), Arc::clone(&authz)),
+            tenant: new_tenant(&cleanup, &pool),
+            code,
+            pool,
+            authz,
+        });
+        check(env, ROLES, BY_ROLE).await;
+    })
+    .await;
 }
 
 fn outcome<T>(result: Result<T, AppPlatformError>) -> Outcome {

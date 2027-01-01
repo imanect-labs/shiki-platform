@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use authz::{AuthContext, AuthzClient, Relation};
 use permission_matrix::{
-    check, connect, ctx, member, read, rows, tuples, unique, write, Case, Op, Outcome, Services,
-    Standing,
+    check, connect, ctx, member, new_tenant, read, rows, tuples, unique, with_cleanup, write, Case,
+    Op, Outcome, Standing,
 };
 use secrets::{LocalKeyFileProvider, NewSecret, SecretError, SecretStore};
 use serde_json::{json, Value};
@@ -46,66 +46,62 @@ static BY_ROLE: &[Op<Kept, 3>] = &[
 
 #[tokio::test]
 async fn secret_operations_follow_the_role_on_the_secret() {
-    let Some(services) = connect().await else {
-        return;
-    };
-    let tenant = unique("t");
-    let env = Arc::new(Env {
-        store: store(&services),
-        pool: services.pool.clone(),
-        authz: Arc::clone(&services.authz),
-        tenant: tenant.clone(),
-    });
-    services
-        .run(&[tenant], None, check(env, ROLES, BY_ROLE))
-        .await;
+    with_cleanup(|cleanup| async move {
+        let Some((pool, authz)) = connect(&cleanup).await else {
+            return;
+        };
+        let env = Arc::new(Env {
+            store: store(&pool, &authz),
+            tenant: new_tenant(&cleanup, &pool),
+            pool,
+            authz,
+        });
+        check(env, ROLES, BY_ROLE).await;
+    })
+    .await;
 }
 
 /// 一覧に出るのは、同じテナント・同じ組織で自分が登録したものだけ（2 テナント × 2 組織 × 2 人）。
 #[tokio::test]
 async fn the_list_shows_only_my_secrets_in_this_tenant_and_org() {
-    let Some(services) = connect().await else {
-        return;
-    };
-    let tenants = [unique("t"), unique("t")];
-    let store = store(&services);
-    let mut people = Vec::new();
-    for tenant in &tenants {
-        for org in ["east", "west"] {
-            for user in ["alice", "bob"] {
-                people.push(ctx(tenant, org, user));
+    with_cleanup(|cleanup| async move {
+        let Some((pool, authz)) = connect(&cleanup).await else {
+            return;
+        };
+        let store = store(&pool, &authz);
+        let mut people = Vec::new();
+        for _ in 0..2 {
+            let tenant = new_tenant(&cleanup, &pool);
+            for org in ["east", "west"] {
+                for user in ["alice", "bob"] {
+                    people.push(ctx(&tenant, org, user));
+                }
             }
         }
-    }
-    let body = {
-        let people = people.clone();
-        async move {
-            let mut created = Vec::new();
-            for me in &people {
-                let name = unique("token");
-                created.push(new_secret(&store, me, &name).await);
-            }
-            for (me, mine) in people.iter().zip(created) {
-                let listed = store.list_mine(me).await.expect("一覧");
-                let ids: Vec<Uuid> = listed.iter().map(|s| s.id).collect();
-                assert_eq!(
-                    ids,
-                    [mine],
-                    "{}・{}・{} の一覧",
-                    me.tenant_id(),
-                    me.org(),
-                    me.principal().id
-                );
-            }
+        let mut created = Vec::new();
+        for me in &people {
+            created.push(new_secret(&store, me, &unique("token")).await);
         }
-    };
-    services.run(&tenants, None, body).await;
+        for (me, mine) in people.iter().zip(created) {
+            let listed = store.list_mine(me).await.expect("一覧");
+            let ids: Vec<Uuid> = listed.iter().map(|s| s.id).collect();
+            assert_eq!(
+                ids,
+                [mine],
+                "{}・{}・{} の一覧",
+                me.tenant_id(),
+                me.org(),
+                me.principal().id
+            );
+        }
+    })
+    .await;
 }
 
-fn store(services: &Services) -> SecretStore {
+fn store(pool: &PgPool, authz: &Arc<dyn AuthzClient>) -> SecretStore {
     SecretStore::new(
-        services.pool.clone(),
-        Arc::clone(&services.authz),
+        pool.clone(),
+        Arc::clone(authz),
         Arc::new(LocalKeyFileProvider::from_bytes([7u8; 32])),
     )
 }
