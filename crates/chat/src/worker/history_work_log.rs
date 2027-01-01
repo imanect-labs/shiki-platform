@@ -54,11 +54,13 @@ impl Detail {
 const RESULT_WITHHELD: &str =
     "（結果の本文は、共有の相手がいる会話では渡しません。要るなら読み直してください）";
 
-/// 記録しないメタツール（計画の更新・定義の読み込み・保存済みの記録の読み戻しは、続きの作業の
-/// 材料にならない。読み戻しの参照はその run の中でだけ意味を持つ）。
+/// 記録しないツール。メタツール（計画の更新・定義の読み込み・保存済みの記録の読み戻し）は、続きの
+/// 作業の材料にならない（読み戻しの参照はその run の中でだけ意味を持つ）。`ui_reference` は
+/// 改行に意味のある作例を返すので、[`one_line`] を通すと使えない（回答ごとに読む・`yui_guide.md`）。
 /// 名前は正本の語彙から引く（手書きの対応物を作らない）。
 fn is_skipped(name: &str) -> bool {
     agent_core::MetaToolName::parse(name).is_some()
+        || name == agent_core::ToolName::UiReference.as_str()
 }
 
 /// assistant メッセージの本文ブロックから作業記録を組む。記録する呼び出しが無ければ `None`。
@@ -198,6 +200,29 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("- plan"), "計画は記録しない: {log}");
+    }
+
+    /// 図の書き方（`ui_reference`）は残さず、同じターンのほかの道具の行は変わらない。
+    #[test]
+    fn ui_reference_is_not_recorded() {
+        let find = [
+            call("a", "drive.find", serde_json::json!({"query": "売上"})),
+            result("a", true, "id: 1111"),
+        ];
+        let reference = [
+            call("u", "ui_reference", serde_json::json!({"kinds": ["pie"]})),
+            result("u", true, "pie の書き方\n```ui\npie 題名\n```"),
+        ];
+        for detail in [Detail::LATEST, Detail::OLDER] {
+            for with_results in [true, false] {
+                let both = [reference.as_slice(), find.as_slice()].concat();
+                assert_eq!(
+                    work_log(&both, detail, with_results),
+                    work_log(&find, detail, with_results),
+                );
+                assert!(work_log(&reference, detail, with_results).is_none());
+            }
+        }
     }
 
     /// サブエージェントの子の呼び出し（step 無しで中継されたもの）は載せず、委譲の成果だけ残す。
