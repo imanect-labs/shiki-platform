@@ -219,18 +219,10 @@ impl SecretStore {
             trace_id,
         )
         .await?;
-        // 束縛先の org は**行の値**を使う（owner 判定の FGA は org を見ないため ctx.org と一致する保証がない）。
-        let org: Option<String> =
-            sqlx::query_scalar("SELECT org FROM secret WHERE tenant_id = $1 AND id = $2")
-                .bind(ctx.tenant_id())
-                .bind(id)
-                .fetch_optional(&self.db)
-                .await
-                .map_err(map_db)?;
-        let org = org.ok_or(SecretError::NotFound)?;
+        // 行の org は `require` が `ctx.org()` と同じだと確かめている（下の UPDATE も同じ条件で絞る）。
         let binding = RowBinding {
             tenant_id: ctx.tenant_id(),
-            org: &org,
+            org: ctx.org(),
             id,
         };
         let dek = crypto::KeyGuard(crypto::generate_key());
@@ -251,7 +243,7 @@ impl SecretStore {
         .bind(&wrapped.encrypted_dek)
         .bind(&wrapped.nonce)
         .bind(wrapped.provider_id.as_str())
-        .bind(&org)
+        .bind(ctx.org())
         .bind(EncVersion::CURRENT.as_db())
         .fetch_optional(&self.db)
         .await
@@ -287,12 +279,13 @@ impl SecretStore {
         let hosts = normalize_hosts(&allowed_hosts)?;
         let row: Option<SecretRow> = sqlx::query_as(
             "UPDATE secret SET allowed_hosts = $3, updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 \
+             WHERE tenant_id = $1 AND org = $4 AND id = $2 \
              RETURNING id, name, owner, allowed_hosts, version, created_at, updated_at",
         )
         .bind(ctx.tenant_id())
         .bind(id)
         .bind(&hosts)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -324,12 +317,14 @@ impl SecretStore {
                 trace_id,
             )
             .await?;
-        let deleted = sqlx::query("DELETE FROM secret WHERE tenant_id = $1 AND id = $2")
-            .bind(ctx.tenant_id())
-            .bind(id)
-            .execute(&self.db)
-            .await
-            .map_err(map_db)?;
+        let deleted =
+            sqlx::query("DELETE FROM secret WHERE tenant_id = $1 AND org = $3 AND id = $2")
+                .bind(ctx.tenant_id())
+                .bind(id)
+                .bind(ctx.org())
+                .execute(&self.db)
+                .await
+                .map_err(map_db)?;
         if deleted.rows_affected() == 0 {
             return Err(SecretError::NotFound);
         }
@@ -376,10 +371,11 @@ impl SecretStore {
         .await?;
         let row: Option<SecretRow> = sqlx::query_as(
             "SELECT id, name, owner, allowed_hosts, version, created_at, updated_at \
-             FROM secret WHERE tenant_id = $1 AND id = $2",
+             FROM secret WHERE tenant_id = $1 AND org = $3 AND id = $2",
         )
         .bind(ctx.tenant_id())
         .bind(id)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -494,6 +490,8 @@ impl SecretStore {
     }
 
     /// secret への relation を要求する（不足は監査 deny＋Forbidden・剥奪即時反映）。
+    ///
+    /// relation があっても、行の組織が `ctx.org()` と違えば NotFound（組織はテナントの中の隔離の境界・PIT-45）。
     async fn require(
         &self,
         ctx: &AuthContext,
@@ -503,16 +501,29 @@ impl SecretStore {
         trace_id: Option<&str>,
     ) -> Result<authz::FgaObject, SecretError> {
         let obj = ctx.ns().secret(&id.to_string());
-        let ok = self
-            .authz
-            .check(
-                &ctx.subject(),
-                relation,
-                &obj,
-                Consistency::HigherConsistency,
+        let check = async {
+            self.authz
+                .check(
+                    &ctx.subject(),
+                    relation,
+                    &obj,
+                    Consistency::HigherConsistency,
+                )
+                .await
+                .map_err(|e| SecretError::Internal(e.to_string()))
+        };
+        let in_org = async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM secret WHERE tenant_id = $1 AND org = $2 AND id = $3)",
             )
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(id)
+            .fetch_one(&self.db)
             .await
-            .map_err(|e| SecretError::Internal(e.to_string()))?;
+            .map_err(map_db)
+        };
+        let (ok, in_org) = tokio::try_join!(check, in_org)?;
         if !ok {
             let _ = self
                 .audit
@@ -529,6 +540,9 @@ impl SecretStore {
                 )
                 .await;
             return Err(SecretError::Forbidden);
+        }
+        if !in_org {
+            return Err(SecretError::NotFound);
         }
         Ok(obj)
     }

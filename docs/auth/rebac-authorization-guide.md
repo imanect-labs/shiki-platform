@@ -503,6 +503,11 @@ flowchart TB
 - **secret**（`model.fga:78-84`）: `owner ⊇ can_use`。**viewer 系が無い**＝平文の読み返し不可（write-only/use-only）。
   `can_use` = 「解決して使える」。can_use も workflow subject を受理。
 
+どの型も、relation に加えて**行の組織が `ctx.org()` と同じこと**を確かめる（組織はテナントの中の隔離の境界・
+design-caveats PIT-45）。OpenFGA の object は組織を持たないので、DB の行で見る。relation が無ければ従来どおり `Forbidden`、
+relation があっても組織が違えば `NotFound`。判定は `ChatStore::require_thread`・`ArtifactStore::allows` / `require_relation`・
+`SecretStore` の各操作が行うので、ハンドラから `AuthzClient::check` を直接呼んで済ませない。
+
 ```mermaid
 flowchart LR
   subgraph thread
@@ -572,6 +577,10 @@ flowchart TB
 
 共有 API（`service/sharing.rs`）。前段で必ず**owner 権限**を要求する（`authorize_share_admin`）。
 editor が勝手に再共有する confused-deputy を防ぐため。
+
+**共有は同じ組織の中だけ**（会話・アーティファクト・表も同じ）。付与の前に、相手の人・部署が呼ぶ人の組織の名簿にいるかを
+`DirectoryStore::ensure_shareable` で確かめ、いなければ 400 で断ってタプルを書かない。解除は名簿を見ない（名簿から消えた
+相手のタプルも外せるように）。名簿にはログインの同期か管理画面で載るので、まだ載っていない人・部署には共有できない。
 
 付与 `share_node` も解除 `unshare_node` も、認可の後は同じ `change_share` を通る（要点だけの抜粋）:
 
@@ -1010,6 +1019,7 @@ flowchart LR
 
 - データアクセスする公開関数は**第一引数に `&AuthContext`** を取る。
 - 識別子は必ず `ctx.ns()`（`Namespace`）経由で組む。`FgaObject` / `Subject` の生文字列を作らない。
+- 組織の列を持つ行は、relation に加えて `org = ctx.org()` を確かめる（§8.3・PIT-45）。
 - 認可判定は `AuthzClient` トレイト経由。type/relation 名は `vocab` の enum を使う。
 - 共有解除を即反映したい read は `Consistency::HigherConsistency`。
 - 書込は「FGA 付与 → 失敗時は補償」。冪等 no-op は bool で見分けて巻き戻さない。

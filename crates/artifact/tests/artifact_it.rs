@@ -396,7 +396,7 @@ async fn share_and_deny_with_live_openfga() {
     let fga = OpenFgaClient::connect(reqwest::Client::new(), &config, &model)
         .await
         .expect("OpenFGA 接続");
-    let store = ArtifactStore::new(pool, Arc::new(fga));
+    let store = ArtifactStore::new(pool.clone(), Arc::new(fga));
 
     let tenant = unique_tenant();
     let alice = ctx(&tenant, "alice");
@@ -414,6 +414,7 @@ async fn share_and_deny_with_live_openfga() {
     ));
 
     // viewer 共有 → bob が読める。ただし編集はできない。
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
     store
         .share(
             &alice,

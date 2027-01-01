@@ -10,11 +10,21 @@ use storage::audit::AuditAction;
 use authz::{AuthContext, AuthzError, ReadTupleKey, Relation};
 use serde_json::json;
 use storage::audit::{AuditEntry, Decision};
+use storage::directory::DirectoryStore;
 use storage::model::ShareTarget;
+use storage::StorageError;
 use uuid::Uuid;
 
 use super::threads::map_storage;
 use crate::model::ThreadRole;
+
+/// 共有先の検証（storage と同じ 1 つの決まり）の誤りを写す。不正な相手は 400 相当の `Invalid`。
+fn map_target(e: StorageError) -> ChatError {
+    match e {
+        StorageError::Invalid(m) => ChatError::Invalid(m),
+        other => ChatError::Internal(format!("共有先の確認: {other}")),
+    }
+}
 
 /// 会話を、話した人のほかに読める人がいるか（[`ChatStore::thread_audience`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +110,7 @@ impl ChatStore {
 
 impl ChatStore {
     /// スレッドを共有する（owner 権限・viewer/commenter/editor）。監査失敗時は付与を補償剥奪。
+    /// 相手は同じ組織の名簿にいる人か部署だけ（いなければ何も書かずに断る）。
     ///
     /// editor 共有時は**自律ワークスペースフォルダにも editor を伝播**する（Task 5.6(a)）。共有相手の
     /// 自律 run がワークスペース（起案者所有の Drive フォルダ）を読み書きできるようにするため。
@@ -120,6 +131,10 @@ impl ChatStore {
                 trace_id,
             )
             .await?;
+        DirectoryStore::new(self.db.clone())
+            .ensure_shareable(ctx, target)
+            .await
+            .map_err(map_target)?;
         let result = self
             .grant_share(ctx, thread_id, &obj, target, role, trace_id)
             .await;

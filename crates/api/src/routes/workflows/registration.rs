@@ -180,21 +180,15 @@ fn object_kind_of(ns: &authz::Namespace<'_>, object_ref: &str) -> Option<(String
     Some((kind.to_string(), id.to_string()))
 }
 
-/// enable/disable は artifact **editor** 必須。viewer 以下は存在秘匿の 404。
+/// enable/disable は artifact **editor** 必須。viewer 以下と、ほかの組織のワークフローは存在秘匿の 404。
 pub(super) async fn require_editor(
     state: &AppState,
     ctx: &authz::AuthContext,
     workflow_id: Uuid,
 ) -> Result<(), ApiError> {
-    let obj = ctx.ns().artifact(&workflow_id.to_string());
     let ok = state
-        .authz
-        .check(
-            &ctx.subject(),
-            authz::Relation::Editor,
-            &obj,
-            authz::Consistency::HigherConsistency,
-        )
+        .artifacts
+        .allows(ctx, workflow_id, authz::Relation::Editor)
         .await?;
     if ok {
         Ok(())

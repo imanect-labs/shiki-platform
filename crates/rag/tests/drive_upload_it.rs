@@ -425,6 +425,8 @@ async fn nested_folders_and_multiple_files_become_searchable_via_real_drive_api(
 
     // authz_tags には実 closure 由来の祖先が乗る: 中間フォルダ（営業部）を bob に共有すると
     // その配下（営業部直下＋第一課の孫）だけが見え、root のファイルは見えない。
+    shiki_testenv::directory::add_user(&env.pool, env.alice.tenant_id(), env.alice.org(), "bob")
+        .await;
     env.service
         .share_node(
             &env.alice,
@@ -463,6 +465,8 @@ async fn real_folder_move_retags_descendants_and_delete_hides() {
     drain(&env).await;
 
     // アーカイブを bob に共有（この時点で bob には何も見えない）。
+    shiki_testenv::directory::add_user(&env.pool, env.alice.tenant_id(), env.alice.org(), "bob")
+        .await;
     env.service
         .share_node(
             &env.alice,

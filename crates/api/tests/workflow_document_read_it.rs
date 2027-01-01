@@ -916,6 +916,7 @@ async fn reindexing_an_unrecorded_pdf_makes_it_readable() {
         .unwrap()
         .unwrap();
 
+    shiki_testenv::directory::add_user(&env.pool, alice.tenant_id(), alice.org(), "bob").await;
     env.storage
         .share_node(
             &alice,

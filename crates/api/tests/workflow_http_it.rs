@@ -2371,3 +2371,52 @@ async fn webhook_endpoints_without_the_hooks_listener() {
 
     delete_flow_and_runs(&env, &wf).await;
 }
+
+/// ワークフローの口は、権限があっても行の組織が違えば、読みも書きも 404。同じ組織に戻すと同じ呼び出しが通る。
+#[tokio::test]
+async fn workflow_routes_require_the_row_org() {
+    let Some(env) = setup_own_tenant().await else {
+        return;
+    };
+    let suffix = Uuid::new_v4().simple().to_string();
+    let ir = simple_ir(&format!("org-{}", &suffix[..12]), "b");
+    let (st, body) = req(&env, "POST", "/workflows", Some(json!({ "ir": ir }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let org: String = sqlx::query_scalar("SELECT org FROM artifact WHERE id = $1::uuid")
+        .bind(&id)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    let set_org = async |org: &str| {
+        sqlx::query("UPDATE artifact SET org = $1 WHERE id = $2::uuid")
+            .bind(org)
+            .bind(&id)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+    };
+    let enable = json!({ "version": 1, "consent": true, "grants": [] });
+    let calls = [
+        ("GET", "", None),
+        ("GET", "/registration", None),
+        ("GET", "/layout", None),
+        ("PUT", "/layout", Some(json!({ "layout": {} }))),
+        ("GET", "/runs", None),
+        ("GET", "/webhooks", None),
+        ("POST", "/enable", Some(enable)),
+        ("POST", "/disable", Some(json!({}))),
+    ];
+    for (org, reachable) in [("elsewhere", false), (org.as_str(), true)] {
+        set_org(org).await;
+        for (method, path, body) in &calls {
+            let uri = format!("/workflows/{id}{path}");
+            let (st, got) = req(&env, method, &uri, body.clone()).await;
+            if reachable {
+                assert_eq!(st, StatusCode::OK, "{method} {uri}: {got}");
+            } else {
+                assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri}: {got}");
+            }
+        }
+    }
+}

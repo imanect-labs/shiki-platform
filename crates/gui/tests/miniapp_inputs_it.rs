@@ -102,7 +102,7 @@ async fn screen_inputs_are_matched_against_readable_workflows_on_save() {
 
 async fn body(pool: PgPool, fga: Arc<dyn AuthzClient>, tenant: String) {
     let artifacts = Arc::new(ArtifactStore::new(pool.clone(), fga));
-    let apps = MiniAppStore::new(Arc::clone(&artifacts), pool);
+    let apps = MiniAppStore::new(Arc::clone(&artifacts), pool.clone());
     let alice = ctx(&tenant, "alice");
     let bob = ctx(&tenant, "bob");
     let workflow = |name: &str, body: serde_json::Value| {
@@ -194,6 +194,7 @@ async fn body(pool: PgPool, fga: Arc<dyn AuthzClient>, tenant: String) {
     assert_eq!(mine[1].inputs, None);
 
     // bob はアプリの共同編集者だが、ワークフローは読めない。手がかりは読めないと返し、保存のときにも突き合わせない。
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
     artifacts
         .share(
             &alice,

@@ -854,6 +854,9 @@ async fn unshare_thread_stops_the_partners_open_stream() {
     let carol = ctx(&tenant, "carol");
     let run = live_run(&store, &owner).await;
     let dave_target = ShareTarget::User { id: "dave".into() };
+    for id in ["dave", "carol"] {
+        shiki_testenv::directory::add_user(&pool, owner.tenant_id(), owner.org(), id).await;
+    }
     for target in [&dave_target, &ShareTarget::User { id: "carol".into() }] {
         store
             .share_thread(&owner, run.thread_id, target, ThreadRole::Viewer, None)
@@ -906,13 +909,16 @@ async fn help_citation_survives_replay_persistence_and_shared_viewer() {
     let Some(pool) = setup().await else { return };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let authz = Arc::new(SlowAuthz::default());
-    let store = ChatStore::connect(pool, authz.clone(), None).await.unwrap();
+    let store = ChatStore::connect(pool.clone(), authz.clone(), None)
+        .await
+        .unwrap();
     let owner = ctx(&tenant, "alice");
     let viewer = ctx(&tenant, "bob");
     let thread = store
         .create_thread(&owner, "ヘルプ", false, None, None)
         .await
         .unwrap();
+    shiki_testenv::directory::add_user(&pool, owner.tenant_id(), owner.org(), "bob").await;
     store
         .share_thread(
             &owner,

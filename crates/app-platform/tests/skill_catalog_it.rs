@@ -232,6 +232,38 @@ async fn first_party_skill_is_listed_and_readable_without_install() {
         "別 org のメンバーは読めない（組織境界）"
     );
 
+    // 名前を指定したインストールも組織の中だけ。断ったときは viewer を付けない。
+    let refused = env.installs.install(&outsider, &name, None, None).await;
+    assert!(
+        matches!(refused, Err(app_platform::AppPlatformError::NotFound)),
+        "{refused:?}"
+    );
+    let obj = publisher.ns().artifact(&created.id.to_string());
+    let carol = outsider.subject().to_string();
+    let tuples = env.authz.read_tuples(&obj, None).await.expect("tuples");
+    assert!(tuples.iter().all(|t| t.user != carol), "{tuples:?}");
+    env.installs
+        .install(&member, &name, None, None)
+        .await
+        .expect("同じ組織の人は入れられる");
+    let of = async |c: &AuthContext| {
+        env.installs
+            .list_installed_summaries(c)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(of(&member).await, 1);
+    // 入れた人の組織が変わると、カタログから外れる。
+    let moved = ctx(&tenant, "other-org", "bob");
+    assert_eq!(of(&moved).await, 0);
+    assert!(env
+        .installs
+        .installed_versions(&moved)
+        .await
+        .unwrap()
+        .is_empty());
+
     // ── ④ yank すると掲載から消える ──
     // 取り下げの口（InstallService::yank）はコードアプリだけを扱う（D-203）。skill の登録は SQL で取り下げた形にする。
     sqlx::query("UPDATE registry_entry SET yanked = true WHERE tenant_id = $1 AND id = $2")

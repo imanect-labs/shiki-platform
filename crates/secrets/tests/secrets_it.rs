@@ -467,6 +467,36 @@ async fn grant_can_use_lets_miniapp_resolve() {
     ));
 }
 
+/// owner の権限があっても、行の組織が違えばメタも読めず、書き換え・削除もできない。同じ組織の owner はできる。
+#[tokio::test]
+async fn owner_operations_require_the_row_org() {
+    let Some(pool) = setup().await else { return };
+    let authz = Arc::new(RecordingAuthz::default());
+    let s = store(pool.clone(), authz.clone());
+    let t = tenant();
+    let alice = ctx(&t, "alice");
+    let id = create_named(&s, &alice, "org-meta", b"home-secret").await;
+    let away = alice.clone().with_org("beta");
+    let missing = |r: Result<(), SecretError>| assert!(matches!(r, Err(SecretError::NotFound)));
+    let hosts = || vec!["api.example".to_string()];
+    let value = || b"rotated-secret".to_vec();
+
+    missing(s.get_meta(&away, id, None).await.map(drop));
+    missing(s.update_binding(&away, id, hosts(), None).await.map(drop));
+    missing(s.rotate(&away, id, value(), None).await.map(drop));
+    missing(s.grant_can_use(&away, id, &away.subject(), None).await);
+    missing(s.delete(&away, id, None).await);
+
+    let meta = s.get_meta(&alice, id, None).await.unwrap();
+    assert_eq!((meta.version, meta.name.as_str()), (1, "org-meta"));
+    s.update_binding(&alice, id, hosts(), None).await.unwrap();
+    assert_eq!(
+        s.rotate(&alice, id, value(), None).await.unwrap().version,
+        2
+    );
+    s.delete(&alice, id, None).await.unwrap();
+}
+
 // --- 暗号文の行束縛（AES-256-GCM の AAD・#814） ---
 
 /// 暗号素材（平文の暗号文・nonce・包んだ DEK 一式・版）を `from` 行から `to` 行へ複製する

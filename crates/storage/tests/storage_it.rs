@@ -828,6 +828,7 @@ async fn folder_hierarchy_end_to_end() {
     assert!(page_c.items.is_empty(), "C は読めるルート子が無い");
 
     // folderA を C に viewer 共有 → C のルート一覧に folderA だけ現れる（folderB は出ない）。
+    shiki_testenv::directory::add_user(&pool, actx.tenant_id(), actx.org(), &uid_c).await;
     service
         .share_node(
             &actx,
@@ -876,6 +877,7 @@ async fn folder_hierarchy_end_to_end() {
     // deep_file だけを uid_e に viewer 共有（祖先 folderB/sub1/sub2 は未共有）。
     let uid_e = format!("ituser{}", Uuid::new_v4().simple());
     let ectx = make_ctx(&org, &uid_e);
+    shiki_testenv::directory::add_user(&pool, actx.tenant_id(), actx.org(), &uid_e).await;
     service
         .share_node(
             &actx,
@@ -915,6 +917,7 @@ async fn sharing_end_to_end() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -948,6 +951,7 @@ async fn sharing_end_to_end() {
     );
 
     // bob へ viewer 共有 → bob は読めるようになる。
+    shiki_testenv::directory::add_user(&pool, octx.tenant_id(), octx.org(), &bob).await;
     service
         .share_node(
             &octx,
@@ -1056,6 +1060,7 @@ async fn authz_tuples_do_not_cross_tenant() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -1129,6 +1134,7 @@ async fn authz_tuples_do_not_cross_tenant() {
     )
     .await
     .expect("upload in tenant A");
+    shiki_testenv::directory::add_user(&pool, ctx_a.tenant_id(), ctx_a.org(), &bob).await;
     service
         .share_node(
             &ctx_a,
@@ -1246,11 +1252,13 @@ async fn list_shares_resolves_directory_names_tenant_scoped() {
         (ShareTarget::User { id: ghost.clone() }, ShareRole::Viewer),
         (ShareTarget::Role { id: dept.clone() }, ShareRole::Editor),
     ];
+    // 名簿にいない相手は共有の口では足せないので、前からある権限として relation を直接書く。
+    let obj = octx.ns().file(&file.id.to_string());
     for (target, role) in &grants {
-        service
-            .share_node(&octx, file.id, target, *role, None)
+        authz
+            .write_tuple(&target.subject(&octx.ns()), role.relation(), &obj)
             .await
-            .expect("share");
+            .expect("tuple");
     }
 
     let shares = service
@@ -1318,6 +1326,7 @@ async fn role_sharing_end_to_end() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -1355,6 +1364,7 @@ async fn role_sharing_end_to_end() {
     );
 
     // dept ロールへ viewer 共有 → dept メンバーの bob は role 経由で読める。
+    shiki_testenv::directory::add_role(&pool, octx.tenant_id(), octx.org(), &dept).await;
     service
         .share_node(
             &octx,
@@ -1433,6 +1443,7 @@ async fn updated_by_tracks_editor() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -1452,6 +1463,7 @@ async fn updated_by_tracks_editor() {
     // AI 相当の別主体へ editor を共有し、その主体で内容更新する。
     let ai = format!("ai-agent-{}", Uuid::new_v4().simple());
     let ai_ctx = make_ctx(&org, &ai);
+    shiki_testenv::directory::add_user(&pool, actx.tenant_id(), actx.org(), &ai).await;
     service
         .share_node(
             &actx,
@@ -1969,6 +1981,7 @@ async fn name_search_filters_by_permission_and_neutralizes_wildcards() {
         .await
         .unwrap();
     assert!(page.items.is_empty(), "未共有ノードは名前検索でも見えない");
+    shiki_testenv::directory::add_user(&cx.pool, alice.tenant_id(), alice.org(), "bob").await;
     cx.service
         .share_node(
             &alice,
@@ -2577,6 +2590,7 @@ async fn purge_tenant_leaves_no_tenant_rows_anywhere() {
         .expect("upload");
 
     // 直接の共有の写し（node_direct_share・0181）にも、共有の操作で行を作る。
+    shiki_testenv::directory::add_user(&pool, ctx_a.tenant_id(), ctx_a.org(), "peer").await;
     service
         .share_node(
             &ctx_a,
@@ -3407,6 +3421,7 @@ async fn share_link_levels_end_to_end() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -3502,6 +3517,7 @@ async fn share_link_levels_end_to_end() {
     let pinned = format!("ituser{}", Uuid::new_v4().simple());
     let pctx = make_ctx(&org, &pinned);
     seed_org_member(&authz, &org, &pinned).await;
+    shiki_testenv::directory::add_user(&pool, octx.tenant_id(), octx.org(), &pinned).await;
     service
         .share_node(
             &octx,
@@ -3775,6 +3791,7 @@ async fn share_link_preserves_explicit_share() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -3800,6 +3817,7 @@ async fn share_link_preserves_explicit_share() {
     .expect("upload");
 
     // owner が member に明示 viewer 共有 → member は読める。
+    shiki_testenv::directory::add_user(&pool, octx.tenant_id(), octx.org(), &member).await;
     service
         .share_node(
             &octx,
@@ -4269,6 +4287,7 @@ async fn share_link_explicit_share_after_redeem_survives() {
     let Some(ctx) = setup().await else { return };
     let Ctx {
         service,
+        pool,
         authz,
         http,
         ..
@@ -4312,6 +4331,7 @@ async fn share_link_explicit_share_after_redeem_survives() {
         .await
         .expect("redeem");
     // 2) owner が同じ member へ明示 viewer 共有（viewer タプル＝via_link とは別 relation を張る）。
+    shiki_testenv::directory::add_user(&pool, octx.tenant_id(), octx.org(), &member).await;
     service
         .share_node(
             &octx,
@@ -5635,6 +5655,7 @@ async fn rename_tenant_rows_moves_every_table() {
         .expect("upload");
 
     // 直接の共有の写し（node_direct_share・0181）にも、共有の操作で行を作る。
+    shiki_testenv::directory::add_user(&pool, ctx_f.tenant_id(), ctx_f.org(), "peer").await;
     service
         .share_node(
             &ctx_f,

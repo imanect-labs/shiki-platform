@@ -201,6 +201,7 @@ fn ctx(tenant: &str, user: &str) -> AuthContext {
 }
 
 struct Stores {
+    pool: PgPool,
     artifacts: Arc<ArtifactStore>,
     skills: SkillStore,
     mini_apps: MiniAppStore,
@@ -210,7 +211,8 @@ fn stores(pool: PgPool, authz: Arc<dyn AuthzClient>) -> Stores {
     let artifacts = Arc::new(ArtifactStore::new(pool.clone(), authz));
     Stores {
         skills: SkillStore::new(Arc::clone(&artifacts)),
-        mini_apps: MiniAppStore::new(Arc::clone(&artifacts), pool),
+        mini_apps: MiniAppStore::new(Arc::clone(&artifacts), pool.clone()),
+        pool,
         artifacts,
     }
 }
@@ -248,6 +250,7 @@ fn app_body(title: &str, wf: Uuid, wf_version: i64) -> serde_json::Value {
 }
 
 async fn share(s: &Stores, owner: &AuthContext, app: Uuid, who: &str, role: ArtifactRole) {
+    shiki_testenv::directory::add_user(&s.pool, owner.tenant_id(), owner.org(), who).await;
     s.artifacts
         .share(
             owner,

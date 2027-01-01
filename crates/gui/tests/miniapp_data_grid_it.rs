@@ -327,6 +327,7 @@ async fn data_grid_is_evaluated_with_each_viewers_own_permissions() {
         .expect("publish");
     // ミニアプリ**本体だけ**を共有する（ビューは個別共有しない＝バンドル権限で定義を読む）。
     for who in ["bob", "carol", "dave"] {
+        shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), who).await;
         artifacts
             .share(
                 &alice,
@@ -555,6 +556,7 @@ async fn paging_does_not_resolve_the_app_again() {
         .publish(&alice, app_id, 1, None)
         .await
         .expect("publish");
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
     artifacts
         .share(
             &alice,

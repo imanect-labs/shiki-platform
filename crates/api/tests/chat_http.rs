@@ -486,6 +486,12 @@ async fn chat_thread_lifecycle_over_http() {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return;
     };
+    // 共有の相手は同じ組織の名簿にいること。
+    state
+        .directory
+        .upsert_user("bob", "default", "acme", "bob@acme.example", "Bob")
+        .await
+        .expect("seed bob");
     let (cookie, csrf) = login(&sessions, "sid-chat-1").await;
     let app = build_router(state);
 

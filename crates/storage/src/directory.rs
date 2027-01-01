@@ -75,6 +75,23 @@ pub struct DirectoryStore {
     db: PgPool,
 }
 
+/// 共有先 id の形の検証。subject 識別子（`user:<tenant>|<id>` / `role:<tenant>|<id>#member`）を壊す・
+/// 曖昧にする id を弾く。文字ポリシーの正本は [`authz::validate_local_id`]（`:`/`#`＝型/userset 区切り・
+/// `|`＝tenant 名前空間区切り・制御文字・空を拒否。単一定義・#91 M-3）。前後空白の拒否（trim で往復が変わる混乱の
+/// 防止）だけは共有 API 固有のルールとしてここで足す。
+///
+/// 相手が名簿にいるかは見ない（共有は [`DirectoryStore::ensure_shareable`]・解除はこの形の検証だけ）。
+pub fn validate_share_id(target: &ShareTarget) -> Result<(), StorageError> {
+    let (ShareTarget::User { id } | ShareTarget::Role { id }) = target;
+    if id != id.trim() {
+        return Err(StorageError::Invalid(
+            "共有先 id の前後に空白は使えません".into(),
+        ));
+    }
+    authz::validate_local_id(id)
+        .map_err(|violation| StorageError::Invalid(format!("共有先 id が不正です: {violation}")))
+}
+
 impl DirectoryStore {
     pub fn new(db: PgPool) -> Self {
         Self { db }
@@ -240,6 +257,33 @@ impl DirectoryStore {
         targets: impl IntoIterator<Item = &'a ShareTarget>,
     ) -> Result<ShareProfiles, StorageError> {
         resolve_share_profiles(&self.db, ctx, targets).await
+    }
+
+    /// 共有の相手（人・部署）が、呼ぶ人の組織の名簿にいるかを確かめる（いなければ [`StorageError::Invalid`]）。
+    ///
+    /// 共有は同じ組織の中だけ（PIT-45）。会話・アーティファクト・ファイルとフォルダの共有が、権限を書く前に呼ぶ。
+    /// 共有の解除では呼ばない（名簿から消えた相手の権限も外せるように）。id の形も確かめる（[`validate_share_id`]）。
+    pub async fn ensure_shareable(
+        &self,
+        ctx: &AuthContext,
+        target: &ShareTarget,
+    ) -> Result<(), StorageError> {
+        validate_share_id(target)?;
+        let (exists, missing) = match target {
+            ShareTarget::User { id } => (
+                self.user_exists(ctx, id).await?,
+                "共有先のユーザーが見つかりません",
+            ),
+            ShareTarget::Role { id } => (
+                self.role_exists(ctx, id).await?,
+                "共有先の部署（ロール）が見つかりません",
+            ),
+        };
+        if exists {
+            Ok(())
+        } else {
+            Err(StorageError::Invalid(missing.into()))
+        }
     }
 
     /// ユーザーがテナント（＋ org）内に存在するか（Task 9.2 の user 参照整合検証）。
@@ -536,5 +580,27 @@ mod tests {
     fn escape_like_neutralizes_wildcards() {
         assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
         assert_eq!(escape_like("plain"), "plain");
+    }
+
+    #[test]
+    fn validate_share_id_rejects_bad_ids() {
+        // user / role とも同一ルール。正常系（role は AD group 由来の `/` を含んでも可）。
+        assert!(validate_share_id(&ShareTarget::User { id: "alice".into() }).is_ok());
+        assert!(validate_share_id(&ShareTarget::Role { id: "sales".into() }).is_ok());
+        assert!(validate_share_id(&ShareTarget::Role {
+            id: "sales/team-1".into()
+        })
+        .is_ok());
+        // 異常系（`|`＝tenant 区切りも拒否）。
+        for bad in ["", " alice", "alice ", "a:b", "a#member", "a|b", "bad\nid"] {
+            assert!(
+                validate_share_id(&ShareTarget::User { id: bad.into() }).is_err(),
+                "user should reject {bad:?}"
+            );
+            assert!(
+                validate_share_id(&ShareTarget::Role { id: bad.into() }).is_err(),
+                "role should reject {bad:?}"
+            );
+        }
     }
 }

@@ -148,7 +148,9 @@ async fn makers_see_each_recipient_and_users_see_their_own_gaps() {
         });
         let app = e.mini_apps.create(&alice, "経費", &body, SaveMode::Draft, None).await.expect("app").id;
         e.mini_apps.publish(&alice, app, 1, None).await.expect("publish");
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "bob").await;
         e.artifacts.share(&alice, app, &user("bob"), ArtifactRole::Viewer, None).await.expect("share");
+        shiki_testenv::directory::add_role(&db, alice.tenant_id(), alice.org(), "keiri").await;
         e.artifacts
             .share(&alice, app, &ShareTarget::Role { id: "keiri".into() }, ArtifactRole::Viewer, None)
             .await
@@ -241,6 +243,7 @@ async fn makers_see_each_recipient_and_users_see_their_own_gaps() {
 
         // 相手を書けるのは持ち主だけ。共同編集者（editor）は相手ごとの結果を受け取れない。
         let ed = ctx(&t, "ed");
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "ed").await;
         e.artifacts.share(&alice, app, &user("ed"), ArtifactRole::Editor, None).await.unwrap();
         e.checker().require_maker(&ed, app, ArtifactKind::MiniApp, None).await.expect("editor は作る人");
         assert!(e.checker().subjects_for(&ed, app, None, None).await.unwrap().is_none());
@@ -343,7 +346,9 @@ async fn makers_learn_others_access_only_to_what_they_own() {
             .await
             .unwrap()
             .id;
+        shiki_testenv::directory::add_user(&db, bob.tenant_id(), bob.org(), "carol").await;
         e.artifacts.share(&bob, wf, &user("carol"), ArtifactRole::Viewer, None).await.unwrap();
+        shiki_testenv::directory::add_role(&db, bob.tenant_id(), bob.org(), "jinji").await;
         e.artifacts
             .share(&bob, wf, &ShareTarget::Role { id: "jinji".into() }, ArtifactRole::Viewer, None)
             .await
@@ -421,6 +426,7 @@ async fn unavailable_parts_and_shared_workflows() {
         });
         let app = e.mini_apps.create(&alice, "経費", &body, SaveMode::Draft, None).await.unwrap().id;
         e.mini_apps.publish(&alice, app, 1, None).await.unwrap();
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "bob").await;
         e.artifacts.share(&alice, app, &user("bob"), ArtifactRole::Viewer, None).await.unwrap();
         e.artifacts.delete(&alice, gone, None).await.expect("delete");
 
@@ -444,6 +450,7 @@ async fn unavailable_parts_and_shared_workflows() {
 
         // ワークフローそのもの（共有されたワークフロー）: 部品の名前は持たない。
         let parts = [gui::workflow_needs(&workflow_engine::WorkflowIr::from_json(&ir).unwrap())];
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "bob").await;
         e.artifacts.share(&alice, wf, &user("bob"), ArtifactRole::Viewer, None).await.unwrap();
         let subjects = e.checker().subjects_for(&alice, wf, None, None).await.unwrap().unwrap();
         let report = e.checker().report(&alice, 1, &parts, Some(&subjects.0)).await.unwrap();
@@ -525,6 +532,7 @@ async fn needs_on_some_paths_do_not_block_buttons() {
         });
         let app = e.mini_apps.create(&alice, "経費", &body, SaveMode::Draft, None).await.unwrap().id;
         e.mini_apps.publish(&alice, app, 1, None).await.unwrap();
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "bob").await;
         e.artifacts.share(&alice, app, &user("bob"), ArtifactRole::Viewer, None).await.unwrap();
 
         // 使う人: 必ず通る追加は足りるので、ボタンは止まらない（高額の確認・失敗の記録の権限は問わない。失敗の記録は
@@ -607,6 +615,7 @@ async fn blocks_beyond_the_check_are_reported_to_makers() {
         });
         let app = e.mini_apps.create(&alice, "集計", &body, SaveMode::Draft, None).await.unwrap().id;
         e.mini_apps.publish(&alice, app, 1, None).await.unwrap();
+        shiki_testenv::directory::add_user(&db, alice.tenant_id(), alice.org(), "bob").await;
         e.artifacts.share(&alice, app, &user("bob"), ArtifactRole::Viewer, None).await.unwrap();
 
         let (v, parts) = e.mini_apps.part_needs(&alice, app, None, "access_check", None).await.unwrap();

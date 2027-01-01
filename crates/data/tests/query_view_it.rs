@@ -517,4 +517,17 @@ async fn saved_view_reevaluates_per_viewer() {
     let b_items = b.items.unwrap();
     assert_eq!(b_items.len(), 1);
     assert_eq!(b_items[0].data["owner_ref"], json!("bob"));
+
+    // ビューの定義は、権限があっても行の組織が違えば読めない（実行も書き換えも）。
+    let body = views.get(&alice, view_id, None, None).await.unwrap().1;
+    for who in [&alice, &bob] {
+        let away = who.clone().with_org("beta");
+        let missing = |r: Result<(), data::DataError>| {
+            assert!(matches!(r, Err(data::DataError::NotFound)), "{r:?}");
+        };
+        missing(views.get(&away, view_id, None, None).await.map(drop));
+        missing(views.run(&away, view_id, None, None).await.map(drop));
+        let updated = views.update(&away, view_id, &body, None, None).await;
+        missing(updated.map(drop));
+    }
 }

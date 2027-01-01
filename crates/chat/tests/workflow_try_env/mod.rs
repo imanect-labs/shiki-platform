@@ -170,6 +170,8 @@ impl Env {
             ("bob", ArtifactRole::Editor),
             ("carol", ArtifactRole::Viewer),
         ] {
+            shiki_testenv::directory::add_user(&self.pool, &self.tenant, self.alice.org(), who)
+                .await;
             self.artifacts
                 .share(
                     &self.alice,
@@ -406,6 +408,7 @@ impl Env {
 
     /// alice の会話を利用者 `id` に共有する。
     pub async fn share(&self, thread_id: Uuid, id: &str, role: ThreadRole) {
+        shiki_testenv::directory::add_user(&self.pool, &self.tenant, self.alice.org(), id).await;
         self.chat
             .share_thread(
                 &self.alice,

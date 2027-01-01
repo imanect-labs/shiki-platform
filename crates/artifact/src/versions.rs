@@ -38,13 +38,14 @@ impl ArtifactStore {
         // current_version の加算が単一の正（同時追記は行ロックで直列化される）。
         let new_version: Option<i64> = sqlx::query_scalar(
             "UPDATE artifact SET current_version = current_version + 1, updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
+             WHERE tenant_id = $1 AND org = $4 AND id = $2 AND deleted_at IS NULL \
                AND ($3::bigint IS NULL OR current_version = $3) \
              RETURNING current_version",
         )
         .bind(ctx.tenant_id())
         .bind(id)
         .bind(expected_version)
+        .bind(ctx.org())
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -54,10 +55,11 @@ impl ArtifactStore {
             // （呼ぶ人は editor を確かめてある・API は「ほかの人が先に保存した」の 409 にする・GAP-41）。
             let current: Option<(String, i64)> = sqlx::query_as(
                 "SELECT kind, current_version FROM artifact \
-                 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+                 WHERE tenant_id = $1 AND org = $3 AND id = $2 AND deleted_at IS NULL",
             )
             .bind(ctx.tenant_id())
             .bind(id)
+            .bind(ctx.org())
             .fetch_optional(&self.db)
             .await
             .map_err(map_db)?;
@@ -163,11 +165,12 @@ impl ArtifactStore {
              FROM artifact a \
              LEFT JOIN artifact_version v \
                ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = $3 \
-             WHERE a.tenant_id = $1 AND a.id = $2 AND a.deleted_at IS NULL",
+             WHERE a.tenant_id = $1 AND a.org = $4 AND a.id = $2 AND a.deleted_at IS NULL",
         )
         .bind(ctx.tenant_id())
         .bind(id)
         .bind(version)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -219,11 +222,13 @@ impl ArtifactStore {
             "SELECT v.body, v.created_by, v.created_at FROM artifact_version v \
              WHERE v.tenant_id = $1 AND v.artifact_id = $2 AND v.version = $3 \
                AND EXISTS (SELECT 1 FROM artifact a \
-                           WHERE a.tenant_id = $1 AND a.id = $2 AND a.deleted_at IS NULL)",
+                           WHERE a.tenant_id = $1 AND a.org = $4 AND a.id = $2 \
+                             AND a.deleted_at IS NULL)",
         )
         .bind(ctx.tenant_id())
         .bind(component_id)
         .bind(version)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -265,13 +270,14 @@ impl ArtifactStore {
             "SELECT v.body, v.created_by, v.created_at FROM artifact_version v \
              WHERE v.tenant_id = $1 AND v.artifact_id = $2 AND v.version = $3 \
                AND EXISTS (SELECT 1 FROM artifact a \
-                           WHERE a.tenant_id = $1 AND a.id = $2 AND a.kind = $4 \
+                           WHERE a.tenant_id = $1 AND a.org = $5 AND a.id = $2 AND a.kind = $4 \
                              AND a.deleted_at IS NULL)",
         )
         .bind(ctx.tenant_id())
         .bind(id)
         .bind(version)
         .bind(kind.as_str())
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -315,11 +321,13 @@ impl ArtifactStore {
             "SELECT v.version, v.created_by, v.created_at FROM artifact_version v \
              WHERE v.tenant_id = $1 AND v.artifact_id = $2 \
                AND EXISTS (SELECT 1 FROM artifact a \
-                           WHERE a.tenant_id = $1 AND a.id = $2 AND a.deleted_at IS NULL) \
+                           WHERE a.tenant_id = $1 AND a.org = $3 AND a.id = $2 \
+                             AND a.deleted_at IS NULL) \
              ORDER BY v.version DESC",
         )
         .bind(ctx.tenant_id())
         .bind(id)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;

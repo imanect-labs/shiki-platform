@@ -558,6 +558,7 @@ async fn share_list_and_unshare_thread() {
 
     // create_thread が owner タプルを 1 件書いている（共有前の初期状態）。
     let target = ShareTarget::User { id: "bob".into() };
+    shiki_testenv::directory::add_user(&pool, c.tenant_id(), c.org(), "bob").await;
     store
         .share_thread(&c, thread.id, &target, ThreadRole::Viewer, None)
         .await
@@ -616,6 +617,7 @@ async fn share_thread_propagates_workspace_editor() {
 
     let bob = ShareTarget::User { id: "bob".into() };
     let bob_subject = bob.subject(&c.ns()).to_string();
+    shiki_testenv::directory::add_user(&pool, c.tenant_id(), c.org(), "bob").await;
     store
         .share_thread(&c, thread.id, &bob, ThreadRole::Editor, None)
         .await
@@ -628,6 +630,7 @@ async fn share_thread_propagates_workspace_editor() {
     // viewer 共有はフォルダへ伝播しない（自律 run を起こせないため）。
     let carol = ShareTarget::User { id: "carol".into() };
     let carol_subject = carol.subject(&c.ns()).to_string();
+    shiki_testenv::directory::add_user(&pool, c.tenant_id(), c.org(), "carol").await;
     store
         .share_thread(&c, thread.id, &carol, ThreadRole::Viewer, None)
         .await
@@ -664,6 +667,7 @@ async fn backfill_grants_workspace_to_thread_members() {
     // ワークスペース作成**前**に editor 共有（この時点ではフォルダが無く伝播されない）。
     let bob = ShareTarget::User { id: "bob".into() };
     let bob_subject = bob.subject(&c.ns()).to_string();
+    shiki_testenv::directory::add_user(&pool, c.tenant_id(), c.org(), "bob").await;
     store
         .share_thread(&c, thread.id, &bob, ThreadRole::Editor, None)
         .await

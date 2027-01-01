@@ -1096,6 +1096,28 @@ async fn install_import_uninstall_over_http() {
     }
     set_org("acme").await;
 
+    // マニフェストとバンドルの口は、行の組織が違えば 404。同じ組織に戻すと通る。
+    for (org, want) in [("beta", StatusCode::NOT_FOUND), ("acme", StatusCode::OK)] {
+        sqlx::query("UPDATE artifact SET org = $1 WHERE tenant_id = 'default' AND id = $2::uuid")
+            .bind(org)
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (method, path, body) in [("GET", "", ""), ("POST", "/bundle", "<html></html>")] {
+            let req = Request::builder()
+                .method(method)
+                .uri(format!("/apps/manifests/{id}{path}"))
+                .header(COOKIE, cookie)
+                .header("x-csrf-token", "csrf")
+                .header("content-type", "text/html")
+                .body(Body::from(body))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), want, "{method} {path} {org}");
+        }
+    }
+
     // アンインストール → 204。
     let resp = app.clone().oneshot(delete()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);

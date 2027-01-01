@@ -22,10 +22,10 @@ chrono.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 # DTO を単一定義し api 層に手書きミラーを作らない（codegen が正）。
 utoipa.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 shiki-testenv.workspace = true
-tokio.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true
 

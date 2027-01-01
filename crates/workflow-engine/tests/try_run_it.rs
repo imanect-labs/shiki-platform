@@ -135,6 +135,13 @@ impl Env {
             ("bob", ArtifactRole::Editor),
             ("carol", ArtifactRole::Viewer),
         ] {
+            shiki_testenv::directory::add_user(
+                &self.pool,
+                self.alice.tenant_id(),
+                self.alice.org(),
+                who,
+            )
+            .await;
             self.artifacts
                 .share(
                     &self.alice,

@@ -77,6 +77,7 @@ fn install_noop_global_subscriber() {
 /// `share_state` は、最上位とフォルダの中身の一覧だけに付く（単体の取得・名前の検索には項目ごと無い）。
 async fn assert_share_state_fields(
     app: &axum::Router,
+    pool: &sqlx::PgPool,
     service: &storage::StorageService,
     ctx: &AuthContext,
     folder: &storage::Node,
@@ -97,6 +98,7 @@ async fn assert_share_state_fields(
     assert_eq!(item["id"], folder.id.to_string());
     assert_eq!(item["share_state"], "none");
     assert_eq!(first(&inside).await["share_state"], "none");
+    shiki_testenv::directory::add_user(pool, ctx.tenant_id(), ctx.org(), "bob").await;
     service
         .share_node(
             ctx,
@@ -219,7 +221,7 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
     state.storage = service.clone();
     state.directory = Arc::new(storage::DirectoryStore::new(pool.clone()));
     let app = build_router(state);
-    assert_share_state_fields(&app, &service, &ctx, &folder, file_id).await;
+    assert_share_state_fields(&app, &pool, &service, &ctx, &folder, file_id).await;
 
     // 本番の既定 EnvFilter（`info,...`）と同じく INFO 以上だけを数える。
     install_noop_global_subscriber();

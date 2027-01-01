@@ -540,7 +540,8 @@ impl ChatStore {
 
     /// スレッドへの relation を要求し、FGA object を返す（不足は監査 deny＋Forbidden）。
     ///
-    /// 削除済みのスレッドは relation があっても NotFound（共有タプルは残るため、ここで閉じる。
+    /// 削除済みのスレッドと、行の組織が `ctx.org()` と違うスレッド（組織はテナントの中の隔離の境界・PIT-45）は、
+    /// relation があっても NotFound（共有タプルは残るため、ここで閉じる。
     /// メッセージ・ストリーム・投稿・共有などスレッド配下の全操作がこの関数を通る）。
     pub(super) async fn require_thread(
         &self,
@@ -566,10 +567,11 @@ impl ChatStore {
         let alive = async {
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM thread \
-                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL)",
+                 WHERE id = $1 AND tenant_id = $2 AND org = $3 AND deleted_at IS NULL)",
             )
             .bind(thread_id)
             .bind(ctx.tenant_id())
+            .bind(ctx.org())
             .fetch_one(&self.db)
             .await
             .map_err(map_db)

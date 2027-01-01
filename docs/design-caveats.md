@@ -627,6 +627,14 @@ skillex 境界（§4.1.1, PIT-26〜29。2026-09-29 に共有プレーン廃止�
   [PIT-46](#-pit-46-テナント跨ぎ閲覧共有authenticated-audienceの安全包絡340-系) に設計を分離した。
 - **単一定義**: 「org＝テナント内の隔離境界」を org 境界ポリシーの単一定義とする。新しいデータ経路
   （直接オープン／RAG／構造化データ／エクスポート）は必ず `org = ctx.org AND tenant_id` で絞る。
+- **読み書きの決まり**: 会話・アーティファクト（ワークフロー・スキル・ミニアプリ・マニフェスト・保存ビュー・状態の進め方）・
+  シークレット・ファイルとフォルダは、OpenFGA の relation に加えて、**行の組織が `ctx.org()` と同じときだけ**読み書きできる。
+  relation があっても組織が違えば 404。relation が無い人への応答（403 か 404）は変えない。組織を移った人は、前の組織で
+  自分が作ったものも開けない。この判定は各ストアのチョークポイント（`ChatStore::require_thread`・`ArtifactStore::allows` /
+  `require_relation`・`SecretStore::require`・`StorageService::load_node`）に置き、OpenFGA だけを直接問わない。
+- **共有の決まり**: 共有は同じ組織の中だけ。相手（人・部署）が呼ぶ人の組織の名簿（`directory_user`・`directory_role`）に
+  いなければ 400 で断り、relation を書かない（`DirectoryStore::ensure_shareable`。表は `DataStore::validate_share_target`）。
+  解除は名簿を見ない（名簿から消えた相手の relation も外せるように）。
 - **受け入れ条件（充足）**: `rag::search_authz_it::hydrate_drops_cross_org_chunk`（別 org の直接 viewer を
   持つユーザーが pre/post-filter を通っても hydrate の org 述語で 0 件になることを実 OpenFGA で検証）。
 - **完全性（#377・大幅緩和／完全解消ではない）**: org は依然として pre-filter（`readable_set` のタグ／
