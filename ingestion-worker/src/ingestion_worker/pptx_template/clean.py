@@ -45,6 +45,7 @@ def keep_only(prs: Any, slide: Any) -> None:
             root.remove(el)
     _drop(prs.part.rels, lambda rel: _kind(rel) not in _KEPT_PRESENTATION_RELS)
     slide._element.attrib.pop("show", None)  # noqa: SLF001
+    _drop_marked_layouts(prs, slide)
     for master in prs.slide_masters:
         for part in (master.part, *(layout.part for layout in master.slide_layouts)):
             _clean_part(part)
@@ -66,9 +67,47 @@ def keep_only(prs: Any, slide: Any) -> None:
     )
 
 
+def _drop_marked_layouts(prs: Any, slide: Any) -> None:
+    """このページが使わないレイアウトとマスターのうち、`{{` の残るものを落とす。
+
+    使っているものに `{{` があれば、読むときに見本の誤りとして断っている。使わないものは
+    ほかのページ用なので、誤りとはせずに落とす。無いものは、ページを足すときに使えるよう残す。
+    """
+    used = slide.slide_layout
+    for master in list(prs.slide_masters):
+        mine = master.part is used.slide_master.part
+        whole = not mine and _has_mark(master.part)
+        for layout in list(master.slide_layouts):
+            if layout.part is not used.part and (whole or _has_mark(layout.part)):
+                master.slide_layouts.remove(layout)
+        if not mine and len(master.slide_layouts) == 0:
+            for item in list(prs.part._element.find(qn("p:sldMasterIdLst"))):  # noqa: SLF001
+                rid = item.get(qn("r:id"))
+                if prs.part.related_part(rid) is master.part:
+                    item.getparent().remove(item)
+                    prs.part.rels.pop(rid)
+
+
+def _has_mark(part: Any) -> bool:
+    root = part._element  # noqa: SLF001
+    return (
+        any("{{" in "".join(t.text or "" for t in p.iter(qn("a:t"))) for p in root.iter(qn("a:p")))
+        or any("{{" in value for el in root.iter() for value in el.attrib.values())
+        or any(
+            b"{{" in rel.target_part.blob
+            for rel in part.rels.values()
+            if not rel.is_external and ("diagram" in rel.reltype or _kind(rel) == "chart")
+        )
+    )
+
+
 def _clean_part(part: Any) -> None:
     """ページ・レイアウト・マスターから、ほかのページへの参照と付随する情報を落とす。"""
     root = part._element  # noqa: SLF001
+    for props in root.iter(qn("p:cNvPr")):
+        for name in ("descr", "title"):
+            if "{{" in props.get(name, ""):
+                del props.attrib[name]
     for el in list(root.iter(qn("p:custDataLst"))):
         el.getparent().remove(el)
     jumps = {rid for rid, rel in part.rels.items() if _kind(rel) == "slide"}

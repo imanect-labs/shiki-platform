@@ -14,7 +14,7 @@ from pptx.oxml.ns import nsdecls, qn
 
 from . import measure
 from .clean import drop_animation_of, keep_only
-from .images import clean_images
+from .images import clean_images, keep_png_colour
 from .inherit import EMU_PER_PT, TextContext, text_box
 from .measure import Box
 from .model import (
@@ -598,8 +598,11 @@ def _read_picture(data: bytes) -> tuple[bytes, tuple[int, int]] | str:
             kind = image.format if plain else "JPEG"
             upright = ImageOps.exif_transpose(image)
             out = io.BytesIO()
-            upright.save(out, kind, **({"quality": 92} if kind == "JPEG" else {}))
-            return out.getvalue(), upright.size
+            # 色の情報を引き継ぐ（落とすと、広い色域の写真の色が変わる）。
+            icc = image.info.get("icc_profile")
+            upright.save(out, kind, icc_profile=icc, **({"quality": 92} if kind == "JPEG" else {}))
+            made = out.getvalue()
+            return keep_png_colour(data, made) if kind == "PNG" else made, upright.size
     except Exception:  # 壊れた画像の失敗の仕方は形式ごとに違う。どれも「読めない」で足りる。
         return "png か jpeg として読めない"
 

@@ -425,3 +425,14 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
 `174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
 （`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
+
+## 9. 承認の照合の変更（2027-01・migration なし）
+
+承認の台帳 `run_approval.tool_call_id` に入る値が、呼び出しの ID から「呼び出しの ID#入力のハッシュ」に変わる。表の形は
+変わらない。新旧の server を混ぜて動かすと、**新しい server が出した承認の要求を古い server が受けたとき**、画面では受け付けた
+ように見えて実行されず、30 分で却下になる。ハッシュの無い決定を受け入れると前の承認の使い回しが戻るため、コードでは救わない。
+
+- 更新は、古い server を全部止めてから新しい server を起動する（1 台の構成なら、ふつうの入れ替えでよい）
+- 混ぜて入れ替えたときは、入れ替えが終わった後に、承認待ちの会話の画面を再読み込みして承認を押し直す
+- 更新の前から承認待ちだった実行は、新しい server が引き継いで承認を求め直す
+- 切り戻しも同じ。古い server は新しい形の決定を読まないので、承認を求め直す

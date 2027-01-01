@@ -169,6 +169,8 @@ impl ChatStore {
                 metadata: json!({
                     "tool_call_id": tool_call_id,
                     "tool_name": tool_name,
+                    // 同じ ID の呼び出しでも、どの中身への決定かを台帳と突き合わせられるようにする。
+                    "input_sha256": pending.as_ref().and_then(|p| p.get("input_sha256")),
                     "decision": decision,
                     "accepted": inserted.rows_affected() == 1,
                 }),

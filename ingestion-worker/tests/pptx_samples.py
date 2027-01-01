@@ -1,14 +1,17 @@
 """テスト用の見本を、その場で組み立てる（題材はどれも架空）。"""
 
 import base64
+import copy
 import io
 import zipfile
 
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
-from pptx.oxml.ns import nsdecls
+from pptx.oxml.ns import nsdecls, qn
 from pptx.util import Mm, Pt
 
 PAPERS = {"a4-portrait": (210, 297), "a4-landscape": (297, 210), "wide": (338.667, 190.5)}
@@ -110,3 +113,29 @@ def repack(data: bytes, change=None, add=None) -> bytes:
         for name, blob in (add or {}).items():
             dst.writestr(name, blob)
     return out.getvalue()
+
+
+def add_master(prs, text: str) -> None:
+    """マスターを 1 つ足す（最初のマスターとレイアウト 1 つの写し）。`text` はマスターに書く。"""
+    package, main = prs.part.package, prs.part
+    source = prs.slide_masters[0]
+    kinds = {"layout": source.slide_layouts[5].part, "master": source.part}
+    layout, master = (
+        type(part).load(PackURI(f"/ppt/{uri}"), part.content_type, package, part.blob)
+        for part, uri in (
+            (kinds["layout"], "slideLayouts/slideLayout90.xml"),
+            (kinds["master"], "slideMasters/slideMaster90.xml"),
+        )
+    )
+    layout.relate_to(master, RT.SLIDE_MASTER)
+    ids = master._element.find(qn("p:sldLayoutIdLst"))
+    for item in list(ids)[1:]:
+        ids.remove(item)
+    ids[0].set(qn("r:id"), master.relate_to(layout, RT.SLIDE_LAYOUT))
+    ids[0].set("id", "2147483900")
+    master.relate_to(source.part.part_related_by(RT.THEME), RT.THEME)
+    master.slide_master.placeholders[0].text_frame.text = text
+    entry = copy.deepcopy(main._element.find(qn("p:sldMasterIdLst"))[0])
+    entry.set("id", "2147483899")
+    entry.set(qn("r:id"), main.relate_to(master, RT.SLIDE_MASTER))
+    main._element.find(qn("p:sldMasterIdLst")).append(entry)

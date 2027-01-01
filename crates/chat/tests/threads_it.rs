@@ -2215,14 +2215,17 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
             .unwrap()
             .fencing_token
     };
-    let approver = |fencing| {
+    let approver = |fencing, max_wait: u64| {
         DbApprover::new(
             store.clone(),
             run_id,
             fencing,
             Arc::new(AtomicBool::new(false)),
         )
-        .with_timing(StdDuration::from_millis(20), StdDuration::from_millis(600))
+        .with_timing(
+            StdDuration::from_millis(20),
+            StdDuration::from_millis(max_wait),
+        )
     };
     let submit =
         || store.submit_approval(&c, thread.id, run_id, "call_0", "pptx.create", true, None);
@@ -2230,33 +2233,41 @@ async fn an_approval_is_not_reused_for_a_changed_input() {
     let new = serde_json::json!({ "values": [{ "name": "件数", "value": "6" }] });
     let yes = agent_core::ApprovalDecision::Approved;
 
-    let first = approver(claim().await);
-    let (decision, ()) = tokio::join!(first.decide("call_0", "pptx.create", &old), async {
-        while store.pending_approval(run_id).await.unwrap().is_none() {
-            tokio::time::sleep(StdDuration::from_millis(5)).await;
+    // 承認を待つ側と答える側を同時に進める。待つ側が先に終わったら、答える側を待ち続けずに落とす。
+    let (ledger, submit) = (&store, &submit);
+    let answer = |approver: DbApprover, input: serde_json::Value| async move {
+        let asked = async {
+            while ledger.pending_approval(run_id).await.unwrap().is_none() {
+                tokio::time::sleep(StdDuration::from_millis(5)).await;
+            }
+            assert!(submit().await.unwrap());
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            decision = approver.decide("call_0", "pptx.create", &input) => decision,
+            () = asked => unreachable!(),
         }
-        assert!(submit().await.unwrap());
-    });
-    assert_eq!(decision, yes);
+    };
+    let first = approver(claim().await, 20_000);
+    assert_eq!(answer(first, old.clone()).await, yes);
     assert!(
         !submit().await.unwrap(),
         "二重に送っても、決定済みとして受ける"
     );
 
     // 再起動: 同じ ID で、同じ中身ならそのまま続け、違う中身なら決定を待つ（誰も答えなければ却下）。
-    let resumed = approver(claim().await);
+    assert_eq!(
+        store.poll_approval(run_id, "call_0", &new).await.unwrap(),
+        None,
+        "変わった中身への決定は、まだ無い"
+    );
+    let resumed = approver(claim().await, 300);
     assert_eq!(resumed.decide("call_0", "pptx.create", &old).await, yes);
     assert_eq!(
         resumed.decide("call_0", "pptx.create", &new).await,
         agent_core::ApprovalDecision::Rejected
     );
     // 新しい中身を承認すれば進む。
-    let again = approver(claim().await);
-    let (decision, ()) = tokio::join!(again.decide("call_0", "pptx.create", &new), async {
-        while store.pending_approval(run_id).await.unwrap().is_none() {
-            tokio::time::sleep(StdDuration::from_millis(5)).await;
-        }
-        assert!(submit().await.unwrap());
-    });
-    assert_eq!(decision, yes);
+    let again = approver(claim().await, 20_000);
+    assert_eq!(answer(again, new.clone()).await, yes);
 }

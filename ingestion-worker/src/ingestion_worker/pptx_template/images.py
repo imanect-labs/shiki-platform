@@ -4,6 +4,9 @@
 """
 
 import io
+import re
+import zlib
+from collections.abc import Iterator
 from typing import Any
 
 from PIL import Image
@@ -13,8 +16,13 @@ _PNG_HEAD = b"\x89PNG\r\n\x1a\n"
 # 表示に要る PNG の部品。ほか（文字・時刻・EXIF など）は落とす。
 _PNG_KEPT = {
     b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
-    b"pHYs", b"bKGD",
+    b"pHYs", b"bKGD", b"cICP", b"mDCV", b"cLLI",
 }  # fmt: skip
+
+
+_PNG_COLOUR = (b"gAMA", b"cHRM", b"sRGB", b"cICP")
+# 画素の並びの中で、次の区切りの始まり（`FF 00` と RSTn は画素の一部）。
+_JPEG_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7]", re.DOTALL)
 
 
 def clean_images(prs: Any) -> list[str]:
@@ -44,17 +52,40 @@ def strip(blob: bytes) -> bytes | None:
 
 
 def _strip_png(blob: bytes) -> bytes:
-    out, at = bytearray(_PNG_HEAD), len(_PNG_HEAD)
-    while True:
+    chunks = list(_png_chunks(blob))
+    exif = next((raw[8:-4] for kind, raw in chunks if kind == b"eXIf"), b"")
+    turned = _only_orientation(exif)
+    out = bytearray(_PNG_HEAD)
+    for kind, raw in chunks:
+        if kind in _PNG_KEPT:
+            out += raw
+        if kind == b"IHDR" and turned:
+            out += _png_chunk(b"eXIf", turned.removeprefix(b"Exif\0\0"))
+    return bytes(out)
+
+
+def _png_chunks(blob: bytes) -> Iterator[tuple[bytes, bytes]]:
+    """部品の種類と中身（長さと検査の値も含む）を、終わりの印まで順に返す。後ろに足された物は返さない。"""
+    at, kind = len(_PNG_HEAD), b""
+    while kind != b"IEND":
         size, kind = int.from_bytes(blob[at : at + 4], "big"), blob[at + 4 : at + 8]
         end = at + 12 + size
         if len(kind) != 4 or end > len(blob):
             raise ValueError("png")
-        if kind in _PNG_KEPT:
-            out += blob[at:end]
+        yield kind, blob[at:end]
         at = end
-        if kind == b"IEND":  # この後ろに足された物は捨てる。
-            return bytes(out)
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    crc = zlib.crc32(kind + body).to_bytes(4, "big")
+    return len(body).to_bytes(4, "big") + kind + body + crc
+
+
+def keep_png_colour(original: bytes, saved: bytes) -> bytes:
+    """画素を並べ直して保存した PNG に、元の色の見え方の指定を戻す（保存では引き継がれない）。"""
+    colour = b"".join(raw for kind, raw in _png_chunks(original) if kind in _PNG_COLOUR)
+    head = len(_PNG_HEAD) + 25  # 印と IHDR
+    return saved[:head] + colour + saved[head:]
 
 
 def _strip_jpeg(blob: bytes) -> bytes:
@@ -75,9 +106,14 @@ def _strip_jpeg(blob: bytes) -> bytes:
             raise ValueError("jpeg")
         body = blob[at + 4 : end]
         if marker == 0xDA:  # 画素。次の区切りまでをそのまま写す。
-            while not (blob[end] == 0xFF and blob[end + 1] not in (0, *range(0xD0, 0xD8))):
-                end += 1
-        if _needed(marker, body):
+            found = _JPEG_MARKER.search(blob, end)
+            if found is None:
+                raise ValueError("jpeg")
+            end = found.start()
+        if marker == 0xE0 and body.startswith(b"JFIF\0") and len(body) >= 14:
+            # 解像度だけを残し、縮小画像は落とす。
+            out += b"\xff\xe0\x00\x10" + body[:12] + b"\0\0"
+        elif _needed(marker, body):
             out += blob[at:end]
         at = end
 
@@ -87,23 +123,32 @@ def _needed(marker: int, body: bytes) -> bool:
         return False
     if not 0xE0 <= marker <= 0xEF:
         return True
-    # JFIF（解像度）・ICC（色）・Adobe（色の並び）だけを残す。縮小画像を抱えた JFIF は落とす。
-    if marker == 0xE0:
-        return body.startswith(b"JFIF\0") and body[12:14] == b"\0\0"
+    # ICC（色）・Adobe（色の並び）だけを残す。
     return (marker == 0xE2 and body.startswith(b"ICC_PROFILE\0")) or (
         marker == 0xEE and body.startswith(b"Adobe")
     )
 
 
 def _orientation(blob: bytes) -> bytes | None:
-    """向きの印だけを持つ EXIF（まっすぐなら None）。"""
+    """JPEG の、向きの印だけを持つ EXIF（まっすぐなら None）。"""
     try:
         with Image.open(io.BytesIO(blob), formats=["JPEG", "MPO"]) as image:
-            value = image.getexif().get(_ORIENTATION, 1)
+            return _only_orientation(image.info.get("exif", b""))
     except Exception:  # 読めない EXIF は無いものとして扱う（どのみち落とす）。
+        return None
+
+
+def _only_orientation(raw: bytes) -> bytes | None:
+    if not raw:
+        return None
+    exif = Image.Exif()
+    try:
+        exif.load(raw)
+        value = exif.get(_ORIENTATION, 1)
+    except Exception:
         return None
     if value not in range(2, 9):
         return None
-    exif = Image.Exif()
-    exif[_ORIENTATION] = value
-    return exif.tobytes()
+    only = Image.Exif()
+    only[_ORIENTATION] = value
+    return only.tobytes()

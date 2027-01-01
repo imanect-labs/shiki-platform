@@ -6,10 +6,11 @@ import io
 import random
 import re
 import zipfile
+import zlib
 
 import pytest
 from lxml import etree
-from PIL import Image, ImageCms
+from PIL import Image, ImageChops, ImageCms, ImageOps
 from PIL.PngImagePlugin import PngInfo
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE
@@ -18,7 +19,18 @@ from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Mm, Pt
-from pptx_samples import PAPERS, b64, box, describe, png, repack, save, section_list, template
+from pptx_samples import (
+    PAPERS,
+    add_master,
+    b64,
+    box,
+    describe,
+    png,
+    repack,
+    save,
+    section_list,
+    template,
+)
 
 from ingestion_worker.pptx_template import images, measure, routes
 from ingestion_worker.settings import get_settings
@@ -663,10 +675,135 @@ def test_pictures_carry_no_personal_information(client, kind, orientation):
         with Image.open(io.BytesIO(shapes["飾り"].image.blob)) as after:
             assert after.tobytes() == before.tobytes()
             assert after.info["dpi"] == pytest.approx(before.info["dpi"], abs=0.1)
-            if kind == "JPEG":
-                assert after.getexif().get(0x0112, 1) == orientation
+            assert after.getexif().get(0x0112, 1) == orientation
     with Image.open(io.BytesIO(shapes["絵:picture"].image.blob)) as placed:
         assert placed.size == ((80, 40) if orientation == 1 else (40, 80))
+
+
+def _wide_profile() -> bytes:
+    """sRGB と違う色になる ICC プロファイル（赤と緑の元の値を入れ替える）。"""
+    raw = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    at = {bytes(raw[132 + 12 * i : 136 + 12 * i]): 132 + 12 * i for i in range(raw[131])}
+    red, green = at[b"rXYZ"], at[b"gXYZ"]
+    raw[red + 4 : red + 12], raw[green + 4 : green + 12] = (
+        raw[green + 4 : green + 12],
+        raw[red + 4 : red + 12],
+    )
+    return bytes(raw)
+
+
+def _seen(blob: bytes) -> Image.Image:
+    """向きと ICC を当てた後の、人に見える絵（sRGB）。"""
+    with Image.open(io.BytesIO(blob)) as image:
+        image.load()
+        profile = ImageCms.ImageCmsProfile(io.BytesIO(image.info["icc_profile"]))
+        upright = ImageOps.exif_transpose(image)
+        return ImageCms.profileToProfile(upright, profile, ImageCms.createProfile("sRGB"))
+
+
+@pytest.mark.parametrize("kind", ["JPEG", "PNG"])
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_pictures_look_the_same_in_the_finished_file(client, kind, orientation):
+    """向きの印と広い色域を持つ絵が、できたファイルでも同じ向き・同じ色に見える。"""
+    image = Image.new("RGB", (80, 40), (200, 40, 40))
+    image.paste((40, 60, 200), (0, 0, 40, 40))
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    out = io.BytesIO()
+    options = {"quality": 100, "subsampling": 0} if kind == "JPEG" else {}
+    image.save(out, kind, exif=exif, icc_profile=_wide_profile(), **options)
+    data = out.getvalue()
+    expected = _seen(data)
+    with Image.open(io.BytesIO(data)) as raw:  # この見本では、ICC を落とすと色が変わる
+        plain = ImageOps.exif_transpose(raw.convert("RGB"))
+    assert max(ImageChops.difference(expected, plain).getextrema()[0]) > 30
+
+    prs = template()
+    kept = prs.slides[0].shapes.add_picture(io.BytesIO(data), Mm(120), Mm(110), Mm(40), Mm(20))
+    kept.name = "飾り"
+    picture = {"slot": "picture", "data_base64": b64(data)}
+    _, done = made(fill(client, save(prs), pictures=[picture]))
+    shapes = shapes_of(done.slides[0])
+    for name in ("飾り", "絵:picture"):
+        after = _seen(shapes[name].image.blob)
+        assert after.size == expected.size
+        # 保存し直した JPEG は色の境目がにじむので、2 つの色の面の真ん中どうしを比べる。
+        width, height = after.size
+        for at in ((width // 4, height // 4), (width * 3 // 4, height * 3 // 4)):
+            pairs = zip(after.getpixel(at), expected.getpixel(at), strict=True)
+            assert max(abs(a - b) for a, b in pairs) <= 6, (name, at)
+
+
+def test_png_gamma_survives_turning(client):
+    body = (100_000).to_bytes(4, "big")
+    gamma = b"\0\0\0\x04gAMA" + body + zlib.crc32(b"gAMA" + body).to_bytes(4, "big")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    out = io.BytesIO()
+    Image.new("RGB", (80, 40), "red").save(out, "PNG", exif=exif)
+    data = out.getvalue()[:33] + gamma + out.getvalue()[33:]
+    picture = {"slot": "picture", "data_base64": b64(data)}
+    _, done = made(fill(client, save(template()), pictures=[picture]))
+    with Image.open(io.BytesIO(shapes_of(done.slides[0])["絵:picture"].image.blob)) as image:
+        image.load()
+        assert image.size == (40, 80) and image.info["gamma"] == 1.0
+
+
+def test_marks_in_unused_layouts_are_not_left(client):
+    """使わないレイアウト・マスターの {{ }} は、断らずに、できたファイルから落とす。"""
+    prs = template()
+    layouts = prs.slide_layouts
+    names = [layout.name for layout in layouts]
+    layouts[0].placeholders[0].text_frame.text = "{{年度}}の報告"
+    p = layouts[1].placeholders[0].text_frame.paragraphs[0]
+    p.text = "{"
+    p.add_run().text = "{担当}}"
+    layouts[2].placeholders[0]._element.find(".//{*}cNvPr").set("descr", "{{メモ}}")
+    describe(layouts[6].placeholders[0], "{{使っているレイアウトの説明}}")
+    data = save(prs)
+    assert read(client, data)["pages"][0]["problems"] == []
+    out, done = made(fill(client, data))
+    kept = [layout.name for layout in done.slide_layouts]
+    assert kept == names[3:], "{{ }} の無いレイアウトは残す"
+    files = parts(out)
+    assert_no_dangling(files)
+    for name, blob in files.items():
+        if name.endswith((".xml", ".rels")):
+            root = etree.fromstring(blob)
+            assert "{{" not in "".join(root.itertext()), name
+            assert not any("{{" in v for el in root.iter() for v in el.attrib.values()), name
+
+
+def test_marked_unused_master_is_dropped(client):
+    prs = template()
+    add_master(prs, "{{会社名}}")
+    data = save(prs)
+    assert len(Presentation(io.BytesIO(data)).slide_masters) == 2
+    out, done = made(fill(client, data))
+    assert len(done.slide_masters) == 1
+    files = parts(out)
+    assert_no_dangling(files)
+    assert "会社名".encode() not in b"".join(files.values())
+
+
+def test_padded_jpeg_is_scanned_quickly_enough():
+    """区切りに見える並びで埋めた画像も、1 バイトずつは見ない（正規表現の 1 回の検索で進む）。"""
+    out = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(out, "JPEG")
+    blob = out.getvalue()
+    padded = blob[:-2] + b"\xff\x00" * 5_000_000 + b"\xff\xd9"
+    calls = []
+
+    class Counting:
+        def search(self, *args):
+            calls.append(args)
+            return marker.search(*args)
+
+    marker = images._JPEG_MARKER
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(images, "_JPEG_MARKER", Counting())
+        assert len(images.strip(padded)) >= 10_000_000
+    assert len(calls) == 1
 
 
 def test_colour_profile_survives():
