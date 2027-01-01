@@ -35,7 +35,7 @@ impl ChatWorker {
         self.push_skill_tool(&mut tools, ctx, run, skills).await;
         // AI ドキュメント共同編集（ノート/スライド・Task 11P.4/11.3）＋下書き系＋Office 編集/CSV。
         self.push_collab_tools(&mut tools);
-        self.push_office_and_csv_tools(&mut tools);
+        self.push_office_and_csv_tools(&mut tools, run);
         // 構造化データ（発話ユーザーに見えるテーブルがあるときだけ・Task 15.7）。
         self.push_data_tools(&mut tools, ctx).await;
         Ok(tools)
@@ -343,7 +343,11 @@ impl ChatWorker {
     /// 有効時のみ。office.live_edit（CoolWSD headless 参加・#352）は LiveEditor 配線時のみ。
     /// CSV（csv.query / csv.patch / csv.write・Task 11P.9）は tabular 配線時のみで、
     /// 認可は操作別のファイル ReBAC（TabularService が StorageService 経由で強制）。
-    pub(super) fn push_office_and_csv_tools(&self, tools: &mut Vec<Arc<dyn Tool>>) {
+    pub(super) fn push_office_and_csv_tools(
+        &self,
+        tools: &mut Vec<Arc<dyn Tool>>,
+        run: &ClaimedRun,
+    ) {
         if let Some(office) = &self.office {
             tools.push(Arc::new(crate::office_tool::OfficeEditTool::new(
                 office.clone(),
@@ -388,6 +392,7 @@ impl ChatWorker {
             tools.push(Arc::new(crate::pptx_tool::PptxCreateTool::new(
                 pptx.clone(),
                 tabular.clone(),
+                run.run_id,
             )));
         }
         // ドライブのファイル・フォルダを探す／移動する（種別を問わない・#942）。認可は

@@ -2,10 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use office::pptx::PictureSource;
+use office::pptx::{PictureSource, PptxSources};
 
 use super::*;
 
@@ -34,6 +34,7 @@ struct FakePptx {
     problems: Vec<serde_json::Value>,
     created: Mutex<Vec<(PptxContent, PptxSources, String)>>,
     create_error: Mutex<Option<PptxError>>,
+    operations: Mutex<Vec<String>>,
 }
 
 fn sources(content: &PptxContent) -> PptxSources {
@@ -114,27 +115,33 @@ impl PptxOps for FakePptx {
     async fn create(
         &self,
         _: &AuthContext,
-        _: Uuid,
-        content: &PptxContent,
-        expected: &PptxSources,
-        _: Option<Uuid>,
-        name: &str,
+        request: PptxCreate<'_>,
         _: Option<&str>,
-    ) -> Result<(storage::Node, Vec<String>), PptxError> {
+    ) -> Result<PptxCreated, PptxError> {
         if let Some(e) = self.create_error.lock().unwrap().take() {
             return Err(e);
         }
-        self.created
+        assert_eq!(request.data, Some(Uuid::from_u128(2)));
+        self.operations
             .lock()
             .unwrap()
-            .push((content.clone(), expected.clone(), name.into()));
+            .push(request.operation.into());
+        self.created.lock().unwrap().push((
+            request.content.clone(),
+            request.expected.clone(),
+            request.name.into(),
+        ));
         Err(PptxError::Storage(storage::StorageError::Conflict))
     }
 }
 
 /// SQL の文ごとに、決まった結果を返す。
 #[derive(Default)]
-struct FakeSql(HashMap<&'static str, Result<RunnerResponse, &'static str>>);
+struct FakeSql {
+    answers: HashMap<&'static str, Result<RunnerResponse, &'static str>>,
+    /// 呼ばれるたびに返す資料の版（尽きたら 1）。
+    versions: Mutex<VecDeque<i64>>,
+}
 
 #[async_trait::async_trait]
 impl DataSql for FakeSql {
@@ -144,9 +151,12 @@ impl DataSql for FakeSql {
         _: Uuid,
         sql: &str,
         _: Option<&str>,
-    ) -> Result<RunnerResponse, TabularError> {
-        match self.0.get(sql) {
-            Some(Ok(resp)) => Ok(resp.clone()),
+    ) -> Result<(RunnerResponse, i64), TabularError> {
+        match self.answers.get(sql) {
+            Some(Ok(resp)) => {
+                let version = self.versions.lock().unwrap().pop_front().unwrap_or(1);
+                Ok((resp.clone(), version))
+            }
             Some(Err("denied")) => Err(TabularError::Forbidden),
             Some(Err("missing")) => Err(TabularError::NotFound("x".into())),
             Some(Err(m)) => Err(TabularError::QueryFailed((*m).into())),
@@ -168,7 +178,7 @@ fn rows(columns: &[&str], rows: &[&[Option<&str>]]) -> RunnerResponse {
 }
 
 fn sql() -> FakeSql {
-    FakeSql(HashMap::from([
+    let answers = HashMap::from([
         ("one", Ok(rows(&["回数", "空"], &[&[Some("4"), None]]))),
         (
             "table",
@@ -179,7 +189,11 @@ fn sql() -> FakeSql {
         ("bad", Err("列 x はありません")),
         ("denied", Err("denied")),
         ("missing", Err("missing")),
-    ]))
+    ]);
+    FakeSql {
+        answers,
+        ..FakeSql::default()
+    }
 }
 
 fn input(values_sql: &str, table_sql: &str) -> serde_json::Value {
@@ -197,7 +211,11 @@ fn input(values_sql: &str, table_sql: &str) -> serde_json::Value {
 
 fn tool(pptx: FakePptx) -> (PptxCreateTool, Arc<FakePptx>) {
     let pptx = Arc::new(pptx);
-    (PptxCreateTool::new(pptx.clone(), Arc::new(sql())), pptx)
+    let run_id = Uuid::from_u128(9);
+    (
+        PptxCreateTool::new(pptx.clone(), Arc::new(sql()), run_id),
+        pptx,
+    )
 }
 
 async fn refused(tool: &PptxCreateTool, input: &serde_json::Value) -> String {
@@ -356,6 +374,51 @@ async fn revoked_data_stops_the_creation() {
     assert!(pptx.created.lock().unwrap().is_empty());
 }
 
+/// 値と表の間に資料が書き換わったら、全部流し直す。落ち着かなければ、混ぜずに断る。
+#[tokio::test]
+async fn values_and_tables_come_from_the_same_version() {
+    for (versions, settles) in [(vec![1, 2, 2, 2], true), (vec![1, 2, 2, 3, 3, 4], false)] {
+        let data = FakeSql {
+            versions: Mutex::new(versions.into()),
+            ..sql()
+        };
+        let data = Arc::new(data);
+        let tool = PptxCreateTool::new(
+            Arc::new(FakePptx::default()),
+            data.clone(),
+            Uuid::from_u128(9),
+        );
+        let input = input("one", "table");
+        if settles {
+            let prepared = tool.prepare(&ctx(), &input, None).await.unwrap();
+            assert!(matches!(prepared, Prepared::Ready(_)));
+        } else {
+            assert!(refused(&tool, &input).await.contains("書き換えられている"));
+        }
+        assert!(data.versions.lock().unwrap().is_empty(), "全部流し直すこと");
+    }
+}
+
+/// 同じ回で同じ中身をやり直したら同じ操作、別の回なら別の操作になる。
+#[tokio::test]
+async fn retries_in_a_run_are_one_operation() {
+    let (first, pptx) = tool(FakePptx::default());
+    let other = PptxCreateTool::new(pptx.clone(), Arc::new(sql()), Uuid::from_u128(10));
+    for tool in [&first, &first, &other] {
+        let Prepared::Ready(confirmed) = tool
+            .prepare(&ctx(), &input("one", "table"), None)
+            .await
+            .unwrap()
+        else {
+            panic!("通ること")
+        };
+        tool.call(&ctx(), confirmed, None).await.unwrap();
+    }
+    let seen = pptx.operations.lock().unwrap();
+    assert_eq!(seen[0], seen[1]);
+    assert_ne!(seen[0], seen[2]);
+}
+
 /// 検査を通していない入力では作らない。
 #[tokio::test]
 async fn call_refuses_unchecked_input() {
@@ -393,6 +456,7 @@ async fn too_many_parts_are_refused_before_any_work() {
     let create = PptxCreateTool::new(
         Arc::new(FakePptx::default()),
         Arc::new(FakeSql::default()), // どの SQL も流れれば panic する
+        Uuid::from_u128(9),
     );
     let mut raw = input("", "table");
     let table = raw["data"]["tables"][0].clone();

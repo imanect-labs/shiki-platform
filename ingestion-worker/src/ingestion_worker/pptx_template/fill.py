@@ -82,8 +82,8 @@ class Filled:
     notes: list[str]
     content: Content
     data: bytes | None = None
-    # 値の名前と、入れた後の文。
-    shown: dict[str, str] = field(default_factory=dict)
+    # 値の名前と、入れた後の文（入る箇所ごと）。
+    shown: dict[str, list[str]] = field(default_factory=dict)
 
 
 def clean_text(text: str) -> str:
@@ -102,8 +102,11 @@ def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def fill(data: bytes, number: int, content: Content, output: bool) -> Filled:
-    """`number` ページの枠に入れる。問題が無く `output` なら、できたファイルも返す。"""
+def fill(data: bytes, number: int, content: Content, output: bool, max_bytes: int) -> Filled:
+    """`number` ページの枠に入れる。問題が無く `output` なら、できたファイルも返す。
+
+    `output` でなくても、作るときと同じ手順で組み立て、大きさまで確かめる（承認の後に断らない）。
+    """
     prs = open_template(data)
     content = content.cleaned()
     page = read_page(prs, number)
@@ -123,13 +126,20 @@ def fill(data: bytes, number: int, content: Content, output: bool) -> Filled:
         return Filled(broken, [], content)
     job = _Filler(page, content)
     job.run()
-    if job.problems or not output:
+    if job.problems:
         return Filled(job.problems, job.notes, content, None, job.shown)
     drop_animation_of(page.slide, job.touched)
     keep_only(prs, page.slide)
     out = io.BytesIO()
     prs.save(out)
-    return Filled([], job.notes, content, out.getvalue(), job.shown)
+    made = out.getvalue()
+    if len(made) > max_bytes:
+        message = (
+            f"できるファイルが大きすぎます（最大 {max_bytes // (1024 * 1024)} MB）。"
+            "渡す絵を減らすか、小さい画像に替えてください。"
+        )
+        return Filled([_problem("", "too_large", message)], job.notes, content, None, job.shown)
+    return Filled([], job.notes, content, made if output else None, job.shown)
 
 
 def _problem(slot: str, code: str, message: str, **numbers: Any) -> dict[str, Any]:
@@ -145,7 +155,7 @@ class _Filler:
         self.notes: list[str] = []
         self.touched: set[int] = set()
         self.replaced: set[str] = set()
-        self.shown: dict[str, str] = {}
+        self.shown: dict[str, list[str]] = {}
 
     def bad(self, slot: str, code: str, message: str, **numbers: Any) -> None:
         self.problems.append(_problem(slot, code, message, **numbers))
@@ -303,7 +313,10 @@ class _Filler:
             names = value_names(p)
             replace_values(p, values)
             for name in names:
-                self.shown.setdefault(name, "".join(text for text, _ in runs_of(p)).strip())
+                sentence = "".join(text for text, _ in runs_of(p)).strip()
+                uses = self.shown.setdefault(name, [])
+                if sentence not in uses:
+                    uses.append(sentence)
         self.touched.add(shape.shape_id)
 
     # --- 表 ---
@@ -324,9 +337,9 @@ class _Filler:
                 max_columns=len(widths),
             )
             return
-        # 列の名前は、SQL の式ではなく見本の見出しで見せる（承認の画面と、紙の見出しが同じになる）。
-        table.columns = [_cell_text(tc) or c for tc, c in zip(
-            rows[0].findall(qn("a:tc")), table.columns, strict=True)]  # fmt: skip
+        # 列の名前は、SQL の式ではなく見本の見出しで見せる（空欄は空欄のまま。紙と同じにする）。
+        given = table.columns
+        table.columns = [_cell_text(tc) for tc in rows[0].findall(qn("a:tc"))]
         if not table.rows:
             self.bad(name, "no_rows", f"表「{name}」に入れる SQL の結果が 0 行です。")
             return
@@ -339,7 +352,7 @@ class _Filler:
         cells = [_Cell(TextContext(tc, self.part), w, sample_height) for tc, w in zip(
             sample.findall(qn("a:tc")), widths, strict=True)]  # fmt: skip
         narrow = [
-            table.columns[i]
+            table.columns[i] or given[i]
             for i, cell in enumerate(cells)
             if any(cell.too_wide(row[i]) for row in table.rows)
         ]
@@ -365,8 +378,9 @@ class _Filler:
                 key=lambda rc: cells[rc[1]].height(table.rows[rc[0]][rc[1]]),
             )
             tallest = cells[column].lines(table.rows[row][column])
+            heading = table.columns[column] or given[column]
             hint = (
-                f"{row + 1} 行目の「{table.columns[column]}」は {tallest} 行に折り返しています。"
+                f"{row + 1} 行目の「{heading}」は {tallest} 行に折り返しています。"
                 if tallest > 1
                 else ""
             )

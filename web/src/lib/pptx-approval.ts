@@ -11,10 +11,10 @@ export type PptxApproval = {
   parentId: string | null;
   dataName: string | null;
   texts: { slot: string; text: string; unsourced: string[] }[];
-  /// SQL で資料から引いた値。`shown` は、値を入れた後の紙の上の文。
-  dataValues: { name: string; value: string; shown: string }[];
+  /// SQL で資料から引いた値。`shown` は、値を入れた後の紙の上の文（入る箇所ごと）。
+  dataValues: { name: string; value: string; shown: string[] }[];
   /// AI が会話から写した値。
-  spokenValues: { name: string; value: string; shown: string }[];
+  spokenValues: { name: string; value: string; shown: string[] }[];
   tables: { slot: string; columns: string[]; rows: string[][] }[];
   pictures: { slot: string; name: string; alt: string }[];
   notes: string[];
@@ -52,7 +52,7 @@ export function pptxApproval(input: unknown): PptxApproval | null {
   const values = list(p.values).map((v) => ({
     name: str(v.name),
     value: str(v.value),
-    shown: str(v.shown),
+    shown: strings(v.shown),
     origin: str(v.origin),
   }));
   const plain = ({ name, value, shown }: (typeof values)[number]) => ({ name, value, shown });

@@ -12,13 +12,14 @@
 mod confirmed;
 mod numbers;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use agent_core::{Prepared, Tool, ToolError, ToolName, ToolOutcome};
 use authz::AuthContext;
 use office::pptx::{
-    NamedValue, PptxCheck, PptxComposer, PptxContent, PptxError, PptxSources, SlotPicture,
-    SlotTable, SlotText, TemplateInfo,
+    NamedValue, PptxCheck, PptxComposer, PptxContent, PptxCreate, PptxCreated, PptxError,
+    SlotPicture, SlotTable, SlotText, TemplateInfo,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -34,6 +35,8 @@ const MAX_NAME_CHARS: usize = 200;
 /// 1 ページに渡せる表の数・絵の数の上限（表ごとに SQL を、絵ごとに読み出しを行う前に断る）。
 const MAX_TABLES: usize = 20;
 const MAX_PICTURES: usize = 20;
+/// 値と表を同じ版の資料からそろえるために、SQL を流し直す回数の上限。
+const MAX_DATA_TRIES: usize = 3;
 /// `values_sql` の誤りに付ける場所の名前（枠の名前ではない）。
 const VALUES_SQL: &str = "values_sql";
 
@@ -65,17 +68,12 @@ pub trait PptxOps: Send + Sync {
         content: &PptxContent,
         trace_id: Option<&str>,
     ) -> Result<PptxCheck, PptxError>;
-    #[allow(clippy::too_many_arguments)]
     async fn create(
         &self,
         ctx: &AuthContext,
-        template_id: Uuid,
-        content: &PptxContent,
-        expected: &PptxSources,
-        parent_id: Option<Uuid>,
-        name: &str,
+        request: PptxCreate<'_>,
         trace_id: Option<&str>,
-    ) -> Result<(storage::Node, Vec<String>), PptxError>;
+    ) -> Result<PptxCreated, PptxError>;
 }
 
 #[async_trait::async_trait]
@@ -116,28 +114,14 @@ impl PptxOps for PptxComposer {
     async fn create(
         &self,
         ctx: &AuthContext,
-        template_id: Uuid,
-        content: &PptxContent,
-        expected: &PptxSources,
-        parent_id: Option<Uuid>,
-        name: &str,
+        request: PptxCreate<'_>,
         trace_id: Option<&str>,
-    ) -> Result<(storage::Node, Vec<String>), PptxError> {
-        PptxComposer::create(
-            self,
-            ctx,
-            template_id,
-            content,
-            expected,
-            parent_id,
-            name,
-            trace_id,
-        )
-        .await
+    ) -> Result<PptxCreated, PptxError> {
+        PptxComposer::create(self, ctx, request, trace_id).await
     }
 }
 
-/// 資料への読み取り専用 SQL（テストで差し替える境界・本番は [`TabularService`]）。
+/// 資料への読み取り専用 SQL（テストで差し替える境界・本番は [`TabularService`]）。読んだ資料の版も返す。
 #[async_trait::async_trait]
 pub trait DataSql: Send + Sync {
     async fn query(
@@ -146,7 +130,7 @@ pub trait DataSql: Send + Sync {
         node_id: Uuid,
         sql: &str,
         trace_id: Option<&str>,
-    ) -> Result<RunnerResponse, TabularError>;
+    ) -> Result<(RunnerResponse, i64), TabularError>;
 }
 
 #[async_trait::async_trait]
@@ -157,8 +141,9 @@ impl DataSql for TabularService {
         node_id: Uuid,
         sql: &str,
         trace_id: Option<&str>,
-    ) -> Result<RunnerResponse, TabularError> {
-        self.query_tables(ctx, node_id, &[], sql, trace_id).await
+    ) -> Result<(RunnerResponse, i64), TabularError> {
+        self.query_tables_with_version(ctx, node_id, &[], sql, trace_id)
+            .await
     }
 }
 
@@ -267,11 +252,13 @@ impl Tool for PptxTemplateReadTool {
 pub struct PptxCreateTool {
     pptx: Arc<dyn PptxOps>,
     sql: Arc<dyn DataSql>,
+    run_id: Uuid,
 }
 
 impl PptxCreateTool {
-    pub fn new(pptx: Arc<dyn PptxOps>, sql: Arc<dyn DataSql>) -> Self {
-        PptxCreateTool { pptx, sql }
+    /// `run_id` は、同じ回の中で同じ作成をやり直したときに 2 つ目を作らないために使う。
+    pub fn new(pptx: Arc<dyn PptxOps>, sql: Arc<dyn DataSql>, run_id: Uuid) -> Self {
+        PptxCreateTool { pptx, sql, run_id }
     }
 }
 
@@ -332,11 +319,45 @@ struct FromData {
     values: Vec<NamedValue>,
     tables: Vec<SlotTable>,
     problems: Vec<serde_json::Value>,
+    /// SQL ごとの、読んだ資料の版。
+    versions: BTreeSet<i64>,
+}
+
+impl FromData {
+    /// SQL の結果から、読んだ資料の版を覚えて外す。
+    fn seen(
+        &mut self,
+        result: Result<(RunnerResponse, i64), String>,
+    ) -> Result<RunnerResponse, String> {
+        result.map(|(resp, version)| {
+            self.versions.insert(version);
+            resp
+        })
+    }
 }
 
 impl PptxCreateTool {
-    /// 資料に SQL を流す。資料を見られないときだけ `Err`（SQL の誤りは `problems` にまとめる）。
+    /// 資料に SQL を流す。値と表が違う版の資料から混ざらないよう、途中で書き換わったら全部流し直す。
     async fn query_data(
+        &self,
+        ctx: &AuthContext,
+        data: &DataInput,
+        trace_id: Option<&str>,
+    ) -> Result<FromData, ToolOutcome> {
+        for _ in 0..MAX_DATA_TRIES {
+            let found = self.query_data_once(ctx, data, trace_id).await?;
+            if found.versions.len() <= 1 {
+                return Ok(found);
+            }
+        }
+        Err(ToolOutcome::error(
+            "資料が書き換えられている途中で、値と表を同じ内容からそろえられませんでした（ファイルは作っていません）。\
+             少し時間をおいて試すよう利用者に伝えてください。",
+        ))
+    }
+
+    /// 資料を見られないときだけ `Err`（SQL の誤りは `problems` にまとめる）。
+    async fn query_data_once(
         &self,
         ctx: &AuthContext,
         data: &DataInput,
@@ -344,7 +365,7 @@ impl PptxCreateTool {
     ) -> Result<FromData, ToolOutcome> {
         let mut out = FromData::default();
         if let Some(sql) = data.values_sql.as_deref().filter(|s| !s.trim().is_empty()) {
-            match self.query(ctx, data.node_id, sql, trace_id).await? {
+            match out.seen(self.query(ctx, data.node_id, sql, trace_id).await?) {
                 Err(message) => out
                     .problems
                     .push(problem(VALUES_SQL, "sql_error", &message)),
@@ -371,14 +392,14 @@ impl PptxCreateTool {
                         .map(|(name, value)| NamedValue {
                             name,
                             value: value.unwrap_or_default(),
-                            shown: String::new(),
+                            shown: Vec::new(),
                         })
                         .collect();
                 }
             }
         }
         for table in &data.tables {
-            match self.query(ctx, data.node_id, &table.sql, trace_id).await? {
+            match out.seen(self.query(ctx, data.node_id, &table.sql, trace_id).await?) {
                 Err(message) => out
                     .problems
                     .push(problem(&table.slot, "sql_error", &message)),
@@ -413,7 +434,7 @@ impl PptxCreateTool {
         node_id: Uuid,
         sql: &str,
         trace_id: Option<&str>,
-    ) -> Result<Result<RunnerResponse, String>, ToolOutcome> {
+    ) -> Result<Result<(RunnerResponse, i64), String>, ToolOutcome> {
         use storage::StorageError as SE;
         use TabularError as TE;
         match self.sql.query(ctx, node_id, sql, trace_id).await {
@@ -623,7 +644,7 @@ impl Tool for PptxCreateTool {
                 .chain(input.inputs.into_iter().map(|v| NamedValue {
                     name: v.name,
                     value: v.value,
-                    shown: String::new(),
+                    shown: Vec::new(),
                 }))
                 .collect(),
             pictures: input
@@ -668,10 +689,15 @@ impl Tool for PptxCreateTool {
         input: serde_json::Value,
         trace_id: Option<&str>,
     ) -> Result<ToolOutcome, ToolError> {
+        // 同じ回・同じ人・同じ中身の作成は、1 つの操作として扱う。
+        let operation = json!({
+            "run_id": self.run_id, "actor": ctx.subject().to_string(), "org": ctx.org(), "content": &input,
+        })
+        .to_string();
         // 検査を通した中身だけを受け取る（検査を飛ばす経路ができても、作らずに止まる）。
         let confirmed: Confirmed = serde_json::from_value(input)
             .map_err(|_| ToolError::Internal("検査を通していない中身では作れません".into()))?;
-        // 承認を待つ間に共有が外れた資料の値は、ファイルに入れない。見本・絵・保存先は作る処理が確かめる。
+        // 承認を待つ間に共有が外れた資料の値は、ファイルに入れない（保存の直前にも、見本・絵と合わせて確かめる）。
         if let Some(data) = &confirmed.data {
             if let Err(e) = self.pptx.readable(ctx, data.node_id, trace_id).await {
                 return Ok(failed("資料", &e));
@@ -681,25 +707,29 @@ impl Tool for PptxCreateTool {
             .pptx
             .create(
                 ctx,
-                confirmed.template_id,
-                &confirmed.content(),
-                &confirmed.sources,
-                confirmed.parent_id,
-                &confirmed.name,
+                PptxCreate {
+                    template_id: confirmed.template_id,
+                    content: &confirmed.content(),
+                    expected: &confirmed.sources,
+                    data: confirmed.data.as_ref().map(|d| d.node_id),
+                    parent_id: confirmed.parent_id,
+                    name: &confirmed.name,
+                    operation: &operation,
+                },
                 trace_id,
             )
             .await;
-        let (node, notes) = match made {
+        let node = match made {
             Ok(made) => made,
-            Err(e) => return Ok(failed("見本・絵・保存先のフォルダのどれか", &e)),
+            Err(e) => return Ok(failed("見本・資料・絵・保存先のフォルダのどれか", &e)),
         };
         let mut content = format!(
             "「{}」を作って保存しました（node_id: {}）。",
             node.name, node.id
         );
-        for note in notes {
+        for note in &node.notes {
             content.push_str("\n- ");
-            content.push_str(&note);
+            content.push_str(note);
         }
         content.push_str(
             "\nふつうの PowerPoint として、利用者がそのまま直せます。頼まれた 1 枚はこれで完成なので、続けて作り直さず、\

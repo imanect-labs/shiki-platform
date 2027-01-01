@@ -17,6 +17,8 @@ test("枠ごとの中身を見せ、会話から写した値と出どころの�
   await expect(full.getByTestId("pptx-spoken-values")).not.toContainText("催しの数");
   await expect(full.getByTestId("pptx-data-values")).toContainText("1月23日");
   await expect(full.getByTestId("pptx-data-values")).toContainText("紙では「この日の催しは全部で 5 件。」");
+  // 同じ値がいくつもの所に入るなら、どの文も見せる。
+  await expect(full.getByTestId("pptx-data-values")).toContainText("紙では「全 5 件」");
 
   const table = full.getByRole("table");
   await expect(table.getByRole("columnheader")).toHaveText(["時間", "催し", "場所", "定員", "参加費"]);

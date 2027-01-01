@@ -19,7 +19,9 @@ Shiki の画面で、ふつうの言い方で頼むところから、できた�
 ## 流し方
 
 1. LLM を設定して起動する。鍵の値は表示も記録もしない。ingestion-worker と、RAG か Office のどちらかが有効なこと
-   （`--rag` なら `dev-up.sh` が両方そろえる）
+   （`--rag` なら `dev-up.sh` が両方そろえる）。ファイルを作って数えるところまではこれで足りる。できたファイルを
+   ブラウザで開いて直すところまで確かめるなら、Shiki Office（`--compose --rag --office`）も要る。無いときはカードの「開く」の先から
+   ダウンロードする
 
    ```bash
    SHIKI__LLM__BACKEND=anthropic SHIKI__LLM__API_KEY=… SHIKI__LLM__DEFAULT_MODEL=claude-haiku-5-5 \

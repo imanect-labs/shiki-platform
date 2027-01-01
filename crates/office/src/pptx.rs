@@ -11,7 +11,7 @@ use authz::AuthContext;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use shiki_http_trace::TracedSend;
-use storage::{Node, StorageError, StorageService};
+use storage::{Node, OnNameTaken, StorageError, StorageService};
 use uuid::Uuid;
 
 /// PowerPoint（.pptx）の content_type。
@@ -22,8 +22,8 @@ pub const PPTX_CONTENT_TYPE: &str =
 const MAX_TEMPLATE_BYTES: i64 = 20 * 1024 * 1024;
 /// 絵 1 枚の大きさの上限。
 const MAX_PICTURE_BYTES: i64 = 10 * 1024 * 1024;
-/// 絵の合計の上限（worker への 1 回の要求を大きくしすぎない）。
-const MAX_PICTURES_TOTAL: usize = 30 * 1024 * 1024;
+/// 絵の合計の上限（できたファイルの上限＝worker の `max_edit_bytes` と同じ。これより多くは入らない）。
+const MAX_PICTURES_TOTAL: i64 = 20 * 1024 * 1024;
 const WORKER_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// 失敗。**見られないものと無いものは区別しない**（[`PptxError::NotFound`]）。
@@ -74,6 +74,7 @@ pub struct TemplatePage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TemplateValue {
     pub name: String,
+    /// いくつもの所に入るなら「 ／ 」でつながっている。
     pub used_in: String,
 }
 
@@ -118,9 +119,9 @@ pub struct SlotTable {
 pub struct NamedValue {
     pub name: String,
     pub value: String,
-    /// 値を入れた後の文（確かめた結果で返る。渡すときは空でよい）。
+    /// 値を入れた後の文（入る箇所ごと。確かめた結果で返る。渡すときは空でよい）。
     #[serde(default)]
-    pub shown: String,
+    pub shown: Vec<String>,
 }
 
 /// 枠に入れる絵（ドライブの画像）。
@@ -197,6 +198,14 @@ struct FillResponse {
     data_base64: Option<String>,
 }
 
+/// 冪等な保存が返す結果の要約。
+#[derive(Deserialize)]
+struct SavedFile {
+    id: Uuid,
+    name: String,
+    version: i64,
+}
+
 /// worker の 422（`{"detail": {"error", "detail"}}`）。
 #[derive(Deserialize)]
 struct Refusal {
@@ -206,6 +215,30 @@ struct Refusal {
 #[derive(Deserialize)]
 struct RefusalDetail {
     detail: String,
+}
+
+/// 作るファイル。確かめた中身（[`PptxCheck`]）と、どこに何という名前で作るか。
+#[derive(Debug, Clone, Copy)]
+pub struct PptxCreate<'a> {
+    pub template_id: Uuid,
+    pub content: &'a PptxContent,
+    /// 確かめたときに使ったもの。見本か絵がこれから変わっていたら作らない。
+    pub expected: &'a PptxSources,
+    /// 値と表を引いた資料。見本と絵と同じく、保存の直前に見られることを確かめる。
+    pub data: Option<Uuid>,
+    pub parent_id: Option<Uuid>,
+    pub name: &'a str,
+    /// 同じ作成をやり直したときに、2 つ目を作らずに前の結果を返すための印。
+    pub operation: &'a str,
+}
+
+/// できたファイル。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PptxCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub version: i64,
+    pub notes: Vec<String>,
 }
 
 /// 見本を読む・確かめる・作る。
@@ -296,20 +329,35 @@ impl PptxComposer {
         })
     }
 
-    /// 作って保存する。見本か絵が `expected`（確かめたとき）から変わっていたら作らない。
-    #[allow(clippy::too_many_arguments)]
+    /// 作って保存する。
     pub async fn create(
         &self,
         ctx: &AuthContext,
-        template_id: Uuid,
-        content: &PptxContent,
-        expected: &PptxSources,
-        parent_id: Option<Uuid>,
-        name: &str,
+        request: PptxCreate<'_>,
         trace_id: Option<&str>,
-    ) -> Result<(Node, Vec<String>), PptxError> {
+    ) -> Result<PptxCreated, PptxError> {
+        let PptxCreate {
+            template_id,
+            content,
+            ..
+        } = request;
+        let digest = storage::content_address::sha256_hex(request.operation.as_bytes());
+        let key = format!("pptx-create:{digest}");
+        // 保存した後、会話の記録の前に落ちた回のやり直し（2 つ目を作らない）。
+        if let Some(node) = self
+            .storage
+            .replay_internal_file_write(ctx, &key, &digest, trace_id)
+            .await?
+        {
+            return Ok(PptxCreated {
+                id: node.id,
+                name: node.name,
+                version: node.version,
+                notes: Vec::new(),
+            });
+        }
         let (sources, filled) = self.fill(ctx, template_id, content, true, trace_id).await?;
-        if sources != *expected {
+        if sources != *request.expected {
             return Err(PptxError::Refused(
                 "確かめた後に、見本か絵が変わりました。もう一度作り直してください。".into(),
             ));
@@ -328,11 +376,35 @@ impl PptxComposer {
             })
             .filter(|bytes| bytes.starts_with(b"PK"))
             .ok_or_else(|| PptxError::Worker("no_output"))?;
-        let node = self
+        // worker が作っている間に共有が外れたものを、ファイルに残さない（保存先は保存のときに確かめる）。
+        let used = std::iter::once(template_id)
+            .chain(request.data)
+            .chain(content.pictures.iter().map(|p| p.node_id));
+        for id in used {
+            self.readable(ctx, id, trace_id).await?;
+        }
+        let saved = self
             .storage
-            .write_file_unique_internal(ctx, parent_id, name, &bytes, PPTX_CONTENT_TYPE, trace_id)
+            .write_file_internal_idempotent(
+                ctx,
+                request.parent_id,
+                request.name,
+                &bytes,
+                PPTX_CONTENT_TYPE,
+                OnNameTaken::AddNumber,
+                &key,
+                &digest,
+                trace_id,
+            )
             .await?;
-        Ok((node, filled.notes))
+        let saved: SavedFile = serde_json::from_value(saved)
+            .map_err(|e| PptxError::Storage(StorageError::Integrity(e.to_string())))?;
+        Ok(PptxCreated {
+            id: saved.id,
+            name: saved.name,
+            version: saved.version,
+            notes: filled.notes,
+        })
     }
 
     async fn template(
@@ -362,19 +434,14 @@ impl PptxComposer {
             pictures: Vec::with_capacity(content.pictures.len()),
         };
         let mut pictures = Vec::with_capacity(content.pictures.len());
-        let mut total = 0usize;
+        let mut left = MAX_PICTURES_TOTAL;
         for picture in &content.pictures {
             // 大きすぎる絵で紙全体を失敗にしない。空の中身を渡すと、worker が見本の絵のまま残して知らせる。
-            // 合計を超えた後の絵は、権限だけを確かめて中身は読まない。
-            let (name, bytes) = if total > MAX_PICTURES_TOTAL {
-                (
-                    self.readable(ctx, picture.node_id, trace_id).await?,
-                    Vec::new(),
-                )
-            } else {
-                self.picture(ctx, picture.node_id, trace_id).await?
-            };
-            total = total.saturating_add(bytes.len());
+            // 合計の残りに入らない絵も、同じ扱いにする（権限は確かめる）。
+            let (name, bytes) = self
+                .picture(ctx, picture.node_id, left.min(MAX_PICTURE_BYTES), trace_id)
+                .await?;
+            left -= i64::try_from(bytes.len()).unwrap_or(left);
             sources.pictures.push(PictureSource {
                 name,
                 sha256: storage::content_address::sha256_hex(&bytes),
@@ -398,16 +465,17 @@ impl PptxComposer {
         Ok((sources, self.post("fill", &body).await?))
     }
 
-    /// 絵を読む（viewer）。大きすぎるものは空にする。
+    /// 絵を読む（viewer）。`limit` より大きいものは空にする。
     async fn picture(
         &self,
         ctx: &AuthContext,
         node_id: Uuid,
+        limit: i64,
         trace_id: Option<&str>,
     ) -> Result<(String, Vec<u8>), PptxError> {
         match self
             .storage
-            .read_file_internal_bounded(ctx, node_id, MAX_PICTURE_BYTES, trace_id)
+            .read_file_internal_bounded(ctx, node_id, limit, trace_id)
             .await
         {
             Ok((node, bytes)) => Ok((node.name, bytes)),

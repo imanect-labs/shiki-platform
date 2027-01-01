@@ -3,8 +3,8 @@
 import base64
 import copy
 import io
+import random
 import re
-import time
 import zipfile
 
 import pytest
@@ -19,7 +19,8 @@ from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Mm, Pt
 from pptx_samples import PAPERS, b64, box, describe, png, repack, save, section_list, template
 
-from ingestion_worker.pptx_template import measure
+from ingestion_worker.pptx_template import measure, routes
+from ingestion_worker.settings import get_settings
 
 ROWS = [["10:00", "受付"], ["10:30", "体験"], ["11:30", "交流"], ["12:00", "片付け"]]
 
@@ -232,6 +233,12 @@ def test_a_character_wider_than_its_frame_is_refused(client):
     assert not result.get("data_base64")
 
 
+def test_indent_counts_when_the_frame_does_not_wrap():
+    line = measure.Paragraph(measure.glyphs("案内", 10.0), indent_first=10.0)
+    assert not measure.fits([line], measure.Box(25, 80, wraps=False), measure.LINE_HIGH, 1.0)
+    assert measure.fits([line], measure.Box(30, 80, wraps=False), measure.LINE_HIGH, 1.0)
+
+
 def test_one_character_per_line_is_allowed_when_it_fits():
     """縦に 1 文字ずつ並ぶ細い枠は、幅に収まるなら断らない。"""
     column = [measure.Paragraph(measure.glyphs("案内", 18.0))]
@@ -277,7 +284,7 @@ def test_unused_values_are_not_part_of_the_result(client):
     values = [{"name": "回数", "value": "4"}, {"name": "定員", "value": "30"}]
     result = fill(client, save(template()), values=values)
     # 使った値だけが、入れた後の文と一緒に返る。
-    assert result["values"] == [{"name": "回数", "value": "4", "shown": "全4回"}]
+    assert result["values"] == [{"name": "回数", "value": "4", "shown": ["全4回"]}]
     assert "定員" in result["notes"][0]
 
 
@@ -688,8 +695,117 @@ def test_too_many_shapes_are_refused_quickly(client):
         box(prs.slides[0].shapes, f"文:s{i}", "見本", 10, 10, 40, 10)
     assert refused(client, save(prs))["error"] == "too_large"
 
-    started = time.monotonic()
+
+
+def test_very_long_text_is_measured_only_up_to_the_limit(client, monkeypatch):
+    """長い文でも、測る字数と回数が決まった範囲に収まる（時間ではなく、仕事の量で見る）。"""
+    measured = []
+    original = measure.fits_with_sample
+
+    def count(paragraphs, box, sample):
+        measured.append(sum(len(p.glyphs) for p in paragraphs))
+        return original(paragraphs, box, sample)
+
+    monkeypatch.setattr(measure, "fits_with_sample", count)
     texts = [{"slot": "lead", "text": "あ\n" * 10_000}]
     result = fill(client, save(template()), texts=texts)
     assert result["problems"][0]["code"] == "overflow"
-    assert time.monotonic() - started < 3
+    assert max(measured) <= 4000
+    assert len(measured) <= 15
+
+
+def test_every_place_of_a_value_is_returned(client):
+    """同じ値を 2 か所に置いたら、読むときも入れた後も、両方の文を返す。"""
+    prs = template()
+    box(prs.slides[0].shapes, "合計の札", "合計{{回数}}回です", 110, 40, 60, 12, 16, None)
+    data = save(prs)
+    assert read(client, data)["pages"][0]["values"] == [
+        {"name": "回数", "used_in": "全{{回数}}回 ／ 合計{{回数}}回です"}
+    ]
+    result = fill(client, data, values=[{"name": "回数", "value": "4"}])
+    assert result["values"][0]["shown"] == ["全4回", "合計4回です"]
+
+
+def test_shrunk_text_is_reported_even_for_a_repeated_value(client):
+    prs = template()
+    again = box(prs.slides[0].shapes, "合計の札", "合計{{回数}}回", 110, 40, 60, 12, 16, None)
+    body = again._element.find(".//{*}bodyPr")
+    for child in list(body):
+        body.remove(child)
+    body.append(parse_xml(f'<a:normAutofit {nsdecls("a")} fontScale="70000"/>'))
+    problems = read(client, save(prs))["pages"][0]["problems"]
+    assert [(p["shape"], p["code"]) for p in problems] == [("合計の札", "shrunk")]
+
+
+def test_blank_heading_stays_blank(client):
+    """見本の空欄の見出しを、SQL の列の名前で埋めて見せない。"""
+    prs = template()
+    shapes_of(prs.slides[0])["表:timetable"].table.cell(0, 1).text = ""
+    result = fill(client, save(prs))
+    made(result)
+    assert result["tables"][0]["columns"] == ["開始", ""]
+
+
+def test_size_of_the_result_is_checked_before_approval(client, monkeypatch):
+    """ファイルを返さない検査でも、できる大きさが上限を超えるなら問題として返す。"""
+    data = save(template())
+    noise = Image.frombytes("RGB", (200, 200), random.Random(1).randbytes(120_000))
+    out = io.BytesIO()
+    noise.save(out, "PNG")
+    picture = [{"slot": "picture", "data_base64": b64(out.getvalue())}]
+    limit = max(len(data), len(out.getvalue())) + 1000
+    monkeypatch.setattr(get_settings(), "max_edit_bytes", limit)
+    for output in (False, True):
+        result = fill(client, data, pictures=picture, output=output)
+        assert [p["code"] for p in result["problems"]] == ["too_large"]
+        assert result["data_base64"] is None
+    result = fill(client, data, output=False)
+    assert result["problems"] == [] and result["data_base64"] is None
+
+
+def test_renamed_parts_do_not_escape_the_checks(client):
+    """部品の拡張子や置き場所の名前を変えても、中身の種類で検査する。"""
+    data = repack(
+        save(template()),
+        change={
+            "[Content_Types].xml": lambda b: b.replace(b"/slide1.xml", b"/slide1.dat"),
+            "ppt/_rels/presentation.xml.rels": lambda b: b.replace(b"slide1.xml", b"slide1.dat"),
+        },
+    )
+    source = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for name in source.namelist():
+            blob = source.read(name)
+            if name == "ppt/slides/slide1.xml":
+                blob = blob.replace(b"</p:spTree>", b"<p:cNvPr/>" * 1001 + b"</p:spTree>")
+            target.writestr(name.replace("slides/slide1.xml", "slides/slide1.dat"), blob)
+    assert refused(client, out.getvalue())["error"] == "too_large"
+
+    rel = (
+        b'<Relationship Id="rId99" Target="../media/x.bin" Type="http://schemas.'
+        b'openxmlformats.org/officeDocument/2006/relationships/oleObject"/></Relationships>'
+    )
+    data = repack(
+        save(template()),
+        change={
+            "ppt/slides/_rels/slide1.xml.rels": lambda b: b.replace(b"</Relationships>", rel)
+        },
+    )
+    assert refused(client, data)["error"] == "embedded"
+
+
+def test_busy_worker_answers_at_once(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "max_concurrent_templates", 0)
+    body = {"tenant_id": "t1", "data_base64": b64(save(template()))}
+    assert client.post("/pptx/template/read", json=body).status_code == 503
+
+
+def test_unexpected_failure_logs_where_but_not_what(client, monkeypatch, caplog):
+    def broken(*_):
+        raise AttributeError("秘密の文")
+
+    monkeypatch.setattr(routes, "read_page", broken)
+    body = {"tenant_id": "t1", "data_base64": b64(save(template()))}
+    assert client.post("/pptx/template/read", json=body).status_code == 422
+    assert "AttributeError at routes.py:" in caplog.text and "秘密の文" not in caplog.text

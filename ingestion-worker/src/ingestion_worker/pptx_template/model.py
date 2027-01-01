@@ -55,7 +55,7 @@ class Page:
     slots: list[Slot] = field(default_factory=list)
     others: list[Placed] = field(default_factory=list)
     # 値の名前と、それが入る文（「全{{件数}}件」など。単位を二重に付けないために使う側へ見せる）。
-    values: dict[str, str] = field(default_factory=dict)
+    values: dict[str, list[str]] = field(default_factory=dict)
     problems: list[Problem] = field(default_factory=list)
 
     def slot(self, kind: str, name: str) -> Slot | None:
@@ -370,10 +370,9 @@ class _Reader:
             first = placed.shape._element.find(f".//{qn('a:tr')}")  # noqa: SLF001
             contexts = [c for c in contexts if c.body.getparent() is first]
         for ctx in contexts:
-            before = len(self.page.values)
             for p in ctx.body.iter(qn("a:p")):
                 self._read_paragraph(placed.shape.name, p)
-            if len(self.page.values) > before:
+            if any(value_names(p) for p in ctx.body.iter(qn("a:p"))):
                 self._check_autofit(placed.shape.name, ctx)
 
     def _read_paragraph(self, label: str, p: Any) -> None:
@@ -397,7 +396,10 @@ class _Reader:
                         f"「{label}」の {{{{{m[1]}}}}} の途中で、字の書式が変わっています。"
                         "同じ書式にそろえてください。",
                     )
-                self.page.values.setdefault(m[1], joined.strip()[:_MAX_CONTEXT])
+                uses = self.page.values.setdefault(m[1], [])
+                sentence = joined.strip()[:_MAX_CONTEXT]
+                if sentence not in uses:
+                    uses.append(sentence)
             if "{{" in VALUE.sub("", joined):
                 self.problem(
                     label,

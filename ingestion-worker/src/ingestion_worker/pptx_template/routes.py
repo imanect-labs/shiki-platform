@@ -3,11 +3,15 @@
 import base64
 import binascii
 import logging
+import traceback
+from collections.abc import Iterator
+from pathlib import PurePath
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from ..parse import ParseSlots
 from ..settings import get_settings
 from . import fill as filling
 from .model import open_template, read_page, text_capacity
@@ -47,7 +51,7 @@ class ProblemInfo(BaseModel):
 
 
 class ValueInfo(BaseModel):
-    """`{{名前}}`。`used_in` は、それが入る文。"""
+    """`{{名前}}`。`used_in` は、それが入る文（いくつもの所に入るなら「 ／ 」でつなぐ）。"""
 
     name: str
     used_in: str
@@ -82,8 +86,8 @@ class TableInput(BaseModel):
 class ValueInput(BaseModel):
     name: str = Field(max_length=200)
     value: str = Field(max_length=20_000)
-    # 返すときだけ: 値を入れた後の文。
-    shown: str = ""
+    # 返すときだけ: 値を入れた後の文（入る箇所ごと）。
+    shown: list[str] = Field(default_factory=list)
 
 
 class PictureInput(BaseModel):
@@ -129,7 +133,32 @@ def _decode(raw: str) -> bytes:
     return data
 
 
-@router.post("/read")
+def _place(exc: BaseException) -> str:
+    """例外の起きた場所。文言には文書の中身が混ざりうるので、場所だけをログに残す。"""
+    frames = traceback.extract_tb(exc.__traceback__)
+    ours = [f for f in frames if PurePath(f.filename).parent.name == "pptx_template"] or frames
+    return f"{PurePath(ours[-1].filename).name}:{ours[-1].lineno}" if ours else "?"
+
+
+# 呼び出し側が待つのをやめても計算は続くので、同時に走る数を抑える（超えたら待たせずに 503）。
+_slots = ParseSlots()
+
+
+def _slot() -> Iterator[None]:
+    limit = get_settings().max_concurrent_templates
+    if not _slots.try_acquire(limit):
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "busy", "detail": f"同時実行が上限 {limit} に達しています。"},
+            headers={"Retry-After": "10"},
+        )
+    try:
+        yield
+    finally:
+        _slots.release()
+
+
+@router.post("/read", dependencies=[Depends(_slot)])
 def read(req: TemplateRequest) -> ReadResponse:
     """見本のページごとに、枠・値の名前・使い方・見本の誤りを返す。"""
     data = _decode(req.data_base64)
@@ -143,7 +172,10 @@ def read(req: TemplateRequest) -> ReadResponse:
     except (
         Exception
     ) as exc:  # 想定外の形の見本は、内部エラー（再試行）ではなく見本の誤りとして返す。
-        logger.warning("pptx template read failed: %s", type(exc).__name__)
+        logger.warning(
+            "pptx template read failed tenant=%s: %s at %s",
+            req.tenant_id, type(exc).__name__, _place(exc),
+        )  # fmt: skip
         raise _refuse("broken", _UNREADABLE) from exc
     return ReadResponse(
         width_mm=round(prs.slide_width / _EMU_PER_MM),
@@ -172,12 +204,12 @@ def _page_info(prs: Any, number: int) -> PageInfo:
         page=number,
         usage=page.usage,
         slots=slots,
-        values=[ValueInfo(name=n, used_in=c) for n, c in page.values.items()],
+        values=[ValueInfo(name=n, used_in=" ／ ".join(c)) for n, c in page.values.items()],
         problems=[ProblemInfo(**vars(p)) for p in page.problems],
     )
 
 
-@router.post("/fill")
+@router.post("/fill", dependencies=[Depends(_slot)])
 def fill(req: FillRequest) -> FillResponse:
     """枠に入れて、入るか確かめる。`output` なら、できたファイルも返す。"""
     data = _decode(req.data_base64)
@@ -193,14 +225,15 @@ def fill(req: FillRequest) -> FillResponse:
         "pptx template fill tenant=%s page=%d output=%s", req.tenant_id, req.page, req.output
     )
     try:
-        done = filling.fill(data, req.page, content, req.output)
+        done = filling.fill(data, req.page, content, req.output, get_settings().max_edit_bytes)
     except TemplateError as exc:
         raise _refuse(exc.code, exc.message) from exc
     except Exception as exc:
-        logger.warning("pptx template fill failed: %s", type(exc).__name__)
+        logger.warning(
+            "pptx template fill failed tenant=%s page=%d output=%s: %s at %s",
+            req.tenant_id, req.page, req.output, type(exc).__name__, _place(exc),
+        )  # fmt: skip
         raise _refuse("broken", _UNREADABLE) from exc
-    if done.data is not None and len(done.data) > get_settings().max_edit_bytes:
-        raise _refuse("too_large", "できたファイルが大きすぎます。画像を小さくしてください。")
     return FillResponse(
         problems=done.problems,
         notes=done.notes,
@@ -209,7 +242,7 @@ def fill(req: FillRequest) -> FillResponse:
             TableInput(slot=t.slot, columns=t.columns, rows=t.rows) for t in done.content.tables
         ],
         values=[
-            ValueInput(name=n, value=v, shown=done.shown.get(n, "")) for n, v in done.content.values
+            ValueInput(name=n, value=v, shown=done.shown.get(n, [])) for n, v in done.content.values
         ],
         alts=[p.alt for p in done.content.pictures],
         data_base64=base64.b64encode(done.data).decode("ascii") if done.data else None,

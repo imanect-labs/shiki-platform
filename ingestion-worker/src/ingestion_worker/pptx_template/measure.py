@@ -135,7 +135,8 @@ def layout(paragraphs: list[Paragraph], box: Box, line: float, ratio: float) -> 
             lines = wrap(paragraph, width)
         else:
             lines = [paragraph.glyphs]
-            if sum(g.width for g in paragraph.glyphs) > width + 1e-6:
+            used = paragraph.indent_first + sum(g.width for g in paragraph.glyphs)
+            if used > width + 1e-6:
                 return count + 1, float("inf")
         if index:
             height += paragraph.before

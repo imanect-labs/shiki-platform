@@ -83,7 +83,7 @@ impl AutonomousMode {
         ];
         /// オートで自動承認する「版管理で復元可能な書込」。不可逆・高影響（fs_delete /
         /// office.live_edit=開いているセッションへの即時注入）は含めない。
-        /// 新規作成（csv.write / save_document / save_sheet・#381・pptx.create）は既存データを壊さず
+        /// 新規作成（csv.write / save_document / save_sheet・#381）は既存データを壊さず
         /// 削除で戻せるため、csv.write と同じ扱いにする。移動・名前変更（drive.move・#942）は
         /// 含めない: 共有フォルダへ移すと閲覧・RAG の可視範囲が広がって移し戻しても開示は取り消せず、
         /// ルートへ移すと継承していた権限が外れて戻せなくなることがある（human 決定）。全自動（bypass）は
@@ -91,7 +91,9 @@ impl AutonomousMode {
         /// Office Engine の編集（office.excel_edit / office.word_edit・#725）は office.edit と同じく
         /// 保存で新しい版になり版履歴から戻せるため含める（human 決定）。含めないと、オートでも
         /// 既存の Excel・Word の編集が承認カードで止まり、誰も押さなければ却下扱いで畳まれる。
-        const VERSIONED_WRITES: [ToolName; 12] = [
+        /// 見本からの作成（pptx.create）は含めない: 資料から引いた値と表を、資料とは見られる人の違う
+        /// フォルダへ書き写すため、消しても開示は取り消せない。中身を人が見て 1 枚ごとに承認する（FR-8）。
+        const VERSIONED_WRITES: [ToolName; 11] = [
             ToolName::FsWrite,
             ToolName::FsEdit,
             ToolName::DocumentEdit,
@@ -103,7 +105,6 @@ impl AutonomousMode {
             ToolName::OfficeWordEdit,
             ToolName::SaveDocument,
             ToolName::SaveSheet,
-            ToolName::PptxCreate,
         ];
         /// オートで自動承認する隔離実行。shell は gVisor の使い捨てサンドボックス内で走り、
         /// 届くのはその run の `/workspace` と egress 許可先だけで、ユーザーのドライブ・文書は
@@ -297,7 +298,6 @@ mod tests {
             "office.word_edit",
             "save_document",
             "save_sheet",
-            "pptx.create",
             "shell",
         ] {
             assert!(p.is_pre_authorized(tool), "{tool} はオートで自動承認");
@@ -308,6 +308,8 @@ mod tests {
             "fs_delete",
             "office.live_edit",
             "drive.move",
+            // 資料の値を、見られる人の違うフォルダへ書き写しうる。
+            "pptx.create",
             "try_workflow",
         ] {
             assert!(!p.is_pre_authorized(tool), "{tool} は不可逆のため承認維持");

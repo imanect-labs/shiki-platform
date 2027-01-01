@@ -32,8 +32,8 @@ pub(super) struct ConfirmedText {
 pub(super) struct ConfirmedValue {
     pub name: String,
     pub value: String,
-    /// 値を入れた後の、紙の上の文。
-    pub shown: String,
+    /// 値を入れた後の、紙の上の文（入る箇所ごと）。
+    pub shown: Vec<String>,
     pub origin: Origin,
 }
 
@@ -159,7 +159,7 @@ impl Confirmed {
                 .map(|v| NamedValue {
                     name: v.name.clone(),
                     value: v.value.clone(),
-                    shown: String::new(),
+                    shown: Vec::new(),
                 })
                 .collect(),
             pictures: self

@@ -5,6 +5,8 @@
 //! - 保存先の権限が無い人は作れない
 //! - 作るのは新しいファイルで、同名なら番号が付き、見本は変わらない
 //! - 確かめた後に見本が変わったら作らない
+//! - worker が作っている間に見本・資料・絵の共有が外れたら、保存しない
+//! - 保存した後にやり直しても、ファイルは 1 つのまま
 //! - worker が落ちている・途中で失敗したとき、半端なファイルが残らない
 
 #![allow(
@@ -24,10 +26,11 @@ use authz::{
     AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, ObjectType, ReadTupleKey,
     Relation, Subject,
 };
-use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
 use base64::Engine as _;
 use office::pptx::{
-    PptxComposer, PptxContent, PptxError, SlotPicture, SlotText, PPTX_CONTENT_TYPE,
+    PptxCheck, PptxComposer, PptxContent, PptxCreate, PptxCreated, PptxError, SlotPicture,
+    SlotText, PPTX_CONTENT_TYPE,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::StorageService;
@@ -105,11 +108,25 @@ impl AuthzClient for ObjectAuthz {
     }
 }
 
-/// worker のモック。文が `boom` なら 500、`refuse` なら 422、`broken` なら pptx でない中身を返す。
-async fn mock_fill(Json(req): Json<serde_json::Value>) -> axum::response::Response {
+/// worker を「作っている途中」で止めておく仕掛け。
+#[derive(Default)]
+struct Hold {
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+/// worker のモック。文が `slow` なら作る途中で合図を待つ。`boom` なら 500、`refuse` なら 422、`broken` なら pptx でない中身を返す。
+async fn mock_fill(
+    State(hold): State<Arc<Hold>>,
+    Json(req): Json<serde_json::Value>,
+) -> axum::response::Response {
     let engine = base64::engine::general_purpose::STANDARD;
     let text = req["texts"][0]["text"].as_str().unwrap_or_default();
     let output = req["output"].as_bool().unwrap();
+    if text == "slow" && output {
+        hold.started.notify_one();
+        hold.resume.notified().await;
+    }
     let made: &[u8] = match text {
         "boom" if output => return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
         "refuse" => {
@@ -134,6 +151,7 @@ struct Env {
     storage: Arc<StorageService>,
     authz: Arc<ObjectAuthz>,
     pptx: PptxComposer,
+    hold: Arc<Hold>,
     owner: AuthContext,
 }
 
@@ -162,9 +180,11 @@ async fn setup() -> Option<Env> {
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let hold = Arc::new(Hold::default());
     let app = Router::new()
         .route("/pptx/template/fill", post(mock_fill))
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(hold.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Some(Env {
         pptx: PptxComposer::new(
@@ -174,6 +194,7 @@ async fn setup() -> Option<Env> {
         ),
         storage,
         authz,
+        hold,
         owner: ctx_for("alice", &format!("t-{}", Uuid::new_v4())),
     })
 }
@@ -192,6 +213,25 @@ impl Env {
             .await
             .expect("put")
             .id
+    }
+    async fn create(
+        &self,
+        who: &AuthContext,
+        template_id: Uuid,
+        checked: &PptxCheck,
+        (data, parent_id): (Option<Uuid>, Option<Uuid>),
+        operation: &str,
+    ) -> Result<PptxCreated, PptxError> {
+        let request = PptxCreate {
+            template_id,
+            content: &checked.content,
+            expected: &checked.sources,
+            data,
+            parent_id,
+            name: "案内.pptx",
+            operation,
+        };
+        self.pptx.create(who, request, None).await
     }
     async fn names(&self) -> Vec<String> {
         let page = self
@@ -249,26 +289,17 @@ async fn makes_a_new_file_and_never_touches_the_template() {
     assert!(env.names().await.is_empty(), "確かめるだけでは何も作らない");
 
     for expected in ["案内.pptx", "案内 (2).pptx"] {
-        let (node, _) = env
-            .pptx
-            .create(
-                &env.owner,
-                template,
-                &checked.content,
-                &checked.sources,
-                None,
-                "案内.pptx",
-                None,
-            )
+        let made = env
+            .create(&env.owner, template, &checked, (None, None), expected)
             .await
             .unwrap();
-        assert_eq!(node.name, expected);
-        assert_eq!(node.content_type.as_deref(), Some(PPTX_CONTENT_TYPE));
-        let (_, bytes) = env
+        assert_eq!((made.name.as_str(), made.version), (expected, 1));
+        let (node, bytes) = env
             .storage
-            .read_file_internal(&env.owner, node.id, None)
+            .read_file_internal(&env.owner, made.id, None)
             .await
             .unwrap();
+        assert_eq!(node.content_type.as_deref(), Some(PPTX_CONTENT_TYPE));
         assert_eq!(bytes, b"PK made");
     }
     let (node, bytes) = env
@@ -342,16 +373,7 @@ async fn destination_needs_permission() {
         .await
         .unwrap();
     let made = env
-        .pptx
-        .create(
-            &bob,
-            template,
-            &checked.content,
-            &checked.sources,
-            Some(folder),
-            "案内.pptx",
-            None,
-        )
+        .create(&bob, template, &checked, (None, Some(folder)), "bob")
         .await;
     assert!(matches!(made, Err(PptxError::NotFound)), "{made:?}");
     assert!(env.names().await.is_empty());
@@ -362,29 +384,15 @@ async fn destination_needs_permission() {
 async fn failures_leave_nothing_behind() {
     let Some(env) = setup().await else { return };
     let template = env.put("見本.pptx", b"PK template").await;
-    let create = |content: PptxContent, sources| {
-        let env = &env;
-        async move {
-            env.pptx
-                .create(
-                    &env.owner,
-                    template,
-                    &content,
-                    &sources,
-                    None,
-                    "案内.pptx",
-                    None,
-                )
-                .await
-        }
-    };
     for text in ["boom", "broken"] {
         let checked = env
             .pptx
             .check(&env.owner, template, &content(text, None), None)
             .await
             .unwrap();
-        let made = create(checked.content, checked.sources).await;
+        let made = env
+            .create(&env.owner, template, &checked, (None, None), "op")
+            .await;
         assert!(matches!(made, Err(PptxError::Worker(_))), "{made:?}");
     }
     let refused = env
@@ -408,7 +416,9 @@ async fn failures_leave_nothing_behind() {
         )
         .await
         .unwrap();
-    let made = create(checked.content, checked.sources).await;
+    let made = env
+        .create(&env.owner, template, &checked, (None, None), "op")
+        .await;
     assert!(
         matches!(&made, Err(PptxError::Refused(m)) if m.contains("変わりました")),
         "{made:?}"
@@ -424,6 +434,85 @@ async fn failures_leave_nothing_behind() {
         .await;
     assert!(matches!(result, Err(PptxError::Worker(_))), "{result:?}");
     assert!(env.names().await.is_empty());
+}
+
+/// worker が作っている間に共有が外れたら、できたものを保存しない（見本・資料・絵のどれでも）。
+#[tokio::test]
+async fn access_lost_while_the_worker_runs_saves_nothing() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let picture = env.put("絵.png", b"png").await;
+    let data = env.put("資料.csv", b"a,b").await;
+    let bob = ctx_for("bob", env.owner.tenant_id());
+    let checked = env
+        .pptx
+        .check(&bob, template, &content("slow", Some(picture)), None)
+        .await
+        .unwrap();
+    for lost in [template, data, picture] {
+        let (made, ()) = tokio::join!(
+            env.create(&bob, template, &checked, (Some(data), None), "op"),
+            async {
+                env.hold.started.notified().await;
+                env.authz.deny(&bob, &bob.ns().file(&lost.to_string()));
+                env.hold.resume.notify_one();
+            }
+        );
+        assert!(matches!(made, Err(PptxError::NotFound)), "{made:?}");
+        assert!(env.names().await.is_empty());
+        env.authz.denied.lock().unwrap().clear();
+    }
+    // 外れなければ、同じ操作のまま作れる（断った回は、やり直しの記録を残さない）。
+    env.hold.resume.notify_one();
+    env.create(&bob, template, &checked, (Some(data), None), "op")
+        .await
+        .unwrap();
+    assert_eq!(env.names().await, ["案内.pptx"]);
+}
+
+/// 保存した後・会話の記録の前に落ちた回をやり直しても、2 つ目を作らず、前の結果を返す。
+#[tokio::test]
+async fn repeating_an_operation_returns_the_same_file() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content("文", None), None)
+        .await
+        .unwrap();
+    let create = |operation| env.create(&env.owner, template, &checked, (None, None), operation);
+    let first = create("run-1").await.unwrap();
+    let again = create("run-1").await.unwrap();
+    assert_eq!((again.id, &again.name), (first.id, &first.name));
+    assert_eq!(env.names().await, ["案内.pptx"]);
+    assert_ne!(create("run-2").await.unwrap().id, first.id);
+}
+
+/// 絵の合計が上限を超える分は、読まずに見本の絵のままにする（1 枚分はみ出して送らない）。
+#[tokio::test]
+async fn pictures_stay_within_the_total() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let size = 8 * 1024 * 1024;
+    let mut content = content("文", None);
+    for (i, slot) in ["a", "b", "c"].into_iter().enumerate() {
+        let node_id = env.put(&format!("{slot}.png"), &vec![i as u8; size]).await;
+        content.pictures.push(SlotPicture {
+            slot: slot.into(),
+            node_id,
+            alt: String::new(),
+        });
+    }
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content, None)
+        .await
+        .unwrap();
+    let full = size.div_ceil(3) * 4;
+    assert_eq!(
+        checked.notes,
+        [full.to_string(), full.to_string(), "0".into()]
+    );
 }
 
 /// 大きすぎる絵は空にして渡し、紙全体を失敗にしない。大きすぎる見本は断る。

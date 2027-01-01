@@ -109,4 +109,16 @@ test("検査に落ちた回は承認を求めず、通った中身だけを承�
   await expect(made.getByRole("link", { name: "買い物かご.pptxを開く" })).toHaveAttribute("href", /\/office\//);
   expect(await names(page, folder)).toEqual([...before, "買い物かご.pptx"].sort());
   expect(page.url()).toContain("/c/");
+
+  // オートの会話でも、承認を押すまでファイルはできない（資料の値を別のフォルダへ書き写しうるため）。
+  const auto = page.url().match(/\/c\/([0-9a-f-]+)/)?.[1];
+  await api(page, "PUT", `/threads/${auto}/autonomous-mode`, { mode: "auto" });
+  await page.reload();
+  command = `calltool:pptx.create ${JSON.stringify({ ...input("たたんで持ち歩ける"), name: "オート" })}`;
+  await page.getByLabel("メッセージを入力").fill("見本から作って");
+  await page.getByRole("button", { name: "送信" }).click();
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  expect(await names(page, folder)).not.toContain("オート.pptx");
+  await card.getByRole("button", { name: "承認して続行" }).click();
+  await expect.poll(() => names(page, folder), { timeout: 60_000 }).toContain("オート.pptx");
 });
