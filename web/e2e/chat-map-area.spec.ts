@@ -93,6 +93,53 @@ test.describe("地図の範囲選択", () => {
     expect(text).toContain("教えてください。月ごとにも。");
   });
 
+  for (const width of [1280, 390]) {
+    test(`選び始めても、下のほうの地点は帯に隠れず中心に選べる（幅 ${width}）`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const figure = await openThread(page, "拠点を地図に出して");
+      await figure.getByRole("button", { name: "範囲を選ぶ" }).click();
+      const bar = figure.getByTestId("basemap-area-bar");
+      // いちばん南の地点。帯の上に札が出る。
+      const tag = figure.getByTestId("basemap-tag").filter({ hasText: "拠点B" });
+      await expect.poll(async () => {
+        const [t, b] = [await tag.boundingBox(), await bar.boundingBox()];
+        return t !== null && b !== null && t.y + t.height <= b.y;
+      }).toBe(true);
+      await tag.click({ timeout: 5_000 });
+      await expect(figure).toHaveAttribute("data-area", "35.675,139.763,500");
+      // 帯は円にも重ならない（中心が決まった後も、地点は帯の上に残る）。
+      const [t, b] = [await tag.boundingBox(), await bar.boundingBox()];
+      expect(t!.y + t!.height).toBeLessThanOrEqual(b!.y);
+    });
+  }
+
+  test("中心を決める前に自分で拡大したら、半径の入力で地図を引き戻さない", async ({ page }) => {
+    const figure = await openThread(page, "拠点を地図に出して");
+    await figure.getByRole("button", { name: "範囲を選ぶ" }).click();
+    for (let i = 0; i < 3; i++) {
+      await figure.getByRole("button", { name: "拡大", exact: true }).click();
+      await page.waitForTimeout(600);
+    }
+    // 寄ったので、いちばん南の地点は見えない。
+    const tag = figure.getByTestId("basemap-tag").filter({ hasText: "拠点B" });
+    await expect(tag).toBeHidden();
+    await figure.getByLabel("半径（メートル）").fill("8");
+    await expect(figure.getByTestId("basemap-area-bar")).toContainText("10 m から 100 km まで");
+    await page.waitForTimeout(1_000);
+    await expect(tag).toBeHidden();
+  });
+
+  test("選んでいる円は、全画面にしても見える所に残る", async ({ page }) => {
+    const figure = await openThread(page, "拠点を地図に出して");
+    await figure.getByRole("button", { name: "範囲を選ぶ" }).click();
+    await figure.getByTestId("basemap-tag").filter({ hasText: "拠点B" }).click();
+    await figure.getByRole("button", { name: "全画面で表示", exact: true }).click();
+    await expect(figure).toHaveAttribute("data-list", "panel");
+    await expect(figure).toHaveAttribute("data-area", "35.675,139.763,500");
+    await expect(figure.getByTestId("basemap-tag").filter({ hasText: "拠点B" })).toBeVisible();
+    await expect(figure.getByRole("button", { name: "この範囲で聞く" })).toBeEnabled();
+  });
+
   test("全画面から聞くと入力欄に戻る・Esc と × でやめると円が消える", async ({ page }) => {
     const figure = await openThread(page, "拠点を地図に出して");
     await figure.getByRole("button", { name: "範囲を選ぶ" }).click();

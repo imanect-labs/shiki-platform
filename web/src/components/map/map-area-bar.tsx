@@ -27,7 +27,13 @@ export function MapAreaBar({
   // 打っている途中の値（範囲の外・空）は円に使わず、欄にだけ残す。
   const [text, setText] = React.useState(String(radius));
   React.useEffect(() => setText(String(radius)), [radius]);
-  const bad = !validRadius(Number(text)) || text.trim() === "";
+  const applyText = (raw: string) => {
+    // 日本語入力の全角の数字も受ける。
+    const next = raw.normalize("NFKC").replace(/[^\d]/g, "").slice(0, 6);
+    setText(next);
+    if (next && validRadius(Number(next))) onRadius(Number(next));
+  };
+  const bad = !validRadius(Number(text.normalize("NFKC"))) || text.trim() === "";
   const errorId = React.useId();
   return (
     <div
@@ -90,11 +96,11 @@ export function MapAreaBar({
             aria-describedby={bad ? errorId : undefined}
             value={text}
             onChange={(e) => {
-              // 日本語入力の全角の数字も受ける。
-              const next = e.target.value.normalize("NFKC").replace(/[^\d]/g, "").slice(0, 6);
-              setText(next);
-              if (next && validRadius(Number(next))) onRadius(Number(next));
+              // 変換中に値を書き換えると、未確定の文字が二重に入る。確定してから半角の数字にする。
+              if ((e.nativeEvent as InputEvent).isComposing) setText(e.target.value);
+              else applyText(e.target.value);
             }}
+            onCompositionEnd={(e) => applyText(e.currentTarget.value)}
             className="h-7 w-[4.5rem] rounded-full border border-border bg-background px-2.5 text-right text-[12px] tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[invalid=true]:border-destructive"
           />
           m

@@ -60,6 +60,9 @@ const HEADER_TIMEOUT_MS = 10_000;
 /// 選んだ円の半径が画面でこれより小さければ、見える大きさまで寄る。
 const MIN_AREA_PX = 28;
 
+/// 画面に出ている側の経度（日付変更線をまたぐ表示では、元の経度と 360 度ずれる）。
+const nearLng = (m: MlMap, lng: number) => lng + 360 * Math.round((m.getCenter().lng - lng) / 360);
+
 type Phase = "checking" | "fallback" | "idle" | "loading" | "ready";
 
 let protocolReady: Promise<{ add: (url: string) => void; drop: (url: string) => void }> | null = null;
@@ -168,8 +171,8 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const [picked, setPicked] = React.useState<MapArea | null>(null);
   const [radius, setRadius] = React.useState(asked?.radius ?? DEFAULT_RADIUS_M);
   const shownArea = picked ?? asked;
-  const askedRef = React.useRef(asked);
-  askedRef.current = asked;
+  const shownAreaRef = React.useRef(shownArea);
+  shownAreaRef.current = shownArea;
   const insets: Insets = fullscreen && !picking
     ? panelOpen
       ? panelInsets
@@ -186,7 +189,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const fitPadding = () => fitPaddingRef.current();
   /// 全地点を、カードの列・パネルを除いた範囲に収める（地点が 1 つなら、その範囲の真ん中に置く）。
   const fitViewRef = React.useRef((m: MlMap, fig: MapFigure, animate: boolean) => {
-    const v = initialView(fig, askedRef.current);
+    const v = initialView(fig, shownAreaRef.current);
     const { left, bottom } = insetsRef.current;
     if (v.kind === "center") m.easeTo({ center: v.center, zoom: v.zoom, offset: [left / 2, -bottom / 2], animate });
     else m.fitBounds(v.bounds, { padding: fitPaddingRef.current(), maxZoom: v.maxZoom, animate });
@@ -200,13 +203,32 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const revealArea = (a: MapArea) => {
     const m = mapRef.current;
     if (!m) return;
-    const [sw, ne] = areaBounds(a);
+    const [sw, ne] = areaBounds({ ...a, lng: nearLng(m, a.lng) });
     const [p, q] = [m.project(sw), m.project(ne)];
     const canvas = m.getCanvas();
-    const inside = p.x >= 0 && q.x <= canvas.clientWidth && q.y >= 0 && p.y <= canvas.clientHeight - insetsRef.current.bottom;
+    // 動いている途中の位置では、行き先で隠れないかを判断できない。
+    const inside = !m.isMoving() && p.x >= 0 && q.x <= canvas.clientWidth && q.y >= 0 && p.y <= canvas.clientHeight - insetsRef.current.bottom;
     if (inside && (q.x - p.x) / 2 >= MIN_AREA_PX) return;
     refitPendingRef.current = false;
     m.fitBounds([sw, ne], { padding: fitPaddingRef.current(), maxZoom: 17, animate: !prefersReducedMotion() });
+  };
+  /// 範囲を選び始めたときに見えていた地点。帯はカードの列より高く、下のほうの地点が隠れて中心に選べなくなるので、
+  /// 帯の上に収め直す（利用者が地図を動かした後は動かさない）。
+  const seenRef = React.useRef<[number, number][]>([]);
+  const inVisibleArea = (m: MlMap, c: [number, number]) => {
+    const [pt, canvas] = [m.project(c), m.getCanvas()];
+    const { left, bottom } = insetsRef.current;
+    return pt.x >= left && pt.x <= canvas.clientWidth && pt.y >= 0 && pt.y <= canvas.clientHeight - bottom;
+  };
+  const revealSeen = () => {
+    const m = mapRef.current;
+    const seen = seenRef.current;
+    if (!m || seen.length === 0 || (!m.isMoving() && seen.every((c) => inVisibleArea(m, c)))) return;
+    const [lngs, lats] = [seen.map((c) => c[0]), seen.map((c) => c[1])];
+    m.fitBounds(
+      [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
+      { padding: fitPaddingRef.current(), maxZoom: m.getZoom(), animate: !prefersReducedMotion() },
+    );
   };
   const pickArea = (lat: number, lng: number, r: number) => {
     const next = mapArea(lat, lng, r);
@@ -302,7 +324,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       const protocol = await pmtilesProtocol(maplibre);
       loaded.archives.forEach((u) => protocol.add(u));
       if (disposed || failed) return;
-      const view = initialView(figure, askedRef.current);
+      const view = initialView(figure, shownAreaRef.current);
       const colors = COLORS[theme];
       map = new maplibre.Map({
         container,
@@ -365,7 +387,9 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
         });
         // 利用者が自分で動かしたら（ドラッグ・ホイール・ボタン・地点へ寄る）、以後は勝手に合わせ直さない。
         m.on("movestart", (e) => {
-          if ((e as { originalEvent?: Event }).originalEvent) refitPendingRef.current = false;
+          if (!(e as { originalEvent?: Event }).originalEvent) return;
+          refitPendingRef.current = false;
+          seenRef.current = [];
         });
         m.once("idle", () => {
           stopTimeout();
@@ -430,7 +454,12 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     markersRef.current?.setInsets(insets);
     // 全画面の出入りの後で、まだ利用者が地図を動かしていなければ、全地点に合わせ直す。
     const m = mapRef.current;
-    if (!refitPendingRef.current || !m) return;
+    if (!m) return;
+    if (!refitPendingRef.current) {
+      if (picking && picked) revealArea(picked);
+      else if (picking) revealSeen();
+      return;
+    }
     m.resize();
     fitViewRef.current(m, figure, false);
   }, [insets.left, insets.bottom, phase, figure]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -487,6 +516,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const animate = !prefersReducedMotion();
   const zoomBy = (d: number) => {
     refitPendingRef.current = false;
+    seenRef.current = [];
     mapRef.current?.zoomTo(mapRef.current.getZoom() + d, { animate });
   };
   const fitAll = () => {
@@ -507,7 +537,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     setSelected(i);
     // 見えていないとき（画面の外・カードの列やパネルの下）だけ寄せる（見えているなら、ほかの地点との位置関係を崩さない）。
     // 日付変更線をまたぐ図では、いま見えている側の経度で測る。
-    const wrapped = mk.lng + 360 * Math.round((m.getCenter().lng - mk.lng) / 360);
+    const wrapped = nearLng(m, mk.lng);
     const pt = m.project([wrapped, mk.lat]);
     const canvas = m.getCanvas();
     const hidden =
@@ -537,6 +567,8 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     setSelected(null);
     setHoverState(null);
     setPicking(true);
+    const m = mapRef.current;
+    seenRef.current = m ? figure.markers.map((k): [number, number] => [nearLng(m, k.lng), k.lat]).filter((c) => inVisibleArea(m, c)) : [];
     if (mk) pickArea(mk.lat, mk.lng, radius);
   };
   const cancelPicking = () => {

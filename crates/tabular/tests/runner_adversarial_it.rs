@@ -846,6 +846,19 @@ async fn binning_example_keeps_values_in_their_own_bin() {
     .await;
     assert!(r.ok, "{:?}", r.error);
     assert_ne!(r.rows, vec![row(["0", "4"]), row(["10", "2"])]);
+
+    // 小数や負の値がある列は floor で区切る（// は小数を切り捨てず、負の値を 0 の側へ寄せる）。
+    let csv = write_csv("数量\n-5\n0\n9.9\n12.5\n19.9\n");
+    let r = run(
+        &csv,
+        query("SELECT floor(\"数量\" / 10) * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(
+        r.rows,
+        vec![row(["-10", "1"]), row(["0", "2"]), row(["10", "2"])]
+    );
 }
 
 /// `distance_m`（緯度・経度 2 点の距離）: 緯度 1 度は約 111,195 m。範囲の境目の内と外を分け、日付変更線をまたいでも
