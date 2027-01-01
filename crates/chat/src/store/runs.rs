@@ -16,6 +16,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use storage::audit::AuditAction;
+use storage::audit_trail::mark_unchanged;
 
 use authz::{AuthContext, Relation};
 use durable::{EventTableSpec, Key, KeyValue, RunTableSpec};
@@ -449,19 +450,44 @@ impl ChatStore {
             trace_id,
         )
         .await?;
-        let updated = sqlx::query(
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        // 前の値を行ロックの中で読む（もう終わった・中止済みの生成は、何も変わらないので監査に残さない）。
+        // org-sql: allow(スレッドの editor を確かめ済みで、下の UPDATE と同じ行を主キーで押さえる)
+        let before: Option<(bool,)> = sqlx::query_as(
+            "SELECT NOT cancel_requested AND status IN ('queued', 'running', 'waiting_approval') \
+             FROM generation_run \
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 FOR UPDATE",
+        )
+        .bind(run_id)
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        let Some((stops,)) = before else {
+            return Err(ChatError::NotFound);
+        };
+        sqlx::query(
             "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
              WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(map_db)?;
-        if updated.rows_affected() == 0 {
-            return Err(ChatError::NotFound);
+        if stops {
+            let ids = serde_json::json!({ "run_id": run_id });
+            let action = AuditAction::ThreadRunCancel;
+            super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
+        } else {
+            mark_unchanged(
+                AuditAction::ThreadRunCancel,
+                "もう終わった・中止済みの生成の中止",
+            );
         }
+        tx.commit().await.map_err(map_db)?;
         Ok(())
     }
 

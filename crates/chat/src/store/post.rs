@@ -12,6 +12,7 @@ use serde_json::json;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use super::audit_log::record_done;
 use super::runs::{map_db, CHAT_GENERATION_QUEUE};
 use crate::model::{Attachment, ContentBlock, RunModel, SkillPin};
 
@@ -263,6 +264,20 @@ impl ChatStore {
         .await
         .map_err(|e| ChatError::Internal(format!("enqueue: {e}")))?;
 
+        let ids = json!({
+            "user_message_id": user_id,
+            "assistant_message_id": asst_id,
+            "run_id": run_id,
+        });
+        record_done(
+            &mut tx,
+            ctx,
+            AuditAction::ThreadPost,
+            thread_id,
+            ids,
+            trace_id,
+        )
+        .await?;
         tx.commit().await.map_err(map_db)?;
         Ok(PostResult {
             run_id,

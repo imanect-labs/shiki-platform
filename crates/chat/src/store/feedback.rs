@@ -8,11 +8,14 @@
 //! 評価も、その人自身の行として残る（1 人 1 回答 1 行）。
 
 use authz::{AuthContext, Relation};
+use serde_json::json;
 use storage::audit::AuditAction;
+use storage::audit_trail::mark_unchanged;
 use uuid::Uuid;
 
 use crate::error::ChatError;
 
+use super::audit_log::record_done;
 use super::threads::map_db;
 use super::ChatStore;
 
@@ -121,6 +124,9 @@ impl ChatStore {
             .await
             .map_err(map_db)?;
         }
+        let ids = json!({ "message_id": message_id });
+        let action = AuditAction::ThreadFeedback;
+        record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
         Ok(())
     }
@@ -141,7 +147,8 @@ impl ChatStore {
             trace_id,
         )
         .await?;
-        sqlx::query(
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        let deleted = sqlx::query(
             "DELETE FROM message_feedback \
              WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND user_id = $4",
         )
@@ -149,9 +156,17 @@ impl ChatStore {
         .bind(thread_id)
         .bind(message_id)
         .bind(&ctx.principal().id)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(map_db)?;
+        if deleted.rows_affected() == 0 {
+            mark_unchanged(AuditAction::ThreadFeedback, "付いていない評価の取り消し");
+            return Ok(());
+        }
+        let ids = json!({ "message_id": message_id });
+        let action = AuditAction::ThreadFeedback;
+        record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
+        tx.commit().await.map_err(map_db)?;
         Ok(())
     }
 

@@ -173,6 +173,10 @@ impl InstallService {
             return Err(AppPlatformError::Conflict(ALREADY_INSTALLED.into()));
         }
         if let Some(existing) = self.pending_of_requester(ctx, name).await? {
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::AppInstallRequest,
+                "承認待ちの申請がもうある",
+            );
             return Ok(existing);
         }
         let id = Uuid::new_v4();
@@ -198,6 +202,10 @@ impl InstallService {
         if inserted == 0 {
             // 同時に同じ申請が入った。入った方を返す。
             drop(tx);
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::AppInstallRequest,
+                "同時に入った同じ申請を返す",
+            );
             return self
                 .pending_of_requester(ctx, name)
                 .await?

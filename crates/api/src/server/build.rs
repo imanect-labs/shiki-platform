@@ -8,6 +8,8 @@ use std::time::Duration;
 use axum::{http::StatusCode, middleware, Router};
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 
+use super::audit_check::{with_audit_check, OnMissing};
+use super::audit_map::audit_map;
 use super::http_util::{cors_layer, make_request_span, record_response};
 use super::{route_table, AccessPolicy};
 use crate::{
@@ -111,13 +113,15 @@ pub fn build_router(state: AppState) -> Router {
 
     let cors = cors_layer(&state.config.server.cors_allowed_origins);
     let trust_incoming_trace = state.config.telemetry.trust_incoming_trace_context;
-    let mut router = public
+    let router = public
         .merge(session_std)
         .merge(session_long)
         .merge(session_stream)
         .merge(org_admin)
         .merge(org_audit)
-        .merge(admin)
+        .merge(admin);
+    // 変更系の操作が、対応表のとおりに監査に残ったかを確かめる（全グループ一律・WOPI は対象外）。
+    let mut router = with_audit_check(router, audit_map(), OnMissing::of_build())
         .with_state(state)
         // 抽出器の拒否（英語の平文）・ルータの 404 / 405 を構造化本文へ（検証 N14・WOPI は対象外）。
         .layer(middleware::map_response(

@@ -16,6 +16,7 @@ use crate::vocab::RunEventKind;
 
 mod advance;
 mod approval;
+mod audit;
 mod backoff;
 mod claim;
 mod digest;
@@ -303,6 +304,10 @@ impl RunStore {
         let overflow = active >= i64::from(policies.max_parallel_runs.max(1));
         if overflow && policies.on_trigger_overflow == crate::ir::TriggerOverflow::Skip {
             // occurrence/配送記録は呼び出し側で済んでいる（二重発火しない）・run は作らない。
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::WorkflowRunStart,
+                "多重度で起動を見送った",
+            );
             tx.rollback().await.map_err(map_db)?;
             return Ok(None);
         }
@@ -425,6 +430,23 @@ impl RunStore {
             )
             .await?;
         }
+        audit::record_start(
+            &mut tx,
+            &audit::RunStart {
+                tenant_id,
+                org,
+                workflow_id,
+                version,
+                run_id,
+                trigger_kind,
+                trigger_id,
+                principal,
+                principal_kind,
+                parent_run_id: origin.parent_run_id,
+                rerun_of: origin.rerun_of,
+            },
+        )
+        .await?;
         tx.commit().await.map_err(map_db)?;
         Ok(Some(run_id))
     }

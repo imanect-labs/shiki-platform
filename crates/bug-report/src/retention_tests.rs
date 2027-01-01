@@ -76,6 +76,30 @@ async fn purge_removes_all_body_copies_and_fences_inflight_delivery() {
     .unwrap();
     assert_eq!(commands, 0);
     assert_eq!(retention.sweep(ctx.tenant(), ctx.org()).await.unwrap(), 0);
+    // 消した件数と期限だけを 1 行残す（消すものが無い掃除では増えない）。
+    let audits: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor, metadata FROM audit_log WHERE tenant_id=$1 AND org=$2 AND action='bug_report.retention.purge' ORDER BY id",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(audits.len(), 1);
+    let (actor, metadata) = &audits[0];
+    assert_eq!(actor, crate::retention::RETENTION_ACTOR);
+    assert_eq!(metadata["reports"], 2);
+    assert_eq!(metadata["submissions"], 1);
+    assert_eq!(metadata["draft_retention_days"], 30);
+    assert_eq!(metadata["submitted_retention_days"], 90);
+    assert!(
+        metadata
+            .as_object()
+            .unwrap()
+            .values()
+            .all(serde_json::Value::is_number),
+        "本文を載せない: {metadata}"
+    );
 }
 
 #[tokio::test]

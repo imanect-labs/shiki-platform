@@ -160,6 +160,27 @@ async fn count_children(pool: &PgPool, table: &str, tenant: &str, run_id: Uuid) 
         .unwrap()
 }
 
+/// 掃除の監査（actor・消した run の数・期限の日数）。
+async fn purge_audits(pool: &PgPool, tenant: &str) -> Vec<(String, i64, i64)> {
+    // 横断の掃除（`daily_enqueue_is_not_duplicated`）が先に消していると、その掃除が監査を書き終えるまで少し待つ。
+    for _ in 0..50 {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT actor, (metadata->>'runs')::bigint, (metadata->>'retention_days')::bigint \
+             FROM audit_log WHERE tenant_id = $1 AND org = 'org' \
+               AND action = 'workflow.retention.purge' ORDER BY id",
+        )
+        .bind(tenant)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        if !rows.is_empty() {
+            return rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Vec::new()
+}
+
 #[tokio::test]
 async fn expired_terminal_run_is_purged_with_children() {
     let Some(pool) = setup().await else { return };
@@ -197,6 +218,12 @@ async fn expired_terminal_run_is_purged_with_children() {
         count_children(&pool, "wait_subscription", &tenant, run_id).await,
         0,
         "wait_subscription も CASCADE で消える（孤児を残さない）"
+    );
+    // 消した件数と期限が、テナントごとに 1 行残る。消すものが無い掃除では増えない。
+    store.purge_tenant_history(&tenant).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &tenant).await,
+        vec![("system:workflow-retention".to_string(), 1, 90)]
     );
 }
 

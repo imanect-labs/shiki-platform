@@ -14,6 +14,8 @@ use axum::{
     routing::{delete, get, patch, post, put, MethodRouter},
 };
 
+mod audit_check;
+mod audit_map;
 mod build;
 mod http_util;
 pub(crate) mod rejection;

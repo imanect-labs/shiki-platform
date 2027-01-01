@@ -530,6 +530,9 @@ impl ChatStore {
                 "このボタンの実行先はもう決まっています".into(),
             ));
         }
+        let ids = json!({ "message_id": message_id, "workflow_id": id, "version": version });
+        let action = AuditAction::ThreadUiAction;
+        super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(|e| map_db(&e))?;
         Ok(())
     }

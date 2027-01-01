@@ -2158,7 +2158,17 @@ async fn json_body(resp: axum::http::Response<Body>) -> serde_json::Value {
 async fn me_security_and_sessions_relay_account_api_with_user_token() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let idp = spawn_idp_with_account(calls.clone()).await;
-    let app = build_router(state_with(config_with(&idp, vec![])));
+    // ログアウトは監査に残すので、実 DB が要る。
+    let Some(pool) = membership_audit_db().await else {
+        return;
+    };
+    let mut config = config_with(&idp, vec![]);
+    config.database.url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let app = build_router(state_with(config));
+    let before: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let (session, csrf) = establish_session(app.clone()).await;
 
     // ログイン方法: パスワード・パスキー・OTP に要約される。
@@ -2242,6 +2252,24 @@ async fn me_security_and_sessions_relay_account_api_with_user_token() {
             "DELETE /realms/shiki/account/sessions?current=false bearer".to_string(),
         ],
         "本人の token で Account API を呼ぶ（不正 ID・CSRF 欠落は届かない）"
+    );
+    // 成功した 2 つだけが監査に残る（不正な ID・Keycloak の 404・CSRF 欠落は残らない）。
+    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT action, object_type, object_id, actor = object_id FROM audit_log \
+         WHERE id > $1 AND action LIKE 'me.session.%' AND decision = 'allow' ORDER BY id",
+    )
+    .bind(before)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()),
+        ("me.session.sign_out", "session", id)
+    );
+    assert_eq!(
+        (rows[1].0.as_str(), rows[1].1.as_str(), rows[1].3),
+        ("me.session.sign_out_others", "user", true)
     );
 }
 

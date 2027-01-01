@@ -7,7 +7,8 @@
 use authz::AuthContext;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use storage::audit::{actor_ctx, record_on, AuditAction, AuditEntry, Chain, Decision};
 use uuid::Uuid;
 
 use crate::{map_db, AppPlatformError};
@@ -80,6 +81,7 @@ impl TrustedKeyStore {
                 "public_key は ed25519 の 32 バイト（hex 64 文字）です".into(),
             ));
         }
+        let mut tx = self.db.begin().await.map_err(map_db)?;
         let row: Row = sqlx::query_as(
             "INSERT INTO app_trusted_key (tenant_id, org, key_id, public_key, note, created_by) \
              VALUES ($1, $2, $3, $4, $5, $6) \
@@ -91,7 +93,7 @@ impl TrustedKeyStore {
         .bind(public_key)
         .bind(note)
         .bind(&ctx.principal().id)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(db) if db.is_unique_violation() => {
@@ -99,6 +101,15 @@ impl TrustedKeyStore {
             }
             _ => map_db(e),
         })?;
+        record_key_change(
+            &mut tx,
+            ctx,
+            ctx.org(),
+            key_id,
+            AuditAction::AppTrustedKeyAdd,
+        )
+        .await?;
+        tx.commit().await.map_err(map_db)?;
         Ok(row.into())
     }
 
@@ -153,20 +164,51 @@ impl TrustedKeyStore {
         Ok(rows.into_iter().map(|(k,)| k).collect())
     }
 
-    /// 鍵を失効させる（行は残す）。
+    /// 鍵を失効させる（行は残す）。監査は、失効させた鍵の org に残す（`ctx` の org ではない）。
     pub async fn revoke(&self, ctx: &AuthContext, key_id: &str) -> Result<(), AppPlatformError> {
-        let updated = sqlx::query(
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        // org-sql: allow(key_id はテナント内で一意。運用者の API は org を受け取らず、失効させた鍵の org を監査に使う)
+        let org: Option<String> = sqlx::query_scalar(
             "UPDATE app_trusted_key SET revoked_at = now() \
-             WHERE tenant_id = $1 AND key_id = $2 AND revoked_at IS NULL",
+             WHERE tenant_id = $1 AND key_id = $2 AND revoked_at IS NULL RETURNING org",
         )
         .bind(ctx.tenant_id())
         .bind(key_id)
-        .execute(&self.db)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?;
-        if updated.rows_affected() == 0 {
+        let Some(org) = org else {
             return Err(AppPlatformError::NotFound);
-        }
+        };
+        record_key_change(&mut tx, ctx, &org, key_id, AuditAction::AppTrustedKeyRevoke).await?;
+        tx.commit().await.map_err(map_db)?;
         Ok(())
     }
+}
+
+/// 鍵の変更を、変更と同じ Tx で監査に残す（書けなければ変更も取り消される）。公開鍵の中身とメモは載せない。
+async fn record_key_change(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    org: &str,
+    key_id: &str,
+    action: AuditAction,
+) -> Result<(), AppPlatformError> {
+    let audit = |e: storage::StorageError| AppPlatformError::Internal(format!("audit: {e}"));
+    let ctx = actor_ctx(ctx.tenant_id(), org, &ctx.principal().id).map_err(audit)?;
+    record_on(
+        conn,
+        &ctx,
+        AuditEntry {
+            action,
+            object_type: "trusted_key",
+            object_id: key_id,
+            decision: Decision::Allow,
+            trace_id: None,
+            metadata: serde_json::json!({ "key_id": key_id }),
+        },
+        Chain::Yes,
+    )
+    .await
+    .map_err(audit)
 }

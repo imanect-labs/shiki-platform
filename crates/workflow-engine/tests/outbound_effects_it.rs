@@ -578,7 +578,12 @@ async fn a_post_lost_with_its_worker_stops_as_unknown_and_resuming_sends_it_agai
             .unwrap();
     let resumed = env
         .store
-        .resume_failed(&env.tenant, workflow_id, run)
+        .resume_failed(
+            &storage::audit::actor_ctx(&env.tenant, "acme", "alice").unwrap(),
+            workflow_id,
+            run,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(env.worker().claim_and_run_once("w-c").await, Ok(true));
@@ -815,7 +820,12 @@ async fn resuming_a_script_sends_again_and_uses_the_new_response() {
     let failed = env.step(run).await;
     let resumed = env
         .store
-        .resume_failed(&env.tenant, env.workflow_id().await, run)
+        .resume_failed(
+            &storage::audit::actor_ctx(&env.tenant, "acme", "alice").unwrap(),
+            env.workflow_id().await,
+            run,
+            None,
+        )
         .await
         .unwrap();
     let ran = [first_run, env.worker().claim_and_run_once("w-b").await];

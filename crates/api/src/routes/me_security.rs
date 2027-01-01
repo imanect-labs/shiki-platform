@@ -11,11 +11,12 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use storage::audit::{AuditAction, AuditEntry, Decision};
 use utoipa::ToSchema;
 
 use crate::{
     error::ApiError,
-    extract::{AuthContextExt, SessionAccessToken},
+    extract::{AuthContextExt, SessionAccessToken, TraceIdExt},
     keycloak_account::{KcCredentialContainer, KcDevice, KeycloakAccount, KeycloakAccountError},
     state::AppState,
 };
@@ -149,12 +150,16 @@ pub async fn list_sessions(
 pub async fn sign_out_other_sessions(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
     SessionAccessToken(token): SessionAccessToken,
 ) -> Result<StatusCode, ApiError> {
     KeycloakAccount::new(&state.http, &state.config.auth, &token)
         .delete_other_sessions()
         .await
         .map_err(account_error)?;
+    let user = ctx.principal().id.as_str();
+    let action = AuditAction::MeSessionSignOutOthers;
+    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref()).await?;
     tracing::info!(user = %ctx.principal().id, "他の全セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -176,6 +181,7 @@ pub async fn sign_out_other_sessions(
 pub async fn sign_out_session(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
     SessionAccessToken(token): SessionAccessToken,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -187,8 +193,34 @@ pub async fn sign_out_session(
         .delete_session(&id)
         .await
         .map_err(account_error)?;
+    let action = AuditAction::MeSessionSignOut;
+    record_sign_out(&state, &ctx, action, "session", &id, trace.as_deref()).await?;
     tracing::info!(user = %ctx.principal().id, session = %id, "セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// ログアウトさせたことを監査に残す。セッションは Keycloak にあり同じ Tx に乗らないので、成功を見届けてから書く。
+async fn record_sign_out(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    action: AuditAction,
+    object_type: &str,
+    object_id: &str,
+    trace_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let entry = AuditEntry {
+        action,
+        object_type,
+        object_id,
+        decision: Decision::Allow,
+        trace_id,
+        metadata: serde_json::json!({}),
+    };
+    state
+        .audit
+        .record_chained(ctx, entry)
+        .await
+        .map_err(|e| ApiError::Internal(format!("audit: {e}")))
 }
 
 /// Account API の失敗を API エラーへ写す。本文はログにだけ残す。

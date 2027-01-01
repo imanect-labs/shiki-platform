@@ -591,9 +591,12 @@ pub async fn decide_approval(
         trace: trace.0.clone(),
     };
     let task_state = state.clone();
-    tokio::spawn(async move { work.run(&task_state, &ctx).await })
-        .await
-        .map_err(internal)?
+    // 別の task でも、このリクエストの監査として数える。
+    tokio::spawn(storage::audit_trail::inherit(async move {
+        work.run(&task_state, &ctx).await
+    }))
+    .await
+    .map_err(internal)?
 }
 
 /// 判断の受付から遷移・確定までの材料（別の task に渡す）。

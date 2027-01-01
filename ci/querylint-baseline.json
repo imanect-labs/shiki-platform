@@ -765,13 +765,6 @@
       "fingerprint": "d4b6eddc56ea90c0"
     },
     {
-      "path": "crates/app-platform/src/trusted_key.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "app_trusted_key",
-      "fingerprint": "fe62e8d79ebe6547"
-    },
-    {
       "path": "crates/artifact/src/bundle.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
@@ -4703,13 +4696,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "workflow_registration",
-      "fingerprint": "90a340e87507d909"
-    },
-    {
-      "path": "crates/workflow-engine/src/delegation.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_registration",
       "fingerprint": "f4bf4d3418daedad"
     },
     {
@@ -5133,13 +5119,6 @@
       "fingerprint": "7fb28994b2ef446c"
     },
     {
-      "path": "crates/workflow-engine/src/run/store/gc.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "tenant",
-      "fingerprint": "58148508c59370ff"
-    },
-    {
       "path": "crates/workflow-engine/src/run/store/history.rs",
       "scope": "",
       "rule": "injection/format-sql",
@@ -5257,13 +5236,6 @@
       "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "270165717aa7fd7f"
-    },
-    {
-      "path": "crates/workflow-engine/src/run/store/ops.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_run",
-      "fingerprint": "569e7e250f7a2db2"
     },
     {
       "path": "crates/workflow-engine/src/run/store/ops.rs",

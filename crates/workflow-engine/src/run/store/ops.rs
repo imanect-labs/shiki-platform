@@ -7,7 +7,9 @@
 //!   cancelled になった未実行 step を pending に復元して再前進する。成功済み checkpoint は
 //!   そのまま（再実行しない・冪等キーは attempt 非依存＝engine.md §7）。
 
+use authz::AuthContext;
 use serde_json::Value;
+use storage::audit::AuditAction;
 use uuid::Uuid;
 
 use crate::run::failure::{failure_code, resume_hint};
@@ -16,13 +18,15 @@ use crate::vocab::RunEventKind;
 
 use super::advance::advance_downstream;
 use super::outcome::FAILURE_CODE_COLUMNS;
-use super::{append_event, map_db, RunStore, RunStoreError};
+use super::{append_event, audit, map_db, RunStore, RunStoreError};
 
 /// キャンセル要求の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelOutcome {
     /// 受理（ドレインは即時または後続 tick で完了）。
     Requested,
+    /// 取り消しを受け付け済みで、まだ終わっていない（新しくは何も変わらない）。
+    AlreadyRequested,
     /// 既に terminal（キャンセル不要）。
     AlreadyTerminal(String),
     /// run が存在しない（存在秘匿は呼び出し側）。
@@ -45,15 +49,20 @@ pub enum ResumeOutcome {
 
 impl RunStore {
     /// キャンセルを要求し、実行中でない step を即ドレインする（workflow_id 束縛・存在秘匿）。
+    ///
+    /// 新しく受け付けたときだけ、操作した人（`ctx`）を監査に残す。
     pub async fn request_cancel(
         &self,
-        tenant_id: &str,
+        ctx: &AuthContext,
         workflow_id: Uuid,
         run_id: Uuid,
+        trace_id: Option<&str>,
     ) -> Result<CancelOutcome, RunStoreError> {
+        let tenant_id = ctx.tenant_id();
         let mut tx = self.db.begin().await.map_err(map_db)?;
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT status FROM workflow_run \
+        // org-sql: allow(ワークフローの editor か起動した本人かを API で確かめ済み。(tenant_id, run_id) が主キー)
+        let row: Option<(String, bool)> = sqlx::query_as(
+            "SELECT status, cancel_requested FROM workflow_run \
              WHERE tenant_id = $1 AND workflow_id = $2 AND run_id = $3 FOR UPDATE",
         )
         .bind(tenant_id)
@@ -62,7 +71,7 @@ impl RunStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?;
-        let Some((status,)) = row else {
+        let Some((status, already_requested)) = row else {
             return Ok(CancelOutcome::NotFound);
         };
         if !matches!(status.as_str(), "queued" | "running") {
@@ -78,8 +87,16 @@ impl RunStore {
         .await
         .map_err(map_db)?;
         drain_one(&mut tx, tenant_id, run_id).await?;
+        if !already_requested {
+            let action = AuditAction::WorkflowRunCancel;
+            audit::record_operation(&mut tx, ctx, action, workflow_id, run_id, trace_id).await?;
+        }
         tx.commit().await.map_err(map_db)?;
-        Ok(CancelOutcome::Requested)
+        Ok(if already_requested {
+            CancelOutcome::AlreadyRequested
+        } else {
+            CancelOutcome::Requested
+        })
     }
 
     /// cancel_requested な run のドレインを進める（scheduler tick から・リーダーのみ）。
@@ -158,10 +175,12 @@ impl RunStore {
     /// failed run を失敗 step から再開する（成功済み checkpoint は再利用・engine.md §11.4）。
     pub async fn resume_failed(
         &self,
-        tenant_id: &str,
+        ctx: &AuthContext,
         workflow_id: Uuid,
         run_id: Uuid,
+        trace_id: Option<&str>,
     ) -> Result<ResumeOutcome, RunStoreError> {
+        let tenant_id = ctx.tenant_id();
         let mut tx = self.db.begin().await.map_err(map_db)?;
         type Row = (
             String,
@@ -279,6 +298,8 @@ impl RunStore {
             &Value::Null,
         )
         .await?;
+        let action = AuditAction::WorkflowRunResume;
+        audit::record_operation(&mut tx, ctx, action, workflow_id, run_id, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
         Ok(ResumeOutcome::Resumed)
     }

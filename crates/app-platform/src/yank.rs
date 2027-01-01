@@ -67,6 +67,8 @@ impl InstallService {
             )
             .await
             .map_err(|e| AppPlatformError::Internal(format!("audit: {e}")))?;
+        } else {
+            storage::audit_trail::mark_unchanged(AuditAction::AppYank, "もう取り下げている");
         }
         tx.commit().await.map_err(map_db)?;
         Ok(changed)

@@ -275,6 +275,42 @@ async fn revocation_suspends_and_run_start_denied() {
         status, "suspended_reconsent",
         "黙って動き続けず再同意要求へ"
     );
+
+    // 止めたことは監査に 1 行だけ残る（止まっている間に何度確かめても増えない）。
+    for _ in 0..2 {
+        store
+            .check_run_start(&tenant, workflow_id, &["storage.read".into()])
+            .await
+            .unwrap();
+    }
+    store.inventory(&tenant).await.unwrap();
+    assert_eq!(
+        suspend_audits(&pool, &tenant, workflow_id).await,
+        vec![(
+            "system:workflow-delegation".to_string(),
+            serde_json::json!({
+                "reason": "delegator_lost_access", "delegator": "alice", "version": 1,
+            })
+        )]
+    );
+}
+
+/// 自動停止の監査（actor・metadata）。
+async fn suspend_audits(
+    pool: &PgPool,
+    tenant: &str,
+    workflow_id: Uuid,
+) -> Vec<(String, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT actor, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND org = 'acme' AND action = 'workflow.suspend' \
+           AND decision = 'allow' AND object_id = $2 ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(workflow_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -337,6 +373,7 @@ async fn inventory_revokes_workflow_tuple_on_delegator_loss() {
     .await
     .unwrap();
     assert_eq!(active, 0);
+    assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
 }
 
 /// 台帳行の `object_ref` を他テナントの object へ書き換える（破損・改竄の再現）。

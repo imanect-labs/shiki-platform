@@ -19,6 +19,7 @@ use authz::{
     ReadTupleKey, Relation, Subject,
 };
 use chat::{ChatStore, CHAT_GENERATION_QUEUE};
+use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 
 /// 全許可のモック authz（DB ロジックの検証に集中するため）。
@@ -297,6 +298,86 @@ async fn cancel_is_cooperative_and_visible_to_claim() {
         .unwrap();
     let status = store.run_status(c.tenant_id(), res.run_id).await.unwrap();
     assert_eq!(status, Some(chat::RunStatus::Cancelled));
+}
+
+/// 会話の操作の監査（書いた順・action と metadata）。
+async fn audits(pool: &PgPool, tenant: &str, thread: uuid::Uuid) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "SELECT action, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND org = 'acme' AND object_id = $2 AND decision = 'allow' \
+           AND action IN ('thread.post', 'thread.feedback', 'thread.run.cancel') ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(thread.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn post_feedback_and_cancel_are_audited_with_ids_only() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool).await;
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "t", false, None, None)
+        .await
+        .unwrap()
+        .id;
+    let posted = store
+        .post_message(
+            &c,
+            thread,
+            "発言の本文-7d3a",
+            &[],
+            None,
+            None,
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    let answer = posted.assistant_message_id;
+    store
+        .set_feedback(&c, thread, answer, -1, Some("slow"), None)
+        .await
+        .unwrap();
+    // 2 回目の取り消し・中止は何も変えないので、残さない。
+    for _ in 0..2 {
+        store
+            .clear_feedback(&c, thread, answer, None)
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        store
+            .request_cancel(&c, thread, posted.run_id, None)
+            .await
+            .unwrap();
+    }
+
+    let feedback = json!({ "message_id": answer });
+    assert_eq!(
+        audits(&pool, &tenant, thread).await,
+        vec![
+            (
+                "thread.post".to_string(),
+                json!({
+                    "user_message_id": posted.user_message_id,
+                    "assistant_message_id": answer,
+                    "run_id": posted.run_id,
+                })
+            ),
+            ("thread.feedback".to_string(), feedback.clone()),
+            ("thread.feedback".to_string(), feedback),
+            (
+                "thread.run.cancel".to_string(),
+                json!({ "run_id": posted.run_id })
+            ),
+        ]
+    );
 }
 
 #[tokio::test]

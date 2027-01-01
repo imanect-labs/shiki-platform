@@ -16,7 +16,7 @@ pub use crate::audit_action::{AuditAction, AuditCategory};
 use crate::error::StorageError;
 
 /// 認可判定の結果（記録用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Decision {
     Allow,
     Deny,
@@ -223,7 +223,15 @@ pub async fn record_on(
     .bind(HASH_VERSION)
     .execute(&mut *conn)
     .await?;
+    crate::audit_trail::note(entry.action, entry.decision);
     Ok(())
+}
+
+/// 人のリクエストではない処理（掃除・自動実行・運用者の操作）の記録者として、監査に渡す文脈を作る。
+///
+/// `actor` は監査の actor にそのまま載る（掃除なら `system:<名前>`）。権限の確認には使わない。
+pub fn actor_ctx(tenant_id: &str, org: &str, actor: &str) -> Result<AuthContext, StorageError> {
+    crate::service::system_ctx(tenant_id, org, actor)
 }
 
 /// 新しく記録する行のハッシュの版（#828）。

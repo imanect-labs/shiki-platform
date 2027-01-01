@@ -300,7 +300,7 @@ async fn editors_bind_unresolved_buttons_to_a_chosen_workflow() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_named_buttons_share_one_target() {
     let Some(pool) = setup().await else { return };
-    let e = env(pool).await;
+    let e = env(pool.clone()).await;
     let tenant = format!("t-{}", Uuid::new_v4().simple());
     let alice = ctx(&tenant, "alice");
     let tag = &Uuid::new_v4().simple().to_string()[..8];
@@ -345,6 +345,25 @@ async fn same_named_buttons_share_one_target() {
         )
         .await
         .expect("結び付ける");
+    let audits: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor, metadata - 'version' FROM audit_log \
+         WHERE tenant_id = $1 AND org = $2 AND object_id = $3 \
+           AND action = 'thread.ui_action' AND decision = 'allow'",
+    )
+    .bind(alice.tenant_id())
+    .bind(alice.org())
+    .bind(thread.id.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audits,
+        vec![(
+            alice.principal().id.clone(),
+            serde_json::json!({ "message_id": m.id, "workflow_id": ids[0] })
+        )],
+        "実行先を決めたことが監査に 1 行残る"
+    );
     let m = message(&e.store, &alice, thread.id, m.id).await;
     assert_eq!(m.bound_actions.len(), 2, "{:?}", m.bound_actions);
     let draft = e

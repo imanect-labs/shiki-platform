@@ -282,6 +282,10 @@ impl StorageService {
                 .await?;
                 if updated.rows_affected() == 0 {
                     // 既に失効/期限切れ＝冪等成功（タプルは reconcile が整合させる）。
+                    crate::audit_trail::mark_unchanged(
+                        AuditAction::NodeShareLinkRevoke,
+                        "失効済みか期限切れの共有リンクの失効",
+                    );
                     return Ok(());
                 }
                 // broad タプルを reconcile（このリンクは active から外れた）。

@@ -73,6 +73,11 @@ impl DirectoryAdminStore {
                 object_id: &id.to_string(), decision: Decision::Allow, trace_id: trace,
                 metadata: serde_json::json!({ "roles": changes.roles.len(), "mappings": changes.mappings.len() }),
             }, Chain::Yes).await?;
+        } else {
+            crate::audit_trail::mark_unchanged(
+                AuditAction::OrgAdminDirectoryUpdate,
+                "同じ冪等キーの再送",
+            );
         }
         tx.commit().await?;
         self.operation(ctx, stored.0).await

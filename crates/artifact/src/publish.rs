@@ -74,6 +74,10 @@ impl ArtifactStore {
         }
         if let (Some(p), Some(at)) = (published, published_at) {
             if p == version {
+                storage::audit_trail::mark_unchanged(
+                    storage::audit::AuditAction::ArtifactPublish,
+                    "もう公開している版",
+                );
                 tx.rollback().await.map_err(map_db)?;
                 return Ok(Publication {
                     published_version: p,

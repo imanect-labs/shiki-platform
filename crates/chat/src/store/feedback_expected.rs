@@ -91,8 +91,8 @@ impl ChatStore {
         results: &[FileDiagnosis],
     ) -> Result<(), ChatError> {
         let mut tx = self.db.begin().await.map_err(map_db)?;
-        let still: Option<i16> = sqlx::query_scalar(
-            "SELECT rating FROM message_feedback \
+        let thread: Option<Uuid> = sqlx::query_scalar(
+            "SELECT thread_id FROM message_feedback \
              WHERE tenant_id = $1 AND org = $2 AND message_id = $3 AND user_id = $4 \
                AND category = 'not_found' FOR UPDATE",
         )
@@ -103,11 +103,11 @@ impl ChatStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?;
-        if still.is_none() {
+        let Some(thread_id) = thread else {
             return Err(ChatError::Invalid(
                 "「見つからなかった」の評価が取り消されました".into(),
             ));
-        }
+        };
         sqlx::query(
             "DELETE FROM message_feedback_expected \
              WHERE tenant_id = $1 AND message_id = $2 AND user_id = $3",
@@ -140,6 +140,9 @@ impl ChatStore {
             .await
             .map_err(map_db)?;
         }
+        let ids = serde_json::json!({ "message_id": message_id });
+        let action = AuditAction::ThreadFeedback;
+        super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
         Ok(())
     }
