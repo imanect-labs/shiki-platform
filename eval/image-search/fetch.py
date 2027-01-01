@@ -36,6 +36,15 @@ def download(entry: dict) -> bytes:
     return buffer.getvalue()
 
 
+def save_new(path: pathlib.Path, data: bytes) -> None:
+    """書き終えてから正式な名前を付ける。途中で失敗しても半端な画像を残さず、既にある画像は上書きしない。"""
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".part-") as file:
+        file.write(data)
+        file.flush()
+        path.hardlink_to(file.name)
+    path.chmod(0o644)
+
+
 def prepare(entry: dict, diagrams: pathlib.Path) -> str | None:
     """1 枚をそろえる。うまくいかなければ理由を返す。"""
     path = IMAGES / entry["file"]
@@ -49,7 +58,7 @@ def prepare(entry: dict, diagrams: pathlib.Path) -> str | None:
         data = download(entry) if "url" in entry else (diagrams / path.name).read_bytes()
         if sha256(data) != entry["sha256"]:
             return f"{path.name}: 用意した画像のハッシュが合わない（requirements.txt の版とフォントを確かめる）"
-        path.write_bytes(data)
+        save_new(path, data)
     except (requests.RequestException, OSError, ValueError) as error:
         return f"{path.name}: {error}"
     return None

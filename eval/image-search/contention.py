@@ -28,6 +28,8 @@ READY = "ready"
 PER_KIND = 2
 # 両方の側が開始の時刻を受け取ってから始まるまでの余裕（秒）。
 LEAD = 0.5
+# 締切のあと、計算の途中の 1 枚が終わるのを待つ上限（秒）。
+GRACE = 60.0
 
 
 def sample_files() -> list[str]:
@@ -57,10 +59,10 @@ def run_images(device: str, threads: int, tokens: int) -> None:
     wait_until(begin)
     count = 0
     for file in itertools.cycle(files):
-        model.encode([open_image(file)], show_progress_bar=False)
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             break
-        count += 1
+        model.encode([open_image(file)], show_progress_bar=False)
+        count += time.monotonic() <= deadline
     print(count, flush=True)
 
 
@@ -88,16 +90,25 @@ class ImageProcess:
         return self
 
     def __exit__(self, *_) -> None:
-        self.process.terminate()
+        self.process.kill()
         self.process.wait()
 
     def start(self, begin: float, deadline: float) -> None:
+        self.deadline = deadline
         self.process.stdin.write(f"{begin!r} {deadline!r}\n")
         self.process.stdin.flush()
 
     def result(self, seconds: float) -> str:
         """子が数え終わるのを待ち、締切までに終わった枚数と枚/秒を返す。"""
-        output, _ = self.process.communicate()
+        limit = max(0.0, self.deadline + GRACE - time.monotonic())
+        try:
+            output, _ = self.process.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            sys.exit(
+                f"測定に失敗した: 画像のプロセスが、締切から {GRACE:.0f} 秒たっても終わらなかった"
+            )
         if self.process.returncode != 0:
             sys.exit(f"画像のプロセスが途中で止まった（終了コード {self.process.returncode}）")
         return f"画像 {int(output) / seconds:.2f} 枚/秒（{int(output)} 枚）"
