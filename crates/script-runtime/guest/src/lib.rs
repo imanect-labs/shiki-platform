@@ -23,6 +23,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::{MutFn, Rest};
 use rquickjs::{Ctx, Function, Value};
 
+mod error_stack;
 mod js_runtime;
 
 use js_runtime::{from_js_error, JsRuntime};

@@ -7,22 +7,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use script_runtime::compile::compile;
-use script_runtime::engine::{Limits, ScriptEngine, Termination};
+use script_runtime::engine::{ExecOutcome, Limits, ScriptEngine, Termination};
 use script_runtime::host::HostResponse;
 use serde_json::{json, Value};
 
-/// 1 回実行して、成功なら戻り値、失敗なら文の 1 行目（以降はスタック）を返す。
-fn eval(body: &str) -> Result<Value, String> {
+/// 1 回実行する。
+fn run(body: &str, limits: Limits) -> ExecOutcome {
     let engine = ScriptEngine::shared().expect("engine");
     let src = format!("function main(input) {{ {body} }}");
     let compiled = compile(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    let out = engine.run(
+    engine.run(
         "compat",
         &compiled.compiled_js,
         r#"{"s":"あ😀"}"#,
-        Limits::default(),
+        limits,
         Box::new(|_| HostResponse::Ok(Value::Null)),
-    );
+    )
+}
+
+/// 1 回実行して、成功なら戻り値、失敗なら文の 1 行目（以降はスタック）を返す。
+fn eval(body: &str) -> Result<Value, String> {
+    let out = run(body, Limits::default());
     assert_eq!(out.termination, Termination::Completed, "{body}");
     if out.ok {
         return Ok(out.value.unwrap_or(Value::Null));
@@ -53,6 +58,9 @@ fn assert_errors(cases: &[(&str, &str)]) {
 #[test]
 fn guest_behaves_the_same_after_rebuild() {
     error_stack_is_readable_and_assignable();
+    default_stack_ignores_tampered_call_sites();
+    exhausted_stack_always_stops_the_run();
+    many_caught_errors_fit_in_the_mini_app_fuel();
     globals_are_unchanged();
     console_keeps_its_shape_and_stringifies_arguments();
     thrown_values_keep_their_messages();
@@ -260,6 +268,76 @@ fn error_stack_is_readable_and_assignable() {
         "var e = new Error('m'); e.stack = undefined; throw e;",
         "Error: m",
     )]);
+}
+
+/// スクリプトがコールサイトのメソッドを消したり差し替えたりしても、既定の整形に戻せば `stack` は元どおり作られる。
+fn default_stack_ignores_tampered_call_sites() {
+    for method in [
+        "getFunctionName",
+        "getFileName",
+        "getLineNumber",
+        "getColumnNumber",
+        "getFunction",
+        "isNative",
+    ] {
+        for tamper in [
+            format!("delete proto.{method};"),
+            format!("proto.{method} = function () {{ throw new Error('tampered'); }};"),
+        ] {
+            let body = format!(
+                "var proto; Error.prepareStackTrace = function (e, sites) {{ proto = Object.getPrototypeOf(sites[0]); }}; \
+                 new Error('a'); {tamper} Error.prepareStackTrace = undefined; \
+                 var target = {{}}, thrown; Error.captureStackTrace(target); \
+                 try {{ JSON.parse('{{'); }} catch (e) {{ thrown = e; }} \
+                 return [new Error('b').stack, target.stack, thrown.stack].map(function (s) {{ return s.split(/[:\\n]/)[0]; }});"
+            );
+            let at_main = "    at main (eval_script";
+            assert_eq!(
+                eval(&body),
+                Ok(json!([at_main, at_main, "    at <input>"])),
+                "{tamper}"
+            );
+        }
+    }
+}
+
+/// スタックが尽きたら実行ごと止まる。スクリプトが `try` で捕まえて続けることはできない（以前の QuickJS も同じ）。
+fn exhausted_stack_always_stops_the_run() {
+    let wide = (0..200)
+        .map(|i| format!("v{i} = n"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for body in [
+        "function f() { f(); } try { f(); } catch (e) { return [e.name, e.message, typeof e.stack]; }".to_string(),
+        "function f() { return f() + 1; } return f();".to_string(),
+        "function f(n) { return [n].map(f); } try { f(0); } catch (e) { return e.name; }".to_string(),
+        "var o = { toString: function () { return '' + o; } }; try { return String(o); } catch (e) { return e.name; }".to_string(),
+        // 1 段が大きい関数（線形メモリのスタックが先に尽きる）。
+        format!("function f(n) {{ var {wide}; return f(n + 1) + v199; }} try {{ f(0); }} catch (e) {{ return e.name; }}"),
+    ] {
+        let out = run(&body, Limits::default());
+        assert!(!out.ok, "{body}: {:?}", out.value);
+        assert!(
+            matches!(out.termination, Termination::Trap(_)),
+            "{body}: {:?}",
+            out.termination
+        );
+    }
+}
+
+/// 壊れた JSON を 1 件ずつ捕まえて数える検証が、ミニアプリの関数の上限（fuel 5 億）で終わる。
+fn many_caught_errors_fit_in_the_mini_app_fuel() {
+    let limits = Limits {
+        fuel: 500_000_000,
+        ..Limits::default()
+    };
+    let out = run(
+        "var rows = [], bad = 0; for (var i = 0; i < 8500; i++) { rows.push('{' + i); } \
+         for (var j = 0; j < rows.length; j++) { try { JSON.parse(rows[j]); } catch (e) { bad++; } } return bad;",
+        limits,
+    );
+    assert_eq!(out.termination, Termination::Completed);
+    assert_eq!(out.value, Some(json!(8500)));
 }
 
 /// 組み込みが投げる例外の文（作成者に見せる・AI が直すときの手がかりになる）。
