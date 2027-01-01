@@ -525,12 +525,17 @@ class LightTest(unittest.TestCase):
         jobs = re.findall(r"^  ([a-z][a-z0-9-]*):\n    ", self.ci_yml.split("\njobs:\n")[1], re.M)
         for name in jobs:
             cond = re.search(r"^    if: (.*)$", self.job(name), re.M)
-            cond = cond.group(1) if cond else ""
+            cond = cond.group(1).strip('"') if cond else ""
             # compose は軽い検査では必ず false（lighten）。ほかの条件で回るジョブは light を見ていないと回る。
             skipped = cond == "needs.changes.outputs.compose == 'true'" or cond.endswith(
                 "&& needs.changes.outputs.light != 'true'")
             with self.subTest(job=name):
                 self.assertEqual(skipped, name in ci.HEAVY_JOBS or name == "full-ok")
+
+    def test_full_ok_runs_even_if_some_jobs_were_skipped(self):
+        # 状態の関数（!cancelled() など）の無い if には success() が足され、needs をさかのぼった先に skipped が1つでもあると飛ばされる。
+        # 選ばれないジョブがある PR はふつうなので、全量の印が付かず、main へのまとめが止まる。
+        self.assertRegex(self.job("full-ok"), r"\n    if: \"!cancelled\(\) && needs\.ci-ok\.result == 'success' && ")
 
     def test_authz_and_tenant_tests_stay_in_light_prs(self):
         # develop 宛ての PR では coverage が回らない。認可・越境のテストを実物の DB で回すジョブが残り、ci-ok が見ていること。

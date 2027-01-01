@@ -1753,7 +1753,9 @@ jobs:
   full-ok:
     name: full-ok
     needs: [changes, ci-ok]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.light != 'true'
+    # 先頭の `!cancelled()` は外さない。状態の関数が無いと、ci-ok の先に1つでも skipped のジョブ（選ばれなかったもの）が
+    # あるだけで、ここも飛ばされる
+    if: "!cancelled() && needs.ci-ok.result == 'success' && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
