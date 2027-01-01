@@ -147,6 +147,7 @@ e2e = [
     "drive-move-start.spec.ts",
     "drive-new-csv-name.spec.ts",
     "drive-reindex.spec.ts",
+    "drive-share-state.spec.ts",
     "drive-share.spec.ts",
     "drive-shared-paging.spec.ts",
     "drive-text-encoding.spec.ts",
