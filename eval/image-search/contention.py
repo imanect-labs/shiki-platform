@@ -16,8 +16,8 @@ import itertools
 import shlex
 import subprocess
 import sys
-import threading
 import time
+from fractions import Fraction
 
 import numpy as np
 import torch
@@ -44,23 +44,28 @@ def wait_until(moment: float) -> None:
 
 
 def run_images(device: str, threads: int, tokens: int) -> None:
-    """画像を 1 枚ずつ、止められるまで埋め込みにする。1 枚終わるごとに時刻を出す。
+    """画像を 1 枚ずつ、締切まで埋め込みにする。最後に、締切までに終わった枚数を出す。
 
-    時刻は time.monotonic()。Linux では、別のプロセスとも同じ時計になる。
+    開始と締切の時刻は、標準入力の 1 行で受け取る。時刻は time.monotonic()。Linux では、別のプロセスとも同じ時計になる。
     """
     torch.set_num_threads(threads)
     model = load_gemma(device, tokens)
     files = sample_files()
     model.encode([open_image(files[0])], show_progress_bar=False)
     print(READY, flush=True)
-    wait_until(float(sys.stdin.readline()))
+    begin, deadline = map(float, sys.stdin.readline().split())
+    wait_until(begin)
+    count = 0
     for file in itertools.cycle(files):
         model.encode([open_image(file)], show_progress_bar=False)
-        print(time.monotonic(), flush=True)
+        if time.monotonic() > deadline:
+            break
+        count += 1
+    print(count, flush=True)
 
 
 class ImageProcess:
-    """画像を流す別プロセス。終わった時刻を読み続け、区間ごとの枚/秒を出す。"""
+    """画像を流す別プロセス。枚数は子が数え、最後に 1 度だけ受け取る。"""
 
     def __init__(self, args):
         command = [
@@ -70,7 +75,6 @@ class ImageProcess:
             *("--image-threads", str(args.image_threads)),
             *("--tokens", str(args.tokens)),
         ]
-        self.finished: list[float] = []
         self.process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
@@ -79,7 +83,6 @@ class ImageProcess:
                 break
         else:
             sys.exit(f"画像のプロセスが始まらなかった（終了コード {self.process.wait()}）")
-        threading.Thread(target=self._read, daemon=True).start()
 
     def __enter__(self):
         return self
@@ -88,27 +91,26 @@ class ImageProcess:
         self.process.terminate()
         self.process.wait()
 
-    def _read(self) -> None:
-        for line in self.process.stdout:
-            self.finished.append(float(line))
-
-    def start_at(self, moment: float) -> None:
-        self.process.stdin.write(f"{moment!r}\n")
+    def start(self, begin: float, deadline: float) -> None:
+        self.process.stdin.write(f"{begin!r} {deadline!r}\n")
         self.process.stdin.flush()
 
-    def rate(self, start: float, end: float) -> str:
-        if self.process.poll() is not None:
-            sys.exit(
-                f"測っている間に画像のプロセスが止まった（終了コード {self.process.returncode}）"
-            )
-        count = sum(start <= moment <= end for moment in self.finished)
-        return f"画像 {count / (end - start):.2f} 枚/秒（{count} 枚）"
+    def result(self, seconds: float) -> str:
+        """子が数え終わるのを待ち、締切までに終わった枚数と枚/秒を返す。"""
+        output, _ = self.process.communicate()
+        if self.process.returncode != 0:
+            sys.exit(f"画像のプロセスが途中で止まった（終了コード {self.process.returncode}）")
+        return f"画像 {int(output) / seconds:.2f} 枚/秒（{int(output)} 枚）"
 
 
 def arrival_times(seconds: float, interval: float) -> list[float]:
-    """始めてから何秒後に問いが届くか。締切より前に届くものを、すべて入れる。"""
-    times = (number * interval for number in itertools.count())
-    return list(itertools.takewhile(lambda offset: offset < seconds, times))
+    """始めてから何秒後に問いが届くか。締切より前に届くものを、すべて入れる。
+
+    0.9 秒を 0.3 秒ごとに分けるような場合に小数の丸めで 1 件増えないよう、書かれたとおりの値で比べる。
+    """
+    step, end = Fraction(str(interval)), Fraction(str(seconds))
+    times = (number * step for number in itertools.count())
+    return [float(moment) for moment in itertools.takewhile(lambda moment: moment < end, times)]
 
 
 def measure_queries(model, begin: float, seconds: float, interval: float) -> str:
@@ -129,7 +131,7 @@ def measure_queries(model, begin: float, seconds: float, interval: float) -> str
         answered.append(1000 * (end - arrival))
     wait_until(begin + seconds)
     if not computed:
-        return "問い 締切までに 1 件も答えられなかった"
+        return f"問い（届いた {len(arrivals)} 件のうち 0 件に締切までに答えた）"
     texts = [
         f"{name} {np.median(values):.1f} / {np.quantile(values, 0.95):.1f} ms"
         for name, values in (("計算", computed), ("待ちを含む", answered))
@@ -176,15 +178,14 @@ def main() -> None:
     print("問いだけ:", measure_queries(model, begin, args.seconds, args.interval), flush=True)
     with ImageProcess(args) as images:
         begin = time.monotonic() + LEAD
-        images.start_at(begin)
-        wait_until(begin + args.seconds)
-        print("画像だけ:", images.rate(begin, begin + args.seconds), flush=True)
+        images.start(begin, begin + args.seconds)
+        print("画像だけ:", images.result(args.seconds), flush=True)
     with ImageProcess(args) as images:
         model.encode(warm_up)
         begin = time.monotonic() + LEAD
-        images.start_at(begin)
+        images.start(begin, begin + args.seconds)
         queries = measure_queries(model, begin, args.seconds, args.interval)
-        print("両方:", f"{queries}、{images.rate(begin, begin + args.seconds)}", flush=True)
+        print("両方:", f"{queries}、{images.result(args.seconds)}", flush=True)
 
 
 if __name__ == "__main__":

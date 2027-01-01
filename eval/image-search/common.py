@@ -12,7 +12,7 @@ SPEED_LOG = ROOT / "set" / "speed.jsonl"
 
 GEMMA = "google/embeddinggemma-2"
 GEMMA_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
-# 採点に使う次元。EmbeddingGemma 2 は、先頭だけを切り出しても使える。
+# 採点に使う次元。先頭がモデルの出す次元。EmbeddingGemma 2 は、先頭だけを切り出しても使える。
 DIMENSIONS = {"eg2": (768, 256), "clip": (512,)}
 RURI = "cl-nagoya/ruri-v3-30m"
 RURI_REVISION = "24899e5de370b56d179604a007c0d727bf144504"
@@ -30,35 +30,40 @@ def embedding_path(tag: str) -> pathlib.Path:
     return ROOT / "set" / f"emb_{tag}.npz"
 
 
-def normalize(vectors: np.ndarray, dim: int, names: list[str], kind: str) -> np.ndarray:
-    """先頭の dim 次元を取り出し、長さを 1 にそろえて返す。
+def check_vectors(vectors: np.ndarray, model: str, names: list[str], kind: str) -> None:
+    """件数と次元の数を確かめ、採点に使うどの次元でも長さを 1 にそろえられるかを調べる。
 
-    NaN・無限大や、長さ 0 でそろえられないものがあれば、どれかを示して止める。
+    足りない・余っている次元や、NaN・無限大・長さ 0 があれば、どれかを示して止める。
     """
-    if len(vectors) != len(names):
-        raise SystemExit(f"{kind}の埋め込みが {len(vectors)} 件で、{len(names)} 件と合わない")
+    expected = (len(names), DIMENSIONS[model][0])
+    if vectors.shape != expected:
+        raise SystemExit(f"{kind}の埋め込みの形が {vectors.shape} で、{expected} と合わない")
+    for dim in DIMENSIONS[model]:
+        with np.errstate(all="ignore"):
+            lengths = np.linalg.norm(normalize(vectors, dim), axis=1)
+        valid = np.isfinite(vectors).all(axis=1) & np.isclose(lengths, 1)
+        broken = [name for name, ok in zip(names, valid, strict=True) if not ok]
+        if broken:
+            raise SystemExit(
+                f"{kind}の埋め込み（{dim} 次元）が壊れている（{len(broken)} 件）: {', '.join(broken[:10])}"
+            )
+
+
+def normalize(vectors: np.ndarray, dim: int) -> np.ndarray:
+    """先頭の dim 次元を取り出し、長さを 1 にそろえる。"""
     used = vectors[:, :dim]
-    with np.errstate(all="ignore"):
-        unit = used / np.linalg.norm(used, axis=1, keepdims=True)
-        valid = np.isclose(np.linalg.norm(unit, axis=1), 1)
-    broken = [name for name, ok in zip(names, valid, strict=True) if not ok]
-    if broken:
-        raise SystemExit(
-            f"{kind}の埋め込み（{dim} 次元）が壊れている（{len(broken)} 件）: {', '.join(broken[:10])}"
-        )
-    return unit
+    return used / np.linalg.norm(used, axis=1, keepdims=True)
 
 
-def load_embeddings(tag: str, dim: int) -> tuple[np.ndarray, np.ndarray]:
-    """保存した埋め込みの先頭 dim 次元を、長さをそろえて（画像, 問い）で返す。"""
+def load_embeddings(tag: str, dim: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """保存した埋め込みを確かめ、先頭の dim 次元（既定は全部）を（画像, 問い）で返す。"""
     with np.load(embedding_path(tag)) as saved:
         images, queries = saved["I"], saved["T"]
-    files = [entry["file"] for entry in load_manifest()]
-    ids = [query["id"] for query in load_queries()]
-    return (
-        normalize(images, dim, files, f"{tag} の画像"),
-        normalize(queries, dim, ids, f"{tag} の問い"),
-    )
+    model = tag.split("_")[0]
+    check_vectors(images, model, [entry["file"] for entry in load_manifest()], f"{tag} の画像")
+    check_vectors(queries, model, [query["id"] for query in load_queries()], f"{tag} の問い")
+    dim = dim or DIMENSIONS[model][0]
+    return normalize(images, dim), normalize(queries, dim)
 
 
 def open_image(name: str):

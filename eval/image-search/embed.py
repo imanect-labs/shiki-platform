@@ -17,14 +17,13 @@ import numpy as np
 import torch
 
 from common import (
-    DIMENSIONS,
     SPEED_LOG,
+    check_vectors,
     dtype_for,
     embedding_path,
     load_gemma,
     load_manifest,
     load_queries,
-    normalize,
     open_image,
 )
 
@@ -157,9 +156,8 @@ def main() -> None:
     images, image_seconds = measure(encode_image, files, open_image)
     questions = load_queries()
     queries, query_seconds = measure(encode_query, [query["query"] for query in questions])
-    for dim in DIMENSIONS[args.model]:
-        normalize(images, dim, files, "画像")
-        normalize(queries, dim, [query["id"] for query in questions], "問い")
+    check_vectors(images, args.model, files, "画像")
+    check_vectors(queries, args.model, [query["id"] for query in questions], "問い")
     if args.limit is None:
         np.savez(embedding_path(tag), I=images, T=queries)
 

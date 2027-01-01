@@ -4,7 +4,7 @@ import sys
 
 import numpy as np
 
-from common import DIMENSIONS, load_embeddings, load_manifest, load_queries
+from common import load_embeddings, load_manifest, load_queries
 
 THRESHOLDS = (0.66, 0.67, 0.68, 0.69, 0.70)
 TRIALS = 500
@@ -27,7 +27,7 @@ def cross_validate(answered: np.ndarray, unanswered: np.ndarray, rng) -> tuple[f
 
 
 def report(tag: str, rng) -> None:
-    images, texts = load_embeddings(tag, DIMENSIONS[tag.split("_")[0]][0])
+    images, texts = load_embeddings(tag)
     similarity = texts @ images.T
     index = {entry["file"]: i for i, entry in enumerate(load_manifest())}
     queries = load_queries()
