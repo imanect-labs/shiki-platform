@@ -53,6 +53,8 @@ utoipa.workspace = true
 [dev-dependencies]
 # Shift_JIS の取得を再現するテスト（tests_efficiency）で使う。デコード本体は web-access に移した。
 encoding_rs.workspace = true
+# web_fetch の抽出結果のコードブロックを、CommonMark の解析器で読み直して比べる。
+pulldown-cmark.workspace = true
 shiki-testenv.workspace = true
 # 結合テスト（agent_it）は authz モック＋DB 直操作＋stub gateway で run_agent ループを走らせる。
 tokio = { workspace = true }

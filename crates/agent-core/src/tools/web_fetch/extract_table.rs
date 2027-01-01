@@ -10,17 +10,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use htmd::element_handler::{ElementHandler, HandlerResult, Handlers};
 use htmd::{Element, Node};
 
+use super::extract_code::CodeGuard;
 use super::extract_markdown::{parent, tag};
 
 /// 1 ページの表を変換する。上限はページの表の合計に掛かる。
 pub(super) struct TableHandler {
     room: AtomicUsize,
+    guard: CodeGuard,
 }
 
 impl TableHandler {
-    pub(super) fn new(max_bytes: usize) -> Self {
+    pub(super) fn new(max_bytes: usize, guard: CodeGuard) -> Self {
         Self {
             room: AtomicUsize::new(max_bytes),
+            guard,
         }
     }
 
@@ -47,7 +50,7 @@ impl ElementHandler for TableHandler {
             return (!content.is_empty()).then(|| format!("\n\n{content}\n\n").into());
         }
         let mut texts = Texts::new(handlers);
-        let table = Table::convert(&mut texts, &cells);
+        let table = Table::convert(&mut texts, &cells, &self.guard);
         let content = if self.take(table.bytes()) {
             table.markdown()
         } else {
@@ -162,7 +165,7 @@ struct Table {
 }
 
 impl Table {
-    fn convert(texts: &mut Texts<'_>, cells: &Cells) -> Self {
+    fn convert(texts: &mut Texts<'_>, cells: &Cells, guard: &CodeGuard) -> Self {
         let captions = cells.captions.iter();
         let captions = captions.map(|c| texts.get(c).to_string()).collect();
         // 区切りの長さは、列の一番長いセルの文字数（3 文字まで）。
@@ -176,7 +179,7 @@ impl Table {
                     Some(w) => *w = width.max(*w),
                     None => widths.push(width),
                 }
-                line.push(one_line(text));
+                line.push(one_line(&guard.remove(text)));
             }
             line
         };
@@ -280,15 +283,29 @@ fn in_cell(node: &Rc<Node>) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::super::extract::normalize;
+    use super::super::extract_markdown::converter;
     use super::*;
 
     fn convert(html: &str, max_bytes: usize) -> String {
         htmd::HtmlToMarkdown::builder()
-            .add_handler(vec!["table"], TableHandler::new(max_bytes))
+            .add_handler(
+                vec!["table"],
+                TableHandler::new(max_bytes, CodeGuard::new()),
+            )
             .build()
             .convert(html)
             .unwrap()
+    }
+
+    /// コードの目印も付け、整えるところまで通す。
+    fn finish(html: &str, max_bytes: usize) -> String {
+        let guard = CodeGuard::new();
+        let markdown = converter(max_bytes, &guard).convert(html).unwrap();
+        super::super::extract::normalize(&markdown, &guard)
+    }
+
+    fn normalize(markdown: &str) -> String {
+        super::super::extract::normalize(markdown, &CodeGuard::new())
     }
 
     fn tables() -> Vec<String> {
@@ -394,17 +411,87 @@ mod tests {
         }
     }
 
-    /// 並べた後に整えても、行見出しと、コードの中の連続する空行が残る。
+    /// 並べた後に整えても、行見出しとコードの中身は 1 文字も変わらない。コードが引用やリストの中にあっても同じ。
     #[test]
-    fn plain_text_survives_normalizing() {
-        let code = "s = '一\n\n\n  二\n'";
+    fn plain_text_keeps_code_exactly_inside_quotes_and_lists() {
+        for (open, close) in CONTAINERS {
+            let html = format!(
+                "<table><tr><th>名</th></tr><tr><th>行見出し</th><td>{open}<pre><code>{}</code></pre>{close}</td></tr></table>",
+                CODE.replace('>', "&gt;")
+            );
+            let out = finish(&html, 0);
+            assert!(out.contains("行見出し"), "{open}: {out}");
+            assert!(!out.contains("| 名"), "{open}: {out}");
+            assert_eq!(code_blocks(&out), [CODE], "{open}: {out:?}");
+        }
+    }
+
+    /// 表の外のコードも同じ。コードの後ろの本文は、これまでどおり整える。
+    #[test]
+    fn code_is_kept_exactly_outside_tables_too() {
+        for (open, close) in CONTAINERS {
+            let html = format!(
+                "<p>前</p>{open}<pre><code>{}</code></pre>{close}<p><a href=\"#x\">後</a></p>",
+                CODE.replace('>', "&gt;")
+            );
+            let out = finish(&html, usize::MAX);
+            assert_eq!(code_blocks(&out), [CODE], "{open}: {out:?}");
+            assert!(out.ends_with("[後]"), "{open}: {out:?}");
+        }
+    }
+
+    /// 上限に収まる表では、コードも 1 行に収める。目印は残さない。
+    #[test]
+    fn code_in_a_kept_table_is_one_line_without_marks() {
         let html = format!(
-            "<table><tr><th>名</th></tr><tr><th>行見出し</th><td><pre><code>{code}</code></pre></td></tr></table>"
+            "<table><tr><th>名</th></tr><tr><td><pre><code>{}</code></pre></td></tr></table>",
+            CODE.replace('>', "&gt;")
         );
-        let out = normalize(&convert(&html, 0));
-        assert!(!out.contains("| "), "{out}");
-        assert!(out.contains("行見出し"), "{out}");
-        assert!(out.contains(&format!("```\n{code}\n```")), "{out}");
+        let out = finish(&html, usize::MAX);
+        assert_eq!(out, normalize(&convert(&html, usize::MAX)));
+        assert!(
+            !out.contains(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)),
+            "{out:?}"
+        );
+    }
+
+    const CONTAINERS: [(&str, &str); 7] = [
+        ("", ""),
+        ("<blockquote>", "</blockquote>"),
+        ("<ul><li>", "</li></ul>"),
+        ("<ol><li>文", "</li></ol>"),
+        ("<ol><li>", "</li></ol>"),
+        ("<ul><li><blockquote>", "</blockquote></li></ul>"),
+        (
+            "<blockquote><ol><li><ul><li>文",
+            "</li></ul></li></ol></blockquote>",
+        ),
+    ];
+
+    /// 連続する空行・空白だけの行・行末の空白・字下げ・記号に見える行を含むコード。
+    const CODE: &str = "  s = '一\n\n\n二  \n   \n\n\t|  a   |\n> [x](#y)\n- 1. z \n'\n";
+
+    /// Markdown のコードブロックの中身（CommonMark の解析器で読む）。
+    fn code_blocks(markdown: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let mut blocks: Vec<String> = Vec::new();
+        let mut inside = false;
+        for event in Parser::new(markdown) {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    inside = true;
+                    blocks.push(String::new());
+                }
+                Event::End(TagEnd::CodeBlock) => inside = false,
+                Event::Text(text) if inside => {
+                    if let Some(block) = blocks.last_mut() {
+                        block.push_str(&text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        blocks
     }
 
     /// 題の中に表が重なっていても、並べるときにセルを変換し直さない。
@@ -421,7 +508,7 @@ mod tests {
             let seen = std::sync::Arc::new(AtomicUsize::new(0));
             let counter = std::sync::Arc::clone(&seen);
             htmd::HtmlToMarkdown::builder()
-                .add_handler(vec!["table"], TableHandler::new(0))
+                .add_handler(vec!["table"], TableHandler::new(0, CodeGuard::new()))
                 .add_handler(vec!["th"], move |h: &dyn Handlers, e: Element<'_>| {
                     counter.fetch_add(1, Ordering::Relaxed);
                     h.fallback(e)

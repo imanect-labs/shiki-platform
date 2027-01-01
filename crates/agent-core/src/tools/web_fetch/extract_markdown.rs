@@ -13,6 +13,7 @@ use htmd::element_handler::{HandlerResult, Handlers};
 use htmd::{Element, HtmlToMarkdown, Node};
 use markup5ever_rcdom::NodeData;
 
+use super::extract_code::CodeGuard;
 use super::extract_limits;
 use super::extract_table::TableHandler;
 
@@ -24,9 +25,10 @@ const MAX_PREFIX_DEPTH: usize = 16;
 
 /// HTML 断片を Markdown へ。htmd は失敗し得るが、その場合は空を返して呼び出し側に委ねる。
 ///
-/// 渡す HTML は前の段で組み直しているので、htmd が読んだ後の木で深さを確かめる。2 つ目は、切ったか。
-pub(super) fn to_markdown(html: &str) -> (String, bool) {
-    let converter = converter(MAX_TABLE_BYTES);
+/// 渡す HTML は前の段で組み直しているので、htmd が読んだ後の木で深さを確かめる。コードの行には `guard` の
+/// 目印が付いたまま返す。2 つ目は、切ったか。
+pub(super) fn to_markdown(html: &str, guard: &CodeGuard) -> (String, bool) {
+    let converter = converter(MAX_TABLE_BYTES, guard);
     let Ok(tree) = converter.html_to_tree(html) else {
         return (String::new(), false);
     };
@@ -34,13 +36,21 @@ pub(super) fn to_markdown(html: &str) -> (String, bool) {
     (converter.tree_to_markdown(&tree), pruned)
 }
 
-fn converter(max_table_bytes: usize) -> HtmlToMarkdown {
+pub(super) fn converter(max_table_bytes: usize, guard: &CodeGuard) -> HtmlToMarkdown {
+    let code = guard.clone();
     HtmlToMarkdown::builder()
         // 本文特定の前の掃除で落とし切れなかった残骸への保険（属性由来のノイズを本文にしない）。
         .skip_tags(vec![
             "script", "style", "noscript", "template", "svg", "iframe",
         ])
-        .add_handler(vec!["table"], TableHandler::new(max_table_bytes))
+        .add_handler(
+            vec!["table"],
+            TableHandler::new(max_table_bytes, guard.clone()),
+        )
+        .add_handler(
+            vec!["code"],
+            move |handlers: &dyn Handlers, element: Element<'_>| code.convert(handlers, element),
+        )
         .add_handler(
             vec!["blockquote", "ul", "ol", "li"],
             |handlers: &dyn Handlers, element: Element<'_>| {
@@ -92,7 +102,7 @@ mod tests {
             let picked: Vec<_> = kinds.iter().cycle().take(n).collect();
             let open: String = picked.iter().map(|k| k.0).collect();
             let close: String = picked.iter().rev().map(|k| k.1).collect();
-            to_markdown(&format!("{open}中の文。{close}")).0
+            to_markdown(&format!("{open}中の文。{close}"), &CodeGuard::new()).0
         };
         // 行頭の記号の数（字下げと本文を除いた語の数。`>>` のように続くものは 1 つずつ数える）。
         let marks = |markdown: &str| {

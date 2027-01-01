@@ -21,6 +21,7 @@
 
 use dom_smoothie::{Config, Readability};
 
+use super::extract_code::CodeGuard;
 use super::extract_dom::{self, MathStash};
 use super::extract_limits;
 use super::extract_markdown::to_markdown;
@@ -114,8 +115,9 @@ pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
 
 /// HTML 断片を整形済みの Markdown にし、退避した数式を戻す。2 つ目は、上限で一部を切ったか。
 fn finish(html: &str, math: &MathStash) -> (String, bool) {
-    let (markdown, pruned) = to_markdown(&extract_dom::promote_table_headers(html));
-    (math.restore(&normalize(&markdown)), pruned)
+    let guard = CodeGuard::new();
+    let (markdown, pruned) = to_markdown(&extract_dom::promote_table_headers(html), &guard);
+    (math.restore(&normalize(&markdown, &guard)), pruned)
 }
 
 /// ノイズ要素と隠し要素を DOM から落とす。
@@ -172,7 +174,7 @@ fn byline(s: &str) -> Option<String> {
 /// - リンク URL が本文より長いことは珍しくない。テキストとして意味のないリンクは畳む。
 /// - 表のセルは htmd が列幅まで空白で埋める（MDN の属性一覧は 23 万字の 97% が表の空白だった）ので詰める。
 /// - 空行の連続・行末空白は素直に潰す（コードの中を除く）。
-pub(super) fn normalize(markdown: &str) -> String {
+pub(super) fn normalize(markdown: &str, guard: &CodeGuard) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut blank_run = 0usize;
     // 開いているフェンスの記号と長さ。htmd はコードの中のバッククォートより長いフェンスで囲むので、
@@ -181,6 +183,13 @@ pub(super) fn normalize(markdown: &str) -> String {
     // 表の中で何行目か（0 = 表の外）。区切り行は見出しの直後（2 行目）にしか無い。
     let mut table_row = 0usize;
     for line in markdown.lines() {
+        // コードの中は 1 文字も変えない（空行や行末の空白も、複数行の文字列では値になる）。
+        if let Some(code) = guard.code_line(line) {
+            blank_run = 0;
+            out.push_str(code);
+            out.push('\n');
+            continue;
+        }
         let fence = match (open_fence, fence_marker(line)) {
             (None, Some(marker)) => {
                 open_fence = Some(marker);
@@ -192,7 +201,7 @@ pub(super) fn normalize(markdown: &str) -> String {
             }
             _ => false,
         };
-        // コードの中は 1 文字も変えない（空行や行末の空白も、複数行の文字列では値になる）。
+        // 目印の無いフェンスの中も同じ。
         if open_fence.is_some() && !fence {
             blank_run = 0;
             out.push_str(line);
@@ -227,20 +236,43 @@ pub(super) fn normalize(markdown: &str) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    out.trim().to_string()
+    guard.remove(out.trim())
 }
 
-/// 行頭のフェンス（3 個以上の `` ` `` か `~`）の記号と長さ。
+/// 引用とリストの行頭の記号と字下げを除いた残り。
+fn after_prefix(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    loop {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let inner = rest
+            .strip_prefix('>')
+            .or_else(|| rest.strip_prefix("* "))
+            .or_else(|| rest.strip_prefix("- "))
+            .or_else(|| {
+                digits
+                    .strip_prefix(". ")
+                    .filter(|_| digits.len() < rest.len())
+            });
+        match inner {
+            Some(inner) => rest = inner.trim_start(),
+            None => return rest,
+        }
+    }
+}
+
+/// 行頭のフェンス（3 個以上の `` ` `` か `~`）の記号と長さ。引用とリストの中でも見つける。
 fn fence_marker(line: &str) -> Option<(char, usize)> {
-    let t = line.trim_start();
+    let t = after_prefix(line);
     let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|c| *c == ch).count();
-    (n >= 3).then_some((ch, n))
+    // 後ろにもバッククォートがあれば、フェンスではなく行の中のコード。
+    let inline = ch == '`' && t[n..].contains('`');
+    (n >= 3 && !inline).then_some((ch, n))
 }
 
 /// 閉じのフェンスになれる行か（フェンスの記号の後ろが空白だけ。言語名などは開きにしか付かない）。
 fn is_bare_fence(line: &str) -> bool {
-    let t = line.trim();
+    let t = after_prefix(line).trim_end();
     t.chars().next().is_some_and(|c| t.chars().all(|x| x == c))
 }
 
@@ -393,6 +425,10 @@ mod tests {
     use super::*;
 
     const URL: &str = "https://example.com/article";
+
+    fn normalize(markdown: &str) -> String {
+        super::normalize(markdown, &CodeGuard::new())
+    }
 
     fn article_page(body: &str) -> String {
         format!(
