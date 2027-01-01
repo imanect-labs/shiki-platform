@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use authz::AuthContext;
 use futures::future::try_join_all;
-use storage::{Node, NodeKind, OnNameTaken, StorageService};
+use storage::{Node, NodeKind, OnNameTaken, SaveDestination, StorageService};
 use uuid::Uuid;
 
 use crate::error::TabularError;
@@ -382,7 +382,7 @@ impl TabularService {
     pub async fn save_new(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: SaveDestination,
         name: &str,
         csv_bytes: &[u8],
         on_taken: OnNameTaken,
@@ -400,7 +400,13 @@ impl TabularService {
         let node = self
             .storage
             .write_file_named(
-                ctx, parent_id, &file_name, csv_bytes, "text/csv", on_taken, trace_id,
+                ctx,
+                destination,
+                &file_name,
+                csv_bytes,
+                "text/csv",
+                on_taken,
+                trace_id,
             )
             .await?;
         Ok(SavedCsv {

@@ -7,6 +7,7 @@ use super::lock_set::{lock_nodes, LockMode, LockSpec};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
+use crate::destination::SaveDestination;
 
 impl StorageService {
     /// declare: メタを申告し、staging への presigned PUT URL を得る。
@@ -22,7 +23,7 @@ impl StorageService {
     pub async fn begin_upload(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         name: &str,
         content_type: &str,
         declared_sha256: &str,
@@ -32,7 +33,7 @@ impl StorageService {
     ) -> Result<UploadTicket, StorageError> {
         self.begin_upload_with_base(
             ctx,
-            parent_id,
+            destination,
             name,
             content_type,
             declared_sha256,
@@ -58,7 +59,7 @@ impl StorageService {
     pub async fn begin_upload_with_base(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         name: &str,
         content_type: &str,
         declared_sha256: &str,
@@ -113,6 +114,7 @@ impl StorageService {
             (existing.parent_id, existing.name)
         } else {
             validate_name(name)?;
+            let parent_id = Self::resolve_destination(destination.into());
             match parent_id {
                 Some(p) => {
                     self.require(

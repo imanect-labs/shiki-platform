@@ -13,7 +13,9 @@ use std::sync::Arc;
 use agent_core::{Tool, ToolError, ToolName, ToolOutcome};
 use authz::AuthContext;
 use serde::Deserialize;
-use storage::{ChildPage, ChildSort, Crumb, Node, NodeKind, StorageError, StorageService};
+use storage::{
+    ChildPage, ChildSort, Crumb, Node, NodeKind, SaveDestination, StorageError, StorageService,
+};
 use uuid::Uuid;
 
 /// 1 回の検索で返す件数の上限（パス解決を件数分行うため小さく保つ）。
@@ -27,19 +29,20 @@ const MAX_FIND_RESULTS: usize = 20;
 /// たどる。たどりきれなければ、探しきれなかったと伝える（無いとは言わない）。
 const MAX_FIND_PAGES: usize = 4;
 
-/// 作成系ツールの保存先 `parent_id` を読む（#942）。省略・空文字・`"root"` はルート（`None`）。
+/// 作成系ツールの保存先 `parent_id` を読む（#942）。省略と空文字は省略、`"root"` はドライブのトップの明示。
 ///
 /// 省略可能な 1 引数の書き方の揺れ（空で埋める・drive.move と同じ `"root"`）で呼び出し全体を
 /// 失敗させない。それ以外で UUID でなければ入力エラー（モデルが drive.find で引き直せる）。
-pub(crate) fn de_parent_id<'de, D>(d: D) -> Result<Option<Uuid>, D::Error>
+pub(crate) fn de_parent_id<'de, D>(d: D) -> Result<SaveDestination, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw: Option<String> = Option::deserialize(d)?;
     match raw.as_deref().map(str::trim) {
-        None | Some("" | "root") => Ok(None),
+        None | Some("") => Ok(SaveDestination::Omitted),
+        Some(SaveDestination::TOP) => Ok(SaveDestination::Top),
         Some(s) => Uuid::parse_str(s)
-            .map(Some)
+            .map(SaveDestination::Folder)
             .map_err(serde::de::Error::custom),
     }
 }

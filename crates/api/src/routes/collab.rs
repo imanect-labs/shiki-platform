@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use storage::SaveDestination;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -94,8 +95,10 @@ pub async fn get_access(
 /// ノート作成リクエスト（Task 11P.2・「新規作成 > ノート」/ note_ref 保存の共通経路）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateNoteRequest {
-    /// 配置先フォルダ（None は org ルート直下）。
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     /// ファイル名（`.md` は自動付与）。
     pub name: String,
     /// 初期内容の md（省略時は空ノート）。保存前に正規形へ正規化される。
@@ -156,8 +159,10 @@ pub async fn create_note(
 /// スライド作成リクエスト（Task 11.1・「新規作成 > スライド」/ 下書き確定の共通経路）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateSlideRequest {
-    /// 配置先フォルダ（None は org ルート直下）。
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     /// ファイル名（`.slide` は自動付与）。
     pub name: String,
     /// 初期内容（正規化スライド JSON のオブジェクト。省略時はタイトル 1 枚）。
@@ -248,7 +253,7 @@ fn html_escape(s: &str) -> String {
 pub(crate) async fn create_file_unique(
     state: &AppState,
     ctx: &authz::AuthContext,
-    parent_id: Option<Uuid>,
+    destination: SaveDestination,
     file_name: &str,
     bytes: &[u8],
     content_type: &str,
@@ -256,7 +261,7 @@ pub(crate) async fn create_file_unique(
 ) -> Result<storage::Node, ApiError> {
     state
         .storage
-        .write_file_unique_internal(ctx, parent_id, file_name, bytes, content_type, trace_id)
+        .write_file_unique_internal(ctx, destination, file_name, bytes, content_type, trace_id)
         .await
         .map_err(ApiError::from)
 }

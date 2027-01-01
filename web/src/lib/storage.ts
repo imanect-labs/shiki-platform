@@ -205,6 +205,10 @@ export async function findSiblingByName(
   return (await okJson<ChildByNameResponse>(res)).node ?? null;
 }
 
+/// 保存先にドライブのトップを選んだことを表す `parent_id`。作成・アップロードの API では、`null` と省略は「指定なし」
+/// になるので、トップを開いて作るときはこれを送る（一覧・移動・フォルダの作成では、トップは従来どおり `null`）。
+export const DRIVE_TOP = "root";
+
 // --- フォルダ操作 ---------------------------------------------------------
 
 export function createFolder(name: string, parentId?: string): Promise<NodeResponse> {
@@ -333,6 +337,7 @@ export async function uploadNewFile(opts: {
 
 export async function uploadFile(opts: {
   file: File;
+  /// 保存先のフォルダの ID か [`DRIVE_TOP`]。省けば「指定なし」。
   parentId?: string;
   targetNodeId?: string;
   baseVersion?: number;

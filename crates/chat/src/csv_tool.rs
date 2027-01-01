@@ -325,8 +325,8 @@ impl CsvWriteTool {
 struct WriteInput {
     name: String,
     csv: String,
-    #[serde(default)]
-    parent_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "crate::drive_tool::de_parent_id")]
+    parent_id: storage::SaveDestination,
 }
 
 #[async_trait::async_trait]
@@ -777,5 +777,25 @@ mod tests {
             .call(&ctx, serde_json::json!({ "name": " ", "csv": "a,b" }), None)
             .await
             .is_err());
+    }
+    /// csv.write の保存先は、ほかの作成系ツールと同じ読み方（省略と空は省略・"root" はトップ）。
+    #[test]
+    fn write_input_tells_omitted_from_top() {
+        use super::WriteInput;
+        use storage::SaveDestination::{Folder, Omitted, Top};
+        use uuid::Uuid;
+        let id = Uuid::new_v4();
+        let parent = |v: serde_json::Value| {
+            serde_json::from_value::<WriteInput>(v).map(|input| input.parent_id)
+        };
+        let with = |p: &str| serde_json::json!({ "name": "a", "csv": "x", "parent_id": p });
+        assert_eq!(
+            parent(serde_json::json!({ "name": "a", "csv": "x" })).unwrap(),
+            Omitted
+        );
+        assert_eq!(parent(with("")).unwrap(), Omitted);
+        assert_eq!(parent(with("root")).unwrap(), Top);
+        assert_eq!(parent(with(&id.to_string())).unwrap(), Folder(id));
+        assert!(parent(with("経理")).is_err());
     }
 }

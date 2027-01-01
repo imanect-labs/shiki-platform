@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use agent_core::{ArtifactRef, ArtifactStore, ToolError};
 use authz::AuthContext;
-use storage::{StorageError, StorageService};
+use storage::{SaveDestination, StorageError, StorageService};
 
 /// `StorageService` 裏の成果物保存（shiki-server 本番配線）。
 pub struct StorageArtifactStore {
@@ -36,7 +36,14 @@ impl ArtifactStore for StorageArtifactStore {
     ) -> Result<ArtifactRef, ToolError> {
         let node = self
             .storage
-            .write_file_unique_internal(ctx, None, name, &bytes, content_type, trace_id)
+            .write_file_unique_internal(
+                ctx,
+                SaveDestination::Omitted,
+                name,
+                &bytes,
+                content_type,
+                trace_id,
+            )
             .await
             .map_err(|e| match e {
                 // ゲスト由来の不正名（PIT-23）はモデルが観測して直せる Invalid に写す。

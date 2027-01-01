@@ -23,6 +23,7 @@ import {
   createFolder,
   deleteFile,
   deleteFolder,
+  DRIVE_TOP,
   isConflict,
   listChildrenUpTo,
   reindexFile,
@@ -122,7 +123,7 @@ export function DriveBrowser() {
 
   // 新規作成（ノート/ドキュメント/スライド/CSV）→ エディタ遷移。チャット「+」の
   // 「作成」サブメニューと共用の集約フック（#333）。保存先は現在フォルダ。
-  const content = useCreateContent({ parentId: folderId });
+  const content = useCreateContent({ parentId: folderId ?? DRIVE_TOP });
   const create: CreateHandlers = {
     note: () => void content.createNoteAndOpen(),
     document: () => void content.createDocumentAndOpen(),

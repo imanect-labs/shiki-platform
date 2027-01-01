@@ -211,7 +211,8 @@ impl Tool for DriveCopyTool {
             .storage
             .write_file_internal_idempotent(
                 ctx,
-                parent,
+                // 元と同じ場所か、選んだ場所。どちらも `None` はトップで、省略ではない。
+                storage::SaveDestination::at(parent),
                 new_name,
                 &bytes,
                 metadata

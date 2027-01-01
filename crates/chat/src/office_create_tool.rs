@@ -19,7 +19,7 @@ use authz::AuthContext;
 use office::live::{CellValue, LiveEditError, LiveEditReport, LiveOp, LiveSaveResult};
 use office::{CreatedOffice, OfficeError, OfficeKind};
 use serde::Deserialize;
-use uuid::Uuid;
+use storage::SaveDestination;
 
 /// 作成結果と、本文流し込み（Collabora セッション）の結果。ops が空なら流し込みは `None`。
 type CreateOutcome = (CreatedOffice, Option<Result<LiveEditReport, LiveEditError>>);
@@ -30,7 +30,7 @@ trait OfficeCreate: Send + Sync {
     async fn create(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        parent_id: SaveDestination,
         name: &str,
         kind: OfficeKind,
         ops: &[LiveOp],
@@ -43,7 +43,7 @@ impl OfficeCreate for office::OfficeCreator {
     async fn create(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        parent_id: SaveDestination,
         name: &str,
         kind: OfficeKind,
         ops: &[LiveOp],
@@ -214,7 +214,7 @@ struct SaveDocumentInput {
     markdown: String,
     /// 保存先フォルダ（省略・空・`"root"` でドライブのルート・#942）。
     #[serde(default, deserialize_with = "crate::drive_tool::de_parent_id")]
-    parent_id: Option<Uuid>,
+    parent_id: SaveDestination,
 }
 
 #[async_trait::async_trait]
@@ -314,7 +314,7 @@ struct SaveSheetInput {
     rows: Vec<Vec<CellValue>>,
     /// 保存先フォルダ（省略・空・`"root"` でドライブのルート・#942）。
     #[serde(default, deserialize_with = "crate::drive_tool::de_parent_id")]
-    parent_id: Option<Uuid>,
+    parent_id: SaveDestination,
 }
 
 #[async_trait::async_trait]

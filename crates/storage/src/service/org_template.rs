@@ -14,6 +14,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
+use crate::destination::SaveDestination;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -395,7 +396,7 @@ impl StorageService {
         Ok(t)
     }
 
-    /// テンプレートから、呼ぶ人のドライブの `parent_id`（`None` はマイドライブ）にファイルを作る。
+    /// テンプレートから、呼ぶ人のドライブの `destination` にファイルを作る。
     #[tracing::instrument(
         name = "storage.use_org_template",
         skip_all,
@@ -405,7 +406,7 @@ impl StorageService {
         &self,
         ctx: &AuthContext,
         id: Uuid,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
         let (template, snapshot) = self.published_template(ctx, id).await?;
@@ -417,7 +418,7 @@ impl StorageService {
         let node = self
             .write_file_unique_internal(
                 ctx,
-                parent_id,
+                destination,
                 &template.file_name,
                 &bytes,
                 content_type,

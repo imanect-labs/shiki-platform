@@ -17,6 +17,7 @@ import * as React from "react";
 import { toast } from "@/components/ui/use-toast";
 import { numberedName } from "@/lib/file-name";
 import {
+  DRIVE_TOP,
   findSiblingByName,
   isConflict,
   uploadFile,
@@ -69,7 +70,7 @@ export function useDriveUploads({
       try {
         return await uploadFile({
           file,
-          parentId: opts.parentId ?? undefined,
+          parentId: opts.parentId ?? DRIVE_TOP,
           name: opts.name,
           targetNodeId: opts.targetNodeId,
           onProgress: (fraction) =>

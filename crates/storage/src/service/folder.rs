@@ -86,6 +86,8 @@ impl StorageService {
     /// closure（親継承 ＋ self depth0）を張り、FGA に owner（＋folder 配下なら parent）
     /// タプルを書く。DB と FGA は 2PC できないため、tuple は **commit 前**に書き、
     /// parent 失敗・commit 失敗のどちらでも書けた tuple を revoke して不整合を残さない。
+    ///
+    /// `parent_id` の `None` はいつもトップ。ファイルの保存と違い「省略」の扱いは無い。
     #[tracing::instrument(
         name = "storage.create_folder",
         skip_all,

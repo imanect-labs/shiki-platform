@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 
-import { cleanupAll, createFolderApi, loginViaKeycloak, trashFolderApi, uniqueName } from "./helpers";
+import { cleanupAll, createFolderApi, loginViaKeycloak, trashFileApi, trashFolderApi, uniqueName } from "./helpers";
 
 /// Drive の CRUD（フォルダ作成→アップロード→リネーム→移動→削除→ゴミ箱復元）を
 /// UI から一気通貫で検証する（issue #20 受け入れ条件: CRUD が UI から完結）。
@@ -206,4 +206,60 @@ test("3 点メニューの「ID をコピー」でフォルダ・ファイルの
   // コピーした値が「そのファイル」の ID であること: ファイルを開いた先の URL（/file/<id>）と一致する。
   await page.getByText(fileName, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/file/${fileId}(?:[?#]|$)`));
+});
+
+/// 保存先の送り分け: トップを開いて作るときは「トップ」（`"root"`）を明示し、フォルダーの中ではその ID を送る。
+/// `null`（指定なし）で送ると、サーバーは利用者がトップを選んだことを知れない。
+test("ドライブのトップでの新規作成とアップロードは、保存先にトップを明示して送る", async ({ page }) => {
+  test.setTimeout(150_000);
+  await loginViaKeycloak(page);
+  const work = await createFolderApi(page, uniqueName("e2e-保存先"));
+  const made: string[] = [];
+  try {
+    for (const [url, sent, placed] of [
+      ["/drive", "root", null],
+      [`/drive?folder=${work}`, work, work],
+    ] as const) {
+      const created = async (path: string, act: () => Promise<void>, done: string) => {
+        const declared = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === path);
+        const finished = page.waitForResponse(
+          (r) => r.request().method() === "POST" && new RegExp(done).test(new URL(r.url()).pathname),
+        );
+        await act();
+        expect((await declared).postDataJSON().parent_id, path).toBe(sent);
+        const res = await finished;
+        expect(res.ok(), `${path}: ${res.status()}`).toBeTruthy();
+        const body = (await res.json()) as { id?: string; node_id?: string };
+        const id = body.id ?? body.node_id ?? "";
+        made.push(id);
+        const node = await page.request.get(`/api/files/${id}`);
+        expect((await node.json()).parent_id ?? null, path).toBe(placed);
+      };
+
+      await page.goto(url);
+      await created(
+        "/api/files",
+        () =>
+          page.locator('input[type="file"][multiple]').setInputFiles({
+            name: `${uniqueName("保存先")}.txt`,
+            mimeType: "text/plain",
+            buffer: Buffer.from("save destination e2e\n"),
+          }),
+        "^/api/files/[^/]+/finalize$",
+      );
+      for (const [testId, path] of [
+        ["new-note", "/api/notes"],
+        ["new-document", "/api/documents"],
+        ["new-sheet", "/api/sheets"],
+        ["new-slide", "/api/slides"],
+        ["new-csv", "/api/tabular/save"],
+      ]) {
+        await page.goto(url);
+        await page.getByRole("button", { name: "新規作成" }).click();
+        await created(path, () => page.getByTestId(testId).click(), `^${path}$`);
+      }
+    }
+  } finally {
+    await cleanupAll(...made.map((id) => () => trashFileApi(page, id)), () => trashFolderApi(page, work));
+  }
 });

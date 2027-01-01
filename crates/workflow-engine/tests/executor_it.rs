@@ -369,7 +369,12 @@ async fn storage_write_passes_step_idempotency_key() {
     assert_eq!(w.idempotency_key, "wf:t1:0:n1");
     assert_eq!(w.name, "out.txt");
     assert_eq!(w.bytes, b"body-bytes");
-    assert!(!w.op_digest.is_empty());
+    // 保存先を省いた書込の同一性の値。変えると、更新をまたぐやり直しで、確定済みの書込と照合できなくなる。
+    assert_eq!(w.parent_id, None);
+    assert_eq!(
+        w.op_digest,
+        "abfd57e032ba4df2c4eb3d26e865a6c492dabbe724c98557129efb7190aa3640"
+    );
     // 「同じ名前があるとき」の無い定義は、失敗にする扱いで頼む（D-112）。
     assert_eq!(w.on_name_taken, NameTakenPolicy::Fail);
 }

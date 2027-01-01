@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use authz::AuthContext;
-use storage::StorageService;
+use storage::{SaveDestination, StorageService};
 use uuid::Uuid;
 
 use crate::error::OfficeError;
@@ -51,7 +51,7 @@ impl OfficeCreator {
     pub async fn create(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: SaveDestination,
         name: &str,
         kind: OfficeKind,
         ops: &[LiveOp],
@@ -62,7 +62,7 @@ impl OfficeCreator {
             .storage
             .write_file_unique_internal(
                 ctx,
-                parent_id,
+                destination,
                 &file_name,
                 kind.blank(),
                 kind.content_type(),
