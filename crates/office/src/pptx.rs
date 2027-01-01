@@ -4,7 +4,6 @@
 //! できた bytes を StorageService へ新しいファイルとして保存する。worker はストレージも資料も読まない。
 //! Collabora は使わない（無い環境でも作れる）。見本も、前に作ったファイルも書き換えない。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use shiki_http_trace::TracedSend;
 use storage::{Node, OnNameTaken, StorageError, StorageService};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 /// PowerPoint（.pptx）の content_type。
@@ -31,7 +30,7 @@ const PARALLEL: usize = 4;
 /// ほかのサーバーの分で worker がふさがっていたときに、送る回数の上限（最初の 1 回を含む）。
 const MAX_SENDS: u32 = 3;
 /// 止められたかを見る間隔。
-const STOP_POLL: Duration = Duration::from_millis(200);
+const STOP_POLL: Duration = Duration::from_secs(1);
 
 /// worker を待つ時間の上限。順番を待つ時間と、1 回の処理の時間は分けて数える。
 #[derive(Debug, Clone, Copy)]
@@ -224,6 +223,8 @@ struct FillResponse {
     tables: Vec<SlotTable>,
     values: Vec<NamedValue>,
     alts: Vec<String>,
+    /// できる（できた）ファイルの大きさ。
+    size_bytes: i64,
     data_base64: Option<String>,
 }
 
@@ -246,8 +247,14 @@ struct RefusalDetail {
     detail: String,
 }
 
+/// 利用者が生成を止めたか。**いまの記録**を答える（間を置いて届く写しではなく）。
+#[async_trait::async_trait]
+pub trait StopSignal: Send + Sync {
+    async fn requested(&self) -> bool;
+}
+
 /// 作るファイル。確かめた中身（[`PptxCheck`]）と、どこに何という名前で作るか。
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PptxCreate<'a> {
     pub template_id: Uuid,
     pub content: &'a PptxContent,
@@ -259,8 +266,8 @@ pub struct PptxCreate<'a> {
     pub name: &'a str,
     /// 同じ作成をやり直したときに、2 つ目を作らずに前の結果を返すための印。
     pub operation: &'a str,
-    /// 立ったら、保存の前ならやめる。
-    pub stop: &'a AtomicBool,
+    /// 止められたら、保存の前ならやめる。
+    pub stop: &'a dyn StopSignal,
 }
 
 /// できたファイル。
@@ -307,12 +314,13 @@ impl PptxComposer {
         template_id: Uuid,
         trace_id: Option<&str>,
     ) -> Result<(String, TemplateInfo), PptxError> {
+        let _turn = self.turn().await?;
         let (node, bytes) = self.template(ctx, template_id, trace_id).await?;
         let body = serde_json::json!({
             "tenant_id": ctx.tenant_id(),
             "data_base64": encode(&bytes),
         });
-        Ok((node.name, self.post("read", &body).await?))
+        Ok((node.name, self.post("read", &body, None).await?))
     }
 
     /// 保存先に作れるかを確かめる（承認の前に断るため。保存のときにも StorageService が確かめる）。
@@ -350,15 +358,26 @@ impl PptxComposer {
         content: &PptxContent,
         trace_id: Option<&str>,
     ) -> Result<PptxCheck, PptxError> {
-        let (sources, filled) = self
-            .fill(ctx, template_id, content, false, trace_id)
-            .await?;
+        let (sources, filled) = self.fill(ctx, template_id, content, None, trace_id).await?;
+        let mut problems = filled.problems;
+        // worker の上限に収まっていても、この環境の保存の上限を超えるなら、承認の前に断る。
+        let limit = self.storage.max_upload_size();
+        if problems.is_empty() && filled.size_bytes > limit {
+            problems.push(serde_json::json!({
+                "slot": "",
+                "code": "too_large",
+                "message": format!(
+                    "できるファイルが、保存できる大きさ（{} MB）を超えます。渡す絵を減らすか、小さい画像に替えてください。",
+                    limit / (1024 * 1024)
+                ),
+            }));
+        }
         let mut pictures = content.pictures.clone();
         for (picture, alt) in pictures.iter_mut().zip(filled.alts) {
             picture.alt = alt;
         }
         Ok(PptxCheck {
-            problems: filled.problems,
+            problems,
             notes: filled.notes,
             content: PptxContent {
                 page: content.page,
@@ -399,7 +418,7 @@ impl PptxComposer {
             () = stopped(request.stop) => return Err(PptxError::Stopped),
             built = self.build(ctx, request, trace_id) => built?,
         };
-        if request.stop.load(Ordering::Relaxed) {
+        if request.stop.requested().await {
             return Err(PptxError::Stopped);
         }
         let (bytes, notes) = built;
@@ -439,7 +458,9 @@ impl PptxComposer {
             content,
             ..
         } = request;
-        let (sources, filled) = self.fill(ctx, template_id, content, true, trace_id).await?;
+        let (sources, filled) = self
+            .fill(ctx, template_id, content, Some(request.stop), trace_id)
+            .await?;
         if sources != *request.expected {
             return Err(PptxError::Refused(
                 "確かめた後に、見本か絵が変わりました。もう一度作り直してください。".into(),
@@ -486,9 +507,11 @@ impl PptxComposer {
         ctx: &AuthContext,
         template_id: Uuid,
         content: &PptxContent,
-        output: bool,
+        creating: Option<&dyn StopSignal>,
         trace_id: Option<&str>,
     ) -> Result<(PptxSources, FillResponse), PptxError> {
+        // 見本と絵を読む前に順番を取る（待っている要求が、大きな中身を抱えたままにならない）。
+        let _turn = self.turn().await?;
         let (node, template) = self.template(ctx, template_id, trace_id).await?;
         let mut sources = PptxSources {
             template_name: node.name,
@@ -522,9 +545,9 @@ impl PptxComposer {
             tables: &content.tables,
             values: &content.values,
             pictures,
-            output,
+            output: creating.is_some(),
         };
-        Ok((sources, self.post("fill", &body).await?))
+        Ok((sources, self.post("fill", &body, creating).await?))
     }
 
     /// 絵を読む（viewer）。`limit` より大きいものは空にする。
@@ -548,18 +571,23 @@ impl PptxComposer {
         }
     }
 
-    /// worker を呼ぶ。見本と絵を含む大きな中身なので、**送る前に**このサーバーの中で順番を待つ。
-    /// ほかのサーバーの分で worker がふさがっていたときだけ、間を空けて決まった回数まで送り直す
+    /// このサーバーの中で、worker へ送る順番を待つ。持っている間は 1 つ分をふさぐ。
+    async fn turn(&self) -> Result<SemaphorePermit<'_>, PptxError> {
+        match tokio::time::timeout(self.limits.wait, self.turns.acquire()).await {
+            Ok(Ok(turn)) => Ok(turn),
+            _ => Err(PptxError::Worker(WORKER_BUSY)),
+        }
+    }
+
+    /// worker を呼ぶ（順番は [`Self::turn`] で取っておく）。ほかのサーバーの分で worker がふさがっていたときだけ、間を空けて決まった回数まで送り直す
     /// （上限の 503 は処理を始める前に返り、worker は何も保存しないので、重ねて送っても害が無い）。
+    /// 送り直す前に、止められていないかを `stop` で確かめる。
     async fn post<B: Serialize + Sync, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
+        stop: Option<&dyn StopSignal>,
     ) -> Result<R, PptxError> {
-        let Ok(Ok(_turn)) = tokio::time::timeout(self.limits.wait, self.turns.acquire()).await
-        else {
-            return Err(PptxError::Worker(WORKER_BUSY));
-        };
         let mut busy = 0;
         let resp = loop {
             let resp = self
@@ -579,6 +607,11 @@ impl PptxComposer {
                 return Err(PptxError::Worker(WORKER_BUSY));
             }
             tokio::time::sleep(wait * busy).await;
+            if let Some(stop) = stop {
+                if stop.requested().await {
+                    return Err(PptxError::Stopped);
+                }
+            }
         };
         let status = resp.status();
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
@@ -621,8 +654,8 @@ fn call_failed(e: &reqwest::Error, was_busy: bool) -> PptxError {
 }
 
 /// 止められるまで待つ。
-async fn stopped(stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
+async fn stopped(stop: &dyn StopSignal) {
+    while !stop.requested().await {
         tokio::time::sleep(STOP_POLL).await;
     }
 }

@@ -310,7 +310,11 @@ impl ChatWorker {
                 pptx.clone(),
                 tabular.clone(),
                 run.run_id,
-                Arc::clone(cancel),
+                Arc::new(crate::pptx_tool::RunStop::new(
+                    self.store.clone(),
+                    run.run_id,
+                    Arc::clone(cancel),
+                )),
             )));
         }
     }

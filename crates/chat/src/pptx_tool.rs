@@ -13,7 +13,7 @@ mod confirmed;
 mod numbers;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use agent_core::{Prepared, Tool, ToolError, ToolName, ToolOutcome};
 use authz::AuthContext;
 use office::pptx::{
     NamedValue, PptxCheck, PptxComposer, PptxContent, PptxCreate, PptxCreated, PptxError,
-    SlotPicture, SlotTable, SlotText, TemplateInfo,
+    SlotPicture, SlotTable, SlotText, StopSignal, TemplateInfo,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -122,6 +122,36 @@ impl PptxOps for PptxComposer {
         trace_id: Option<&str>,
     ) -> Result<PptxCreated, PptxError> {
         PptxComposer::create(self, ctx, request, trace_id).await
+    }
+}
+
+/// run の停止。停止の入口（`request_cancel`）は DB に記録し、共有のフラグへはハートビートの間隔で遅れて
+/// 届くので、フラグに加えて DB の記録を直接見る。
+pub struct RunStop {
+    store: crate::ChatStore,
+    run_id: Uuid,
+    cancel: Arc<AtomicBool>,
+}
+
+impl RunStop {
+    pub fn new(store: crate::ChatStore, run_id: Uuid, cancel: Arc<AtomicBool>) -> Self {
+        RunStop {
+            store,
+            run_id,
+            cancel,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl StopSignal for RunStop {
+    async fn requested(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+            || self
+                .store
+                .is_cancel_requested(self.run_id)
+                .await
+                .unwrap_or(false)
     }
 }
 
@@ -265,7 +295,7 @@ pub struct PptxCreateTool {
     sql: Arc<dyn DataSql>,
     run_id: Uuid,
     max_data_time: Duration,
-    stop: Arc<AtomicBool>,
+    stop: Arc<dyn StopSignal>,
 }
 
 impl PptxCreateTool {
@@ -275,7 +305,7 @@ impl PptxCreateTool {
         pptx: Arc<dyn PptxOps>,
         sql: Arc<dyn DataSql>,
         run_id: Uuid,
-        stop: Arc<AtomicBool>,
+        stop: Arc<dyn StopSignal>,
     ) -> Self {
         PptxCreateTool {
             pptx,
@@ -759,7 +789,7 @@ impl Tool for PptxCreateTool {
                     parent_id: confirmed.parent_id,
                     name: &confirmed.name,
                     operation: &operation,
-                    stop: &self.stop,
+                    stop: self.stop.as_ref(),
                 },
                 trace_id,
             )

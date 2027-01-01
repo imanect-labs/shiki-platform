@@ -84,6 +84,8 @@ class Filled:
     data: bytes | None = None
     # 値の名前と、入れた後の文（入る箇所ごと）。
     shown: dict[str, list[str]] = field(default_factory=dict)
+    # できたファイルの大きさ（`output` でなくても測る。問題があれば 0）。
+    size: int = 0
 
 
 def clean_text(text: str) -> str:
@@ -139,7 +141,7 @@ def fill(data: bytes, number: int, content: Content, output: bool, max_bytes: in
             "渡す絵を減らすか、小さい画像に替えてください。"
         )
         return Filled([_problem("", "too_large", message)], job.notes, content, None, job.shown)
-    return Filled([], job.notes, content, made if output else None, job.shown)
+    return Filled([], job.notes, content, made if output else None, job.shown, len(made))
 
 
 def _problem(slot: str, code: str, message: str, **numbers: Any) -> dict[str, Any]:

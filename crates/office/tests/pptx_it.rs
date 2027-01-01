@@ -31,7 +31,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::po
 use base64::Engine as _;
 use office::pptx::{
     PptxCheck, PptxComposer, PptxContent, PptxCreate, PptxCreated, PptxError, SlotPicture,
-    SlotText, WorkerLimits, PPTX_CONTENT_TYPE, WORKER_BUSY,
+    SlotText, StopSignal, WorkerLimits, PPTX_CONTENT_TYPE, WORKER_BUSY,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::StorageService;
@@ -157,9 +157,26 @@ async fn mock_fill(
         "notes": pictures.iter().map(|p| p["data_base64"].as_str().unwrap().len().to_string()).collect::<Vec<_>>(),
         "texts": req["texts"], "tables": req["tables"], "values": req["values"],
         "alts": pictures.iter().map(|_| "整えた説明").collect::<Vec<_>>(),
+        "size_bytes": if text == "big" { 65 * 1024 * 1024 } else { made.len() },
         "data_base64": output.then(|| engine.encode(made)),
     }))
     .into_response()
+}
+
+#[derive(Default)]
+struct Flag(AtomicBool);
+#[async_trait]
+impl StopSignal for Flag {
+    async fn requested(&self) -> bool {
+        self.0.load(SeqCst)
+    }
+}
+
+/// 起きるはずのことを待つ。起きなければ、いつまでも待たずに落とす。
+async fn soon<F: std::future::Future>(what: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(20), what)
+        .await
+        .expect("20 秒以内に終わること")
 }
 
 struct Env {
@@ -167,7 +184,7 @@ struct Env {
     authz: Arc<ObjectAuthz>,
     pptx: PptxComposer,
     hold: Arc<Hold>,
-    stop: AtomicBool,
+    stop: Flag,
     owner: AuthContext,
 }
 
@@ -211,7 +228,7 @@ async fn setup() -> Option<Env> {
         storage,
         authz,
         hold,
-        stop: AtomicBool::new(false),
+        stop: Flag::default(),
         owner: ctx_for("alice", &format!("t-{}", Uuid::new_v4())),
     })
 }
@@ -579,7 +596,7 @@ async fn the_turn_is_waited_for_before_sending() {
         .unwrap();
     env.hold.received.store(0, SeqCst);
     let create = |op| env.create(&env.owner, template, &checked, (None, None), op);
-    let (a, b, c, d, late) =
+    let (a, b, c, d, late) = soon(async {
         tokio::join!(create("a"), create("b"), create("c"), create("d"), async {
             while env.hold.received.load(SeqCst) < 4 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -587,7 +604,9 @@ async fn the_turn_is_waited_for_before_sending() {
             let late = create("late").await;
             env.hold.resume.notify_waiters();
             late
-        });
+        })
+    })
+    .await;
     assert!(
         matches!(late, Err(PptxError::Worker(WORKER_BUSY))),
         "{late:?}"
@@ -609,16 +628,19 @@ async fn stopping_while_waiting_leaves_no_file() {
             .unwrap();
         env.hold.busy.store(busy, SeqCst);
         env.hold.received.store(0, SeqCst);
-        env.stop.store(false, SeqCst);
-        let (made, ()) = tokio::join!(
-            env.create(&env.owner, template, &checked, (None, None), "op"),
-            async {
-                while env.hold.received.load(SeqCst) == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+        env.stop.0.store(false, SeqCst);
+        let (made, ()) = soon(async {
+            tokio::join!(
+                env.create(&env.owner, template, &checked, (None, None), "op"),
+                async {
+                    while env.hold.received.load(SeqCst) == 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    env.stop.0.store(true, SeqCst);
                 }
-                env.stop.store(true, SeqCst);
-            }
-        );
+            )
+        })
+        .await;
         assert!(matches!(made, Err(PptxError::Stopped)), "{made:?}");
         env.hold.resume.notify_waiters();
         tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -652,6 +674,22 @@ async fn pictures_stay_within_the_total() {
         checked.notes,
         [full.to_string(), full.to_string(), "0".into()]
     );
+}
+
+/// worker の上限に収まっても、この環境の保存の上限（64 MB）を超えるなら、承認の前の検査で分かる。
+#[tokio::test]
+async fn storage_limit_is_checked_before_approval() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    for (text, codes) in [("big", vec!["too_large"]), ("文", vec![])] {
+        let checked = env
+            .pptx
+            .check(&env.owner, template, &content(text, None), None)
+            .await
+            .unwrap();
+        let found: Vec<_> = checked.problems.iter().map(|p| p["code"].clone()).collect();
+        assert_eq!(found, codes);
+    }
 }
 
 /// 大きすぎる絵は空にして渡し、紙全体を失敗にしない。大きすぎる見本は断る。

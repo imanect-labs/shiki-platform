@@ -761,6 +761,8 @@ def test_size_of_the_result_is_checked_before_approval(client, monkeypatch):
         assert result["data_base64"] is None
     result = fill(client, data, output=False)
     assert result["problems"] == [] and result["data_base64"] is None
+    # 検査で返した大きさは、作ったファイルの大きさと同じ（呼び出し側が保存の上限と見比べる）。
+    assert abs(result["size_bytes"] - len(made(fill(client, data))[0])) < 16
 
 
 def test_renamed_parts_do_not_escape_the_checks(client):

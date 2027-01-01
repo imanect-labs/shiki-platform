@@ -41,7 +41,9 @@ pub(crate) async fn recover_text_calls(
     }
     let mut calls = Vec::with_capacity(found.len());
     for (i, c) in found.into_iter().enumerate() {
-        let id = format!("text_call_{step}_{i}");
+        // 応答ごとに新しい ID を付ける。位置だけで決めると、再開して引数や資料の値が変わった呼び出しに、
+        // 前の呼び出しへの承認が（`(run, 呼び出しの ID)` の一致で）そのまま使われる。
+        let id = format!("text_call_{step}_{i}_{}", uuid::Uuid::new_v4().simple());
         sink.emit(AgentEvent::ToolCall {
             id: id.clone(),
             name: c.name.clone(),
@@ -381,10 +383,23 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "text_call_2_0");
+        assert!(calls[0].id.starts_with("text_call_2_0_"));
         assert!(matches!(&ordered[0], Block::Text { text } if text == "計画します。"));
         assert!(matches!(&ordered[1], Block::ToolUse { name, .. } if name == "plan"));
         assert!(matches!(&sink.0[0], AgentEvent::ToolCall { step: 2, .. }));
+        // 再開して同じ手順をやり直しても、別の呼び出しになる（前の呼び出しへの承認を引き継がない）。
+        let again = recover_text_calls(
+            &defs,
+            "<call:plan>{\"subtasks\": []}</call:plan>",
+            2,
+            &[],
+            &mut vec![],
+            &mut sink,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_ne!(again[0].id, calls[0].id);
         // 呼び出しの無い本文は回収しない。
         let mut none = vec![];
         assert!(

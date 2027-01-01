@@ -24,6 +24,16 @@ fn ctx() -> AuthContext {
     )
 }
 
+/// 止められない run。
+struct Never;
+
+#[async_trait::async_trait]
+impl StopSignal for Never {
+    async fn requested(&self) -> bool {
+        false
+    }
+}
+
 /// 決まった答えを返し、渡された中身を覚える。
 #[derive(Default)]
 struct FakePptx {
@@ -213,7 +223,7 @@ fn tool(pptx: FakePptx) -> (PptxCreateTool, Arc<FakePptx>) {
     let pptx = Arc::new(pptx);
     let run_id = Uuid::from_u128(9);
     (
-        PptxCreateTool::new(pptx.clone(), Arc::new(sql()), run_id, Arc::default()),
+        PptxCreateTool::new(pptx.clone(), Arc::new(sql()), run_id, Arc::new(Never)),
         pptx,
     )
 }
@@ -394,7 +404,7 @@ async fn values_and_tables_come_from_the_same_version() {
             Arc::new(FakePptx::default()),
             data.clone(),
             Uuid::from_u128(9),
-            Arc::default(),
+            Arc::new(Never),
         );
         let input = input("one", "table");
         if settles {
@@ -416,7 +426,7 @@ async fn remaining_tables_are_skipped_once_versions_differ() {
         ..sql()
     });
     let fake = Arc::new(FakePptx::default());
-    let tool = PptxCreateTool::new(fake, data.clone(), Uuid::from_u128(9), Arc::default());
+    let tool = PptxCreateTool::new(fake, data.clone(), Uuid::from_u128(9), Arc::new(Never));
     let mut raw = input("one", "table");
     let table = raw["data"]["tables"][0].clone();
     raw["data"]["tables"] = json!([table, table, table]);
@@ -442,7 +452,7 @@ async fn slow_queries_are_given_up() {
         }
     }
     let fake = Arc::new(FakePptx::default());
-    let mut tool = PptxCreateTool::new(fake, Arc::new(Stuck), Uuid::from_u128(9), Arc::default());
+    let mut tool = PptxCreateTool::new(fake, Arc::new(Stuck), Uuid::from_u128(9), Arc::new(Never));
     tool.max_data_time = Duration::from_millis(20);
     let out = refused(&tool, &input("one", "table")).await;
     assert!(out.contains("時間がかかりすぎた"), "{out}");
@@ -458,7 +468,7 @@ async fn retries_in_a_run_are_one_operation() {
         pptx.clone(),
         Arc::new(sql()),
         Uuid::from_u128(10),
-        Arc::default(),
+        Arc::new(Never),
     );
     for tool in [&first, &first, &other] {
         let Prepared::Ready(confirmed) = tool
@@ -513,7 +523,7 @@ async fn too_many_parts_are_refused_before_any_work() {
         Arc::new(FakePptx::default()),
         Arc::new(FakeSql::default()), // どの SQL も流れれば panic する
         Uuid::from_u128(9),
-        Arc::default(),
+        Arc::new(Never),
     );
     let mut raw = input("", "table");
     let table = raw["data"]["tables"][0].clone();

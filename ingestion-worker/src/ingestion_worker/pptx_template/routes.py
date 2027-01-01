@@ -115,6 +115,8 @@ class FillResponse(BaseModel):
     tables: list[TableInput]
     values: list[ValueInput]
     alts: list[str]
+    # できる（できた）ファイルの大きさ。呼び出し側が、自分の保存の上限と承認の前に見比べる。
+    size_bytes: int = 0
     data_base64: str | None = None
 
 
@@ -245,5 +247,6 @@ def fill(req: FillRequest) -> FillResponse:
             ValueInput(name=n, value=v, shown=done.shown.get(n, [])) for n, v in done.content.values
         ],
         alts=[p.alt for p in done.content.pictures],
+        size_bytes=done.size,
         data_base64=base64.b64encode(done.data).decode("ascii") if done.data else None,
     )
