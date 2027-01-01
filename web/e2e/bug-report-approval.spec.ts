@@ -150,31 +150,38 @@ test("管理者は受信箱と詳細で、機能の要望を不具合と見分�
 test("遅れて届いた自動更新は、409 の案内と読み直した表示を上書きしない", async ({
   page,
 }) => {
-  // 報告の応答を画面が読み終えた数と、承認ボタンが出た回数を、ブラウザの中で数える。
-  await page.addInitScript((id) => {
-    const w = window as unknown as { reads: number; approvals: number };
-    w.reads = 0;
-    w.approvals = 0;
+  // 止めておいた応答だけを見分け、読み込みの処理がそれを画面に使ったかを記録する。
+  // 使うときは必ず本文の report を読むので、読まれなければ捨てられている。
+  await page.addInitScript(() => {
+    const late = { settled: false, used: false };
+    (window as unknown as { late: typeof late }).late = late;
     const json = Response.prototype.json;
     Response.prototype.json = async function () {
       const body = await json.call(this);
-      if (this.url.endsWith(id)) w.reads++;
+      if (!this.headers.has("x-e2e-late")) return body;
+      const { report } = body;
+      Object.defineProperty(body, "report", {
+        get() {
+          late.used = true;
+          return report;
+        },
+      });
+      // 読み込みの続き（使うか捨てるか）はこの戻り値の直後に、使ったときの描画はその次に走る。
+      setTimeout(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () =>
+          requestAnimationFrame(() => setTimeout(() => (late.settled = true)));
+        port2.postMessage(null);
+      });
       return body;
     };
-    let shown = false;
-    new MutationObserver(() => {
-      const now = [...document.querySelectorAll("button")].some(
-        (b) => b.textContent === "承認する",
-      );
-      if (now && !shown) w.approvals++;
-      shown = now;
-    }).observe(document, { childList: true, subtree: true });
-  }, report.id);
-  const counts = () =>
-    page.evaluate(() => {
-      const w = window as unknown as { reads: number; approvals: number };
-      return { reads: w.reads, approvals: w.approvals };
-    });
+  });
+  const late = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { late: { settled: boolean; used: boolean } })
+          .late,
+    );
   await loginReport(page);
   let status = "pending_approval";
   let hold = false;
@@ -204,6 +211,7 @@ test("遅れて届いた自動更新は、409 の案内と読み直した表示�
       hold = false;
       held++;
       await gate;
+      return route.fulfill({ json, headers: { "x-e2e-late": "1" } });
     }
     return route.fulfill({ json });
   });
@@ -220,18 +228,17 @@ test("遅れて届いた自動更新は、409 の案内と読み直した表示�
     .filter({ hasText: "別の画面で内容が更新されました" });
   await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
   await expect(notice).toBeVisible();
-  // 止めていた応答を放し、画面が読み終えるまで待つ。
-  const before = await counts();
+  // 止めていた応答を放し、読み込みの処理がそれを使うか捨てるかを終えるまで待つ。
   release();
-  await expect.poll(async () => (await counts()).reads).toBe(before.reads + 1);
-  // 次の自動更新には別の状態を返す。その表示が出た時点で、前の応答の反映は終わっている。
+  await expect.poll(async () => (await late()).settled).toBe(true);
+  expect((await late()).used).toBe(false);
+  await expect(approve).toHaveCount(0);
+  await expect(notice).toBeVisible();
+  // 次の自動更新には別の状態を返す。その表示が出た後も、操作の案内は残る。
   status = "sending";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText("送信中", { exact: true })).toBeVisible();
-  // 案内は自動更新の成功でも残り、古い応答で承認ボタンが出直した瞬間も無い。
   await expect(notice).toBeVisible();
-  expect((await counts()).approvals).toBe(before.approvals);
-  await expect(approve).toHaveCount(0);
 });
 
 test("承認必須のON/OFFと設定の409を表示する", async ({ page }) => {
