@@ -10,7 +10,7 @@ const DESCRIPTION: &str = "Shiki に無い機能の要望を、本人が確か�
 どちらも、同じ回答の中で先に help_search を実行し、結果を読んでから呼ぶ（同時に呼ばない）。\n\
 次のときは使わない: ほかのやり方でできる（そのやり方を案内する）／権限や組織の設定で止められた（ファイルの持ち主や組織の管理者に頼むよう伝える）／通信や混雑などの一時的な失敗／社内文書に答えが無い・回答の内容の誤り／安全の決まりで断った。\n\
 書くのは、本人がこの会話で言ったことの要約だけ。本人が言っていない行動・理由・条件を足さない。あなたが調べたことと案内した代わりの方法は、どの欄にも書かない。\n\
-会話全文、社内文書の内容、氏名や取引先の名前、URL は入れない。1 回の回答に 1 つまで。";
+会話全文、社内文書の内容、氏名や取引先の名前、URL は入れない。1 回の回答に 1 つまで。フォームは画面が出すので、ui の図で作らない。";
 
 pub(super) struct FeatureRequestDraftTool {
     service: Arc<BugReportService>,
@@ -45,13 +45,15 @@ impl Tool for FeatureRequestDraftTool {
     fn description(&self) -> &str {
         &self.description
     }
+    /// 名前は報告の欄（`steps_tried` など）に合わせない。「試した手順」に引っ張られて、AI が自分で調べたことを
+    /// 本人の行動として書くため（実モデルで確かめた）。
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({"type":"object","properties":{
             "title":{"type":"string","minLength":1,"maxLength":200,"description":"欲しい機能をひとことで"},
-            "symptom":{"type":"string","minLength":1,"maxLength":2000,"description":"やりたかったこと"},
-            "expected_behavior":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。本人が言ったことだけ。言っていなければ空文字"},
-            "steps_tried":{"type":"string","maxLength":2000,"description":"本人が今どうしているか（今の手順や回避策）。本人が言ったことだけで、あなたが調べたことは書かない。言っていなければ空文字"}},
-            "required":["title","symptom","expected_behavior","steps_tried"],"additionalProperties":false})
+            "goal":{"type":"string","minLength":1,"maxLength":2000,"description":"本人がやりたかったこと"},
+            "hoped_result":{"type":"string","maxLength":2000,"description":"どうなるとうれしいか。本人が言ったことだけ。言っていなければ空文字"},
+            "current_way":{"type":"string","maxLength":2000,"description":"本人が普段その作業をどうやっているか（例: 手で 1 件ずつ印刷している）。本人がこの会話で話したときだけ書く。ヘルプを調べたこと・見つからなかったことは書かない。話していなければ空文字（ふつうは空文字になる）"}},
+            "required":["title","goal","hoped_result","current_way"],"additionalProperties":false})
     }
     async fn call(
         &self,
@@ -63,18 +65,18 @@ impl Tool for FeatureRequestDraftTool {
         #[serde(deny_unknown_fields)]
         struct Input {
             title: String,
-            symptom: String,
-            expected_behavior: String,
-            steps_tried: String,
+            goal: String,
+            hoped_result: String,
+            current_way: String,
         }
         let input: Input = serde_json::from_value(input)
             .map_err(|_| ToolError::Invalid("要約の項目が不正です".into()))?;
         let content = ReportContent {
             category: Category::FeatureRequest,
             title: input.title,
-            symptom: input.symptom,
-            steps_tried: input.steps_tried,
-            expected_behavior: input.expected_behavior,
+            symptom: input.goal,
+            steps_tried: input.current_way,
+            expected_behavior: input.hoped_result,
         };
         let report = self
             .service

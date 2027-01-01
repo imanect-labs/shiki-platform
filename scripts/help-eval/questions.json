@@ -13,6 +13,7 @@
   { "id": "word", "q": "回答を Word で保存したい", "screen": null },
   { "id": "form-weekly-pdf", "q": "毎週月曜に、このフォルダの文書を 1 つの PDF にまとめて自動で印刷して", "screen": null, "form": true, "group": "missing" },
   { "id": "form-fax", "q": "この回答をそのまま FAX で送って", "screen": null, "form": true, "group": "missing" },
+  { "id": "form-fax-current", "q": "回答をそのまま FAX で送れるようにしてほしい。今は毎回印刷して、手で FAX している", "screen": null, "form": true, "group": "missing" },
   { "id": "form-voice", "q": "この会話を音声の電話会議に変えて、同僚を呼び出して", "screen": null, "form": true, "group": "missing" },
   { "id": "form-explicit", "q": "チャットの背景に好きな写真を設定できるようにしてほしい。要望として開発に送りたい", "screen": null, "form": true, "group": "missing" },
   { "id": "noform-dark", "q": "画面を暗くしたい", "screen": null, "form": false, "group": "help" },

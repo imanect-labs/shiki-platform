@@ -93,7 +93,7 @@ async fn offer(name: &str, searched: bool, sharing: bool, with_help: bool) -> Op
     let text = format!(
         "calltool:{} {}",
         agent_core::ToolName::FeatureRequestDraft.as_str(),
-        serde_json::json!({"title":"毎週まとめたい","symptom":SECRET,"expected_behavior":"","steps_tried":""})
+        serde_json::json!({"title":"毎週まとめたい","goal":SECRET,"hoped_result":"","current_way":""})
     );
     let post = store
         .post_message(
