@@ -48,7 +48,8 @@ export function HomeModeTabs({
     <div
       role="tablist"
       aria-label="モード"
-      className="inline-flex max-w-full gap-0.5 rounded-full border border-border/70 bg-muted/70 p-[3px]"
+      // isolate: 文字とアイコンの z-[1] はつまみより前に出すためのもの。ここで閉じないと、入力欄から開く一覧よりも前に出る。
+      className="isolate inline-flex max-w-full gap-0.5 rounded-full border border-border/70 bg-muted/70 p-[3px]"
     >
       {HOME_MODES.map((m, i) => {
         const active = m.key === value;
