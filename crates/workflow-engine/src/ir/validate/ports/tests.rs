@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use super::*;
+use crate::ir::validate::lengths::MAX_LISTED;
 use crate::ir::validate::ValidationError;
 
 /// 共有の fixture（api の検証 API の試験も同じデータを読む）。
@@ -157,9 +158,9 @@ fn listed_ports_are_limited() {
         errs[0].message.clone()
     };
     // default を足して上限ちょうど。
-    let at = message(MAX_LISTED_PORTS - 1);
+    let at = message(MAX_LISTED - 1);
     assert!(at.contains("default") && !at.contains("ほか"), "{at}");
-    let over = message(MAX_LISTED_PORTS);
+    let over = message(MAX_LISTED);
     assert!(over.contains("ほか 1 個"), "{over}");
 }
 

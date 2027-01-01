@@ -84,17 +84,17 @@ impl BulkJsonRows {
         // 形は `parse` が確かめている。
         let broken = || DataError::Internal(format!("取込の {} 行目を読み直せません", i + 1));
         let (start, end) = *self.spans.get(i).ok_or_else(broken)?;
-        let row: Row = self
+        // 大きさも `parse` が確かめたので、数え直さない。
+        let row: Row<CheckedData> = self
             .body
             .get(start..end)
             .and_then(|b| serde_json::from_slice(b).ok())
             .ok_or_else(broken)?;
-        let data = row.data.0.ok_or_else(|| row_too_large(i + 1))?;
         Ok(BulkUpsertRow {
             key: row.key,
             record_id: None,
             expected_rev: None,
-            data,
+            data: row.data.0,
         })
     }
 }
@@ -110,9 +110,9 @@ struct Request<R> {
 }
 
 #[derive(Deserialize)]
-struct Row {
+struct Row<D> {
     key: Option<String>,
-    data: RowData,
+    data: D,
 }
 
 /// 1 行ずつ広げて確かめ、すぐに捨てた結果。
@@ -135,7 +135,7 @@ impl<'de> Deserialize<'de> for CheckedRows {
                     too_large: None,
                 };
                 while out.total < MAX_BULK_ROWS {
-                    let Some(row) = seq.next_element::<Row>()? else {
+                    let Some(row) = seq.next_element::<Row<RowData>>()? else {
                         return Ok(out);
                     };
                     out.total += 1;
@@ -170,10 +170,26 @@ struct RowData(Option<Value>);
 impl<'de> Deserialize<'de> for RowData {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut left = MAX_OPEN_ROW_BYTES;
-        let data = Bounded { left: &mut left }.deserialize(d)?;
+        let data = Bounded {
+            left: Some(&mut left),
+        }
+        .deserialize(d)?;
         Ok(RowData(
             data.filter(|v| !exceeds_row_limit(serialized_len(v))),
         ))
+    }
+}
+
+/// 大きさを確かめ終えた行の値（同じ広げ方で、大きさは数えない）。
+struct CheckedData(Value);
+
+impl<'de> Deserialize<'de> for CheckedData {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // 数えなければ上限には当たらない。
+        Bounded { left: None }
+            .deserialize(d)?
+            .map(CheckedData)
+            .ok_or_else(|| serde::de::Error::custom("行の値を読み直せません"))
     }
 }
 
@@ -195,24 +211,34 @@ fn serialized_len<T: serde::Serialize + ?Sized>(v: &T) -> usize {
 }
 
 /// 直列化した大きさを数えながら [`Value`] に広げる。残りが無くなったら、後ろは読むだけにして `None`。
+///
+/// 同じキーを重ねて書いた値は、後のものを読む前に捨てる（数えないときも、持つのは残る値だけ）。
 struct Bounded<'a> {
-    left: &'a mut usize,
+    /// 残り（`None` は数えない）。
+    left: Option<&'a mut usize>,
 }
 
 impl Bounded<'_> {
-    fn take(&mut self, bytes: usize) -> bool {
-        if let Some(rest) = self.left.checked_sub(bytes) {
-            *self.left = rest;
-            true
-        } else {
-            *self.left = 0;
-            false
+    /// 中の値を広げるもの（残りを分け合う）。
+    fn inner(&mut self) -> Bounded<'_> {
+        Bounded {
+            left: self.left.as_deref_mut(),
         }
+    }
+
+    /// `bytes` を残りから引く（数えないときは `bytes` を計算しない）。
+    fn take(&mut self, bytes: impl FnOnce() -> usize) -> bool {
+        let Some(left) = self.left.as_deref_mut() else {
+            return true;
+        };
+        let rest = left.checked_sub(bytes());
+        *left = rest.unwrap_or(0);
+        rest.is_some()
     }
 
     fn leaf(mut self, v: impl Into<Value>) -> Option<Value> {
         let v = v.into();
-        self.take(serialized_len(&v)).then_some(v)
+        self.take(|| serialized_len(&v)).then_some(v)
     }
 }
 
@@ -252,18 +278,18 @@ impl<'de> Visitor<'de> for Bounded<'_> {
 
     fn visit_str<E>(mut self, v: &str) -> Result<Option<Value>, E> {
         Ok(self
-            .take(serialized_len(v))
+            .take(|| serialized_len(v))
             .then(|| Value::String(v.to_string())))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Option<Value>, A::Error> {
         let mut out = Vec::new();
         // かっこの 2 文字。要素の区切りは要素ごとに 1 文字（最初の要素には無い）。
-        let mut ok = self.take(2);
+        let mut ok = self.take(|| 2);
         while ok {
-            match seq.next_element_seed(Bounded { left: self.left })? {
+            match seq.next_element_seed(self.inner())? {
                 Some(Some(v)) => {
-                    ok = out.is_empty() || self.take(1);
+                    ok = out.is_empty() || self.take(|| 1);
                     out.push(v);
                 }
                 Some(None) => ok = false,
@@ -277,22 +303,24 @@ impl<'de> Visitor<'de> for Bounded<'_> {
 
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Option<Value>, A::Error> {
         let mut out = Map::new();
-        let mut ok = self.take(2);
+        let mut ok = self.take(|| 2);
         while ok {
             let Some(key) = map.next_key::<String>()? else {
                 return Ok(Some(Value::Object(out)));
             };
             // 同じキーは後のものが残る。先の値は捨て、その分を戻す。
             if let Some(old) = out.remove(&key) {
-                *self.left += serialized_len(&old) + serialized_len(key.as_str()) + 1;
+                if let Some(left) = self.left.as_deref_mut() {
+                    *left += serialized_len(&old) + serialized_len(key.as_str()) + 1;
+                }
             }
             // コロンと、2 つ目からの区切り。
-            ok = self.take(serialized_len(key.as_str()) + 1 + usize::from(!out.is_empty()));
+            ok = self.take(|| serialized_len(key.as_str()) + 1 + usize::from(!out.is_empty()));
             if !ok {
                 map.next_value::<IgnoredAny>()?;
                 break;
             }
-            match map.next_value_seed(Bounded { left: self.left })? {
+            match map.next_value_seed(self.inner())? {
                 Some(v) => {
                     out.insert(key, v);
                 }

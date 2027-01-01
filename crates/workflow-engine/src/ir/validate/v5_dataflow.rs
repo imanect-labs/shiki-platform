@@ -12,7 +12,7 @@ use serde_json::Value;
 mod output_refs;
 use output_refs::{OutputShapes, Place, UNKNOWN_OUTPUT_PATH};
 
-use super::lengths::{shorten, Pointer};
+use super::lengths::{listed, shorten, Pointer};
 use super::template::{missing_placeholders, template_var_ref};
 use super::ValidationError;
 use crate::ir::expr::{
@@ -170,17 +170,12 @@ fn check_template(
 ) {
     let missing = missing_placeholders(t);
     if !missing.is_empty() {
-        let names = missing
+        let braced: Vec<String> = missing
             .iter()
-            .map(|n| format!("{{{n}}}"))
-            .collect::<Vec<_>>()
-            .join("・");
-        let known = t
-            .vars
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+            .map(|n| format!("{{{}}}", shorten(n)))
+            .collect();
+        let names = listed(braced.iter().map(String::as_str), "・");
+        let known = listed(t.vars.keys().map(String::as_str), ", ");
         errors.push(err(
             "ir.bad_template",
             format!(

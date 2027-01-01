@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 
+use super::lengths::{shorten, Pointer};
 use super::{Catalog, CatalogTable, ValidationError};
 use crate::ir::WorkflowIr;
 use crate::vocab::NodeType;
@@ -85,13 +86,14 @@ pub(super) fn v4(ir: &WorkflowIr, catalog: &Catalog, errors: &mut Vec<Validation
         let Some(add) = node.params.get("add").and_then(Value::as_object) else {
             continue;
         };
+        let add_at = Pointer::new("/params/add");
         for k in add.keys() {
             // 状態の列は、状態を進めるでだけ変えられる誤りとして status_writes が言う（同じ欄に 2 つ出さない・BUG-251）。
             if table.schema.is_some() && table.status_field.as_deref() == Some(k.as_str()) {
                 continue;
             }
             if let Some(e) = check_add(table, k) {
-                errors.push(e.at_node(&node.id).at_path(format!("/params/add/{k}")));
+                errors.push(e.at_node(&node.id).at_path(add_at.child(k).as_str()));
             }
         }
     }
@@ -103,7 +105,8 @@ fn check_match(table: &CatalogTable, key: &str) -> Option<ValidationError> {
         return Some(ValidationError::new(
             UNKNOWN_FIELD,
             format!(
-                "「同じレコードを探す列」の「{key}」は、このテーブルに無いか、読めない列です。"
+                "「同じレコードを探す列」の「{}」は、このテーブルに無いか、読めない列です。",
+                shorten(key)
             ),
         ));
     }
@@ -111,7 +114,8 @@ fn check_match(table: &CatalogTable, key: &str) -> Option<ValidationError> {
         ValidationError::new(
             MATCH_NOT_UNIQUE,
             format!(
-                "「同じレコードを探す列」には、重複を許さない列を選んでください。「{key}」は同じ値のレコードを複数持てるので、同時に動くと 2 件追加されることがあります。"
+                "「同じレコードを探す列」には、重複を許さない列を選んでください。「{}」は同じ値のレコードを複数持てるので、同時に動くと 2 件追加されることがあります。",
+                shorten(key)
             ),
         )
     })
@@ -122,12 +126,18 @@ fn check_add(table: &CatalogTable, key: &str) -> Option<ValidationError> {
     match table.fields.get(key).map(String::as_str) {
         None => Some(ValidationError::new(
             UNKNOWN_FIELD,
-            format!("「足す数」の「{key}」は、このテーブルに無いか、読めない列です。"),
+            format!(
+                "「足す数」の「{}」は、このテーブルに無いか、読めない列です。",
+                shorten(key)
+            ),
         )),
         Some("number") => None,
         Some(_) => Some(ValidationError::new(
             ADD_NOT_NUMBER,
-            format!("「足す数」の「{key}」は数の列ではありません。数の列を選んでください。"),
+            format!(
+                "「足す数」の「{}」は数の列ではありません。数の列を選んでください。",
+                shorten(key)
+            ),
         )),
     }
 }

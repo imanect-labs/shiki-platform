@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value};
 
-use super::lengths::Pointer;
+use super::lengths::{shorten, Pointer};
 use super::ValidationError;
 use crate::ir::expr::{template_pieces, FromRef, TemplateExpr, TemplatePiece, MAX_TEMPLATE_VARS};
 use crate::ir::{Trigger, WorkflowIr};
@@ -169,6 +169,7 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
             if !t.vars.contains_key(key) {
                 continue;
             }
+            let key = shorten(key);
             let mut e = ValidationError::new(
                 TEMPLATE_ESCAPED_VAR,
                 format!(

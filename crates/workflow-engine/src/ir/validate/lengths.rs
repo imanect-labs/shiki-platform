@@ -14,6 +14,25 @@ pub(super) fn shorten(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// 誤りの文に並べる名前の数の上限。
+pub(super) const MAX_LISTED: usize = 20;
+
+/// 誤りの文に並べる名前（[`MAX_LISTED`] 個まで・残りは数で言う）。名前はそれぞれ [`shorten`] で縮める。
+pub(super) fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>, separator: &str) -> String {
+    let rest = names.len().saturating_sub(MAX_LISTED);
+    let mut list = names
+        .take(MAX_LISTED)
+        .map(shorten)
+        .collect::<Vec<_>>()
+        .join(separator);
+    if rest > 0 {
+        list.push_str(" ほか ");
+        list.push_str(&rest.to_string());
+        list.push_str(" 個");
+    }
+    list
+}
+
 /// 線の名前（`from -> to`）。
 pub(super) fn edge_label(from: &str, to: &str) -> String {
     format!("{} -> {}", shorten(from), shorten(to))
@@ -142,6 +161,36 @@ mod tests {
         for e in errs.iter().chain(&warned) {
             assert_eq!(e.path.as_deref(), Some("/params/input"), "{e:?}");
         }
+    }
+
+    /// 参照・差し込みの誤りの文は、長い名前を縮め、名前の並びを上限の数までにする。
+    #[test]
+    fn reference_errors_limit_names() {
+        let long = "x".repeat(MAX_SHOWN_CHARS + 1);
+        let vars = |n: usize| -> serde_json::Map<String, serde_json::Value> {
+            (0..n).map(|i| (format!("v{i}"), json!(1))).collect()
+        };
+        let missing: Vec<String> = (0..=MAX_LISTED).map(|i| format!("{{m{i}}}")).collect();
+        let message = |value: serde_json::Value| {
+            let ir = json!({ "ir_version": 1, "name": "wf", "declared_scopes": ["data.read"],
+                "nodes": [
+                    { "id": "q", "type": "data.query", "params": {
+                        "table": "8c8a6f6e-2ab7-4a44-a815-9a2b53c4e9a1", "query": {} } },
+                    { "id": "s", "type": "script.run", "params": {
+                        "source": { "inline": "function main(i) { return i; }" }, "input": value } }],
+                "edges": [{ "from": "q", "to": "s" }] });
+            let errs = validate(&ir, &Catalog::default()).unwrap_err();
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert!(!errs[0].message.contains(&long), "{errs:?}");
+            errs[0].message.clone()
+        };
+        let m = message(json!({ "$template": missing.concat(), "vars": vars(MAX_LISTED) }));
+        assert!(m.contains("{m19} ほか 1 個") && !m.contains("{m20}"), "{m}");
+        assert!(m.contains("v19") && m.matches("ほか").count() == 1, "{m}");
+        let m = message(json!({ "$template": format!("{{{long}}}"), "vars": {} }));
+        assert!(m.contains('…') && m.contains("vars: なし"), "{m}");
+        let m = message(json!({ "$from": "nodes.q.output", "path": format!("/{long}") }));
+        assert!(m.contains('…'), "{m}");
     }
 
     /// 線の誤りは、長い名前を縮め、何本目の線かを位置で言う。

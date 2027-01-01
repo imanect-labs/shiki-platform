@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use super::lengths::Pointer;
+use super::lengths::{shorten, Pointer};
 use super::template::template_var_ref;
 use super::ValidationError;
 use crate::ir::expr::FromRef;
@@ -48,7 +48,8 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
                     ValidationError::new(
                         UNKNOWN_INPUT,
                         format!(
-                            "「{key}」は入力項目にありません。手動で実行するときに欄が出ないため、{then}。"
+                            "「{}」は入力項目にありません。手動で実行するときに欄が出ないため、{then}。",
+                            shorten(&key)
                         ),
                     )
                     .at_node(&node.id)

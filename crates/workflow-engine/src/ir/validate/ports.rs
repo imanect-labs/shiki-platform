@@ -9,15 +9,12 @@
 //! ai.decide の `out`）は含めない。
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 
+use super::lengths::listed;
 use super::shorten;
 use crate::ir::params::AiDecideParams;
 use crate::ir::{Node, OnError, WorkflowIr};
 use crate::vocab::{approval_ports, output_port_rule, NodeType, PortRule};
-
-/// 誤りの文に並べる出口の数の上限。
-const MAX_LISTED_PORTS: usize = 20;
 
 /// 重なりを除いて、足した順に並べた出口。
 #[derive(Default)]
@@ -104,15 +101,7 @@ pub fn node_ports(ir: &WorkflowIr) -> BTreeMap<String, Vec<String>> {
 
 /// 無い出口を指すエッジの文言（使える出口と、設定で出せる出口の手がかりを添える）。
 pub(super) fn unknown_port_message(node: &Node, port: &str, ports: &[String]) -> String {
-    let mut list = ports
-        .iter()
-        .take(MAX_LISTED_PORTS)
-        .map(|p| shorten(p))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if let Some(rest) = ports.len().checked_sub(MAX_LISTED_PORTS).filter(|n| *n > 0) {
-        let _ = write!(list, " ほか {rest} 個");
-    }
+    let list = listed(ports.iter().map(String::as_str), ", ");
     let decide = node.node_type == NodeType::AiDecide.as_str();
     let hint = match port {
         "error" => "。error 出口は on_error を continue にしたときだけ使えます",
