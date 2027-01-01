@@ -11,6 +11,8 @@ mod screen;
 #[path = "../support/mod.rs"]
 mod support;
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread::sleep;
@@ -240,43 +242,39 @@ fn is_beside(
     level && list_left < right && list_right > left
 }
 
-/// いま変換中の文字が画面に入った後の `input`。まだ届いていなければ `None`。
-///
-/// 画面は出来事を 1 件ずつ送り、偽のサイトは並行して受けるので、届く順は起きた順と限らない。`converted`（漢字に
-/// 変わったのを確かめた出来事）以後で最後の変換と、同じ文字列の、それより後の `input` だけを使う。
-fn input_after_conversion(updates: &[Value], inputs: &[Value], converted: &Value) -> Option<Value> {
-    let number = |event: &Value| event["seq"].as_u64();
-    let latest = updates
-        .iter()
-        .filter(|update| number(update) >= number(converted))
-        .max_by_key(|update| number(update))?;
-    inputs
-        .iter()
-        .filter(|input| number(input) > number(latest) && input["data"] == latest["data"])
-        .max_by_key(|input| number(input))
-        .cloned()
-}
-
+/// 候補の一覧が出る前に測った位置を使わない。出来事の届く順にも左右されない。
 #[test]
-fn the_text_before_conversion_is_not_used_for_its_place() {
-    let event = |seq: u64, data: &str| json!({ "seq": seq, "data": data });
-    let (typed, before) = (event(10, "きょうのてんき"), event(11, "きょうのてんき"));
-    let (converted, after) = (event(13, "今日の天気"), event(14, "今日の天気"));
-    let updates = [typed.clone(), converted.clone()];
-    // 変換後の `input` が届くまでは、変換前の位置で代用しない。
-    let early = input_after_conversion(&updates, std::slice::from_ref(&before), &converted);
-    assert_eq!(early, None);
-    let arrived = [before.clone(), after.clone()];
-    let found = input_after_conversion(&updates, &arrived, &converted);
-    assert_eq!(found, Some(after.clone()));
-
-    // 2 回目のスペースで別の候補に変わったら、その文字が入るのを待つ。
-    let (changed, last) = (event(16, "きょうの天気"), event(17, "きょうの天気"));
-    let updates = [typed, converted.clone(), changed];
-    assert_eq!(input_after_conversion(&updates, &arrived, &converted), None);
-    let arrived = [before, after, last.clone()];
-    let found = input_after_conversion(&updates, &arrived, &converted);
-    assert_eq!(found, Some(last));
+fn a_place_measured_before_the_list_is_not_used() {
+    let world = World::new();
+    let send = |path: &str, body: Value| {
+        let body = body.to_string();
+        let mut stream = TcpStream::connect(("127.0.0.1", world.shiki.port())).unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nUser-Agent: test\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream.read_to_string(&mut String::new()).unwrap();
+    };
+    let now = |text: &str, right: i32| json!({ "text": text, "place": [44, 161, right, 185] });
+    send("/now", now("きょうのてんき", 173));
+    let seen = world.shiki.page_now_count();
+    // 一覧が出たときに届く途中だった、1 回目の変換の位置。
+    send("/now", now("今日の天気", 137));
+    // 2 回目の変換の `input` が、`compositionupdate` より先に届く。
+    send(
+        "/event",
+        json!({ "seq": 17, "type": "input", "data": "きょうの天気" }),
+    );
+    send(
+        "/event",
+        json!({ "seq": 16, "type": "compositionupdate", "data": "きょうの天気" }),
+    );
+    assert_eq!(world.shiki.page_now_after(seen), None);
+    send("/now", now("きょうの天気", 131));
+    let found = world.shiki.page_now_after(seen);
+    assert_eq!(found, Some(now("きょうの天気", 131)));
 }
 
 #[test]
@@ -353,7 +351,7 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
 
     // IME は前の回の選び方を覚えるので、どの漢字になるかは決めない（「今日の天気」「きょうの天気」など）。
     screen::press(SPACE);
-    let converted = field.wait("漢字に変わる", "compositionupdate", |event| {
+    field.wait("漢字に変わる", "compositionupdate", |event| {
         let text = event["data"].as_str().unwrap();
         event["seq"].as_u64() > typed["seq"].as_u64() && text.contains("天気")
     });
@@ -368,14 +366,15 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     });
     sleep(Duration::from_millis(500));
     photograph(web, &format!("ime-{target}-2-candidates"));
-    // いま変換中の文字の位置と比べる。変換前のひらがなの位置を使わない。
+    // 一覧が出た後に測った、いま変換中の文字の位置と比べる。
+    let seen = world.shiki.page_now_count();
     let mut shown = None;
-    wait_for(&format!("{target}: 変換後の文字の位置"), || {
-        let updates = field.events("compositionupdate");
-        shown = input_after_conversion(&updates, &field.events("input"), &converted);
+    wait_for(&format!("{target}: 変換中の文字の位置"), || {
+        shown = world.shiki.page_now_after(seen);
         shown.is_some()
     });
     let shown = shown.unwrap();
+    assert_eq!(shown["target"], target);
     let text: [i32; 4] = serde_json::from_value(shown["place"].clone()).unwrap();
     let list = candidates.unwrap().area;
     println!(
@@ -394,6 +393,8 @@ fn type_japanese(world: &World, target: &str, web: &Window) {
     );
     let text = settled["data"].as_str().unwrap().to_owned();
     assert!(!text.is_empty());
+    // 位置を測った文字は、一覧を出していた（いま決まった）文字そのものだった。
+    assert_eq!(shown["text"], text);
 
     // 続けてもう 1 文。前の文と合わせて、二重も欠けも無いこと。
     screen::type_keys("desu");

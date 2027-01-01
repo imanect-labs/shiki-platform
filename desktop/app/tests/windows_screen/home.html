@@ -16,10 +16,12 @@
 <script>
   const [field, chat, sent] = ["field", "chat", "sent"].map((id) => document.getElementById(id));
   let seq = 0;
+  let queue = Promise.resolve();
   const text = (e) => (e === field ? e.value : e.innerText.replace(/\n$/, ""));
   function tell(target, type, more) {
     const event = { seq: seq++, target: target.id, type, text: text(target), ...more };
-    fetch("/event", { method: "POST", body: JSON.stringify(event) });
+    // 起きた順に届くよう、前の分が届いてから送る。
+    queue = queue.then(() => fetch("/event", { method: "POST", body: JSON.stringify(event) }));
   }
   // 欄の中の文字がある所（ページの中の位置）。文字が無いか測れなければ null。欄全体では代用しない。
   function textBox(target) {
@@ -73,6 +75,19 @@
     e.preventDefault();
     send(field);
   });
+  // いまの文字と、その位置を、同じ瞬間に測って送り続ける。前の分が届いてから次を測るので、ある時点より後に 2 つ
+  // 届けば、2 つ目はその時点より後に測ったものだと分かる。
+  async function watchText() {
+    for (;;) {
+      const target = document.activeElement;
+      if (target === field || target === chat) {
+        const now = { target: target.id, text: text(target), place: onScreen(textBox(target)) };
+        await fetch("/now", { method: "POST", body: JSON.stringify(now) });
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
+  watchText();
   const whole = (target) => onScreen(target.getBoundingClientRect());
   tell(field, "ready", { field: whole(field), chat: whole(chat) });
 </script>

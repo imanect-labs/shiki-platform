@@ -51,6 +51,8 @@ struct Shared {
     commands: Mutex<Vec<String>>,
     home: Mutex<Option<String>>,
     page_events: Mutex<Vec<Value>>,
+    /// `/now` に届いた数と、最後の 1 つ。
+    page_now: Mutex<(usize, Value)>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
@@ -177,6 +179,21 @@ impl Site {
         events
     }
 
+    /// 画面が `/now` に送ってきた、いまの様子の数。
+    #[allow(dead_code)]
+    pub fn page_now_count(&self) -> usize {
+        self.shared.page_now.lock().unwrap().0
+    }
+
+    /// `seen`（ある時点の `page_now_count`）より後に測った、いちばん新しい様子。
+    ///
+    /// 1 つ目は、その時点より前に測って、届く途中だったかもしれない。画面は前の分が届いてから次を測るので、2 つ目からを使う。
+    #[allow(dead_code)]
+    pub fn page_now_after(&self, seen: usize) -> Option<Value> {
+        let now = self.shared.page_now.lock().unwrap();
+        (now.0 >= seen + 2).then(|| now.1.clone())
+    }
+
     /// 受けた要求のパス（クエリなし）。
     pub fn hits(&self) -> Vec<String> {
         self.shared.hits.lock().unwrap().clone()
@@ -294,6 +311,11 @@ fn respond(
             let name = query.trim_start_matches("page=").to_owned();
             let report = serde_json::from_str(body).unwrap();
             state.reports.lock().unwrap().insert(name, report);
+            json("{}")
+        }
+        (Kind::Shiki { .. }, "/now") => {
+            let mut now = state.page_now.lock().unwrap();
+            *now = (now.0 + 1, serde_json::from_str(body).unwrap());
             json("{}")
         }
         (Kind::Shiki { .. }, "/event") => {
