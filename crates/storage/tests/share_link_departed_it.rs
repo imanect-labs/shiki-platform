@@ -848,23 +848,38 @@ async fn interrupted_cleanup_finishes_and_legacy_grants_are_kept() {
         .unwrap();
     env.leave(&bob).await;
 
-    // タプルを外した後の commit を 1 度だけ失敗させる（sequence は巻き戻らない）。
+    // タプルを外した後の commit を 2 度続けて失敗させる（sequence は巻き戻らない）。
     for sql in [
         "CREATE SEQUENCE fail_once",
         "CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-           IF nextval('fail_once') = 1 THEN RAISE EXCEPTION 'commit'; END IF; RETURN NULL; END $$",
+           IF nextval('fail_once') <= 2 THEN RAISE EXCEPTION 'commit'; END IF; RETURN NULL; END $$",
         "CREATE CONSTRAINT TRIGGER fail_once AFTER DELETE ON node_share_link_grant \
            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_once()",
     ] {
         sqlx::query(sql).execute(&env.pool).await.unwrap();
     }
-    let r = env.clean(&bob).await.unwrap();
-    assert_eq!((r.revoked_nodes, r.unconfirmed), (1, 1));
-    let fired: i64 = sqlx::query_scalar("SELECT last_value FROM fail_once")
-        .fetch_one(&env.pool)
+    for _ in 0..2 {
+        assert!(env.clean(&bob).await.is_err());
+        assert_eq!(env.via_link(&bob, doc).await, 0, "タプルは外れている");
+        assert_eq!(env.rows(&bob, doc).await, (2, 0), "行は次の回まで残る");
+    }
+    // 中断したまま組織へ戻っても、次の掃除が終える。
+    env.join(&bob).await;
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
         .await
         .unwrap();
-    assert!(fired > 1, "1 度失敗して、やり直した");
+    assert_eq!((r.revoked_nodes, r.failed), (1, 0));
+    env.leave(&bob).await;
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.revoked_nodes, r.unconfirmed), (0, 1));
+    let (holder, node) = r.sample.unwrap();
+    assert_eq!((holder.user_id.as_str(), node), ("bob", legacy));
     assert_eq!(env.rows(&bob, doc).await, (0, 0));
     assert_eq!(env.via_link(&bob, doc).await, 0);
     assert_eq!(
@@ -876,8 +891,8 @@ async fn interrupted_cleanup_finishes_and_legacy_grants_are_kept() {
         env.can_read(&bob, legacy).await,
         "明示の共有と見分けられない"
     );
-    let nodes: Vec<String> = sqlx::query_scalar(
-        "SELECT object_id FROM audit_log \
+    let nodes: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT object_id, (metadata->>'tuple_revoked')::bool FROM audit_log \
          WHERE tenant_id = $1 AND org = $2 AND action = 'node.share_link.grant.revoke'",
     )
     .bind(TENANT)
@@ -887,9 +902,29 @@ async fn interrupted_cleanup_finishes_and_legacy_grants_are_kept() {
     .unwrap();
     assert_eq!(
         nodes,
-        [doc.to_string()],
-        "片付けていないものを、片付けたと記録しない"
+        [(doc.to_string(), true)],
+        "片付けた 1 件だけを記録する"
     );
+
+    // 残した行は、owner の個別取消で終わらせられる（掃除の対象から外れる）。
+    let link: Uuid = sqlx::query_scalar(
+        "SELECT link_id FROM node_share_link_grant WHERE tenant_id = $1 AND node_id = $2",
+    )
+    .bind(TENANT)
+    .bind(legacy)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    env.service
+        .revoke_share_link_grant(&owner, link, "bob", None)
+        .await
+        .unwrap();
+    let r = env
+        .service
+        .sweep_link_grants_of_former_members(None, 10)
+        .await
+        .unwrap();
+    assert_eq!((r.checked, r.unconfirmed), (0, 0));
 }
 
 /// 2 つの role のうち片方だけ外せたときも、外せたほうの行は消え、残りは次の回に終わる。

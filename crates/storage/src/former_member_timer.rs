@@ -6,7 +6,10 @@
 //!
 //! 全レプリカで走ってよい。片付けはノードのロックの下で台帳の行を消した 1 台だけが行い、ほかは何もしない。
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::service::StorageService;
 
@@ -16,6 +19,27 @@ const INTERVAL: Duration = Duration::from_mins(1);
 const BATCH: usize = 200;
 /// 起動直後の負荷を避けて待つ時間。
 const START_DELAY: Duration = Duration::from_secs(30);
+
+/// 行を残したことを知らせる間隔（数が増えたときは、間隔を待たずに知らせる）。
+const WARN_INTERVAL: Duration = Duration::from_hours(6);
+
+/// 行を残したことの知らせの間引き。同じ行は毎周見つかるので、そのたびに出すと、接続先の取り違えに気づけなくなる。
+#[derive(Debug, Default)]
+struct Warned(Option<(usize, Instant)>);
+
+impl Warned {
+    /// いま知らせるか（知らせるなら覚える）。
+    fn due(&mut self, unconfirmed: usize, now: Instant) -> bool {
+        let due = unconfirmed > 0
+            && self.0.is_none_or(|(count, at)| {
+                unconfirmed > count || now.duration_since(at) >= WARN_INTERVAL
+            });
+        if due {
+            self.0 = Some((unconfirmed, now));
+        }
+        due
+    }
+}
 
 /// 掃除を起動する。
 pub fn spawn_former_member_sweep(service: Arc<StorageService>) -> tokio::task::JoinHandle<()> {
@@ -33,6 +57,7 @@ pub fn spawn_with(
         let mut tick = tokio::time::interval(interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut after = None;
+        let mut warned = Warned::default();
         loop {
             tick.tick().await;
             match service
@@ -48,10 +73,11 @@ pub fn spawn_with(
                             "組織を離れた人のリンクの権限を掃除した"
                         );
                     }
-                    if r.unconfirmed > 0 {
+                    if warned.due(r.unconfirmed, Instant::now()) {
                         tracing::warn!(
                             nodes = r.unconfirmed,
-                            "組織を離れた人の台帳の行が指す権限が OpenFGA にないので、行を残した（接続先のストアを確かめてください。正しければ、via_link になる前の版の解錠なので手で確かめる・PIT-53）"
+                            sample = ?r.sample,
+                            "組織を離れた人の台帳の行が指す権限が OpenFGA にないので、行を残した（接続先のストアを確かめてください。正しければ PIT-53 の手順で行を終わらせる）"
                         );
                     }
                     after = r.next;
@@ -65,4 +91,26 @@ pub fn spawn_with(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_it_grows_or_after_the_interval() {
+        let (mut warned, start) = (Warned::default(), Instant::now());
+        assert!(!warned.due(0, start));
+        assert!(warned.due(2, start));
+        assert!(
+            !warned.due(2, start + Duration::from_mins(1)),
+            "同じ行では毎周出さない"
+        );
+        assert!(!warned.due(0, start + Duration::from_mins(2)));
+        assert!(
+            warned.due(3, start + Duration::from_mins(3)),
+            "増えたらすぐ出す"
+        );
+        assert!(warned.due(1, start + Duration::from_mins(3) + WARN_INTERVAL));
+    }
 }

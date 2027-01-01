@@ -115,7 +115,7 @@ impl StorageService {
              VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (link_id, user_id) DO UPDATE SET \
                role = EXCLUDED.role, granted_at = now(), \
-               reclaim_at = NULL \
+               reclaim_at = NULL, release_started_at = NULL \
                WHERE node_share_link_grant.revoked_at IS NULL \
              RETURNING role",
                 )

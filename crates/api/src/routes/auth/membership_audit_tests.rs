@@ -38,7 +38,9 @@ use super::gateway_fixture::NoRefs;
 use super::membership_audit::{
     actor_context, AuditSink, MembershipAudit, MembershipSource, RECONCILE_ACTOR, SYNC_ACTOR,
 };
-use super::org_member::{current_orgs, revoke_stale, sync_org_member_audited, NoPriorGrants};
+use super::org_member::{
+    current_orgs, revoke_stale, sync_org_member_audited, NoPriorGrants, PriorLinkGrants,
+};
 use super::role_member::{current_roles, revoke_roles, sync_roles};
 use crate::config::{AuthConfig, Tenancy};
 use crate::keycloak_admin::KeycloakAdmin;
@@ -478,6 +480,59 @@ async fn reconcile_records_under_its_own_actor_and_counts_failures() {
     assert!(!fga.has(&me, Relation::Member, &ns.organization("old")));
     assert!(!fga.has(&me, Relation::Member, &ns.role("sales")));
     assert!(fga.has(&me, Relation::Member, &ns.organization("acme")));
+}
+
+/// 前の在籍の権限に印を付けられない（`true` のあいだ）[`PriorLinkGrants`]。
+struct FailingMark(AtomicBool);
+
+#[async_trait]
+impl PriorLinkGrants for FailingMark {
+    async fn mark(&self, _: &TenantId, _: &str, _: &str) -> Result<u64, StorageError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(StorageError::Invalid("試しの失敗".into()));
+        }
+        Ok(1)
+    }
+}
+
+/// 前の在籍の権限に印を付けられなければ member を付けない。ほかの組織の剥奪は続き、次の同期で印が付けば member も付く。
+#[tokio::test]
+async fn member_is_not_granted_while_prior_grants_cannot_be_marked() {
+    let (fga, sink) = (Tuples::default(), Rows::default());
+    let tenant = TenantId::parse("t").unwrap();
+    let ns = Namespace::for_tenant("t");
+    let me = ns.user("u1");
+    fga.write_tuple(&me, Relation::Member, &ns.organization("old"))
+        .await
+        .unwrap();
+    let prior = FailingMark(AtomicBool::new(true));
+    let principal = user("t", &["/tenants/t/acme"]);
+    let sync = async || {
+        sync_org_member_audited(
+            &fga,
+            &sink,
+            &prior,
+            MembershipSource::Login,
+            &principal,
+            &tenant,
+            GroupLayout::TenantScoped,
+        )
+        .await
+    };
+    let actions = || sink.take().iter().map(|r| r.action).collect::<Vec<_>>();
+
+    let out = sync().await;
+    assert!(!out.granted, "{out:?}");
+    assert!(!fga.has(&me, Relation::Member, &ns.organization("acme")));
+    assert_eq!(out.orgs_to_release(), ["old"], "ほかの組織の剥奪は続く");
+    assert_eq!(actions(), ["org.member.revoke"]);
+
+    prior.0.store(false, Ordering::SeqCst);
+    let out = sync().await;
+    assert!(out.granted, "{out:?}");
+    assert!(fga.has(&me, Relation::Member, &ns.organization("acme")));
+    assert_eq!(out.orgs_to_release(), ["acme"]);
+    assert_eq!(actions(), ["org.member.grant"]);
 }
 
 pub(super) async fn test_pool(db_url: &str) -> sqlx::PgPool {

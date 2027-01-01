@@ -26,11 +26,13 @@
 //! - 解錠し直した行は新しい付与なので残す。残る行が同じ role を頼っていれば、タプルも外さない。明示の共有
 //!   （viewer・editor）は別の relation なので触れない。
 //!
-//! # 手順（ノードごと・`lock_node` の下の 1 つの Tx）
+//! # 手順（ノードごと・どちらも `lock_node` の下の 1 つの Tx）
 //!
-//! 行が指すタプルがあると確かめる → タプルを外す → 行を消す → 監査 → commit。消すのは、外したと確かめられたタプルの行だけ。
-//! 外した後に commit に失敗したら、新しい Tx で行を消すところから 1 度だけやり直す。それも失敗するか、その間にプロセスが
-//! 落ちるか、外した応答が失われて確かめ直しもできないと、権限の無い行だけが残り、タプルの無い行として知らせる（権限が残る向きにはならない）。
+//! 1. 始める: 行が指すタプルがつないでいるストアにあると確かめ、外し始めた印（`release_started_at`）を付けて commit する。
+//! 2. 終える: 印の付いた行のタプルを外し、行を消し、監査を書いて commit する。タプルを外せなかった行は、印を戻して残す。
+//!
+//! 2 の途中で中断しても（commit の失敗・プロセスの停止）、印があるので、次の回に 2 から終えられる。印の付いた行は、タプルが
+//! 無くても外し終えたものとして扱う（印を付けた後・外す前に落ち、そのうえで別のストアへつなぎ替えたときだけは見分けられない）。
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -70,6 +72,8 @@ struct HolderOrg {
 /// 1 人・1 組織の片付けの結果。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LinkGrantRelease {
+    /// 行を残したノードの 1 つ（知らせに出す見本）。
+    pub sample: Option<Uuid>,
     /// 権限を片付けたノードの数。
     pub revoked_nodes: usize,
     /// 行が指すタプルがストアに無く、行を残したノードの数（接続先の取り違え・via_link になる前の版の解錠）。
@@ -85,6 +89,8 @@ pub struct FormerMemberSweep {
     pub revoked_nodes: usize,
     /// 行が指すタプルがストアに無く、行を残したノードの数（[`LinkGrantRelease::unconfirmed`]）。
     pub unconfirmed: usize,
+    /// 行を残した人とノードの 1 つ（知らせに出す見本）。
+    pub sample: Option<(LinkGrantHolder, Uuid)>,
     /// 確かめられなかったか、片付けられなかった件数（次の 1 周でやり直す）。
     pub failed: usize,
     /// 次の回の続きの位置（`None` なら頭から）。
@@ -117,8 +123,8 @@ struct NodeGrant {
     link_id: Uuid,
     kind: String,
     role: String,
-    granted_at: DateTime<Utc>,
     marked: bool,
+    started: bool,
 }
 
 impl NodeGrant {
@@ -229,7 +235,7 @@ impl StorageService {
             "SELECT DISTINCT g.node_id FROM node_share_link_grant g \
              JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
              WHERE g.tenant_id = $1 AND g.user_id = $3 AND g.revoked_at IS NULL \
-               AND (NOT $4 OR g.reclaim_at IS NOT NULL) \
+               AND (NOT $4 OR g.reclaim_at IS NOT NULL OR g.release_started_at IS NOT NULL) \
              ORDER BY g.node_id",
         )
         .bind(tenant_id)
@@ -258,8 +264,9 @@ impl StorageService {
                         match outcome {
                             NodeOutcome::Revoked => out.revoked_nodes += 1,
                             NodeOutcome::Unconfirmed => {
-                                // 手で確かめられるよう、対象を残す。
-                                tracing::warn!(%org, user = %user_id, %node_id, "台帳の行が指すリンクの権限が OpenFGA にないので、行を残した");
+                                // 掃除は毎周ここに来るので debug にし、知らせは `former_member_timer` が間引いて 1 行で出す。
+                                tracing::debug!(%org, user = %user_id, %node_id, "台帳の行が指すリンクの権限が OpenFGA にないので、行を残した");
+                                out.sample.get_or_insert(*node_id);
                                 out.unconfirmed += 1;
                             }
                             NodeOutcome::Nothing => {}
@@ -308,11 +315,27 @@ impl StorageService {
         node_id: Uuid,
         user_id: &str,
     ) -> Result<NodeOutcome, StorageError> {
-        let Some(mut tx) = self.begin_on_node(ctx, node_id).await? else {
-            return Ok(NodeOutcome::Nothing);
-        };
-        let rows: Vec<NodeGrant> = sqlx::query_as(
-            "SELECT g.link_id, g.kind, g.role, g.granted_at, g.reclaim_at IS NOT NULL AS marked \
+        let missing = self.start_release(ctx, node_id, user_id).await?;
+        let revoked = self.finish_release(ctx, node_id, user_id).await?;
+        Ok(if missing {
+            NodeOutcome::Unconfirmed
+        } else if revoked {
+            NodeOutcome::Revoked
+        } else {
+            NodeOutcome::Nothing
+        })
+    }
+
+    /// ノードの、その人の有効な行を押さえて読む。
+    async fn lock_grants(
+        tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+        ctx: &AuthContext,
+        node_id: Uuid,
+        user_id: &str,
+    ) -> Result<Vec<NodeGrant>, StorageError> {
+        Ok(sqlx::query_as(
+            "SELECT g.link_id, g.kind, g.role, g.reclaim_at IS NOT NULL AS marked, \
+                    g.release_started_at IS NOT NULL AS started \
              FROM node_share_link_grant g \
              JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = $1 AND l.org = $2 \
              WHERE g.tenant_id = $1 AND g.node_id = $3 AND g.user_id = $4 AND g.revoked_at IS NULL \
@@ -322,160 +345,201 @@ impl StorageService {
         .bind(ctx.org())
         .bind(node_id)
         .bind(user_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        // member かどうかは、ロックを取った後に確かめ直す（待っている間に組織へ戻った人の、新しい付与を消さない）。
-        let member = !rows.is_empty() && self.is_org_member(ctx, user_id).await?;
-        let (targets, kept): (Vec<NodeGrant>, Vec<NodeGrant>) =
-            rows.into_iter().partition(|r| !member || r.marked);
-        let Some(first) = targets.first() else {
-            tx.rollback().await?;
-            return Ok(NodeOutcome::Nothing);
-        };
-        let ns = ctx.ns();
-        let kind = parse_kind(&first.kind)?;
-        let tuple = (ns.user(user_id), node_fga_object(&ns, kind, node_id));
-
-        // role ごとに、タプルがストアにあると確かめてから外す。残る行（戻った後に解錠し直したリンク）が頼る role は外さない。
-        let mut present = Vec::new();
-        let mut released = Vec::new();
-        let mut tuple_revoked = false;
-        let mut error = None;
-        for role in [ShareRole::Viewer, ShareRole::Editor] {
-            if !targets.iter().any(|t| t.roles().contains(&role)) {
-                continue;
-            }
-            match self.release_tuple(&tuple, role, &kept).await {
-                Ok(Some(revoked)) => {
-                    present.push(role);
-                    released.push(role);
-                    tuple_revoked |= revoked;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    present.push(role);
-                    error.get_or_insert(e);
-                }
-            }
-        }
-        let missing = targets
-            .iter()
-            .any(|t| !t.roles().iter().any(|r| present.contains(r)));
-        // 頼るタプルを外し終えた行（role の壊れた行は、あったタプルをすべて外し終えたとき）。
-        let done: Vec<&NodeGrant> = targets
-            .iter()
-            .filter(|t| {
-                let held: Vec<ShareRole> = t
-                    .roles()
-                    .into_iter()
-                    .filter(|r| present.contains(r))
-                    .collect();
-                !held.is_empty() && held.iter().all(|r| released.contains(r))
-            })
-            .collect();
-        // 外した後も読めるか（明示の共有・親フォルダのほか、via_link になる前の版の解錠が残っていることがある）。監査に残して、
-        // 手で確かめられるようにする。確かめられなければ null。
-        let still_viewer = self
-            .authz
-            .check(
-                &tuple.0,
-                Relation::Viewer,
-                &tuple.1,
-                Consistency::HigherConsistency,
-            )
-            .await
-            .ok();
-        let outcome = json!({ "tuple_revoked": tuple_revoked, "still_viewer": still_viewer });
-        if done.is_empty() {
-            tx.rollback().await?;
-        } else if let Err(e) = self
-            .delete_released_rows(tx, ctx, node_id, kind, user_id, &done, &outcome)
-            .await
-        {
-            // タプルはもう無い。行だけを残すと次の回に「タプルの無い行」になるので、ここで 1 度だけやり直す。
-            tracing::warn!(error.kind = storage_kind(&e), %node_id, "リンクの権限を外した後の記録に失敗（やり直す）");
-            let Some(tx) = self.begin_on_node(ctx, node_id).await? else {
-                return Err(e);
-            };
-            self.delete_released_rows(tx, ctx, node_id, kind, user_id, &done, &outcome)
-                .await?;
-        }
-        match error {
-            Some(e) => Err(e),
-            None if missing => Ok(NodeOutcome::Unconfirmed),
-            None => Ok(NodeOutcome::Revoked),
-        }
+        .fetch_all(&mut **tx)
+        .await?)
     }
 
-    /// `role` の via_link のタプルを外す。ストアに無ければ `None`、あったが `kept` の行が頼っていて残したら
-    /// `Some(false)`、外したら `Some(true)`。
-    async fn release_tuple(
-        &self,
-        (subject, object): &(Subject, FgaObject),
-        role: ShareRole,
-        kept: &[NodeGrant],
-    ) -> Result<Option<bool>, StorageError> {
-        let relation = role.relation_via_link();
-        // via_link は本人に直接張るだけの relation なので、check はタプルの有無と同じ。
-        let exists = || {
-            self.authz
-                .check(subject, relation, object, Consistency::HigherConsistency)
-        };
-        if !exists().await? {
-            return Ok(None);
-        }
-        if kept.iter().any(|k| k.roles().contains(&role)) {
-            return Ok(Some(false));
-        }
-        if let Err(e) = self.authz.delete_tuple(subject, relation, object).await {
-            // 応答だけ失われて、適用されていることがある。無くなっていれば外れている。
-            if exists().await? {
-                return Err(e.into());
-            }
-        }
-        Ok(Some(true))
-    }
-
-    /// タプルを外し終えた行を消し、監査を書いて commit する。読んだ後に解錠し直された行（`granted_at` が違う）は消さない。
-    #[allow(clippy::too_many_arguments)]
-    async fn delete_released_rows(
-        &self,
-        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    /// 行の「外し始めた」印を付けるか戻す。
+    async fn set_release_started(
+        tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
         ctx: &AuthContext,
-        node_id: Uuid,
-        kind: NodeKind,
         user_id: &str,
-        done: &[&NodeGrant],
-        outcome: &serde_json::Value,
+        links: Vec<Uuid>,
+        started: bool,
     ) -> Result<(), StorageError> {
-        let (links, granted): (Vec<Uuid>, Vec<DateTime<Utc>>) =
-            done.iter().map(|r| (r.link_id, r.granted_at)).unzip();
-        let deleted: Vec<Uuid> = sqlx::query_scalar(
-            "DELETE FROM node_share_link_grant g \
-             USING unnest($3::uuid[], $4::timestamptz[]) AS d(link_id, granted_at) \
-             WHERE g.tenant_id = $1 AND g.user_id = $2 AND g.revoked_at IS NULL \
-               AND g.link_id = d.link_id AND g.granted_at = d.granted_at \
-             RETURNING g.link_id",
+        sqlx::query(
+            "UPDATE node_share_link_grant \
+             SET release_started_at = CASE WHEN $4 THEN now() END \
+             WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3)",
         )
         .bind(ctx.tenant_id())
         .bind(user_id)
         .bind(links)
-        .bind(granted)
-        .fetch_all(&mut *tx)
+        .bind(started)
+        .execute(&mut **tx)
         .await?;
-        if deleted.is_empty() {
+        Ok(())
+    }
+
+    /// 手順 1。行が指すタプルがストアに無くて、始めなかった行があれば `true`。
+    async fn start_release(
+        &self,
+        ctx: &AuthContext,
+        node_id: Uuid,
+        user_id: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(mut tx) = self.begin_on_node(ctx, node_id).await? else {
+            return Ok(false);
+        };
+        let rows = Self::lock_grants(&mut tx, ctx, node_id, user_id).await?;
+        // member かどうかは、ロックを取った後に確かめ直す（待っている間に組織へ戻った人の、新しい付与を消さない）。
+        let member = !rows.is_empty() && self.is_org_member(ctx, user_id).await?;
+        let pending: Vec<&NodeGrant> = rows
+            .iter()
+            .filter(|r| !r.started && (!member || r.marked))
+            .collect();
+        let Some(first) = pending.first() else {
             tx.rollback().await?;
-            return Ok(());
+            return Ok(false);
+        };
+        let ns = ctx.ns();
+        let object = node_fga_object(&ns, parse_kind(&first.kind)?, node_id);
+        let mut present = Vec::new();
+        for role in [ShareRole::Viewer, ShareRole::Editor] {
+            if pending.iter().any(|r| r.roles().contains(&role))
+                && self
+                    .holds_link_tuple(&ns.user(user_id), role, &object)
+                    .await?
+            {
+                present.push(role);
+            }
         }
+        let (found, missing): (Vec<&NodeGrant>, Vec<&NodeGrant>) = pending
+            .into_iter()
+            .partition(|r| r.roles().iter().any(|role| present.contains(role)));
+        if found.is_empty() {
+            tx.rollback().await?;
+        } else {
+            let links = found.iter().map(|r| r.link_id).collect();
+            Self::set_release_started(&mut tx, ctx, user_id, links, true).await?;
+            tx.commit().await?;
+        }
+        Ok(!missing.is_empty())
+    }
+
+    /// 手順 2。片付けた行があれば `true`。
+    async fn finish_release(
+        &self,
+        ctx: &AuthContext,
+        node_id: Uuid,
+        user_id: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(mut tx) = self.begin_on_node(ctx, node_id).await? else {
+            return Ok(false);
+        };
+        let rows = Self::lock_grants(&mut tx, ctx, node_id, user_id).await?;
+        // 残る行（戻った後に解錠し直したリンク）が頼る role のタプルは外さない。
+        let (started, kept): (Vec<NodeGrant>, Vec<NodeGrant>) =
+            rows.into_iter().partition(|r| r.started);
+        let Some(first) = started.first() else {
+            tx.rollback().await?;
+            return Ok(false);
+        };
+        let ns = ctx.ns();
+        let kind = parse_kind(&first.kind)?;
+        let (subject, object) = (ns.user(user_id), node_fga_object(&ns, kind, node_id));
+        let mut tuple_revoked = false;
+        let mut stuck = Vec::new();
+        let mut error = None;
+        for role in [ShareRole::Viewer, ShareRole::Editor] {
+            if !started.iter().any(|r| r.roles().contains(&role))
+                || kept.iter().any(|r| r.roles().contains(&role))
+            {
+                continue;
+            }
+            let removed = self
+                .authz
+                .delete_tuple(&subject, role.relation_via_link(), &object)
+                .await;
+            match removed {
+                // 無かった（false）なら、前の回が外した後に中断している（あると確かめてから印を付けた）。
+                Ok(_) => tuple_revoked = true,
+                // 応答だけ失われて、適用されていることがある。無くなっていれば外れている。確かめられなければ印を残す。
+                Err(e) => {
+                    if self.holds_link_tuple(&subject, role, &object).await? {
+                        stuck.push(role);
+                        error.get_or_insert(e);
+                    } else {
+                        tuple_revoked = true;
+                    }
+                }
+            }
+        }
+        let (left, done): (Vec<&NodeGrant>, Vec<&NodeGrant>) = started
+            .iter()
+            .partition(|r| r.roles().iter().any(|role| stuck.contains(role)));
+        if !left.is_empty() {
+            let links = left.iter().map(|r| r.link_id).collect();
+            Self::set_release_started(&mut tx, ctx, user_id, links, false).await?;
+        }
+        if done.is_empty() {
+            tx.commit().await?;
+        } else {
+            self.delete_released_rows(tx, ctx, (node_id, kind), user_id, &done, tuple_revoked)
+                .await?;
+        }
+        error.map_or(Ok(!done.is_empty()), |e| Err(e.into()))
+    }
+
+    /// 本人に直接張った via_link のタプルがあるか（直接張るだけの relation なので、check はタプルの有無と同じ）。
+    async fn holds_link_tuple(
+        &self,
+        subject: &Subject,
+        role: ShareRole,
+        object: &FgaObject,
+    ) -> Result<bool, StorageError> {
+        Ok(self
+            .authz
+            .check(
+                subject,
+                role.relation_via_link(),
+                object,
+                Consistency::HigherConsistency,
+            )
+            .await?)
+    }
+
+    /// 片付け終えた行を消し、監査を書いて commit する。
+    async fn delete_released_rows(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        ctx: &AuthContext,
+        (node_id, kind): (Uuid, NodeKind),
+        user_id: &str,
+        done: &[&NodeGrant],
+        tuple_revoked: bool,
+    ) -> Result<(), StorageError> {
+        let links: Vec<Uuid> = done.iter().map(|r| r.link_id).collect();
+        sqlx::query(
+            "DELETE FROM node_share_link_grant \
+             WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3) AND revoked_at IS NULL",
+        )
+        .bind(ctx.tenant_id())
+        .bind(user_id)
+        .bind(&links)
+        .execute(&mut *tx)
+        .await?;
+        // 外した後も読めるか（明示の共有・親フォルダのほか、via_link になる前の版の解錠が残っていることがある）。監査に残して、
+        // 手で確かめられるようにする。確かめられなければ null。
+        let ns = ctx.ns();
+        let still_viewer = self
+            .authz
+            .check(
+                &ns.user(user_id),
+                Relation::Viewer,
+                &node_fga_object(&ns, kind, node_id),
+                Consistency::HigherConsistency,
+            )
+            .await
+            .ok();
         self.finalize_share_link_tx(
             tx,
             ctx,
             node_id,
             kind,
             AuditAction::NodeShareLinkGrantRevoke,
-            json!({ "reason": REASON, "user_id": user_id, "link_ids": deleted,
-                    "tuple_revoked": outcome["tuple_revoked"],
-                    "still_viewer": outcome["still_viewer"] }),
+            json!({ "reason": REASON, "user_id": user_id, "link_ids": links,
+                    "tuple_revoked": tuple_revoked, "still_viewer": still_viewer }),
             None,
         )
         .await
@@ -566,6 +630,13 @@ impl StorageService {
                 Ok(n) => {
                     out.revoked_nodes += n.revoked_nodes;
                     out.unconfirmed += n.unconfirmed;
+                    if let (None, Some(node_id)) = (&out.sample, n.sample) {
+                        let holder = LinkGrantHolder {
+                            tenant_id: h.tenant_id.clone(),
+                            user_id: h.user_id.clone(),
+                        };
+                        out.sample = Some((holder, node_id));
+                    }
                     streak = 0;
                 }
                 Err(e) => {
@@ -623,7 +694,7 @@ async fn holder_orgs(
     Ok(sqlx::query_as(
         // tenant-sql: allow(全テナントを順に見る掃除。ページの人の (tenant_id, user_id) の組に絞る)
         // org-sql: allow(人が開いた文書の組織を調べるので、組織は絞れない)
-        "SELECT g.tenant_id, l.org, g.user_id, bool_or(g.reclaim_at IS NOT NULL) AS marked \
+        "SELECT g.tenant_id, l.org, g.user_id, bool_or(g.reclaim_at IS NOT NULL OR g.release_started_at IS NOT NULL) AS marked \
          FROM unnest($1::text[], $2::text[]) AS p(tenant_id, user_id) \
          JOIN node_share_link_grant g \
            ON g.tenant_id = p.tenant_id AND g.user_id = p.user_id AND g.revoked_at IS NULL \
