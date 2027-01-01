@@ -25,7 +25,10 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::bulk::{seed, DONE, PENDING, TODO};
-use common::{count_nodes, ctx, explain, relations_in_plan, setup, store_with, unique_tenant};
+use common::{
+    count_nodes, ctx, explain, explain_bitmap, relations_in_plan, setup, store_with, unique_tenant,
+    BITMAP_ONLY,
+};
 use data::{
     CondOp, Condition, DataQuery, DebugParam, DebugStatement, ForcedStrategy, QueryTuning, SortKey,
 };
@@ -99,34 +102,37 @@ fn assert_point_probes(plan: &Value, min_subplans: usize) {
     );
 }
 
-/// 計画中の索引走査（対象表の接頭辞 → 実測行数の合計）。
+/// 計画中の索引走査（種別, 索引名, 実測行数）。対象表が `rel_prefix` で始まるもの。
+///
+/// Bitmap Index Scan は `Relation Name` を持たないので、親の Bitmap Heap Scan の表名を引き継いで数える。
+/// 落とすと、統計しだいで同じ値索引を Bitmap で読んだ計画が「索引を読んでいない」に見える（#2149）。
 fn index_scans(plan: &Value, rel_prefix: &str) -> Vec<(String, String, i64)> {
     let mut out = Vec::new();
-    fn walk(v: &Value, p: &str, out: &mut Vec<(String, String, i64)>) {
+    fn walk(v: &Value, heap: &str, p: &str, out: &mut Vec<(String, String, i64)>) {
         match v {
             Value::Object(m) => {
                 let nt = m.get("Node Type").and_then(Value::as_str).unwrap_or("");
-                if nt.contains("Index") {
-                    if let Some(rel) = m.get("Relation Name").and_then(Value::as_str) {
-                        if rel.starts_with(p) {
-                            out.push((
-                                nt.to_string(),
-                                m.get("Index Name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                                m.get("Actual Rows").and_then(Value::as_i64).unwrap_or(-1),
-                            ));
-                        }
-                    }
+                let rel = m
+                    .get("Relation Name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(heap);
+                if nt.contains("Index") && rel.starts_with(p) {
+                    out.push((
+                        nt.to_string(),
+                        m.get("Index Name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        m.get("Actual Rows").and_then(Value::as_i64).unwrap_or(-1),
+                    ));
                 }
-                m.values().for_each(|x| walk(x, p, out));
+                m.values().for_each(|x| walk(x, rel, p, out));
             }
-            Value::Array(a) => a.iter().for_each(|x| walk(x, p, out)),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, heap, p, out)),
             _ => {}
         }
     }
-    walk(plan, rel_prefix, &mut out);
+    walk(plan, "", rel_prefix, &mut out);
     out
 }
 
@@ -719,23 +725,29 @@ async fn o3_plan_shapes_are_point_lookups() {
     };
     let (_, d) = run(q, ForcedStrategy::Intersect).await;
     assert_eq!(d.stats.strategy, "intersect", "{:?}", d.stats);
-    let plan = explain(&pool, main_stmt(&d.statements, "candidates"), true).await;
-    assert!(
-        count_nodes(&plan, "SetOp") + count_nodes(&plan, "HashSetOp") >= 1,
-        "INTERSECT で突き合わせる: {plan}"
-    );
-    let scans = index_scans(&plan, "data_index_text_p");
-    assert!(
-        scans
-            .iter()
-            .filter(|(_, idx, _)| idx.contains("val"))
-            .count()
-            >= 2,
-        "両方の等値範囲を値索引から読む: {scans:?}"
-    );
-    assert_eq!(count_nodes(&plan, "Hash Join"), 0);
-    assert_eq!(seq_scans_on(&plan, "data_index"), 0);
-    assert_single_partition(&plan);
+    // 値索引を Index Scan で読むか Bitmap で読むかは統計しだいなので、自然な計画と Bitmap に固定した計画の両方で見る。
+    let st = main_stmt(&d.statements, "candidates");
+    let natural = explain(&pool, st, true).await;
+    let bitmap = explain_bitmap(&pool, st).await;
+    assert!(count_nodes(&bitmap, "Bitmap Index Scan") >= 2, "{bitmap}");
+    for plan in [natural, bitmap] {
+        assert!(
+            count_nodes(&plan, "SetOp") + count_nodes(&plan, "HashSetOp") >= 1,
+            "INTERSECT で突き合わせる: {plan}"
+        );
+        let scans = index_scans(&plan, "data_index_text_p");
+        assert!(
+            scans
+                .iter()
+                .filter(|(_, idx, _)| idx.contains("val"))
+                .count()
+                >= 2,
+            "両方の等値範囲を値索引から読む: {scans:?}"
+        );
+        assert_eq!(count_nodes(&plan, "Hash Join"), 0);
+        assert_eq!(seq_scans_on(&plan, "data_index"), 0);
+        assert_single_partition(&plan);
+    }
 
     // バッチ駆動: 完了（90%）を金額順。一括検査の文を配列長を変えて EXPLAIN する。
     let q = DataQuery {
@@ -774,27 +786,47 @@ async fn o3_plan_shapes_are_point_lookups() {
             0,
             "配列長 {len}: 一括検査は索引の点検索: {plan}"
         );
-        assert!(
-            !index_scans(&plan, "data_index_text_p").is_empty(),
-            "配列長 {len}: {plan}"
-        );
+        for plan in [&plan, &explain_bitmap(&pool, &st).await] {
+            assert!(
+                !index_scans(plan, "data_index_text_p").is_empty(),
+                "配列長 {len}: {plan}"
+            );
+        }
         assert_eq!(count_nodes(&plan, "Hash Join"), 0, "配列長 {len}");
         assert_single_partition(&plan);
         // 汎用プランの形（計画時）と、force_generic_plan 下の実行（実行時の枝刈り）。
         let mut conn = pool.acquire().await.unwrap();
-        let row = sqlx::raw_sql(&format!("EXPLAIN (GENERIC_PLAN, FORMAT JSON) {}", st.sql))
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
-        let generic: Value = sqlx::Row::try_get(&row, 0).unwrap();
         // 汎用プランは全パーティションを載せる（実行時に枝刈りされる）。このテーブルの
         // パーティションは索引の点検索で読む。
         let parts: BTreeSet<String> = relations_in_plan(&plan, "data_index_text_p")
             .into_iter()
             .collect();
-        for (node, rel) in scan_nodes(&generic) {
-            if parts.contains(&rel) {
-                assert!(node.contains("Index"), "汎用プラン: {rel} を {node} で読む");
+        for off in [&[][..], &BITMAP_ONLY] {
+            for name in off {
+                sqlx::query(&format!("SET {name} = off"))
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+            }
+            let row = sqlx::raw_sql(&format!("EXPLAIN (GENERIC_PLAN, FORMAT JSON) {}", st.sql))
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            let generic: Value = sqlx::Row::try_get(&row, 0).unwrap();
+            for (node, rel) in scan_nodes(&generic) {
+                if parts.contains(&rel) {
+                    // Bitmap Heap Scan の下は必ず Bitmap Index Scan なので、これも索引から読んでいる。
+                    assert!(
+                        node.contains("Index") || node == "Bitmap Heap Scan",
+                        "汎用プラン: {rel} を {node} で読む"
+                    );
+                }
+            }
+            for name in off {
+                sqlx::query(&format!("RESET {name}"))
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
             }
         }
         sqlx::query("SET plan_cache_mode = force_generic_plan")
