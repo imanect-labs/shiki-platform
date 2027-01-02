@@ -40,6 +40,8 @@ pub enum KeycloakAdminError {
 pub struct KcUser {
     pub id: String,
     pub username: String,
+    #[serde(default)]
+    pub email: Option<String>,
     /// ユーザー属性（`tenant` の照合に使う）。
     #[serde(default)]
     pub attributes: std::collections::HashMap<String, Vec<String>>,
@@ -259,7 +261,7 @@ impl<'a> KeycloakAdmin<'a> {
     /// 一時パスワードを再設定する（`temporary: true`＝初回ログインで変更必須のまま）。
     ///
     /// `ensure_tenant_admin` の再実行時、初回ログイン前の admin にのみ使う（#91 M-6）。
-    async fn reset_temp_password(
+    pub(crate) async fn reset_temp_password(
         &self,
         user_id: &str,
         temp_password: &str,

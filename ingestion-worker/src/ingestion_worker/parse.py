@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from opentelemetry import trace
 
-from .models import locked_revision
+from .models import docling_artifacts
 from .quality import block_quality, docling_quality
 from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
 from .security import source_url_rejection
@@ -75,13 +75,7 @@ def _build_converter() -> Any:
     ocr = TesseractCliOcrOptions(lang=["jpn", "jpn_vert", "eng"])
     pdf_options = PdfPipelineOptions(do_ocr=True, do_table_structure=True, ocr_options=ocr)
     pdf_options.table_structure_options.do_cell_matching = True
-    # レイアウトのモデルは Docling の既定が main（動く版）なので、一覧の版に固定する。
-    # 表のモデルは Docling が固定している。
-    layout = pdf_options.layout_options.model_spec
-    if revision := locked_revision(layout.repo_id):
-        layout.revision = revision
-    if models_dir := get_settings().models_dir:
-        pdf_options.artifacts_path = models_dir
+    pdf_options.artifacts_path = docling_artifacts()
     return DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options)}
     )

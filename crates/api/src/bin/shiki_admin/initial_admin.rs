@@ -53,7 +53,7 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
         .parse()
         .context("DATABASE_URL の解析に失敗")?;
     let db = PgPoolOptions::new()
-        .max_connections(1)
+        .max_connections(2)
         .connect_with(db_options.application_name("shiki-admin"))
         .await
         .context("Postgres へ接続できません")?;
@@ -87,9 +87,9 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
     match done.temp_password {
         Some(password) => {
             println!("一時パスワード: {password}");
-            println!("最初のログインで変更が必要です。この表示は保存されません（ログインの前なら、もう一度実行すると新しく発行します）。");
+            println!("最初のログインで変更が必要です。この表示は保存されません（自分のパスワードを決める前なら、もう一度実行すると新しく発行します）。");
         }
-        None => println!("パスワード: 変えていません（すでに本人が設定しています）"),
+        None => println!("パスワード: 変えていません（本人も分からないときは、Keycloak の管理画面で設定し直してください）"),
     }
     Ok(())
 }

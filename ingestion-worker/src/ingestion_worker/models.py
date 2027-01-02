@@ -2,7 +2,7 @@
 
 モデルは版（リビジョン）とファイルのハッシュで固定する。使い方は 2 通り。
 
-- `MODELS_DIR` が空（既定）: 初回に Hugging Face Hub から取り、`HF_HOME` にキャッシュする。
+- `MODELS_DIR` が空（既定）: 初回に Hugging Face Hub から一覧の版を取り、`HF_HOME` に置く。
 - `MODELS_DIR` を指定: その置き場だけを使い、**外へは取りに行かない**。足りなければ起動を止める。
 
 置き場は次のコマンドで作り、そのまま別の環境へ運べる::
@@ -10,6 +10,10 @@
     python -m ingestion_worker.models fetch --dir ./models   # 取得して検証する
     python -m ingestion_worker.models verify --dir ./models  # ハッシュまで確かめる
     python -m ingestion_worker.models list                   # 一覧を JSON で出す
+
+`EMBED_MODEL` / `RERANK_MODEL` を一覧に無いモデルへ差し替えるときは、
+`fetch --model <組織>/<名前>@<版>` で同じ置き場に足す。ファイルの一覧（`shiki-model.json`）を
+**最後に**書くので、途中で止まった配布は起動時に見つかる。
 
 置き場の中の名前は `<組織>--<名前>`。Docling の `artifacts_path` が
 期待する形と同じにして、全モデルを 1 か所に置く。
@@ -27,7 +31,13 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from .settings import get_settings
+
+# Docling が使うモデル。
+DOCLING_ROLES = frozenset({"layout", "table-structure"})
 LOCK_FILE = Path(__file__).with_name("models.lock.json")
+# 差し替えたモデルの置き場に書く、そのモデルの一覧（形は models.lock.json の 1 件と同じ）。
+MANIFEST = "shiki-model.json"
 
 
 @dataclass(frozen=True)
@@ -53,10 +63,21 @@ class ModelsMissingError(RuntimeError):
 @lru_cache
 def locked_models() -> tuple[LockedModel, ...]:
     raw = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
-    return tuple(
-        LockedModel(**{**m, "files": tuple(ModelFile(**f) for f in m["files"])})
-        for m in raw["models"]
-    )
+    return tuple(_parse(m) for m in raw["models"])
+
+
+def _parse(raw: dict) -> LockedModel:
+    return LockedModel(**{**raw, "files": tuple(ModelFile(**f) for f in raw["files"])})
+
+
+def _manifest(models_dir: str | Path, repo_id: str) -> LockedModel | None:
+    """差し替えたモデルの一覧。無い・読めない・別のモデルのものなら `None`。"""
+    try:
+        text = (local_path(models_dir, repo_id) / MANIFEST).read_text(encoding="utf-8")
+        model = _parse(json.loads(text))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return model if model.repo_id == repo_id and model.files else None
 
 
 def locked_revision(repo_id: str) -> str | None:
@@ -85,16 +106,18 @@ def problems(models_dir: str | Path, model: LockedModel, *, full: bool) -> list[
 def require_local_models(models_dir: str | Path, embed_model: str, rerank_model: str) -> None:
     """起動時の確認。要るモデルが置き場に無ければ、足りないものを全部挙げて止める（ハッシュは見ない）。
 
-    設定で埋め込み・並べ替えを差し替えたときは、一覧の既定のモデルではなく、差し替えたモデルの置き場があることを見る。
+    設定で埋め込み・並べ替えを差し替えたときは、一覧の既定のモデルではなく、差し替えたモデルの
+    `shiki-model.json` にあるファイルを見る。
     """
     found: list[str] = []
     configured = {"embedding": embed_model, "reranker": rerank_model}
     for model in locked_models():
         wanted = configured.pop(model.role, model.repo_id)
-        if wanted == model.repo_id:
-            found += problems(models_dir, model, full=False)
-        elif not local_path(models_dir, wanted).is_dir():
-            found.append(f"{wanted}: {local_path(models_dir, wanted)} がありません")
+        target = model if wanted == model.repo_id else _manifest(models_dir, wanted)
+        if target is None:
+            found.append(f"{wanted}: {MANIFEST} がありません（fetch --model で用意してください）")
+        else:
+            found += problems(models_dir, target, full=False)
     if found:
         raise ModelsMissingError(
             f"MODELS_DIR={models_dir} にモデルが揃っていません"
@@ -110,27 +133,78 @@ def go_offline() -> None:
 
 def fetch(models_dir: str | Path) -> None:
     """一覧のモデルを取得し、ハッシュを確かめる。揃っているモデルは取り直さない。"""
-    from huggingface_hub import snapshot_download
-
     for model in locked_models():
-        target = local_path(models_dir, model.repo_id)
         if problems(models_dir, model, full=True):
             print(f"取得: {model.repo_id}@{model.revision}", file=sys.stderr)
-            snapshot_download(
-                repo_id=model.repo_id,
-                revision=model.revision,
-                local_dir=target,
-                allow_patterns=[f.path for f in model.files],
-            )
+            _download(models_dir, model)
             # 取得の途中経過の記録。運ぶ物に含めない。
-            shutil.rmtree(target / ".cache", ignore_errors=True)
+            shutil.rmtree(local_path(models_dir, model.repo_id) / ".cache", ignore_errors=True)
         else:
             print(f"取得済み: {model.repo_id}@{model.revision}", file=sys.stderr)
     verify(models_dir)
 
 
+def fetch_replacement(models_dir: str | Path, repo_id: str, revision: str) -> None:
+    """一覧に無いモデルを取得し、ファイルの一覧を最後に書く。"""
+    from huggingface_hub import HfApi, snapshot_download
+
+    target = local_path(models_dir, repo_id)
+    # 前の一覧が残ったまま中身だけ入れ替わると、途中の状態を揃っていると見なす。
+    (target / MANIFEST).unlink(missing_ok=True)
+    commit = HfApi().model_info(repo_id, revision=revision).sha
+    print(f"取得: {repo_id}@{commit}", file=sys.stderr)
+    snapshot_download(repo_id=repo_id, revision=commit, local_dir=target)
+    shutil.rmtree(target / ".cache", ignore_errors=True)
+    files = tuple(
+        ModelFile(path=str(p.relative_to(target)), size=p.stat().st_size, sha256=_sha256(p))
+        for p in sorted(target.rglob("*"))
+        if p.is_file()
+    )
+    model = LockedModel("replacement", repo_id, commit, "", files)
+    partial = target / f"{MANIFEST}.partial"
+    partial.write_text(json.dumps(asdict(model), indent=2), encoding="utf-8")
+    partial.replace(target / MANIFEST)
+
+
+def docling_artifacts() -> Path:
+    """Docling に渡す置き場。`MODELS_DIR` が無ければ、一覧の版を `HF_HOME` の下に取ってくる。
+
+    Docling に任せると、レイアウトは main、表の構造はタグから取るので、
+    事前に配ったものと中身がずれうる。
+    """
+    if models_dir := get_settings().models_dir:
+        return Path(models_dir)
+    from huggingface_hub import constants
+
+    root = Path(constants.HF_HOME) / "shiki-docling"
+    for model in locked_models():
+        if model.role in DOCLING_ROLES and problems(root, model, full=False):
+            _download(root, model)
+            if broken := problems(root, model, full=True):
+                raise ModelsMissingError("取得したモデルが壊れています:\n  " + "\n  ".join(broken))
+    return root
+
+
+def _download(models_dir: str | Path, model: LockedModel) -> None:
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(
+        repo_id=model.repo_id,
+        revision=model.revision,
+        local_dir=local_path(models_dir, model.repo_id),
+        allow_patterns=[f.path for f in model.files],
+    )
+
+
 def verify(models_dir: str | Path) -> None:
-    found = [p for m in locked_models() for p in problems(models_dir, m, full=True)]
+    """置き場の全モデル（差し替えたものも）をハッシュまで確かめる。"""
+    replaced = [
+        m
+        for p in sorted(Path(models_dir).glob(f"*/{MANIFEST}"))
+        if (m := _manifest(models_dir, p.parent.name.replace("--", "/", 1)))
+    ]
+    checked = [*locked_models(), *replaced]
+    found = [p for m in checked for p in problems(models_dir, m, full=True)]
     if found:
         raise ModelsMissingError("モデルの検証に失敗しました:\n  " + "\n  ".join(found))
 
@@ -145,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("fetch", "verify"):
         sub.add_parser(name).add_argument("--dir", required=True)
+    sub.choices["fetch"].add_argument(
+        "--model", metavar="<組織>/<名前>@<版>", help="一覧に無いモデルも足す（差し替えるとき）"
+    )
     sub.add_parser("list")
     args = parser.parse_args(argv)
     if args.command == "list":
@@ -152,11 +229,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(listed, ensure_ascii=False, indent=2))
         return 0
     try:
-        (fetch if args.command == "fetch" else verify)(args.dir)
+        if args.command == "fetch":
+            fetch(args.dir)
+            if args.model:
+                repo_id, sep, revision = args.model.partition("@")
+                if not (sep and revision and repo_id.count("/") == 1):
+                    parser.error("--model は <組織>/<名前>@<版> の形で指定してください")
+                fetch_replacement(args.dir, repo_id, revision)
+        else:
+            verify(args.dir)
     except ModelsMissingError as e:
         print(e, file=sys.stderr)
         return 1
-    print(f"{args.dir}: {len(locked_models())} 個のモデルが揃っています", file=sys.stderr)
+    print(f"{args.dir}: モデルが揃っています", file=sys.stderr)
     return 0
 
 

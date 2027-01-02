@@ -63,15 +63,19 @@ shiki-admin initial-admin --email admin@example.com
 - 前提は、サーバーが一度起動して migration が済んでいることと、provisioner の設定（`auth.provisioner_client_id` / `_secret`）。
 - Keycloak に利用者と組織のグループ（`/tenants/<tenant_id>/<org>`）を作り、`member`・`admin`（管理コンソール）・
   `audit_viewer`（監査ログ）を付ける。
-- 何度実行しても同じ結果になる。一時パスワードをまだ変えていない人には発行し直し、自分のパスワードを決めた人の
-  ものは変えない。一時パスワードは標準出力にだけ出る。
+- 何度実行しても同じ結果になる。途中で止まったときは、原因を直して同じコマンドを実行すると続きから揃う。同時に実行しても
+  1 つずつ進む。
+- 一時パスワードは標準出力にだけ出る。受け取れなかったときは、本人がパスワードを決める前なら、もう一度実行すると発行し直す。
 - `--org` を省くと `default`（所属グループから組織が決まらない利用者が入る組織と同じ名前）。
 - **後から足す利用者も、Keycloak で `/tenants/<tenant_id>/<org>` のグループに入れる。** ログインで組織の `member` が付くのは、
   グループから組織が決まる人だけ（`deploy/keycloak/README.md`）。
-- 監査に `org.initial_admin.grant` として残り、ハッシュチェーンに連結する。記録できなければ、付けた権限を外す。
+- 監査に `org.initial_admin.grant` として残り、ハッシュチェーンに連結する。始める前（`phase=requested`）・利用者を作った後
+  （`user_created`）・完了（`completed`）の行が同じ `operation` でつながる。始める前の行を残せなければ、何も変えない。
+  `completed` の無い `operation` は途中で止まった実行で、再実行の `completed` に `resumes` として残る。
   実行者（`--actor`）の扱いは下の `audit-viewer` と同じ。
-- 組織の管理者を後から足すときにも使える。すでに Keycloak にいる利用者は、組織のグループに入れて権限を付ける（パスワードは
-  変えない）。別の組織のグループが優先されてログイン先が変わる人は、権限を付けずに断る。
+- 組織の管理者を後から足すときにも使える。すでに Keycloak にいる利用者は、組織のグループに入れて権限を付ける。パスワードには
+  触れない。次の人は、何も変えずに断る: メールアドレスが `--email` と違う人、入る組織や部署が変わる人（従来の形のグループに
+  いる人は、先に下の `migrate-org-groups` で移す）。
 - `auth.tenancy=multi` では断る。
 
 ## 監査閲覧者の付与・剥奪（shiki-admin audit-viewer）

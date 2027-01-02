@@ -153,7 +153,9 @@ test.describe("接続先を起動時に渡す（同じビルドを 2 つの環�
   test("ブラウザが画面の前に受け取る接続先は、その環境のものだけ", async ({ browser }) => {
     for (const { name, origin } of envs) {
       const page = await browser.newPage();
-      await page.goto(`${origin}/login`);
+      // `error` が無いと、画面が自動でログインへ送り、設定を読む前に文書が入れ替わることがある。
+      await page.goto(`${origin}/login?error=fixture`);
+      await expect(page.getByText("もう一度ログイン")).toBeVisible();
       expect(await page.evaluate(() => window.__SHIKI_PUBLIC_CONFIG__)).toEqual({
         gatewayOrigin: `https://${name}.test`,
         b1Origin: `https://apps.${name}.test`,

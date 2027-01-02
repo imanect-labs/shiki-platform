@@ -62,15 +62,39 @@ def test_docling_uses_the_locked_layout_model():
     assert PdfPipelineOptions().layout_options.model_spec.repo_id == layout.repo_id
 
 
-def test_docling_table_model_matches_the_lock(monkeypatch):
+def test_docling_table_model_is_the_locked_one(monkeypatch):
     from docling.models.stages.table_structure import table_structure_model as t
 
     seen = {}
     monkeypatch.setattr(t, "download_hf_model", lambda **kw: seen.update(kw))
     t.TableStructureModel.download_models()
     table = next(m for m in models.locked_models() if m.role == "table-structure")
-    # Docling はタグで固定している。タグが変わったら、一覧の版とハッシュを取り直す。
+    # 取得は一覧のコミットで行う（下のテスト）。
+    # Docling が求めるモデルかタグが変わったら、一覧も取り直す。
     assert (seen["repo_id"], seen["revision"]) == (table.repo_id, "v2.3.0")
+
+
+def test_online_docling_models_are_requested_at_the_locked_commit(monkeypatch, tmp_path):
+    requested = {}
+
+    def fake_download(*, repo_id, revision, local_dir, allow_patterns):
+        requested[repo_id] = revision
+
+    real = {m.repo_id: m.revision for m in models.locked_models() if m.role in models.DOCLING_ROLES}
+    monkeypatch.delenv("MODELS_DIR", raising=False)
+    get_settings.cache_clear()
+    monkeypatch.setattr("huggingface_hub.constants.HF_HOME", str(tmp_path))
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fake_download)
+    monkeypatch.setattr(models, "problems", lambda root, m, *, full: [] if full else ["まだ無い"])
+    root = models.docling_artifacts()
+    assert requested == real
+    assert len(real) == 2
+
+    # 取得先を、そのまま Docling に渡す。
+    from docling.datamodel.base_models import InputFormat
+
+    options = parse._build_converter().format_to_options[InputFormat.PDF].pipeline_options
+    assert str(options.artifacts_path) == str(root)
 
 
 def test_missing_models_are_all_named(lock, tmp_path):
@@ -89,13 +113,59 @@ def test_missing_models_are_all_named(lock, tmp_path):
     models.require_local_models(tmp_path, EMBED, RERANK)
 
 
-def test_replaced_model_is_required_instead_of_the_default(lock, tmp_path):
+def _fake_hub(monkeypatch, root, *, interrupt: bool = False):
+    class Api:
+        def model_info(self, repo_id, revision):
+            assert revision == "v1"
+            return type("Info", (), {"sha": "b" * 40})
+
+    def download(*, repo_id, revision, local_dir, allow_patterns=None):
+        assert revision == "b" * 40
+        _place(root, repo_id)
+        if interrupt:
+            raise ConnectionError("途中で切れた")
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", download)
+
+
+def test_replaced_model_must_be_complete(lock, tmp_path, monkeypatch):
+    _place(tmp_path, EMBED)
     _place(tmp_path, RERANK)
-    with pytest.raises(ModelsMissingError, match="other/embed") as e:
+
+    def check():
         models.require_local_models(tmp_path, "other/embed", RERANK)
-    assert EMBED not in str(e.value)
+
+    # 置き場が無い・空の置き場だけがある・取得が途中で切れた、のどれも止める。
+    with pytest.raises(ModelsMissingError, match="other/embed"):
+        check()
     (tmp_path / "other--embed").mkdir()
-    models.require_local_models(tmp_path, "other/embed", RERANK)
+    with pytest.raises(ModelsMissingError, match="other/embed"):
+        check()
+    _fake_hub(monkeypatch, tmp_path, interrupt=True)
+    with pytest.raises(ConnectionError):
+        models.fetch_replacement(tmp_path, "other/embed", "v1")
+    with pytest.raises(ModelsMissingError, match="other/embed"):
+        check()
+
+    _fake_hub(monkeypatch, tmp_path)
+    command = ["fetch", "--dir", str(tmp_path), "--model", "other/embed@v1"]
+    assert models.main(command) == 0
+    check()
+    assert models.main(["verify", "--dir", str(tmp_path)]) == 0
+    # 揃えた後で欠けたら、モデルとファイルの名前を出す。
+    (tmp_path / "other--embed" / "sub" / "model.bin").unlink()
+    with pytest.raises(ModelsMissingError, match="other/embed: sub/model.bin"):
+        check()
+    assert models.main(["verify", "--dir", str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize("value", ["other/embed", "embed@v1", "other/embed@"])
+def test_replacement_needs_a_name_and_a_revision(lock, tmp_path, value):
+    _place(tmp_path, EMBED)
+    _place(tmp_path, RERANK)
+    with pytest.raises(SystemExit):
+        models.main(["fetch", "--dir", str(tmp_path), "--model", value])
 
 
 def test_verify_command_detects_tampering(lock, tmp_path, capsys):
@@ -170,5 +240,3 @@ def test_converter_reads_docling_models_from_the_same_place(local_settings):
 
     options = parse._build_converter().format_to_options[InputFormat.PDF].pipeline_options
     assert str(options.artifacts_path) == str(local_settings)
-    layout = options.layout_options.model_spec
-    assert layout.revision == models.locked_revision(layout.repo_id)

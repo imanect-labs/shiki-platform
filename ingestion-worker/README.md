@@ -42,8 +42,12 @@ docker run --network none -v "$PWD/models:/models:ro" -e MODELS_DIR=/models <イ
 これまで `HF_HOME` のキャッシュを配って外につながらない環境で動かしていたときは、`MODELS_DIR` に移す。版を固定したので、
 キャッシュの中の版が一覧と違うと読み込めない。
 
-`EMBED_MODEL` / `RERANK_MODEL` を一覧に無いものへ変えたときは版を固定しない。`MODELS_DIR` を使うなら、
-そのモデルを `<組織>--<名前>` の名前で同じ置き場に置く（一覧に無いので、中身の検証はしない）。
+`EMBED_MODEL` / `RERANK_MODEL` を一覧に無いものへ変えて `MODELS_DIR` を使うときは、同じ置き場に足す。ファイルの一覧
+（`shiki-model.json`）も作るので、配布が途中で止まっていれば起動時に分かる。
+
+```bash
+uv run python -m ingestion_worker.models fetch --dir ./models --model <組織>/<名前>@<版>
+```
 
 埋め込みモデルを変えるときは Rust 側 `SHIKI__RAG__EMBEDDING_MODEL_VERSION` も揃えること
 （不一致はインジェスト時に version 突合ガードで拒否 → インデックスは shadow 再構築で移行。

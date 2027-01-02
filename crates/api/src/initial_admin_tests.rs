@@ -18,12 +18,14 @@ use serde_json::Value;
 
 use super::*;
 
-/// 付いている関係をメモリに持つ認可。`fail_on` の関係の書き込みと、`fail_delete` の間の削除は失敗する。
+/// 主体・関係・対象。
+type Key = (String, &'static str, String);
+
+/// 付いている関係をメモリに持つ認可。`fail_on` の関係の書き込みは失敗する。`held` は複数の実行で共有できる。
 #[derive(Default)]
 struct Tuples {
-    held: Mutex<HashSet<(String, &'static str, String)>>,
+    held: Arc<Mutex<HashSet<Key>>>,
     fail_on: Option<Relation>,
-    fail_delete: bool,
 }
 
 impl Tuples {
@@ -34,7 +36,7 @@ impl Tuples {
     }
 }
 
-fn key(s: &Subject, r: Relation, o: &FgaObject) -> (String, &'static str, String) {
+fn key(s: &Subject, r: Relation, o: &FgaObject) -> Key {
     (s.as_str().to_string(), r.as_str(), o.as_str().to_string())
 }
 
@@ -66,9 +68,6 @@ impl AuthzClient for Tuples {
         r: Relation,
         o: &FgaObject,
     ) -> Result<bool, AuthzError> {
-        if self.fail_delete {
-            return Err(AuthzError::StoreUnavailable("消せません".into()));
-        }
         Ok(self.held.lock().unwrap().remove(&key(s, r, o)))
     }
     async fn read_tuples(
@@ -336,25 +335,29 @@ async fn creates_the_admin_once_and_converges_on_rerun() {
         "グループは 1 度だけ作る"
     );
 
-    // 監査: 実行のたびに 1 行・実行者の申告値・チェーンに連結・一時パスワードは残らない。
-    let rows: Vec<(String, bool, Value)> = sqlx::query_as(
-        "SELECT action, chained, metadata FROM audit_log WHERE tenant_id = $1 AND org = $2 ORDER BY id",
-    )
-    .bind(&tenant)
-    .bind("default")
-    .fetch_all(&db)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 3);
-    assert!(rows
-        .iter()
-        .all(|(a, chained, _)| a == "org.initial_admin.grant" && *chained));
+    // 監査: 始める前・作った後・完了が残り、チェーンにつながる。一時パスワードは残らない。
+    let rows = trail(&db, &tenant, "default").await;
     assert_eq!(
-        rows[0].2["granted"],
+        phases(&rows),
+        [
+            "requested",
+            "user_created",
+            "completed",
+            "requested",
+            "completed",
+            "requested",
+            "completed"
+        ]
+    );
+    assert_eq!(rows[0]["operation"], rows[2]["operation"]);
+    assert_ne!(rows[2]["operation"], rows[4]["operation"]);
+    assert_eq!(
+        rows[2]["granted"],
         json!(["member", "admin", "audit_viewer"])
     );
-    assert_eq!(rows[0].2["actor_claimed"], "ops");
-    assert_eq!(rows[1].2["granted"], json!([]));
+    assert_eq!(rows[2]["actor_claimed"], "ops");
+    assert_eq!(rows[4]["granted"], json!([]));
+    assert_eq!(rows[4]["resumes"], Value::Null);
     assert!(!format!("{rows:?}").contains(&password));
 
     let email: String = sqlx::query_scalar(
@@ -369,62 +372,132 @@ async fn creates_the_admin_once_and_converges_on_rerun() {
     assert_eq!(email, "admin@example.com");
 }
 
-#[tokio::test]
-async fn failure_removes_only_what_this_run_granted() {
-    let (kc, auth, client) = setup("default").await;
-    let ctx = cli_context("default", "acme").unwrap();
-    let held = Tuples::default();
-    // 元からあった member は、失敗しても残す。
-    held.write_tuple(
-        &ctx.ns().user("user-1"),
-        Relation::Member,
-        &ctx.ns().organization("acme"),
+/// この組織の監査の metadata を古い順に返す（すべてチェーンにつながっていることも確かめる）。
+async fn trail(db: &PgPool, tenant: &str, org: &str) -> Vec<Value> {
+    let rows: Vec<(String, bool, Value)> = sqlx::query_as(
+        "SELECT action, chained, metadata FROM audit_log WHERE tenant_id = $1 AND org = $2 ORDER BY id",
     )
+    .bind(tenant)
+    .bind(org)
+    .fetch_all(db)
     .await
     .unwrap();
+    assert!(rows
+        .iter()
+        .all(|(action, chained, _)| action == "org.initial_admin.grant" && *chained));
+    rows.into_iter().map(|(_, _, m)| m).collect()
+}
 
-    // 監査（Postgres）に書けない。
-    let e = ensure(
-        &no_db(),
-        &held,
-        &client,
-        &auth,
-        &admin(Some("acme")),
-        &actor(),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{e:#}").contains("今回付けた権限を外しました"),
-        "{e:#}"
-    );
-    assert_eq!(held.relations(), ["member"]);
+fn phases(rows: &[Value]) -> Vec<&str> {
+    rows.iter().map(|r| r["phase"].as_str().unwrap()).collect()
+}
 
-    // 関係の途中で失敗した（上で作った利用者は acme の人なので、新しい利用者でやり直す）。
-    *kc.user.lock().unwrap() = None;
-    let partial = Tuples {
-        fail_on: Some(Relation::AuditViewer),
-        ..Tuples::default()
-    };
+#[tokio::test]
+async fn nothing_changes_when_the_request_cannot_be_recorded() {
+    let (kc, auth, client) = setup("default").await;
+    let fga = Tuples::default();
     assert!(
-        ensure(&no_db(), &partial, &client, &auth, &admin(None), &actor())
+        ensure(&no_db(), &fga, &client, &auth, &admin(None), &actor())
             .await
             .is_err()
     );
-    assert!(partial.relations().is_empty());
+    assert!(fga.relations().is_empty());
+    assert!(kc.user.lock().unwrap().is_none());
+    assert!(kc.groups.lock().unwrap().is_empty());
+}
 
-    // 外すのにも失敗したら、残った関係の名前を出す。
-    let stuck = Tuples {
-        fail_delete: true,
+#[tokio::test]
+async fn interrupted_run_is_on_record_and_the_rerun_completes_it() {
+    let Some(db) = pool().await else { return };
+    let tenant = unique_tenant();
+    let (kc, auth, client) = setup(&tenant).await;
+    *kc.user.lock().unwrap() = Some(existing_user(&[], &json!({})));
+
+    // すでにいる人をグループに入れ、2 つ付けたところで止まる（完了の行が無い＝プロセスが止まったときと同じ残り方）。
+    let broken = Tuples {
+        fail_on: Some(Relation::AuditViewer),
         ..Tuples::default()
     };
-    let e = ensure(&no_db(), &stuck, &client, &auth, &admin(None), &actor())
+    let e = ensure(&db, &broken, &client, &auth, &admin(None), &actor())
         .await
         .unwrap_err();
-    assert!(
-        format!("{e:#}").contains("member・admin・audit_viewer"),
-        "{e:#}"
+    assert!(format!("{e:#}").contains("もう一度実行"), "{e:#}");
+    assert_eq!(broken.relations(), ["admin", "member"]);
+    let rows = trail(&db, &tenant, "default").await;
+    assert_eq!(phases(&rows), ["requested"]);
+    assert_eq!(rows[0]["user"], "user-1");
+    assert_eq!(rows[0]["actor_claimed"], "ops");
+    assert_eq!(
+        rows[0]["relations"],
+        json!(["member", "admin", "audit_viewer"])
     );
+
+    // 直して再実行すると揃い、どの実行の続きかが残る。
+    let fixed = Tuples {
+        held: broken.held.clone(),
+        fail_on: None,
+    };
+    let done = ensure(&db, &fixed, &client, &auth, &admin(None), &actor())
+        .await
+        .unwrap();
+    assert_eq!(done.granted, ["audit_viewer"]);
+    assert_eq!(fixed.relations(), ["admin", "audit_viewer", "member"]);
+    let rows = trail(&db, &tenant, "default").await;
+    assert_eq!(phases(&rows), ["requested", "requested", "completed"]);
+    assert_eq!(rows[2]["resumes"], rows[0]["operation"]);
+    assert_eq!(
+        rows[2]["relations"],
+        json!(["member", "admin", "audit_viewer"])
+    );
+}
+
+#[tokio::test]
+async fn concurrent_runs_do_not_undo_each_other() {
+    let Some(db) = pool().await else { return };
+    let tenant = unique_tenant();
+    let (_kc, auth, client) = setup(&tenant).await;
+    let held = Arc::default();
+    let failing = Tuples {
+        held: Arc::clone(&held),
+        fail_on: Some(Relation::AuditViewer),
+    };
+    let healthy = Tuples {
+        held: Arc::clone(&held),
+        fail_on: None,
+    };
+    let (who, by) = (admin(None), actor());
+    let (a, b) = tokio::join!(
+        ensure(&db, &failing, &client, &auth, &who, &by),
+        ensure(&db, &healthy, &client, &auth, &who, &by),
+    );
+    assert!(a.is_err());
+    b.unwrap();
+    // どちらが先でも、成功を返した側の権限は残る。
+    assert_eq!(healthy.relations(), ["admin", "audit_viewer", "member"]);
+    // 1 つずつ進むので、実行の行は混ざらない。
+    let rows = trail(&db, &tenant, "default").await;
+    let mut operations: Vec<&Value> = rows.iter().map(|r| &r["operation"]).collect();
+    operations.dedup();
+    assert_eq!(operations.len(), 2);
+}
+
+#[tokio::test]
+async fn existing_password_is_never_replaced() {
+    let Some(db) = pool().await else { return };
+    let tenant = unique_tenant();
+    let (kc, auth, client) = setup(&tenant).await;
+    // 管理者が次のログインでの変更を求めている、すでにいる利用者。
+    let mut user = existing_user(&[], &json!({ "tenant": [tenant] }));
+    user["requiredActions"] = json!(["UPDATE_PASSWORD"]);
+    *kc.user.lock().unwrap() = Some(user);
+    let fga = Tuples::default();
+    for _ in 0..2 {
+        let done = ensure(&db, &fga, &client, &auth, &admin(None), &actor())
+            .await
+            .unwrap();
+        assert_eq!(done.temp_password, None);
+    }
+    assert!(kc.resets.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -472,6 +545,7 @@ async fn rejects_before_touching_anything() {
 fn existing_user(groups: &[&str], attributes: &Value) -> Value {
     json!({
         "username": "admin@example.com",
+        "email": "Admin@example.com",
         "groups": groups,
         "attributes": attributes,
         "requiredActions": [],
@@ -517,25 +591,73 @@ async fn existing_user_joins_the_org_and_keeps_their_name() {
 }
 
 #[tokio::test]
-async fn existing_user_of_another_org_or_tenant_gets_nothing() {
-    let (kc, auth, client) = setup("default").await;
-    // 組織は名前の順で先の acme に決まるので、default に権限を付けても使えない。
-    let other_org = existing_user(
-        &["/tenants/default/acme"],
-        &json!({ "tenant": ["default"] }),
-    );
-    let other_tenant = existing_user(&[], &json!({ "tenant": ["elsewhere"] }));
-    for (user, message) in [(other_org, "--org acme"), (other_tenant, "elsewhere")] {
-        *kc.user.lock().unwrap() = Some(user);
+async fn existing_user_is_refused_when_access_would_change() {
+    let Some(db) = pool().await else { return };
+    let tenant = unique_tenant();
+    let (kc, auth, client) = setup(&tenant).await;
+    let scoped = format!("/tenants/{tenant}/acme");
+    let mut other_email = existing_user(&[], &json!({}));
+    other_email["email"] = json!("someone@example.com");
+    let cases = [
+        // 入る組織が変わる（テナント修飾・従来の形・グループなし）。
+        (existing_user(&[&scoped], &json!({})), None, "--org acme"),
+        (
+            existing_user(&["/sales/eng"], &json!({})),
+            None,
+            "--org sales",
+        ),
+        (
+            existing_user(&[], &json!({})),
+            Some("acme"),
+            "--org default",
+        ),
+        // 組織は同じでも、従来の形の部署が外れる。
+        (
+            existing_user(&["/sales/eng"], &json!({})),
+            Some("sales"),
+            "migrate-org-groups",
+        ),
+        (
+            existing_user(&[], &json!({ "tenant": ["elsewhere"] })),
+            None,
+            "elsewhere",
+        ),
+        (other_email, None, "--email"),
+    ];
+    for (user, org, message) in cases {
+        *kc.user.lock().unwrap() = Some(user.clone());
         let fga = Tuples::default();
-        let e = ensure(&no_db(), &fga, &client, &auth, &admin(None), &actor())
+        let e = ensure(&db, &fga, &client, &auth, &admin(org), &actor())
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains(message), "{e:#}");
         assert!(fga.relations().is_empty());
-        assert!(
-            kc.groups.lock().unwrap().is_empty(),
-            "Keycloak にも触らない"
+        assert_eq!(
+            kc.user.lock().unwrap().as_ref(),
+            Some(&user),
+            "利用者を変えない"
         );
+        assert!(kc.groups.lock().unwrap().is_empty(), "グループも作らない");
+        assert!(trail(&db, &tenant, org.unwrap_or("default"))
+            .await
+            .is_empty());
     }
+}
+
+#[tokio::test]
+async fn existing_user_keeps_departments_under_the_tenant_group() {
+    let Some(db) = pool().await else { return };
+    let tenant = unique_tenant();
+    let (kc, auth, client) = setup(&tenant).await;
+    let department = format!("/tenants/{tenant}/acme/eng");
+    *kc.user.lock().unwrap() = Some(existing_user(&[&department], &json!({})));
+    let fga = Tuples::default();
+    ensure(&db, &fga, &client, &auth, &admin(Some("acme")), &actor())
+        .await
+        .unwrap();
+    let user = kc.user.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        user["groups"],
+        json!([department, format!("/tenants/{tenant}/acme")])
+    );
 }
