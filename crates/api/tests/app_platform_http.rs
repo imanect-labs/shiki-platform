@@ -35,6 +35,10 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+#[path = "../../storage/tests/permission_matrix/cleanup.rs"]
+mod cleanup;
+use cleanup::{connect_openfga, with_cleanup};
+
 struct AllowAll;
 
 #[async_trait]
@@ -1126,37 +1130,54 @@ async fn install_import_uninstall_over_http() {
 /// 利用量 API（/apps/{id}/usage）の owner ゲートと応答形状（Task 9.15）。
 #[tokio::test]
 async fn app_usage_endpoint_requires_owner() {
-    let Some(pool) = setup().await else { return };
-    let sessions = Arc::new(MemorySessionStore::new());
-    sessions
-        .put(
-            "default",
-            "sid-usage",
-            &session_record("csrf"),
-            Duration::from_secs(3600),
-        )
-        .await
-        .unwrap();
-    let app = build_router(state_with(pool.clone(), sessions));
-    let cookie = "shiki_session=sid-usage.default; shiki_csrf=csrf";
-
-    // AllowAll authz なので owner チェックは通り、集計は空でも 200＋形状。
-    let resp = app
-        .clone()
-        .oneshot(
+    with_cleanup(|cleanup| async move {
+        let Some(pool) = setup().await else { return };
+        let Some(fga) = connect_openfga(&cleanup).await else {
+            return;
+        };
+        let sessions = Arc::new(MemorySessionStore::new());
+        sessions
+            .put(
+                "default",
+                "sid-usage",
+                &session_record("csrf"),
+                Duration::from_secs(3600),
+            )
+            .await
+            .unwrap();
+        let mut state = state_with(pool.clone(), sessions);
+        state.app_usage = Arc::new(app_platform::AppUsageStore::new(pool, Arc::clone(&fga)));
+        let app = build_router(state);
+        let app_id = uuid::Uuid::new_v4();
+        let usage = || {
             Request::builder()
-                .uri(format!("/apps/{}/usage", uuid::Uuid::new_v4()))
-                .header(COOKIE, cookie)
+                .uri(format!("/apps/{app_id}/usage"))
+                .header(COOKIE, "shiki_session=sid-usage.default; shiki_csrf=csrf")
                 .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body: serde_json::Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert!(body["capabilities"].is_array());
-    assert!(body["llm"].is_array());
+                .unwrap()
+        };
+        let ns = authz::Namespace::for_tenant("default");
+        let me = ns.user(&session_record("csrf").principal.id);
+        let object = ns.artifact(&app_id.to_string());
+
+        // アプリを閲覧・編集できるだけの人は 403。
+        for relation in [Relation::Viewer, Relation::Editor] {
+            fga.write_tuple(&me, relation, &object).await.unwrap();
+            let (status, body) = send(&app, usage()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{relation:?}: {body}");
+            assert!(body.get("capabilities").is_none(), "{body}");
+        }
+
+        // 持ち主は 200（使われていなければ集計は空）。
+        fga.write_tuple(&me, Relation::Owner, &object)
+            .await
+            .unwrap();
+        let (status, body) = send(&app, usage()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["capabilities"].is_array());
+        assert!(body["llm"].is_array());
+    })
+    .await;
 }
 
 /// skill の publish → 同意インストール → カタログ掲載 → V4 skill 照合（10.11/10.1b・#344）

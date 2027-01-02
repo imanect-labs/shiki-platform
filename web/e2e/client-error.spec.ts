@@ -308,7 +308,7 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await page.goto(`${web.origin}/bug-reports/ssr-boom-${SECRET}?q=${SECRET}`);
     await expect.poll(() => added().length).toBe(1);
     // ブラウザ側の描き直しで画面は出る。
-    await expect(page.getByRole("heading", { name: "不具合報告" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "不具合の報告と要望" })).toBeVisible();
     await settle();
     expect(added()).toHaveLength(1);
     const [line] = added();

@@ -17,12 +17,21 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  CATEGORIES,
+  CATEGORY_ONLY_TITLE,
+  differs,
+  fieldsFor,
+  requiresContent,
+  withCategory,
+  type Category,
+  type Content,
+} from "./report-fields";
 
 type Schema = components["schemas"];
 type Report = Schema["BugReport"];
 type Policy = Schema["BugReportPolicy"];
 type Detail = Schema["ReportDetail"];
-type Content = Schema["ReportContent"];
 const statuses: Record<Report["status"], string> = {
   draft: "下書き",
   pending_approval: "管理者の確認待ち",
@@ -36,19 +45,35 @@ const statuses: Record<Report["status"], string> = {
   delivery_unknown: "送信結果を確認中",
 };
 class RequestError extends Error {
-  constructor(public status: number) {
+  constructor(
+    public status: number,
+    reason?: string,
+  ) {
     super(
-      status === 409
-        ? "別の画面で内容が更新されました。最新の内容を確認してから操作してください。"
-        : status === 400
-          ? "入力内容を確認してください。URL・HTML・パスワードやAPIキーは記入できません。"
-          : status === 403
-            ? "この操作を行う権限がありません。"
-            : status === 429
-              ? "報告は1時間に5件、1日に20件までです。時間をおいてお試しください。"
-              : "読み込み・保存ができませんでした。時間をおいて、もう一度お試しください。",
+      reason ??
+        (status === 409
+          ? "別の画面で内容が更新されました。最新の内容を確認してから操作してください。"
+          : status === 400
+            ? "入力内容を確認してください。URL・HTML・パスワードやAPIキーは記入できません。"
+            : status === 403
+              ? "この操作を行う権限がありません。"
+              : status === 429
+                ? "報告は1時間に5件、1日に20件までです。時間をおいてお試しください。"
+                : "読み込み・保存ができませんでした。時間をおいて、もう一度お試しください。"),
     );
   }
+}
+/** 種別が理由で断られたときだけ、サーバーの文言を出す（他の本文は画面に出さない）。 */
+async function refusal(res: Response): Promise<string | undefined> {
+  if (res.status !== 400 && res.status !== 403) return undefined;
+  const body = (await res.json().catch(() => null)) as Partial<
+    Schema["BugReportErrorBody"]
+  > | null;
+  return body?.code === "content_sharing_disabled" ||
+    body?.code === "consent_required" ||
+    body?.code === "content_required"
+    ? (body.message ?? undefined)
+    : undefined;
 }
 async function request<T>(
   path: string,
@@ -63,7 +88,7 @@ async function request<T>(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (!res.ok) throw new RequestError(res.status);
+  if (!res.ok) throw new RequestError(res.status, await refusal(res));
   return res.json() as Promise<T>;
 }
 function message(e: unknown) {
@@ -81,7 +106,7 @@ function Frame({
   return (
     <main className="mx-auto w-full max-w-3xl space-y-6 p-4 md:p-8">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold">不具合報告</h1>
+        <h1 className="text-xl font-semibold">不具合の報告と要望</h1>
         <nav className="flex gap-4 text-sm">
           <Link href={admin ? "/admin/bug-reports" : "/bug-reports"}>
             報告一覧
@@ -180,7 +205,7 @@ export function ReportList({ admin = false }: { admin?: boolean }) {
       <p className="text-sm text-muted-foreground">
         {admin
           ? "利用者から提出された報告を確認します。会話の内容や他の人の下書きは表示しません。"
-          : "自分の報告の状況を確認できます。「受付済み」は、不具合が直ったことを表すものではありません。"}
+          : "自分の報告の状況を確認できます。「受付済み」は、不具合が直ったことや、要望が実現したことを表すものではありません。"}
       </p>
       <ErrorNotice error={error} retry={() => void load()} />
       {!data && !error ? <p role="status">読み込み中…</p> : null}
@@ -208,8 +233,11 @@ export function ReportList({ admin = false }: { admin?: boolean }) {
               href={`${admin ? "/admin" : ""}/bug-reports/${item.id}`}
             >
               <span className="break-words font-medium">{item.title}</span>
-              <span className="text-sm text-muted-foreground">
-                {statuses[item.status]}
+              <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground">
+                  {CATEGORIES[item.category]}
+                </span>
+                <span>{statuses[item.status]}</span>
               </span>
             </Link>
           </li>
@@ -255,6 +283,45 @@ const empty: Content = {
   steps_tried: "",
   expected_behavior: "",
 };
+function CategorySelect({
+  value,
+  onChange,
+  contentAllowed,
+}: {
+  value: Category;
+  onChange: (category: Category) => void;
+  contentAllowed: boolean;
+}) {
+  return (
+    <div className="space-y-2">
+      <label className="block space-y-2">
+        <span>種別</span>
+        <select
+          className="block w-full rounded-md border bg-background p-2"
+          value={value}
+          aria-describedby={contentAllowed ? undefined : "category-reason"}
+          onChange={(e) => onChange(e.target.value as Category)}
+        >
+          {(Object.keys(CATEGORIES) as Category[]).map((category) => (
+            <option
+              key={category}
+              value={category}
+              disabled={!contentAllowed && requiresContent(category)}
+            >
+              {CATEGORIES[category]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {contentAllowed ? null : (
+        <p id="category-reason" className="text-sm text-muted-foreground">
+          組織の設定で、書いた内容を送れないため、「{CATEGORIES.feature_request}
+          」は選べません。
+        </p>
+      )}
+    </div>
+  );
+}
 function ContentFields({
   content,
   setContent,
@@ -264,62 +331,46 @@ function ContentFields({
 }) {
   return (
     <>
-      <label className="block space-y-2">
-        <span>種別</span>
-        <select
-          className="block w-full rounded-md border bg-background p-2"
-          value={content.category}
-          onChange={(e) =>
-            setContent({
-              ...content,
-              category: e.target.value as Content["category"],
-            })
-          }
-        >
-          <option value="bug">うまく動かない</option>
-          <option value="usage">使い方で困っている</option>
-          <option value="other">その他</option>
-        </select>
-      </label>
-      {(
-        [
-          ["title", "題名", 200],
-          ["symptom", "どのようなことが起きましたか", 2000],
-          ["steps_tried", "試したこと", 2000],
-          ["expected_behavior", "本来どう動いてほしいですか", 2000],
-        ] as const
-      ).map(([key, label, max]) => (
-        <label key={key} className="block space-y-2">
-          <span>
-            {label}
-            {key === "title" ? "（必須）" : ""}
-          </span>
-          {key === "title" ? (
-            <Input
-              aria-label="題名（必須）"
-              required
-              maxLength={max}
-              value={content[key]}
-              onChange={(e) =>
-                setContent({ ...content, [key]: e.target.value })
-              }
-            />
-          ) : (
-            <Textarea
-              aria-label={label}
-              rows={4}
-              maxLength={max}
-              value={content[key]}
-              onChange={(e) =>
-                setContent({ ...content, [key]: e.target.value })
-              }
-            />
-          )}
-          <span className="text-xs text-muted-foreground">
-            {content[key].length} / {max}文字
-          </span>
-        </label>
-      ))}
+      <CategorySelect
+        contentAllowed
+        value={content.category}
+        onChange={(category) => setContent(withCategory(content, category))}
+      />
+      {fieldsFor(content.category).map(({ key, input: label }) => {
+        const max = key === "title" ? 200 : 2000;
+        return (
+          <label key={key} className="block space-y-2">
+            <span>
+              {label}
+              {key === "title" ? "（必須）" : ""}
+            </span>
+            {key === "title" ? (
+              <Input
+                aria-label={`${label}（必須）`}
+                required
+                maxLength={max}
+                value={content[key]}
+                onChange={(e) =>
+                  setContent({ ...content, [key]: e.target.value })
+                }
+              />
+            ) : (
+              <Textarea
+                aria-label={label}
+                rows={4}
+                maxLength={max}
+                value={content[key]}
+                onChange={(e) =>
+                  setContent({ ...content, [key]: e.target.value })
+                }
+              />
+            )}
+            <span className="text-xs text-muted-foreground">
+              {content[key].length} / {max}文字
+            </span>
+          </label>
+        );
+      })}
     </>
   );
 }
@@ -328,22 +379,9 @@ function ContentPreview({ content }: { content: Content }) {
     <dl className="space-y-3 rounded-xl border border-border/60 bg-card/40 p-4">
       <div>
         <dt className="text-sm text-muted-foreground">種別</dt>
-        <dd>
-          {content.category === "bug"
-            ? "うまく動かない"
-            : content.category === "usage"
-              ? "使い方で困っている"
-              : "その他"}
-        </dd>
+        <dd>{CATEGORIES[content.category]}</dd>
       </div>
-      {(
-        [
-          ["title", "題名"],
-          ["symptom", "症状"],
-          ["steps_tried", "試したこと"],
-          ["expected_behavior", "期待する動作"],
-        ] as const
-      ).map(([key, label]) => (
+      {fieldsFor(content.category).map(({ key, preview: label }) => (
         <div key={key}>
           <dt className="text-sm text-muted-foreground">{label}</dt>
           <dd className="whitespace-pre-wrap break-words">
@@ -371,6 +409,18 @@ export function NewReport({
   const [draft, setDraft] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const contentAllowed = policy?.policy.allow_content_sharing ?? false;
+  const isRequest = requiresContent(content.category);
+  // 要望の下書きを書いた後に、組織が本文の共有を禁止した場合。
+  const blocked = isRequest && !contentAllowed;
+  // 本文を共有しない組織では種別だけを送る。
+  const payload: Content = contentAllowed
+    ? content
+    : {
+        ...empty,
+        category: content.category,
+        title: CATEGORY_ONLY_TITLE,
+      };
   const reload = useCallback(async (id?: string) => {
     const [latestPolicy, detail] = await Promise.all([
       request<Schema["ReporterPolicy"]>("/bug-reports/policy"),
@@ -393,6 +443,13 @@ export function NewReport({
   useEffect(() => {
     void load();
   }, [load]);
+  // 書いている間に共有が禁止されたとき、書いた内容は残したまま、画面の案内と選択肢を合わせる。
+  async function refreshPolicyIfRefused(e: unknown) {
+    if (!(e instanceof RequestError && e.status === 403)) return;
+    await request<Schema["ReporterPolicy"]>("/bug-reports/policy")
+      .then(setPolicy)
+      .catch(() => {});
+  }
   async function saveOrCancel(cancel = false) {
     if (!draft || !policy || busy) return;
     setBusy(true);
@@ -405,13 +462,7 @@ export function NewReport({
           ? { expected_rev: draft.rev }
           : {
               expected_rev: draft.rev,
-              content: policy.policy.allow_content_sharing
-                ? content
-                : {
-                    ...empty,
-                    category: content.category,
-                    title: "不具合報告（カテゴリのみ）",
-                  },
+              content: payload,
             },
       );
       setDraft(updated);
@@ -419,6 +470,7 @@ export function NewReport({
       else toast({ title: "下書きを保存しました" });
     } catch (e) {
       setError(message(e));
+      await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
           await reload(draft.id);
@@ -437,28 +489,11 @@ export function NewReport({
     let currentId = draft?.id;
     try {
       let current =
-        draft ??
-        (await request<Report>(
-          "/bug-reports",
-          "POST",
-          policy.policy.allow_content_sharing
-            ? content
-            : {
-                ...empty,
-                category: content.category,
-                title: "不具合報告（カテゴリのみ）",
-              },
-        ));
+        draft ?? (await request<Report>("/bug-reports", "POST", payload));
       if (draft)
         current = await request<Report>(`/bug-reports/${draft.id}`, "PATCH", {
           expected_rev: draft.rev,
-          content: policy.policy.allow_content_sharing
-            ? content
-            : {
-                ...empty,
-                category: content.category,
-                title: "不具合報告（カテゴリのみ）",
-              },
+          content: payload,
         });
       setDraft(current);
       currentId = current.id;
@@ -470,7 +505,7 @@ export function NewReport({
         notice_version: "bug-report-v1",
       });
       toast({
-        title: "報告を受け付けました",
+        title: isRequest ? "要望を受け付けました" : "報告を受け付けました",
         description: policy.destination_available
           ? "報告一覧で状況を確認できます。"
           : "送信先が未設定のため保留しました。外部には送信していません。",
@@ -478,6 +513,7 @@ export function NewReport({
       router.push(`/bug-reports/${current.id}?submitted=1`);
     } catch (e) {
       setError(message(e));
+      await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
           await reload(currentId);
@@ -529,10 +565,14 @@ export function NewReport({
                 <input
                   type="checkbox"
                   checked={consent}
+                  required={isRequest}
                   onChange={(e) => setConsent(e.target.checked)}
                 />
                 <span>
-                  記入した本文を組織の管理者と送信先に共有することに同意します。同意しない場合は種別だけを報告します。
+                  記入した本文を組織の管理者と送信先に共有することに同意します。
+                  {isRequest
+                    ? "「機能の要望」は、同意しないと送れません。"
+                    : "同意しない場合は種別だけを報告します。"}
                 </span>
               </label>
             </>
@@ -541,28 +581,18 @@ export function NewReport({
               <p>
                 組織の設定で本文の共有が禁止されています。種別だけを報告できます。
               </p>
-              <label className="block">
-                種別
-                <select
-                  className="ml-3 rounded border bg-background p-2"
-                  value={content.category}
-                  onChange={(e) =>
-                    setContent({
-                      ...content,
-                      category: e.target.value as Content["category"],
-                    })
-                  }
-                >
-                  <option value="bug">うまく動かない</option>
-                  <option value="usage">使い方で困っている</option>
-                  <option value="other">その他</option>
-                </select>
-              </label>
+              <CategorySelect
+                contentAllowed={false}
+                value={content.category}
+                onChange={(category) =>
+                  setContent(withCategory(content, category))
+                }
+              />
             </>
           )}
           <p className="text-sm">
             {policy.destination_available
-              ? "送信先：GitHub の imanect-labs/shiki-test（不具合受付）。外部で保持される内容は、この画面で取り下げても削除されません。"
+              ? "送信先：GitHub の imanect-labs/shiki-test（不具合・要望の受付）。外部で保持される内容は、この画面で取り下げても削除されません。"
               : "送信先は未設定です。組織内で受け付けて保留し、外部には送信しません。設定後も、改めて本人の確認が必要です。"}
           </p>
           <p className="text-sm">
@@ -571,14 +601,14 @@ export function NewReport({
               : "管理者の承認なしで送信します。"}
           </p>
           <div className="flex flex-wrap gap-3">
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || blocked}>
               送信内容を確認
             </Button>
             {draft ? (
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || blocked}
                 onClick={() => void saveOrCancel()}
               >
                 下書きを保存
@@ -599,7 +629,11 @@ export function NewReport({
       <Dialog open={confirm} onOpenChange={setConfirm}>
         <DialogContent className="max-h-[85dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>この内容で報告しますか</DialogTitle>
+            <DialogTitle>
+              {isRequest
+                ? "この内容で要望を送りますか"
+                : "この内容で報告しますか"}
+            </DialogTitle>
             <DialogDescription>
               会話や添付は送りません。送信した内容を後から編集することはできません。
             </DialogDescription>
@@ -609,11 +643,7 @@ export function NewReport({
           ) : (
             <p>
               種別のみ：
-              {content.category === "bug"
-                ? "うまく動かない"
-                : content.category === "usage"
-                  ? "使い方で困っている"
-                  : "その他"}
+              {CATEGORIES[content.category]}
               。本文は共有しません。
             </p>
           )}
@@ -626,7 +656,11 @@ export function NewReport({
               戻る
             </Button>
             <Button disabled={busy} onClick={() => void submit()}>
-              {busy ? "受付中…" : "この内容で報告する"}
+              {busy
+                ? "受付中…"
+                : isRequest
+                  ? "この内容で送る"
+                  : "この内容で報告する"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -643,13 +677,19 @@ export function ReportDetailView({
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
+  // 操作の結果の案内。自動更新の成否では消さず、次の操作か読み直しのボタンで消す。
+  const [notice, setNotice] = useState("");
+  // 最後に始めた読み込みの番号。遅れて届いた古い応答で、新しい表示を上書きしない。
+  const latest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
   const load = useCallback(async () => {
+    const current = ++latest.current;
     try {
       const d = await request<Detail>(
         `${admin ? "/org-admin" : ""}/bug-reports/${id}`,
       );
+      if (current !== latest.current) return;
       // 下書きフォームは独自の編集状態を保持する。自動更新で再初期化しない。
       setDetail((previous) =>
         !admin &&
@@ -660,6 +700,7 @@ export function ReportDetailView({
       );
       setError("");
     } catch (e) {
+      if (current !== latest.current) return;
       if (e instanceof RequestError && [403, 404].includes(e.status))
         setDetail(null);
       setError(message(e));
@@ -669,7 +710,7 @@ export function ReportDetailView({
   async function act(operation: string) {
     if (!detail || busy) return;
     setBusy(true);
-    setError("");
+    setNotice("");
     try {
       await request(
         `${admin ? "/org-admin" : ""}/bug-reports/${id}/${operation}`,
@@ -678,7 +719,7 @@ export function ReportDetailView({
       );
       await load();
     } catch (e) {
-      setError(message(e));
+      setNotice(message(e));
       if (e instanceof RequestError && e.status === 409) await load();
     } finally {
       setBusy(false);
@@ -693,9 +734,23 @@ export function ReportDetailView({
         retryRefresh={() => void load()}
       />
     );
+  const submission = detail?.submission;
+  // 管理者には提出した内容だけが届く。本人が提出の後に内容を変えられるのは下書きに戻したときだけなので、
+  // 取り下げた報告では今の内容を出し、提出した内容が違えば分けて見せる。
+  const edited =
+    !admin &&
+    detail?.report.status === "cancelled" &&
+    !!submission &&
+    differs(detail.report.content, submission.content);
   return (
     <Frame admin={admin}>
-      <ErrorNotice error={error} retry={() => void load()} />
+      <ErrorNotice
+        error={error || notice}
+        retry={() => {
+          setNotice("");
+          void load();
+        }}
+      />
       {!detail && !error ? <p role="status">読み込み中…</p> : null}
       {detail ? (
         <>
@@ -707,8 +762,20 @@ export function ReportDetailView({
             </p>
           ) : null}
           <ContentPreview
-            content={detail.submission?.content ?? detail.report.content}
+            content={
+              submission && !edited ? submission.content : detail.report.content
+            }
           />
+          {submission && edited ? (
+            <section className="space-y-3">
+              <h3 className="text-sm font-medium">
+                {submission.content_consent
+                  ? "前回提出した内容"
+                  : "前回提出した内容（種別だけを共有しました）"}
+              </h3>
+              <ContentPreview content={submission.content} />
+            </section>
+          ) : null}
           {detail.submission ? (
             <div className="space-y-2 text-sm">
               <p>
