@@ -12,8 +12,10 @@ dependencies = [
     "pydantic-settings>=2.6",
     "docling>=2.15",
     # ruri-v3（ModernBERT-Ja）は transformers>=4.48 が必要。
-    "sentence-transformers>=3.3",
-    "transformers>=4.48",
+    # 6.1 以上: EmbeddingGemma 2（画像と文を同じ空間に埋め込む・WORKER_ROLE=image）が要る。
+    "sentence-transformers>=6.1",
+    # EmbeddingGemma 2 は transformers>=5.18 が必要。
+    "transformers>=5.18",
     # torch/torchvision は docling・sentence-transformers の間接依存だが、直接依存として
     # 書く。uv の [tool.uv.sources] は直接依存にしか効かないため、書かないと下の
     # pytorch-cpu 固定が無視され、PyPI の CUDA 版（nvidia-* 一式で数 GB）が入る。
