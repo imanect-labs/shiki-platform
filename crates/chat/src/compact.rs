@@ -55,7 +55,8 @@ async fn run(
     input: crate::store::CompactionInput,
 ) -> Result<CompactOutcome, ChatError> {
     // 共有の相手がいる会話では、作業記録に結果の本文を載せない（要約は後のターンの履歴になる・PIT-84・D-214）。
-    let with_results = !store.thread_audience(ctx, thread_id).await.is_shared();
+    // 前回の要約を選んだのと同じ判定を使う（[`ChatStore::compaction_input`]）。
+    let with_results = input.with_results;
     let messages = to_llm(&input.messages, with_results);
     let mut before: Vec<LlmMessage> = Vec::with_capacity(messages.len() + 1);
     if let Some(p) = &input.previous {

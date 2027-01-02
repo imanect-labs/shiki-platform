@@ -66,8 +66,6 @@ impl ChatWorker {
                 }
             }
         }
-        // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
-        let (compaction, compacted_through) = self.compaction_of(ctx, thread_id, &msgs).await;
         let mut out = Vec::new();
         let image_store = self
             .storage
@@ -106,8 +104,12 @@ impl ChatWorker {
                     .iter()
                     .any(|b| matches!(b, crate::model::ContentBlock::ToolCall { .. }))
         });
-        let log_results =
-            !logs_calls || !self.store.thread_audience(ctx, thread_id).await.is_shared();
+        // 共有の判定は 1 回だけ行い、要約の選択と作業記録の両方に使う（片方だけが絞られた入力にしない）。
+        let audience = crate::store::AudienceOnce::default();
+        // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある、いま使える最も新しい要約より前は、要約 1 本で代える。
+        let (compaction, compacted_through) =
+            self.compaction_of(ctx, thread_id, &msgs, &audience).await;
+        let log_results = !logs_calls || !audience.is_shared(&self.store, ctx, thread_id).await;
         // 直前の assistant ターン（作業記録を細かく残す・history_work_log::Detail）。
         let latest_turn = msgs
             .iter()
@@ -221,11 +223,12 @@ impl ChatWorker {
         ctx: &AuthContext,
         thread_id: Uuid,
         msgs: &[crate::model::Message],
+        audience: &crate::store::AudienceOnce,
     ) -> (Option<crate::store::AppliedCompaction>, Option<usize>) {
         let ids: Vec<Uuid> = msgs.iter().map(|m| m.id).collect();
         let compaction = self
             .store
-            .compaction_on_path(ctx, thread_id, &ids)
+            .compaction_on_path(ctx, thread_id, &ids, audience)
             .await
             .inspect_err(
                 |e| tracing::warn!(error = %e, "会話の圧縮の記録を引けなかった（全文で続行）"),

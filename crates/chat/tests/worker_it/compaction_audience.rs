@@ -3,7 +3,7 @@
 //! モデルの代わりに、届いた要求の全文を覚える OpenAI 互換のエンドポイントを立て、回答と要約のそれぞれで
 //! モデルへ何を送ったかを直接見る。共有の状態は、タプルを差し替えられる認可で作る。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::compaction::{send, worker_config};
@@ -11,6 +11,8 @@ use super::*;
 
 /// ツールの結果に入れる目印。
 const RESULT: &str = "RESULT-MARK-77";
+/// 相手がいる会話の作業記録で、結果の本文の代わりに置かれる文（の一部）。
+const WITHHELD: &str = "共有の相手がいる会話では渡しません";
 /// 要約の依頼を見分ける文（要約係の system の先頭）。
 const SUMMARIZER: &str = "あなたは作業記録の要約係です";
 
@@ -20,6 +22,8 @@ struct Tuples {
     partner: AtomicBool,
     /// タプルの読み取りを失敗させるか。
     broken: AtomicBool,
+    /// 0 でなければ、タプルをあと何回か読んだ後に共有する（入力を組む途中で状態が変わる場合）。
+    share_after_reads: AtomicUsize,
 }
 
 impl Tuples {
@@ -73,6 +77,11 @@ impl AuthzClient for Tuples {
         let mut out = vec![tuple("alice", "owner")];
         if self.partner.load(Ordering::SeqCst) {
             out.push(tuple("bob", "editor"));
+        }
+        if self.share_after_reads.load(Ordering::SeqCst) > 0
+            && self.share_after_reads.fetch_sub(1, Ordering::SeqCst) == 1
+        {
+            self.share(true);
         }
         Ok(out)
     }
@@ -218,6 +227,7 @@ impl Env {
         let authz = Arc::new(Tuples {
             partner: AtomicBool::new(false),
             broken: AtomicBool::new(false),
+            share_after_reads: AtomicUsize::new(0),
         });
         let model = Arc::new(Model {
             seen: Mutex::default(),
@@ -254,22 +264,29 @@ impl Env {
             thread,
         };
         env.say(&env.alice, "FIRST-ASK").await;
+        env.add_result().await;
+        Some(env)
+    }
+
+    /// 最後の回答に、ツールの結果（目印入り）を足す。
+    async fn add_result(&self) {
         let updated = sqlx::query(
             "UPDATE message SET content = $3 || content \
-             WHERE thread_id = $1 AND tenant_id = $2 AND role = 'assistant'",
+             WHERE tenant_id = $2 AND id = (SELECT id FROM message \
+               WHERE thread_id = $1 AND tenant_id = $2 AND role = 'assistant' \
+               ORDER BY created_at DESC LIMIT 1)",
         )
-        .bind(thread)
-        .bind(&tenant)
+        .bind(self.thread)
+        .bind(self.alice.tenant_id())
         .bind(serde_json::json!([
             { "type": "tool_call", "id": "c1", "name": "data_query", "input": {} },
             { "type": "tool_result", "tool_call_id": "c1", "ok": true, "content": RESULT },
         ]))
-        .execute(&env.pool)
+        .execute(&self.pool)
         .await
         .unwrap()
         .rows_affected();
         assert_eq!(updated, 1);
-        Some(env)
     }
 
     /// 発話して回答を待ち、その間にモデルへ送った要求を返す。
@@ -429,4 +446,34 @@ async fn audience_change_while_summarizing_is_respected() {
     assert_eq!(env.marks().await, [Some(true)]);
     let sent = env.say(&env.bob, "BOB-ASKS").await;
     assert_sent(&sent, &["FIRST-ASK"], &["SUMMARY-1", RESULT]);
+}
+
+/// 1 つの入力では、要約の選択と作業記録に同じ共有の判定を使う（組む途中で状態が変わっても、片方だけを絞らない）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_input_uses_one_audience_decision() {
+    let Some(env) = Env::new("chat_compact_once").await else {
+        return;
+    };
+    env.compact(&env.alice).await;
+    env.say(&env.alice, "SECOND-ASK").await;
+    env.add_result().await;
+
+    // 最初の判定の直後に共有される: 回答の入力は、どちらも最初の判定に従う。
+    env.authz.share_after_reads.store(1, Ordering::SeqCst);
+    let sent = env.say(&env.alice, "THIRD-ASK").await;
+    assert!(env.authz.partner.load(Ordering::SeqCst), "途中で共有された");
+    assert_sent(&sent, &["SUMMARY-1", RESULT], &[WITHHELD]);
+    // 次の入力では判定し直し、どちらも絞る。
+    let sent = env.say(&env.alice, "FOURTH-ASK").await;
+    assert_sent(&sent, &["FIRST-ASK", WITHHELD], &["SUMMARY-1", RESULT]);
+
+    // 再圧縮も同じ。
+    env.authz.share(false);
+    env.authz.share_after_reads.store(1, Ordering::SeqCst);
+    let sent = env.compact(&env.alice).await;
+    assert!(env.authz.partner.load(Ordering::SeqCst), "途中で共有された");
+    assert_sent(&sent, &["SUMMARY-1", RESULT], &[WITHHELD]);
+    assert_eq!(env.marks().await, [Some(true), Some(true)]);
+    let sent = env.say(&env.bob, "BOB-ASKS").await;
+    assert_sent(&sent, &["FIRST-ASK"], &["SUMMARY-1", "SUMMARY-2", RESULT]);
 }

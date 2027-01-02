@@ -10,6 +10,7 @@ use serde_json::json;
 use storage::audit::{AuditAction, AuditEntry, Decision};
 use uuid::Uuid;
 
+use super::sharing::AudienceOnce;
 use super::threads::map_db;
 use super::ChatStore;
 use crate::error::ChatError;
@@ -24,6 +25,8 @@ pub struct CompactionInput {
     pub previous: Option<AppliedCompaction>,
     /// 前回の要約より後のメッセージ（古い順）。
     pub messages: Vec<Message>,
+    /// 作業記録に結果の本文を載せてよいか（共有の相手がいない）。`previous` を選んだのと同じ判定。
+    pub with_results: bool,
 }
 
 /// 保存する要約。
@@ -91,12 +94,17 @@ impl ChatStore {
         };
         let through_message_id = last.id;
         let ids: Vec<Uuid> = path.iter().map(|m| m.id).collect();
-        let applied = self.compaction_on_path(ctx, thread_id, &ids).await?;
+        let audience = AudienceOnce::default();
+        let applied = self
+            .compaction_on_path(ctx, thread_id, &ids, &audience)
+            .await?;
+        let with_results = !audience.is_shared(self, ctx, thread_id).await;
         let (previous, messages) = split_after(path, applied);
         Ok(CompactionInput {
             through_message_id,
             previous,
             messages,
+            with_results,
         })
     }
 
@@ -255,17 +263,19 @@ impl ChatStore {
     /// 共有の相手がいる会話（読めないときも・[`Self::thread_audience`]）では、ツールの結果を含まないと
     /// 分かっている要約だけを使い、ほかは飛ばす（作業記録と同じ扱い・PIT-84）。行は消さないので、共有を
     /// やめればまた使える。要約が無いか、最も新しいものが含まないと分かっていれば、共有は問い合わせない。
+    /// 同じ入力に載せる作業記録にも、渡した `audience` の判定を使うこと。
     pub(crate) async fn compaction_on_path(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
         path: &[Uuid],
+        audience: &AudienceOnce,
     ) -> Result<Option<AppliedCompaction>, ChatError> {
         let latest = self.latest_compaction(ctx, thread_id, path, false).await?;
         match latest {
             Some(c)
                 if c.includes_results != Some(false)
-                    && self.thread_audience(ctx, thread_id).await.is_shared() =>
+                    && audience.is_shared(self, ctx, thread_id).await =>
             {
                 self.latest_compaction(ctx, thread_id, path, true).await
             }
