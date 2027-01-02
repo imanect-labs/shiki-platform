@@ -18,6 +18,7 @@ import resource
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 
@@ -33,6 +34,8 @@ _EXIT_OK = 0
 _EXIT_TOO_DEEP = 10
 _EXIT_NOT_UTF8 = 11
 _EXIT_UNREADABLE = 12
+# 子プロセスが部品の初期化を終えたときに標準出力へ書く印。
+_READY = b"ready"
 
 
 class MarkdownCheck(StrEnum):
@@ -53,12 +56,13 @@ class CheckUnavailableError(Exception):
     """確かめの子プロセスが判定を返せない（起動・準備の失敗など。文書のせいではなく、時間を置けば直りうる）。"""
 
 
-def timeout_for(size: int, max_timeout_secs: float) -> float:
-    """`size` バイトの文書の確かめにかけてよい CPU 秒（最長で `max_timeout_secs`）。"""
-    return min(max_timeout_secs, BASE_TIMEOUT_SECS + TIMEOUT_SECS_PER_MIB * size / (1024 * 1024))
+def timeout_for(size: int, max_timeout_secs: int) -> int:
+    """`size` バイトの文書の確かめにかけてよい CPU 秒（最長で `max_timeout_secs`・整数秒）。"""
+    secs = BASE_TIMEOUT_SECS + TIMEOUT_SECS_PER_MIB * size / (1024 * 1024)
+    return min(max_timeout_secs, math.ceil(secs))
 
 
-def check_markdown(data: bytes, max_timeout_secs: float) -> MarkdownCheck:
+def check_markdown(data: bytes, max_timeout_secs: int) -> MarkdownCheck:
     """`data` が上限に収まるかを子プロセスで確かめる（同期）。
 
     CPU 時間は最長で `max_timeout_secs`、経過時間はその `WALL_CLOCK_FACTOR` 倍まで。
@@ -70,19 +74,19 @@ def check_markdown(data: bytes, max_timeout_secs: float) -> MarkdownCheck:
     try:
         # 時間を過ぎたら subprocess.run が子プロセスを kill し、終わりを待ってから投げる。
         done = subprocess.run(
-            [sys.executable, "-I", "-m", module, str(math.ceil(cpu_secs))],
+            [sys.executable, "-I", "-m", module, str(cpu_secs)],
             input=data,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=cpu_secs * WALL_CLOCK_FACTOR,
             check=False,
         )
-    except subprocess.TimeoutExpired:
-        return MarkdownCheck.TIMED_OUT
+    except subprocess.TimeoutExpired as exc:
+        return _timed_out(exc.stdout)
     except OSError as exc:
         raise CheckUnavailableError(str(exc)) from exc
     if done.returncode == -signal.SIGXCPU:
-        return MarkdownCheck.TIMED_OUT
+        return _timed_out(done.stdout)
     if done.returncode in (_EXIT_OK, _EXIT_NOT_UTF8):
         return MarkdownCheck.OK
     if done.returncode == _EXIT_TOO_DEEP:
@@ -91,6 +95,13 @@ def check_markdown(data: bytes, max_timeout_secs: float) -> MarkdownCheck:
         return MarkdownCheck.UNREADABLE
     # 決めた終了コード以外は、文書を見る前の失敗か外からの終了。文書の結果として扱わない。
     raise CheckUnavailableError(f"確かめの子プロセスが終了コード {done.returncode} で終わりました")
+
+
+def _timed_out(stdout: bytes | None) -> MarkdownCheck:
+    """時間切れの結果。部品の初期化が済む前なら、文書の結果として扱わない。"""
+    if stdout != _READY:
+        raise CheckUnavailableError("確かめの子プロセスの初期化が時間内に終わりませんでした")
+    return MarkdownCheck.TIMED_OUT
 
 
 def normalize_like_docling(text: str) -> str:
@@ -102,8 +113,10 @@ def normalize_like_docling(text: str) -> str:
     return re.sub(r"^([ \t]*)(?:-\s+){11,}-?(?=\S)", r"\1- ", text, flags=re.MULTILINE)
 
 
-def ensure_nesting_within_limit(text: str) -> None:
-    """Docling と同じ設定で解析し、入れ子が上限を超えたら `NestingTooDeepError`。"""
+def build_nesting_check() -> Callable[[str], None]:
+    """Docling と同じ設定の部品を初期化し、入れ子が上限を超えたら `NestingTooDeepError` を投げる
+    関数を返す。返した時点で部品の初期化は済んでいて、文書ごとにやり直さない。
+    """
     import marko
     from marko.parser import Parser
 
@@ -113,28 +126,37 @@ def ensure_nesting_within_limit(text: str) -> None:
 
         def parse_source(self, source: Any) -> Any:
             self._depth += 1
-            if self._depth > MAX_MARKDOWN_NESTING:
-                raise NestingTooDeepError
             try:
+                if self._depth > MAX_MARKDOWN_NESTING:
+                    raise NestingTooDeepError
                 return super().parse_source(source)
             finally:
                 self._depth -= 1
 
-    marko.Markdown(parser=_BoundedParser).parse(normalize_like_docling(text))
+    markdown = marko.Markdown(parser=_BoundedParser)
+    # marko は最初の解析で初期化する。
+    markdown.parse("")
+
+    def check(text: str) -> None:
+        markdown.parse(normalize_like_docling(text))
+
+    return check
 
 
 def _main(cpu_secs: int) -> int:
     # 超えると SIGXCPU でこのプロセスが終わる。
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs + 1))
-    # 部品の読み込みと初期化（最初の解析で行われる）を、文書を見る前に済ませる。ここでの失敗は
-    # 環境の失敗なので、文書の失敗（_EXIT_UNREADABLE）に混ぜず、そのまま終わらせる。
-    ensure_nesting_within_limit("")
+    # 初期化は文書を見る前に済ませ、済んだことを親へ知らせる。ここまでの失敗や時間切れは
+    # 環境の失敗で、文書の結果ではない。
+    check_nesting = build_nesting_check()
+    sys.stdout.buffer.write(_READY)
+    sys.stdout.buffer.flush()
     try:
         text = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError:
         return _EXIT_NOT_UTF8
     try:
-        ensure_nesting_within_limit(text)
+        check_nesting(text)
     except NestingTooDeepError:
         return _EXIT_TOO_DEEP
     except (MemoryError, OSError, ImportError):

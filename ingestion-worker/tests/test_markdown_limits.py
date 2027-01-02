@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from ingestion_worker import markdown_limits
 from ingestion_worker import parse as parse_mod
@@ -24,15 +25,19 @@ from ingestion_worker.markdown_limits import (
     CheckUnavailableError,
     MarkdownCheck,
     NestingTooDeepError,
+    build_nesting_check,
     check_markdown,
-    ensure_nesting_within_limit,
     normalize_like_docling,
     timeout_for,
 )
-from ingestion_worker.settings import get_settings
+from ingestion_worker.settings import Settings, get_settings
 
 BODY = "本文"
-TIMEOUT_SECS = 30.0
+TIMEOUT_SECS = 30
+
+
+def ensure_nesting_within_limit(text: str) -> None:
+    build_nesting_check()(text)
 
 
 def _nested(markers: list[str], depth: int) -> str:
@@ -101,24 +106,54 @@ def test_check_reports_result_of_the_child_process() -> None:
     assert check_markdown(BODY.encode("shift_jis"), TIMEOUT_SECS) is MarkdownCheck.OK
 
 
+@pytest.mark.parametrize("value", ["0", "0.5"])
+def test_time_limit_setting_is_whole_seconds(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("MARKDOWN_CHECK_TIMEOUT_SECS", value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_time_limit_grows_with_size_up_to_the_maximum() -> None:
-    assert timeout_for(0, 120.0) == BASE_TIMEOUT_SECS
-    assert timeout_for(1024 * 1024, 120.0) == BASE_TIMEOUT_SECS + TIMEOUT_SECS_PER_MIB
-    assert timeout_for(50 * 1024 * 1024, 120.0) == 120.0
+    assert timeout_for(0, 120) == BASE_TIMEOUT_SECS
+    assert timeout_for(1024 * 1024, 120) == BASE_TIMEOUT_SECS + TIMEOUT_SECS_PER_MIB
+    assert timeout_for(50 * 1024 * 1024, 120) == 120
 
 
-def test_check_reports_time_limit() -> None:
-    assert check_markdown(BODY.encode(), 0.0) is MarkdownCheck.TIMED_OUT
-
-
-@pytest.mark.parametrize("command", ["exec sleep 30", "kill -XCPU $$"])
+@pytest.mark.parametrize("command", ["printf ready; exec sleep 30", "printf ready; kill -XCPU $$"])
 def test_check_stops_a_running_child(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:
     """経過時間と CPU 時間のどちらの上限でも TIMED_OUT になる。"""
     fake = _write_child(tmp_path / "python", command)
     monkeypatch.setattr(markdown_limits.sys, "executable", fake)
-    assert check_markdown(BODY.encode(), 0.5) is MarkdownCheck.TIMED_OUT
+    assert check_markdown(BODY.encode(), 1) is MarkdownCheck.TIMED_OUT
+
+
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch, init_error: type[Exception] | None, error: Any
+) -> tuple[int, bytes]:
+    """子プロセスの本体を、部品の初期化か本文の解析で失敗させて動かす。"""
+
+    def build() -> Callable[[str], None]:
+        if init_error is not None:
+            raise init_error
+
+        def check(_text: str) -> None:
+            if error is not None:
+                raise error
+
+        return check
+
+    out = BytesIO()
+    monkeypatch.setattr(markdown_limits, "build_nesting_check", build)
+    stdin = SimpleNamespace(buffer=BytesIO(BODY.encode()))
+    monkeypatch.setattr(markdown_limits.sys, "stdin", stdin)
+    monkeypatch.setattr(markdown_limits.sys, "stdout", SimpleNamespace(buffer=out))
+    limits: list[Any] = []
+    monkeypatch.setattr(markdown_limits.resource, "setrlimit", lambda *args: limits.append(args))
+    code = markdown_limits._main(5)
+    assert limits == [(markdown_limits.resource.RLIMIT_CPU, (5, 6))]
+    return code, out.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -127,55 +162,44 @@ def test_check_stops_a_running_child(
 def test_child_exit_codes(
     monkeypatch: pytest.MonkeyPatch, error: type[Exception] | None, code: int
 ) -> None:
-    def ensure(text: str) -> None:
-        # 空の文字列は、文書を見る前の初期化の呼び出し。
-        if error is not None and text:
-            raise error
-
-    monkeypatch.setattr(markdown_limits, "ensure_nesting_within_limit", ensure)
-    stdin = SimpleNamespace(buffer=BytesIO(BODY.encode()))
-    monkeypatch.setattr(markdown_limits.sys, "stdin", stdin)
-    limits: list[Any] = []
-    monkeypatch.setattr(markdown_limits.resource, "setrlimit", lambda *args: limits.append(args))
-    assert markdown_limits._main(5) == code
-    assert limits == [(markdown_limits.resource.RLIMIT_CPU, (5, 6))]
+    assert _run_main(monkeypatch, None, error) == (code, b"ready")
 
 
-@pytest.mark.parametrize("error", [MemoryError, OSError, ImportError])
+@pytest.mark.parametrize(
+    "init_error,error",
+    [(MemoryError, None), (ValueError, None), (None, MemoryError), (None, OSError)],
+)
 def test_child_does_not_blame_the_document_for_environment_errors(
-    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+    monkeypatch: pytest.MonkeyPatch,
+    init_error: type[Exception] | None,
+    error: type[Exception] | None,
 ) -> None:
-    """文書を見ている間の環境の失敗は、決めた終了コードにしない（呼び出し側が 503 にする）。"""
-
-    def ensure(text: str) -> None:
-        if text:
-            raise error
-
-    _run_main_expecting(monkeypatch, ensure, error)
+    """初期化の失敗と資源の不足は、決めた終了コードにしない（呼び出し側が 503 にする）。"""
+    with pytest.raises((init_error or error,)):
+        _run_main(monkeypatch, init_error, error)
 
 
-@pytest.mark.parametrize("error", [MemoryError, ValueError])
-def test_child_does_not_blame_the_document_for_initialization_errors(
-    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
-) -> None:
-    """部品の初期化の失敗は、例外の種類によらず文書の結果にしない。"""
+def test_document_is_checked_with_the_initialized_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """初期化は 1 回だけで、文書の確かめの中ではやり直さない。"""
+    import marko
 
-    def ensure(_text: str) -> None:
-        raise error
+    calls: list[None] = []
+    setup = marko.Markdown._setup_extensions
 
-    _run_main_expecting(monkeypatch, ensure, error)
+    def counted(self: Any) -> None:
+        if not self._setup_done:
+            calls.append(None)
+        setup(self)
 
-
-def _run_main_expecting(
-    monkeypatch: pytest.MonkeyPatch, ensure: Callable[[str], None], error: type[Exception]
-) -> None:
-    monkeypatch.setattr(markdown_limits, "ensure_nesting_within_limit", ensure)
-    monkeypatch.setattr(
-        markdown_limits.sys, "stdin", SimpleNamespace(buffer=BytesIO(BODY.encode()))
-    )
-    monkeypatch.setattr(markdown_limits.resource, "setrlimit", lambda *_args: None)
-    with pytest.raises(error):
-        markdown_limits._main(5)
+    monkeypatch.setattr(marko.Markdown, "_setup_extensions", counted)
+    check = build_nesting_check()
+    assert len(calls) == 1
+    check(BODY)
+    with pytest.raises(NestingTooDeepError):
+        check(_nested(["> "], MAX_MARKDOWN_NESTING + 1))
+    # 上限を超えた文書の後も、段数の数え方は元に戻る。
+    check(_nested(["> "], MAX_MARKDOWN_NESTING))
+    assert len(calls) == 1
 
 
 def _docling_format(source: Any) -> Any:
@@ -308,9 +332,14 @@ def test_format_check_does_not_change_what_docling_reads(
 
 
 def test_parse_over_time_limit_falls_back_to_plain_text_and_frees_slots(
-    client: TestClient, converter: _FakeConverter, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    converter: _FakeConverter,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("MARKDOWN_CHECK_TIMEOUT_SECS", "0")
+    fake = _write_child(tmp_path / "python", "printf ready; exec sleep 30")
+    monkeypatch.setattr(markdown_limits.sys, "executable", fake)
+    monkeypatch.setenv("MARKDOWN_CHECK_TIMEOUT_SECS", "1")
     get_settings.cache_clear()
     _assert_plain_text_fallback(_post(client, f"{BODY}\n"), BODY)
     assert converter.calls == 0
@@ -329,6 +358,8 @@ def _write_child(path: Path, command: str) -> str:
     [
         None,  # 起動できない
         "exit 1",  # 起動の直後に失敗する
+        "exec sleep 30",  # 初期化が時間内に終わらない
+        "kill -XCPU $$",  # 初期化の途中で CPU 時間の上限に当たる
         "kill -KILL $$",  # 外から終わらされる
         # 準備の途中でメモリが足りなくなる
         f"exec '{sys.executable}' -c 'raise MemoryError'",
@@ -345,8 +376,10 @@ def test_parse_is_retryable_when_the_check_gives_no_result(
     path = tmp_path / "python"
     executable = str(path) if command is None else _write_child(path, command)
     monkeypatch.setattr(markdown_limits.sys, "executable", executable)
+    monkeypatch.setenv("MARKDOWN_CHECK_TIMEOUT_SECS", "1")
+    get_settings.cache_clear()
     with pytest.raises(CheckUnavailableError):
-        check_markdown(BODY.encode(), TIMEOUT_SECS)
+        check_markdown(BODY.encode(), 1)
     resp = _post(client, BODY)
     assert resp.status_code == 503
     assert resp.json()["detail"]["error"] == "parser_unavailable"
