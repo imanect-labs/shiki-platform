@@ -11,6 +11,7 @@
   "sslRequired": "none",
   "registrationAllowed": false,
   "accessTokenLifespan": 1800,
+  "offlineSessionIdleTimeout": 7776000,
   "browserFlow": "shiki browser",
   "webAuthnPolicyPasswordlessRpEntityName": "Shiki",
   "webAuthnPolicyPasswordlessRequireResidentKey": "Yes",

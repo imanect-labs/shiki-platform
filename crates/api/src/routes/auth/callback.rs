@@ -14,6 +14,7 @@ use authz::{AuthContext, Principal};
 use super::{
     action::{normalize_action_status, AccountAction},
     build_cookie,
+    device::{self, is_webview, DEVICE_REFUSED_URL},
     membership_audit::{MembershipAudit, MembershipSource},
     org_member, parse_flow, removal_cookie, role_member, FLOW_COOKIE,
 };
@@ -25,7 +26,7 @@ const ACCOUNT_UNUSABLE_URL: &str = "/login?error=account_unusable";
 /// sub が使えない人の Keycloak の SSO セッションを終えるのを待つ長さ（過ぎたら終えずに戻す）。
 const END_SSO_WAIT: Duration = Duration::from_secs(3);
 use crate::{
-    config::AuthConfig,
+    config::{AuthConfig, SessionConfig},
     error::ApiError,
     extract::{group_layout, resolve_tenant_id},
     middleware::{auth::verify_access_token, claims},
@@ -52,11 +53,16 @@ pub async fn callback(
     jar: CookieJar,
     Query(query): Query<CallbackQuery>,
 ) -> Result<(CookieJar, Redirect), ApiError> {
+    // 入口（authorize_redirect）で断っているので、ふつうは来ない。来てもセッションを作らない。
+    if is_webview(&jar) {
+        let jar = jar.add(removal_cookie(FLOW_COOKIE, state.config.session.secure));
+        return Ok((jar, Redirect::to(DEVICE_REFUSED_URL)));
+    }
     if let Some(err) = query.error {
         tracing::warn!(%err, "IdP がエラーを返した");
         // 設定画面から始めたアカウント操作の失敗は、state 一致を確かめたうえで設定画面へ戻す
         // （JSON の 401 を見せない）。それ以外のログイン失敗は従来どおり 401。
-        if let Some(back) = action_error_redirect(&jar, query.state.as_deref()) {
+        if let Some(back) = action_error_redirect(&jar, query.state.as_deref(), &err) {
             let jar = jar.add(removal_cookie(FLOW_COOKIE, state.config.session.secure));
             return Ok((jar, Redirect::to(&back)));
         }
@@ -76,8 +82,17 @@ pub async fn callback(
     }
 
     // code↔token 交換はサーバ側で実施（ブラウザにトークンを出さない）。
-    let tokens =
-        oidc::exchange_code(&state.http, &state.config.auth, &code, &flow.verifier).await?;
+    let exchanged =
+        oidc::exchange_code(&state.http, &state.config.auth, &code, &flow.verifier).await;
+    let tokens = match (exchanged, &flow.device) {
+        (Err(e), Some(login)) if device::is_offline_refused(&e) => {
+            tracing::warn!("offline のトークンを使えない人の PC の登録を断る");
+            let jar = jar.add(removal_cookie(FLOW_COOKIE, state.config.session.secure));
+            let back = device::back_with_error(login, "offline_not_allowed");
+            return Ok((jar, Redirect::to(&back)));
+        }
+        (exchanged, _) => exchanged?,
+    };
 
     // 受領した access token を JWKS で検証してクレームを得る。
     let verified = verify_access_token(&state, &tokens.access_token).await?;
@@ -126,6 +141,12 @@ pub async fn callback(
         MembershipSource::Login,
     ));
 
+    // PC の登録のためのログインは、このブラウザのセッションに触れずに、確認の画面へ進む。
+    if let Some(login) = flow.device {
+        let jar = jar.add(removal_cookie(FLOW_COOKIE, state.config.session.secure));
+        let refresh = tokens.refresh_token.as_deref();
+        return device::finish(&state, jar, login, &principal, &tenant_id, refresh).await;
+    }
     // 同じブラウザの旧セッション（アカウント操作の往復・再ログイン）。新セッションの保存に
     // 成功してから捨てる（先に消すと、保存失敗時に旧セッションだけ失ってログアウト状態になる）。
     let old_session = jar
@@ -146,6 +167,7 @@ pub async fn callback(
         access_expires_at: now + tokens.expires_in,
         csrf_token: csrf_token.clone(),
         keycloak_sid,
+        device: None,
     };
     let ttl_secs = state.config.session.ttl_secs;
     state
@@ -166,26 +188,14 @@ pub async fn callback(
     }
 
     // Cookie: セッション(httpOnly) + CSRF(JS 読取可) を発行し、相関 Cookie を破棄。
-    let secure = state.config.session.secure;
-    let max_age = ttl_secs as i64;
-    let jar = jar
-        .add(build_cookie(
-            SESSION_COOKIE,
-            // 後続リクエストが Cookie だけからテナントスコープを解決できるよう束ねる
-            // （multi テナントの session 引きに必須。single でも一貫して付与する）。
-            encode_session_cookie(&session_id, &tenant_id),
-            true,
-            secure,
-            max_age,
-        ))
-        .add(build_cookie(
-            CSRF_COOKIE,
-            csrf_token,
-            false,
-            secure,
-            max_age,
-        ))
-        .add(removal_cookie(FLOW_COOKIE, secure));
+    let jar = session_cookies(
+        jar,
+        &state.config.session,
+        &session_id,
+        &tenant_id,
+        csrf_token,
+    )
+    .add(removal_cookie(FLOW_COOKIE, state.config.session.secure));
 
     // 設定画面から始めた操作は結果付きで設定画面へ、通常ログインはトップへ戻す。
     let target = flow.action.map_or_else(
@@ -195,12 +205,40 @@ pub async fn callback(
     Ok((jar, Redirect::to(&target)))
 }
 
+/// セッション（httpOnly）と CSRF（JS が読む）の Cookie を足す。
+pub(crate) fn session_cookies(
+    jar: CookieJar,
+    config: &SessionConfig,
+    session_id: &str,
+    tenant_id: &str,
+    csrf_token: String,
+) -> CookieJar {
+    let max_age = config.ttl_secs as i64;
+    // 後続リクエストが Cookie だけからテナントスコープを解決できるよう束ねる
+    // （multi テナントの session 引きに必須。single でも一貫して付与する）。
+    let session = encode_session_cookie(session_id, tenant_id);
+    jar.add(build_cookie(
+        SESSION_COOKIE,
+        session,
+        true,
+        config.secure,
+        max_age,
+    ))
+    .add(build_cookie(
+        CSRF_COOKIE,
+        csrf_token,
+        false,
+        config.secure,
+        max_age,
+    ))
+}
+
 /// 撤去中/撤去済みテナントの新規ログインを断る（SAAS.2。セッション失効と IdP ユーザー削除の間に完了するログイン
 /// 競合を塞ぐ）。レジストリ未登録（dev fixture 等）は許可する。
 ///
 /// レジストリが読めない場合は**警告して継続**（fail-open）: これは purge 中の狭い競合を塞ぐ二次ベルトであり、purge
 /// 後はデータ面（FGA/DB/オブジェクト）が全て deny するため、インフラ断でログイン全体を巻き添えにしない方を選ぶ。
-async fn refuse_retired_tenant(
+pub(crate) async fn refuse_retired_tenant(
     state: &AppState,
     tenant_id: &authz::TenantId,
 ) -> Result<(), ApiError> {
@@ -329,10 +367,26 @@ async fn end_unusable_sso_session(state: &AppState, refresh_token: Option<&str>)
 }
 
 /// IdP エラー時、相関 Cookie がアカウント操作で state も一致すれば設定画面の戻り先を返す。
-fn action_error_redirect(jar: &CookieJar, returned_state: Option<&str>) -> Option<String> {
+fn action_error_redirect(
+    jar: &CookieJar,
+    returned_state: Option<&str>,
+    error: &str,
+) -> Option<String> {
     let flow = jar.get(FLOW_COOKIE).and_then(|c| parse_flow(c.value()))?;
-    let action = flow.action?;
-    (returned_state? == flow.state).then(|| action.return_url("error"))
+    if returned_state? != flow.state {
+        return None;
+    }
+    // Shiki Desktop が始めたログインは、アプリの待ち受けへ戻す。
+    if let Some(login) = &flow.device {
+        // `invalid_scope` は、クライアントが offline_access を許されていない（管理者が直す設定）。
+        let error = if error == "invalid_scope" {
+            "offline_not_allowed"
+        } else {
+            "access_denied"
+        };
+        return Some(device::back_with_error(login, error));
+    }
+    Some(flow.action?.return_url("error"))
 }
 
 /// セッションの更新（アクセストークンの寿命ごと・`middleware/session.rs`）で、組織の member（[`org_member`]・

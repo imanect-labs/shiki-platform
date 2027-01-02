@@ -451,6 +451,16 @@ e2e = [
     "workflow-webhook.spec.ts",
 ]
 
+# 登録した PC（Shiki Desktop）。設定・管理・登録の確認の画面にまたがる。
+[scenario.desktop_devices]
+pages = [
+    "web/src/app/login/device/page.tsx",
+    "web/src/app/(settings)/settings/sessions/page.tsx",
+    "web/src/app/(admin)/admin/devices/page.tsx",
+]
+crates = ["shiki-device"]
+e2e = ["desktop-devices.spec.ts"]
+
 [scenario.settings]
 pages = ["web/src/app/(settings)/**"]
 crates = []

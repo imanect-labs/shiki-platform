@@ -119,6 +119,8 @@ pub struct AppState {
     /// 外への送信の中継（`egress.proxy_url`・GAP-72）。回答の画像の代理取得が通す（無ければ直接つなぐ）。
     /// ワークフローの外部への送信・web.fetch・ミニアプリの関数と同じ 1 つを共有する。
     pub egress_proxy: Option<sandbox_client::egress_proxy::EgressProxy>,
+    /// Shiki Desktop の PC の台帳とトークン。`device.enabled` でなければ `None`（端末のルートは配線しない）。
+    pub devices: Option<Arc<crate::device::DeviceRuntime>>,
 }
 
 /// Office 統合の実行時依存（Task 11.5/11.6）。

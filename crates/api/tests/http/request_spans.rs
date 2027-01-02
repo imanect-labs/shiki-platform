@@ -66,7 +66,7 @@ fn has(spans: &[SpanRec], name: &str, parent: &str) -> bool {
 /// テストを回すため、Coverage ジョブでだけ落ちる。nextest はテストごとに別プロセス）。
 /// global default があれば dispatcher は常に 2 つ以上になり、全 dispatcher の interest を
 /// 合わせて決まるので never で固まらない。
-fn install_noop_global_subscriber() {
+pub(super) fn install_noop_global_subscriber() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // 既に別の global default があっても同じ効果なので、失敗は無視する。

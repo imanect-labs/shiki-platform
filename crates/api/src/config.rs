@@ -69,6 +69,9 @@ pub struct AppConfig {
     /// 既定は使わない。
     #[serde(default)]
     pub egress: EgressConfig,
+    /// Shiki Desktop の PC の登録と端末専用の入口。既定は無効。
+    #[serde(default)]
+    pub device: DeviceConfig,
     /// 背景地図（自前で配る PMTiles・design.md §4.7）。既定は地図データなし。
     #[serde(default)]
     pub map: MapConfig,
@@ -348,6 +351,7 @@ mod backends;
 mod data_tests;
 #[cfg(test)]
 mod decision_tests;
+mod device;
 mod egress;
 mod map;
 mod miniapp;
@@ -368,6 +372,7 @@ pub use backends::{
     LlmProviderLimit, LogFormat, ObjectStoreBackend, StorageConfig, TabularConfig, TelemetryConfig,
     UploadGcConfig, VectorConfig, VectorStoreBackend, WebSearchBackend, WebSearchConfig,
 };
+pub use device::DeviceConfig;
 pub use egress::EgressConfig;
 pub use map::{MapConfig, BASEMAP_FILE};
 pub use miniapp::MINIAPP_OAUTH_CALLBACK_PATH;
@@ -485,6 +490,7 @@ impl AppConfig {
             .validate()
             .map_err(|_| ConfigError::Invalid("bug_report 設定が不正です".into()))?;
         Self::check_tenancy_supported(&self.auth)?;
+        self.device.validate(&self.secrets)?;
         if self.auth.issuer.trim().is_empty() {
             return Err(ConfigError::Invalid("auth.issuer が空です".into()));
         }

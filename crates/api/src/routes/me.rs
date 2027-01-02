@@ -25,6 +25,8 @@ pub struct MeResponse {
     /// 監査ログを見られるか（管理コンソールの監査ログの入口を出すか・`organization#audit_viewer`・
     /// #634）。admin とは独立。表示のための値で、監査 API 自体はルートのポリシーで毎回確かめる。
     pub can_view_audit: bool,
+    /// この環境で PC（Shiki Desktop）を登録できるか（管理コンソールの「登録した PC」の入口を出すか）。
+    pub desktop_devices_available: bool,
 }
 
 /// 認証済みユーザー自身の情報を返す。
@@ -72,6 +74,7 @@ pub async fn get_me(
     Ok(Json(MeResponse {
         is_admin,
         can_view_audit,
+        desktop_devices_available: state.devices.is_some(),
         id: ctx.principal().id.clone(),
         email: ctx.principal().email.clone(),
         roles: ctx.principal().roles.clone(),

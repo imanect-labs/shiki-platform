@@ -365,6 +365,24 @@ impl<'a> KeycloakAdmin<'a> {
         Err(status_error(resp).await)
     }
 
+    /// ユーザーの Keycloak のログイン（SSO セッション）を全部終える（不在 404 は成功に倒す＝冪等）。
+    ///
+    /// Keycloak は、これより前に出した offline のトークン（登録した PC のもの）も無効にする。
+    pub async fn logout_user(&self, user_id: &str) -> Result<(), KeycloakAdminError> {
+        let resp = self
+            .http
+            .post(format!("{}/users/{}/logout", self.base, user_id))
+            .bearer_auth(self.admin_token().await?)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| KeycloakAdminError::Transport(e.to_string()))?;
+        if resp.status().is_success() || resp.status().as_u16() == 404 {
+            return Ok(());
+        }
+        Err(status_error(resp).await)
+    }
+
     /// ユーザーを削除する（不在 404 は成功に倒す＝冪等）。
     pub async fn delete_user(&self, user_id: &str) -> Result<(), KeycloakAdminError> {
         let resp = self

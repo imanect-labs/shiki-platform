@@ -5,8 +5,9 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Serialize;
 
 use crate::{
+    device::session::live_device,
     error::ApiError,
-    session::{decode_session_cookie, SESSION_COOKIE},
+    session::{decode_session_cookie, DeviceBinding, SESSION_COOKIE},
     state::AppState,
 };
 
@@ -33,7 +34,11 @@ pub async fn session(
         Some((session_id, tenant_id)) => match state.sessions.get(&tenant_id, &session_id).await? {
             Some(record) => {
                 record.tenant_id == tenant_id
-                    && (record.access_expires_at > now || record.refresh_token.is_some())
+                    && match &record.device {
+                        // PC に結び付いたセッションは、その PC が使える間だけ（更新は端末の側で行う）。
+                        Some(binding) => device_is_live(&state, &tenant_id, binding).await?,
+                        None => record.access_expires_at > now || record.refresh_token.is_some(),
+                    }
             }
             None => false,
         },
@@ -41,4 +46,16 @@ pub async fn session(
     };
 
     Ok(Json(SessionStatus { authenticated }))
+}
+
+async fn device_is_live(
+    state: &AppState,
+    tenant_id: &str,
+    binding: &DeviceBinding,
+) -> Result<bool, ApiError> {
+    let (Some(runtime), Ok(tenant)) = (state.devices.as_deref(), authz::TenantId::parse(tenant_id))
+    else {
+        return Ok(false);
+    };
+    Ok(live_device(runtime, &tenant, binding).await?.is_some())
 }

@@ -258,6 +258,7 @@ fn base_config(db_url: &str) -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        device: Default::default(),
         map: api::config::MapConfig::default(),
     }
 }
@@ -283,6 +284,7 @@ fn session_record(csrf: &str) -> SessionRecord {
         access_expires_at: chrono::Utc::now().timestamp() + 3600,
         csrf_token: csrf.into(),
         keycloak_sid: None,
+        device: None,
     }
 }
 
@@ -449,6 +451,7 @@ async fn build_state_with(
         rag_admin,
         office: None,
         egress_proxy: None,
+        devices: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",

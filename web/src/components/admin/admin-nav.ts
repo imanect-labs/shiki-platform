@@ -20,6 +20,8 @@ export type AdminMenuItem = {
   mock?: boolean;
   /// 配下のパスでは選択中にしない（下位の画面が別の項目として並ぶとき）。
   exact?: boolean;
+  /// この機能が使える環境でだけ出す（`/me` の値で決める）。
+  requires?: "desktop_devices_available";
 };
 
 /// パスがこの項目（またはその配下）か。
@@ -52,6 +54,19 @@ export type AdminSection = {
 };
 
 export type AdminAccess = "admin" | "audit";
+
+/// メニューのうち、この環境で使えるものだけ（空になったまとまりは落とす）。
+export function visibleMenu(
+  menu: AdminMenuGroup[],
+  me: Pick<MeResponse, "desktop_devices_available"> | null | undefined,
+): AdminMenuGroup[] {
+  return menu
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((i) => !i.requires || me?.[i.requires]),
+    }))
+    .filter((group) => group.items.length > 0);
+}
 
 /// 管理コンソールの入口に必要な権限（`/me` の値）。
 export type AdminPermissions = Pick<MeResponse, "is_admin" | "can_view_audit">;
@@ -95,7 +110,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     label: "アクセス管理",
     icon: Users,
     href: "/admin/members",
-    prefix: "/admin/(members|roles|directory)",
+    prefix: "/admin/(members|roles|directory|devices)",
     access: "admin",
     menu: [
       {
@@ -106,6 +121,11 @@ export const ADMIN_SECTIONS: AdminSection[] = [
           { label: "AD連携", href: "/admin/directory", mock: false },
         ],
       },
+      { label: "PC", items: [{
+            label: "登録した PC",
+            href: "/admin/devices",
+            requires: "desktop_devices_available",
+          }] },
     ],
   },
   {

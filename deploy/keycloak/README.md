@@ -181,6 +181,22 @@ provisioner の資格情報で登録する（`crates/app-gateway/src/oauth.rs` �
 **本番では** `backchannel.logout.url` を実ホスト（BFF の公開 URL）へ差し替えること。
 BFF は Keycloak から到達可能である必要がある（同一ネットワーク or 到達可能な URL）。
 
+## PC の登録（Shiki Desktop）
+
+`device.enabled` の環境では、PC を登録するログインだけが scope に `offline_access` を足す
+（[契約](../../docs/auth/desktop-device-protocol.md)）。新しいクライアントは要らない。満たすべきこと:
+
+- 利用者に `offline_access` ロールがあること（`default-roles-<realm>` に既定で入っている）。無い人は PC を登録できない。
+  ふつうのログインには影響しない。
+- `shiki-web` の optional client scope に `offline_access` があること（既定で入っている）。
+- `offlineSessionIdleTimeout`（管理画面の Offline Session Idle）が 90 日以上であること。既定は 30 日で、短いとその日数で
+  再ログインが要る。`shiki-realm.json` は 90 日にしてある。**realm は初回にしか取り込まれない**ので、動いている環境では
+  管理画面か次のコマンドで変える。
+
+  ```bash
+  kcadm.sh update realms/shiki -s offlineSessionIdleTimeout=7776000
+  ```
+
 ## ログイン画面（Shiki テーマ）とブラウザフロー
 
 ログイン画面は Keycloak のログインテーマ `themes/shiki/login`（FreeMarker・`parent=base`）で

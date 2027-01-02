@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import type { MeResponse } from "@/lib/api";
 import { useMe } from "@/hooks/use-me";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -23,6 +24,7 @@ import {
   sectionFor,
   visibleSections,
   type AdminSection,
+  visibleMenu,
 } from "./admin-nav";
 import { MockBadge } from "./mock-banner";
 
@@ -89,17 +91,19 @@ function Rail({ active, sections }: { active: AdminSection; sections: AdminSecti
 /// 2 列目のプロダクトメニュー（セクション内のページ）。
 function ProductMenu({
   section,
+  me,
   pathname,
   onNavigate,
 }: {
   section: AdminSection;
+  me: MeResponse | null;
   pathname: string;
   onNavigate?: () => void;
 }) {
   if (!section.menu) return null;
   return (
     <div className="flex flex-col gap-0.5 px-2 py-2.5">
-      {section.menu.map((group) => (
+      {visibleMenu(section.menu, me).map((group) => (
         <div key={group.label} className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1.5 pt-3 font-mono text-[11px] tracking-wide text-muted-foreground">
             {group.label}
@@ -134,11 +138,13 @@ function ProductMenu({
 function MobileNav({
   open,
   onOpenChange,
+  me,
   pathname,
   sections,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  me: MeResponse | null;
   pathname: string;
   sections: AdminSection[];
 }) {
@@ -171,7 +177,7 @@ function MobileNav({
                   {s.label}
                   {s.mock ? <MockBadge /> : null}
                 </Link>
-                <ProductMenu section={s} pathname={pathname} onNavigate={close} />
+                <ProductMenu section={s} me={me} pathname={pathname} onNavigate={close} />
               </div>
             );
           })}
@@ -260,7 +266,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <div className="flex h-12 shrink-0 items-center border-b border-sidebar-border px-4 text-sm font-semibold">
             {section.label}
           </div>
-          <ProductMenu section={section} pathname={pathname} />
+          <ProductMenu section={section} me={data} pathname={pathname} />
         </nav>
       ) : null}
       <div className="relative flex min-w-0 flex-1 flex-col">
@@ -307,6 +313,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       <MobileNav
         open={mobileOpen}
         onOpenChange={setMobileOpen}
+        me={data}
         pathname={pathname}
         sections={sections}
       />

@@ -43,6 +43,12 @@ pub enum AccessPolicy {
     /// BFF セッション必須＋**監査閲覧者**（`organization#audit_viewer`・監査ログの検索と書き出し・
     /// #634・標準 30s）。admin とは独立（管理者でない監査担当者も通る）。パスは `/org-audit/*` に限る。
     OrgAuditor,
+    /// Shiki Desktop の鍵の証明だけ（登録・トークンの更新・引換券の引き換え・標準 30s）。`device.enabled` で
+    /// なければルートごと不在。パスは `/device/*` に限る。
+    DeviceKey,
+    /// Shiki Desktop のトークンと鍵の証明（標準 30s）。**登録した PC から呼べるのは、このポリシーのルートだけ**。
+    /// 足すときは、端末に開けてよい機能かを 1 つずつ決める。パスは `/device/*` に限る。
+    Device,
     /// provisioner service account の Bearer JWT 必須（admin プレーン・300s）。
     /// config（provisioner 資格情報＋admin base）が無ければルートごと不在（fail-closed）。
     Provisioner,
@@ -114,6 +120,16 @@ pub fn route_table() -> Vec<RouteDecl> {
         // Public だが、ハンドラ内で logout_token（署名/iss/aud/events/nonce）を検証する。
         r("/auth/backchannel-logout", &["POST"], Public, || {
             post(routes::auth::backchannel_logout)
+        }),
+        // Shiki Desktop のログイン（ブラウザで動く側）。`device.enabled` でなければ配線しない（404）。
+        r("/auth/device/login", &["GET"], Public, || {
+            get(routes::auth::device::device_login)
+        }),
+        r("/auth/device/pending", &["GET"], Public, || {
+            get(routes::auth::device::pending)
+        }),
+        r("/auth/device/confirm", &["POST"], Public, || {
+            post(routes::auth::device::confirm)
         }),
         r("/api-docs/openapi.json", &["GET"], Public, || {
             get(openapi_handler)
@@ -744,6 +760,8 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::org_admin_webhook::org_admin_webhook_route_decls());
     table.extend(routes::org_admin_insights::org_admin_insights_route_decls());
     table.extend(routes::org_audit::org_audit_route_decls());
+    table.extend(routes::device::device_route_decls());
+    table.extend(routes::desktop_devices::desktop_device_route_decls());
     table
 }
 

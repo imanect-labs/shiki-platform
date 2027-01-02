@@ -5271,6 +5271,7 @@ dependencies = [
  "rand 0.8.6",
  "redis",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5283,6 +5284,7 @@ dependencies = [
  "shiki-chat",
  "shiki-collab",
  "shiki-data",
+ "shiki-device",
  "shiki-gui",
  "shiki-http-trace",
  "shiki-llm-gateway",
@@ -5603,6 +5605,34 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "unicode-normalization",
+]
+
+[[package]]
+name = "shiki-device"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "futures",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "rand 0.8.6",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shiki-authz",
+ "shiki-secrets",
+ "shiki-storage",
+ "shiki-testenv",
+ "sqlx",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

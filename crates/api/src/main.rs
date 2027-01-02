@@ -395,6 +395,9 @@ async fn run() -> anyhow::Result<()> {
             Arc::clone(keys),
         ))
     });
+    let devices =
+        api::device::DeviceRuntime::from_config(&config, db.clone(), key_provider.as_ref())
+            .context("PC の登録（device）の配線に失敗")?;
     let state = AppState {
         bug_report,
         insights: Arc::new(api::insights::InsightsService::new(db.clone())),
@@ -440,7 +443,10 @@ async fn run() -> anyhow::Result<()> {
         office,
         docx_composer,
         egress_proxy,
+        devices,
     };
+
+    api::device::watch::spawn(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await

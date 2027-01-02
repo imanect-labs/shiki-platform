@@ -89,6 +89,8 @@ pub const RETENANT_SIDECAR_COMPLETE: &[&str] = &[
     "directory_role",
     // カスタム指示（#900）は本人の行だけで、FGA オブジェクトも索引も持たない。
     "user_custom_instruction",
+    // 組織が PC の登録を許すかの設定。値だけで、外部の状態も封もない（登録した PC そのものは移せない）。
+    "desktop_device_policy",
     // 監査チェーンとテナント台帳は retenant 本体が扱う（監査は旧 tenant_id で検証・docs 参照）。
     "audit_log",
     "audit_cited_chunk",

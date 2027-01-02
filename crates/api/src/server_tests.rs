@@ -148,3 +148,29 @@ fn field_naming_operations_declare_the_structured_403() {
         "共有の付与の 400"
     );
 }
+
+/// 端末専用の入口: パスは `/device/*` に限り、OpenAPI の認証の要件は入口の種類と一致する（トークンのルートは、
+/// トークンと鍵の証明の両方。1 つの要件に並べると「両方」、分けて並べると「どちらか」になる）。
+#[test]
+fn device_routes_declare_their_credentials() {
+    let spec: serde_json::Value =
+        serde_json::from_str(&openapi::openapi_json()).expect("OpenAPI JSON");
+    let mut seen = 0;
+    for decl in route_table() {
+        let expected = match decl.policy {
+            AccessPolicy::Device => serde_json::json!([{"device_token": [], "device_proof": []}]),
+            AccessPolicy::DeviceKey => serde_json::json!([{"device_proof": []}]),
+            _ => {
+                assert!(!decl.path.starts_with("/device/"), "{}", decl.path);
+                continue;
+            }
+        };
+        assert!(decl.path.starts_with("/device/"), "{}", decl.path);
+        for method in decl.methods {
+            seen += 1;
+            let op = &spec["paths"][decl.path][method.to_lowercase()];
+            assert_eq!(op["security"], expected, "{method} {}", decl.path);
+        }
+    }
+    assert_eq!(seen, 5);
+}
