@@ -253,6 +253,39 @@ const TYPE_WORDS: &[&str] = &[
     "INTEGER",
 ];
 
+/// `列` の後に続く `tail` が、リテラルとの比較・`IS NULL`・`IN (…)` などの条件の形か。
+fn is_condition_tail(tail: &[&Token]) -> bool {
+    let word = |n: usize, names: &[&str]| is_word(tail.get(n).copied(), names);
+    let literal = |n: usize| {
+        matches!(
+            tail.get(n),
+            Some(Token::Number(..) | Token::SingleQuotedString(_))
+        )
+    };
+    if let Some(
+        Token::Eq
+        | Token::DoubleEq
+        | Token::Neq
+        | Token::Lt
+        | Token::LtEq
+        | Token::Gt
+        | Token::GtEq,
+    ) = tail.first()
+    {
+        return true;
+    }
+    if word(0, &["IS"]) {
+        return word(
+            1 + usize::from(word(1, &["NOT"])),
+            &["NULL", "TRUE", "FALSE"],
+        );
+    }
+    let n = usize::from(word(0, &["NOT"]));
+    (word(n, &["IN"]) && tail.get(n + 1) == Some(&&Token::LParen))
+        || (word(n, &["LIKE", "ILIKE"]) && literal(n + 1))
+        || (word(n, &["BETWEEN"]) && literal(n + 1) && word(n + 2, &["AND"]) && literal(n + 3))
+}
+
 /// 構造化データの SQL で使う形だけで式を読めているか。読めない構文（`COLLATE`・`OPERATOR(…)`・階乗など）が混じると、
 /// 次に項が来るかを読み違えることがあるので、続く `AND (`・`OR (` の入れ子を予約語と同じ段数までにする。
 fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> bool {
@@ -266,26 +299,15 @@ fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> b
         }
         Token::Word(_) if want => {
             let next = words.get(i + 1).copied();
-            let compared = matches!(
-                next,
-                Some(
-                    Token::Eq
-                        | Token::DoubleEq
-                        | Token::Neq
-                        | Token::Lt
-                        | Token::LtEq
-                        | Token::Gt
-                        | Token::GtEq
-                )
-            );
-            // `NOT like BETWEEN …` は、パーサが `名前 NOT LIKE …` とも読む（`NOT like = 1` は違う）。
+            // `NOT like …` は、パーサが `名前 NOT LIKE …` とも読む。後ろが条件の形なら、そこで読み終わる。
             let negated = prev_wanted
-                && !compared
+                && !is_condition_tail(&words[i + 1..])
                 && is_word(prev, &["NOT"])
                 && is_word(
                     Some(t),
                     &[
-                        "LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR",
+                        "LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR", "IS",
+                        "NOTNULL", "ISNULL", "AND", "OR", "XOR", "COLLATE", "DIV", "OVERLAPS",
                     ],
                 );
             !(negated
