@@ -37,3 +37,28 @@ pub fn fill_sentence(form: &str, from: &str, to: &str) -> Option<String> {
     let (from, to) = (quoted(from), quoted(to));
     Some(format!("{before}{from}{between}{to}{after}"))
 }
+
+/// 線の上の文の中の印 `{from}`・`{to}` を、その線の始点・終点の箱の名前（「」で囲む）に替える。
+///
+/// 替えるのは印だけで、何回あってもよく、順も問わない。印の無い「始点」「終点」は、「終点駅」のような語の一部か
+/// どうかを文字からは決められないので、変えない。名前に印と同じ字があっても、もう一度替えることは無い。
+pub(crate) fn fill_marks(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(after) = rest.strip_prefix(FROM) {
+            out.push_str(&quoted(from));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(TO) {
+            out.push_str(&quoted(to));
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::form;
 use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
-use crate::model::{Diagram, Evidence};
-use crate::sentence::{fill_sentence, is_form};
+use crate::model::{Diagram, Evidence, Node};
+use crate::sentence::{fill_marks, fill_sentence, is_form};
 use crate::text::{clean, is_blank, is_id, shown};
 
 /// 中身の検査の部品。
@@ -373,7 +373,62 @@ pub struct EdgeSentence<'d> {
     pub text: String,
 }
 
+/// 線 1 本の、線の上に描く文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeText<'d> {
+    pub edge_id: &'d str,
+    /// 空なら、描く文字は無い。
+    pub text: String,
+}
+
 impl CheckedDiagram {
+    /// 線と箱を選んで、小さい図を作る。参照がつながったままになるよう、枠と別名の候補も合わせる。
+    pub(crate) fn keep(&self, node: impl Fn(&str) -> bool, edge: impl Fn(usize) -> bool) -> Self {
+        // 根拠は長いことがあるので、残すものだけを写す。
+        let d = &self.0;
+        let nodes: Vec<Node> = d.nodes.iter().filter(|n| node(&n.id)).cloned().collect();
+        let used = |id: &str| nodes.iter().any(|n| n.group.as_deref() == Some(id));
+        Self(Diagram {
+            groups: d.groups.iter().filter(|g| used(&g.id)).cloned().collect(),
+            edges: d
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| edge(*i) && node(&e.from) && node(&e.to))
+                .map(|(_, e)| e.clone())
+                .collect(),
+            alias_candidates: d
+                .alias_candidates
+                .iter()
+                .filter(|a| node(&a.first) && node(&a.second))
+                .cloned()
+                .collect(),
+            nodes,
+        })
+    }
+
+    fn names(&self) -> BTreeMap<&str, &str> {
+        let nodes = self.0.nodes.iter();
+        nodes.map(|n| (n.id.as_str(), n.name.as_str())).collect()
+    }
+
+    /// 全部の線の、線の上に描く文字（線の順）。大きさを測るのも描くのも、これを使う。
+    ///
+    /// 文の中の印 `{from}`・`{to}` を、その線の始点・終点の箱の名前（「」で囲む）に替える。印の無い「始点」「終点」は
+    /// 変えない（AI には、使わないよう項目の説明で伝えている）。
+    pub fn edge_texts(&self) -> Vec<EdgeText<'_>> {
+        let names = self.names();
+        let name = |id: &str| names.get(id).copied().unwrap_or_default();
+        self.0
+            .edges
+            .iter()
+            .map(|e| EdgeText {
+                edge_id: &e.id,
+                text: fill_marks(&e.text, name(&e.from), name(&e.to)),
+            })
+            .collect()
+    }
+
     pub fn diagram(&self) -> &Diagram {
         &self.0
     }
@@ -385,12 +440,7 @@ impl CheckedDiagram {
     /// 全部の線を 1 文にする（線の順）。形は [`fill_sentence`]。
     /// 向きの取り違えを、人がこの文で確かめる。
     pub fn sentences(&self) -> Vec<EdgeSentence<'_>> {
-        let names: BTreeMap<&str, &str> = self
-            .0
-            .nodes
-            .iter()
-            .map(|n| (n.id.as_str(), n.name.as_str()))
-            .collect();
+        let names = self.names();
         // 参照と 1 文の形は検査済みなので、落ちる線は無い。
         self.0
             .edges
