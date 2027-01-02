@@ -163,8 +163,19 @@ impl ShareAudit {
             .bind(self.node_id)
             .bind(self.target.local_subject())
             .bind(self.role.relation().as_str())
-            .execute(conn)
+            .execute(&mut *conn)
             .await?;
+        // 相手が中を編集できるかが変わる（閲覧だけの付け外しは変えない）。
+        if self.role == ShareRole::Editor {
+            folder_change_record::touch_access(
+                conn,
+                ctx.tenant_id(),
+                ctx.org(),
+                self.node_id,
+                &self.target.local_subject(),
+            )
+            .await?;
+        }
         Ok(())
     }
 

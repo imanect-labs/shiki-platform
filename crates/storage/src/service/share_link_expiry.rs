@@ -203,7 +203,9 @@ impl StorageService {
         // ③ 実際に失効したリンクの per-user タプルだけを参照カウントして剥奪する。
         for link_id in &revoked {
             if let Err(e) = self
-                .reconcile_user_grants_for_link(&mut tx, ns, obj, *link_id, node_id, tenant_id, now)
+                .reconcile_user_grants_for_link(
+                    &mut tx, ns, obj, *link_id, node_id, tenant_id, org, now,
+                )
                 .await
             {
                 self.compensate_broad(obj, &added).await;

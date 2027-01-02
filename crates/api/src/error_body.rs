@@ -241,6 +241,32 @@ impl PurgeRefusalBody {
     }
 }
 
+/// 構造化 410（フォルダの変更の続きの位置が使えない）。期限切れか、読めないか、別の人のものかは分けない。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ResyncRequiredBody {
+    /// 常に 410。
+    pub status: u16,
+    pub title: String,
+    /// `resync_required`。`cursor` を付けずに、全件一覧から取り直す。
+    pub code: String,
+}
+
+impl ResyncRequiredBody {
+    pub fn new() -> Self {
+        ResyncRequiredBody {
+            status: 410,
+            title: "この位置からは続けられません。cursor を付けずに取り直してください".into(),
+            code: "resync_required".into(),
+        }
+    }
+}
+
+impl Default for ResyncRequiredBody {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 構造化 413（本文が上限を超えた・一括取込の `import_too_large`）。
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PayloadTooLargeBody {

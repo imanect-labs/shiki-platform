@@ -425,3 +425,41 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
 `174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
 （`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
+
+## 9. フォルダの差分の API と、DB の復旧（migration 0182）
+
+`GET /folders/{id}/changes` の cursor は、DB を前の時点に戻すと使えなくなる（間の変更が分からないので、410 で全件一覧から
+取り直させる）。cursor には DB の系譜（クラスタの識別子・タイムライン・`folder_change` の OID と注釈）が入っていて、PITR・
+予備機への切り替え・ダンプからの復元では自動で変わる。
+そのときは、読んでいる全員が一斉に全件一覧を取り直す（OpenFGA への問い合わせが、読んでいる人数と件数に比例して増える）。
+
+**ディスクやボリュームのスナップショットをそのまま戻したときだけは、系譜が変わらない。** 利用者の接続を受ける前に、
+表の所有者（migration のロール）で注釈を書き換える。すべての cursor が 410 になる。
+
+```sql
+COMMENT ON TABLE folder_change IS 'スナップショットから復旧: <日時>';
+```
+
+### 初めて読むフォルダの一覧が始まらないとき
+
+登録より前からドライブの表に書いているトランザクションが終わるまで、一覧は空のまま待つ（応答に `retry_after_secs` が入る）。
+待ちが 1 回の呼び出しで終わらなければ、サーバーが warn ログを出し、`storage.folder_changes.start_waits` が増える。
+続くなら、書いたまま終わらないトランザクションを探す（経過時間を見るには superuser か `pg_monitor` が要る）。
+
+```sql
+SELECT a.pid, a.application_name, a.state, now() - a.xact_start AS age
+  FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+ WHERE l.locktype = 'relation' AND l.mode = 'RowExclusiveLock'
+   AND l.relation IN ('node'::regclass, 'node_closure'::regclass, 'folder_change'::regclass)
+ GROUP BY 1, 2, 3, 4 ORDER BY age DESC;
+```
+
+### 大きさと登録の数
+
+`folder_change` は同じ行を何度も更新するので、`autovacuum_vacuum_scale_factor` を 0.05 にしてある。登録（差分を読まれている
+フォルダ）が増えるほど、その下への書き込みで残す行が増える。
+
+```sql
+SELECT relname, n_live_tup, n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE relname LIKE 'folder_change%';
+SELECT tenant_id, count(*) FROM folder_change_scope GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
+```

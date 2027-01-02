@@ -421,6 +421,96 @@ async fn delete_revokes_all_shares() {
     assert!(left[0].starts_with("owner#"), "{left:?}");
 }
 
+/// 会話の作業フォルダがほかのフォルダの中にあるとき、編集の共有の付け外しは、フォルダの変更の記録に相手つきで残る
+/// （作業フォルダの editor は StorageService の共有を通らないので、ここで残さないと「編集できるか」の変化が届かない）。
+#[tokio::test]
+async fn workspace_editor_changes_are_noted_for_the_enclosing_folder() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool).await;
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "作業のある会話", false, None, None)
+        .await
+        .unwrap();
+    let (outer, work) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for (id, parent) in [(outer, None), (work, Some(outer))] {
+        sqlx::query(
+            "INSERT INTO node (id, org, tenant_id, kind, name, parent_id, created_by, updated_by) \
+             VALUES ($1, $2, $3, 'folder', $1::text, $4, 'alice', 'alice')",
+        )
+        .bind(id)
+        .bind(c.org())
+        .bind(&tenant)
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO node_closure (tenant_id, org, ancestor, descendant, depth) \
+         VALUES ($1, $2, $3, $3, 0), ($1, $2, $4, $4, 0), ($1, $2, $3, $4, 1)",
+    )
+    .bind(&tenant)
+    .bind(c.org())
+    .bind(outer)
+    .bind(work)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE thread SET workspace_folder_id = $1 WHERE id = $2 AND tenant_id = $3")
+        .bind(work)
+        .bind(thread.id)
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let take = || async {
+        sqlx::query_scalar::<_, String>(
+            "DELETE FROM folder_change \
+             WHERE tenant_id = $1 AND folder_id = $2 AND node_id = $3 AND subject <> '' \
+             RETURNING subject",
+        )
+        .bind(&tenant)
+        .bind(outer)
+        .bind(work)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let carol = ShareTarget::User { id: "carol".into() };
+    let role = ThreadRole::Editor;
+    // 差分を読まれていないフォルダの分は書かない。
+    store
+        .share_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    store
+        .unshare_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    assert!(take().await.is_empty());
+    sqlx::query(
+        "INSERT INTO folder_change_scope (tenant_id, org, folder_id, ready) VALUES ($1, $2, $3, true)",
+    )
+    .bind(&tenant)
+    .bind(c.org())
+    .bind(outer)
+    .execute(&pool)
+    .await
+    .unwrap();
+    store
+        .share_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    assert_eq!(take().await, ["user:carol"]);
+    store
+        .unshare_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    assert_eq!(take().await, ["user:carol"]);
+}
+
 /// ピン留めは上限まで。上限に達したら新しく付けられず、付け直し・外すことはできる。
 #[tokio::test]
 async fn pin_limit_is_enforced() {

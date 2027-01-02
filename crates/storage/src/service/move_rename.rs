@@ -307,6 +307,20 @@ impl StorageService {
             .execute(&mut *tx)
             .await?;
         }
+        // 親のタプルは確定の後に付く。差分を読む側が、付いたのを確かめてから先へ進めるよう、移動と一緒に残す。親が
+        // 変わらないのは、同じ移動のやり直しでタプルを直すとき（中の行は変わらないので、出し直させる）。
+        if parent_changed {
+            folder_change_record::touch_barrier(&mut tx, ctx, node_id).await?;
+        } else if new_parent.is_some() {
+            folder_change_record::touch_access(
+                &mut tx,
+                ctx.tenant_id(),
+                ctx.org(),
+                node_id,
+                folder_change_record::MOVED_SUBJECT,
+            )
+            .await?;
+        }
         audit::record_on(
             &mut tx,
             ctx,
@@ -373,6 +387,8 @@ impl StorageService {
             pool: self.db.clone(),
             slot,
             slots: Arc::clone(&self.parent_swaps),
+            noted: parent_changed,
+            granted: false,
         };
         run_to_end(parents.commit(self.authz.clone(), tx)).await?;
         row_to_node(row).map(Some)
@@ -523,6 +539,10 @@ struct ParentSwap {
     slot: Option<OwnedSemaphorePermit>,
     /// 並行数の枠（改名の後の付け直しと、付与のやり直しで、DB の接続を取る前に取る）。
     slots: Arc<Semaphore>,
+    /// 差分を読む側への印を、移動と同じ Tx で残してある（付け直しで残さなくてよい）。
+    noted: bool,
+    /// 親のタプルを新しく付けた（付いたか分からない失敗を含む）。
+    granted: bool,
 }
 
 /// 並行数の枠を取る。枠は閉じないので待つだけ（閉じていたら `None` で、絞らずに進む）。
@@ -556,6 +576,8 @@ impl ParentSwap {
             // 失われて確定していることもあるので、旧親を決め打ちせず DB の今の親に合わせる。DB を読めないままなら
             // 付けない（余分な権限を残すより、足りない側で終える）。
             if self.old.is_some() {
+                // 移動と一緒に残した印は、確定しなかったので無い。
+                self.noted = false;
                 let _ = self.ensure_current_parent(authz.as_ref()).await;
             }
             return Err(StorageError::from(e));
@@ -601,7 +623,7 @@ impl ParentSwap {
     /// 改名・送り直しで外れる。
     ///
     /// DB の接続と行のロックを持ったまま OpenFGA を待つので、呼ぶ側が先に並行数の枠を取っておく。
-    async fn write_current_parent(&self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
+    async fn write_current_parent(&mut self, authz: &dyn AuthzClient) -> Result<(), StorageError> {
         let tenant = TenantId::parse(self.ctx.tenant_id())
             .map_err(|e| StorageError::Invalid(e.to_string()))?;
         let mut tx = crate::db_tenant::begin_tenant_tx(&self.pool, &tenant).await?;
@@ -637,9 +659,23 @@ impl ParentSwap {
             }
         }
         if let Some(current) = &current {
-            authz
+            let written = authz
                 .write_tuple(current, Relation::Parent, &self.object)
+                .await;
+            self.granted |= !matches!(written, Ok(false));
+            written?;
+            // 無かったタプルを付け直した（改名などでの修復・確定しなかった移動の戻し）。その間に「見えない」
+            // 「編集できない」と読んだ人がいれば、その下を出し直させる。
+            if self.granted && !self.noted {
+                folder_change_record::touch_access(
+                    &mut tx,
+                    self.ctx.tenant_id(),
+                    self.ctx.org(),
+                    self.node_id,
+                    folder_change_record::MOVED_SUBJECT,
+                )
                 .await?;
+            }
         }
         tx.commit().await?;
         Ok(())

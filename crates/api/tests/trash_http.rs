@@ -12,6 +12,9 @@
 //! - `PUT /admin/tenants/{tenant_id}/trash-retention` のハンドラ: 範囲・省略・桁溢れは 400、無いテナントは 404、
 //!   設定と監査が残る（ルートの登録と provisioner の認可は `server_tests`・`auth_flow` が確かめる）。
 //!
+//! 同じ道具立てで、フォルダの中の変更の口（`GET /folders/{id}/changes`）も通す: 応答の形・続きの位置が本人とフォルダと
+//! テナントに束ねられていること・404 / 410 / 429。中身の正しさは `crates/storage/tests/folder_changes_it.rs` が見る。
+//!
 //! テストごとに別のテナント・組織・OpenFGA のストアを使う（ほかのテストのゴミ箱・保持期間と混ざらない）。
 //! `STORAGE_TEST_DATABASE_URL` と `OPENFGA_TEST_URL` が無ければスキップ（`SHIKI_REQUIRE_IT=1` なら失敗）。
 
@@ -767,6 +770,133 @@ async fn admin_trash_retention_handler_validates_and_records() {
         Err(ApiError::BadRequest(_)) => {}
         other => panic!("使えない文字: {other:?}"),
     }
+}
+
+/// フォルダの中の変更を、ルータを通して確かめる。
+#[tokio::test]
+async fn folder_changes_route_binds_the_position_to_person_folder_and_tenant() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let folder = |name: &'static str| {
+        let (env, alice) = (&env, &alice);
+        async move {
+            env.storage
+                .create_folder(alice, None, name, None)
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let (dir, other) = (folder("同期").await, folder("別").await);
+    let bob = ShareTarget::User { id: "bob".into() };
+    for d in [dir, other] {
+        env.storage
+            .share_node(&alice, d, &bob, ShareRole::Viewer, None)
+            .await
+            .unwrap();
+    }
+    let file = env.write("alice", Some(dir), "a.txt").await;
+    let get = |user: &'static str, id: Uuid, cursor: Option<String>| {
+        let q = cursor.map_or_else(String::new, |c| format!("?cursor={c}"));
+        env.send(env.req(
+            "GET",
+            user,
+            &format!("/folders/{id}/changes{q}"),
+            None,
+            false,
+        ))
+    };
+    let next = |body: &Value| Some(body["next_cursor"].as_str().unwrap().to_owned());
+
+    // 全件一覧 → 続き。
+    let (status, mut first) = get("bob", dir, None).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    // ほかのテストがドライブに書いている間は、空の応答で待たされることがある。
+    for _ in 0..30 {
+        if first["retry_after_secs"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first = get("bob", dir, next(&first)).await.1;
+    }
+    assert_eq!(first["listing"], true);
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first["folder"]["name"], "同期");
+    assert_eq!(first["folder"]["can_edit"], false);
+    let entry = &first["entries"][0];
+    assert_eq!(entry["change"], "changed");
+    assert_eq!(entry["id"], file.to_string());
+    assert_eq!(entry["kind"], "file");
+    assert_eq!(entry["state"]["name"], "a.txt");
+    assert_eq!(entry["state"]["parent_id"], dir.to_string());
+    assert_eq!(entry["state"]["can_edit"], false);
+    assert_eq!(entry["state"]["sha256"].as_str().unwrap().len(), 64);
+    let (_, done) = get("bob", dir, next(&first)).await;
+    assert_eq!(done["has_more"], false);
+    assert_eq!(done["entries"], json!([]));
+    env.storage
+        .soft_delete_file(&alice, file, None)
+        .await
+        .unwrap();
+    let (_, page) = get("bob", dir, next(&done)).await;
+    assert_eq!(
+        page["entries"],
+        json!([{ "change": "trashed", "id": file, "kind": "file", "state": null }])
+    );
+
+    // 別の人・別のフォルダ・別のテナント・壊れた位置は、理由を分けずに 410。
+    let mine = next(&page).unwrap();
+    let foreign = env
+        .state
+        .data
+        .seal_list_cursor(
+            data::ListCursorKind::DriveChanges,
+            "another-tenant",
+            &format!("{dir}:{}", env.ctx("bob").subject().as_str()),
+            r#"{"at":0,"seq":0,"access":"editor","walk":null}"#,
+        )
+        .unwrap();
+    for (user, id, cursor) in [
+        ("alice", dir, mine.clone()),
+        ("bob", other, mine.clone()),
+        ("bob", dir, foreign),
+        ("bob", dir, "x".into()),
+        ("bob", dir, String::new()),
+    ] {
+        let (status, body) = get(user, id, Some(cursor)).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        assert_eq!(body["code"], "resync_required");
+    }
+
+    // 共有を外した直後は、無いフォルダと同じ 404（使えない位置でも同じ）。
+    env.storage
+        .unshare_node(&alice, dir, &bob, ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    let missing = get("bob", Uuid::new_v4(), None).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    for cursor in [None, Some(mine), Some("x".into())] {
+        assert_eq!(get("bob", dir, cursor).await, missing);
+    }
+
+    // 呼びすぎは 429 で、待つ秒数が付く。
+    let mut limited = None;
+    for _ in 0..200 {
+        let r = env.req(
+            "GET",
+            "bob",
+            &format!("/folders/{dir}/changes"),
+            None,
+            false,
+        );
+        let resp = env.app.clone().oneshot(r).await.unwrap();
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            limited = Some(resp);
+            break;
+        }
+    }
+    let limited = limited.expect("上限に届く");
+    assert!(limited.headers().contains_key("retry-after"));
 }
 
 #[allow(clippy::too_many_arguments)]

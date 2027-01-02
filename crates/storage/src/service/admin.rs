@@ -269,6 +269,10 @@ impl StorageService {
                 let tables = crate::tenant_scope::tenant_scoped_tables(&self.db).await?;
                 let int_tables = crate::tenant_scope::tenant_int_scoped_tables(&self.db).await?;
                 let mut tx = self.db.begin().await?;
+                // 消した closure の行から、変更の記録を作り直さない（migration 0182 のトリガー）。
+                sqlx::query("SELECT pg_catalog.set_config('shiki.folder_change', 'off', true)")
+                    .execute(&mut *tx)
+                    .await?;
                 let mut rows_deleted: u64 = 0;
                 // 実際に消したテーブル数はループで数える（CodeRabbit）。`tables.len() - RETAINED.len()` は
                 // 「保持対象が必ず導出集合に含まれる」前提に依存し、改名や保持対象の追加で usize が

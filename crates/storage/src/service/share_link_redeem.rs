@@ -139,6 +139,17 @@ impl StorageService {
                         .await);
                 }
 
+                if l.role == ShareRole::Editor {
+                    folder_change_record::touch_access(
+                        &mut tx,
+                        ctx.tenant_id(),
+                        ctx.org(),
+                        c.node_id,
+                        &format!("user:{}", ctx.principal().id),
+                    )
+                    .await?;
+                }
+
                 audit::record_on(
             &mut tx,
             ctx,

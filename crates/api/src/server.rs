@@ -174,6 +174,9 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/folders/{id}/restore", &["POST"], Session, || {
             post(routes::folders::restore_folder)
         }),
+        r("/folders/{id}/changes", &["GET"], Session, || {
+            get(routes::folder_changes::folder_changes)
+        }),
         r("/nodes", &["GET"], Session, || {
             get(routes::folders::list_children)
         }),

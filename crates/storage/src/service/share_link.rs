@@ -305,6 +305,7 @@ impl StorageService {
                         link_id,
                         node_id,
                         ctx.tenant_id(),
+                        ctx.org(),
                         Utc::now(),
                     )
                     .await

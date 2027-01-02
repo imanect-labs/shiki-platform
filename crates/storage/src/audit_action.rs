@@ -257,6 +257,7 @@ audit_actions! {
     FileWriteWorkspace = "file.write.workspace", "作業フォルダに書き込み（権限確認）", File;
     FileWriteWorkspaceCreate = "file.write.workspace.create", "作業フォルダにファイルを作成", File;
     FileWriteWorkspaceUpdate = "file.write.workspace.update", "作業フォルダのファイルを更新", File;
+    FolderChangesList = "folder.changes.list", "フォルダの変更の取得", Folder;
     FolderChildrenList = "folder.children.list", "フォルダの中身の一覧", Folder;
     FolderCreate = "folder.create", "フォルダを作成", Folder;
     FolderDelete = "folder.delete", "フォルダを削除", Folder;
