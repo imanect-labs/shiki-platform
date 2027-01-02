@@ -107,6 +107,12 @@ impl AuditRecorder {
         entry: AuditEntry<'_>,
         limit: Duration,
     ) -> Result<(), StorageError> {
+        // 1 ミリ秒に満たなければ始めない（DB の `lock_timeout` は 0 だと無制限になる）。
+        if limit.as_millis() == 0 {
+            return Err(StorageError::Integrity(
+                "監査を書く時間が残っていません".into(),
+            ));
+        }
         // 待ちを DB の側でも打ち切る（こちらだけが諦めると、接続がロックを待ったまま残る）。
         let write = self.record_in_own_tx(ctx, entry, Chain::Yes, Some(limit));
         tokio::time::timeout(limit, write)

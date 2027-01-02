@@ -432,6 +432,10 @@ async fn inventory_retries_when_the_audit_cannot_be_written() {
     .execute(&mut *other)
     .await
     .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
     assert!(failing.inventory(&tenant).await.is_err(), "登録の行で待つ");
     let waiting = {
         let (store, tenant) = (
@@ -440,7 +444,7 @@ async fn inventory_retries_when_the_audit_cannot_be_written() {
         );
         tokio::spawn(async move { store.inventory(&tenant).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    wait_until_blocked_by(&pool, holder_pid).await;
     let free = sqlx::query(
         "SELECT 1 FROM workflow_delegation WHERE tenant_id = $1 AND workflow_id = $2 \
          FOR UPDATE NOWAIT",
@@ -464,6 +468,24 @@ async fn inventory_retries_when_the_audit_cannot_be_written() {
         "{admission:?}"
     );
     assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
+}
+
+/// `holder` の接続が持つロックを、ほかの接続が待ち始めるまで待つ。
+async fn wait_until_blocked_by(pool: &PgPool, holder: i32) {
+    for _ in 0..200 {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("登録の行のロックを待つ接続が現れない");
 }
 
 /// 台帳行の `object_ref` を他テナントの object へ書き換える（破損・改竄の再現）。

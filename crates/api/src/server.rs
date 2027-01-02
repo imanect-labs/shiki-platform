@@ -20,7 +20,7 @@ mod build;
 mod http_util;
 pub(crate) mod rejection;
 pub use audit_check::OnMissing;
-pub use build::{build_router, build_router_with};
+pub use build::{build_router, build_router_with, STANDARD_TIMEOUT};
 
 use crate::{health, openapi, routes, state::AppState};
 

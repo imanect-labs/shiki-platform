@@ -101,6 +101,8 @@ pub const RETENANT_SIDECAR_COMPLETE: &[&str] = &[
     // 配置レジストリ（tenant_int / pool）は外部状態を持たない。tenant_id ごと付け替えれば
     // 内部整数キーが新 tenant_id へ移り、data_record 等の tenant_int と整合したままになる。
     "tenant_placement",
+    // 履歴の掃除の、監査に残す前の件数の控え。外部状態を持たない。移した先で次の掃除が監査に残す。
+    "workflow_gc_unaudited",
 ];
 
 /// 副産物を移送できないサブシステムに行があれば、拒否理由を返す（`None` なら移行してよい）。

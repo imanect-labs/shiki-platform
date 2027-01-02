@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::{
     error::ApiError,
-    extract::{AuthContextExt, SessionAccessToken, TraceIdExt},
+    extract::{AuthContextExt, DeadlineExt, SessionAccessToken, TraceIdExt},
     keycloak_account::{KcCredentialContainer, KcDevice, KeycloakAccount, KeycloakAccountError},
     state::AppState,
 };
@@ -151,6 +151,7 @@ pub async fn sign_out_other_sessions(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
+    deadline: DeadlineExt,
     SessionAccessToken(token): SessionAccessToken,
 ) -> Result<StatusCode, ApiError> {
     KeycloakAccount::new(&state.http, &state.config.auth, &token)
@@ -159,7 +160,8 @@ pub async fn sign_out_other_sessions(
         .map_err(account_error)?;
     let user = ctx.principal().id.as_str();
     let action = AuditAction::MeSessionSignOutOthers;
-    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref()).await;
+    let limit = deadline.wait_up_to(SIGN_OUT_AUDIT_LIMIT);
+    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref(), limit).await;
     tracing::info!(user = %ctx.principal().id, "他の全セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -182,6 +184,7 @@ pub async fn sign_out_session(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
+    deadline: DeadlineExt,
     SessionAccessToken(token): SessionAccessToken,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -194,12 +197,22 @@ pub async fn sign_out_session(
         .await
         .map_err(account_error)?;
     let action = AuditAction::MeSessionSignOut;
-    record_sign_out(&state, &ctx, action, "session", &id, trace.as_deref()).await;
+    let limit = deadline.wait_up_to(SIGN_OUT_AUDIT_LIMIT);
+    record_sign_out(
+        &state,
+        &ctx,
+        action,
+        "session",
+        &id,
+        trace.as_deref(),
+        limit,
+    )
+    .await;
     tracing::info!(user = %ctx.principal().id, session = %id, "セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// ログアウトの監査を待つ上限（標準のタイムアウト 30 秒より十分短く。過ぎたら記録の漏れとして報告する）。
+/// ログアウトの監査を待つ上限。リクエストの期限が近ければ、さらに短くする。過ぎたら記録の漏れとして報告する。
 const SIGN_OUT_AUDIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// ログアウトさせたことを監査に残す。セッションは Keycloak にあり同じ Tx に乗らないので、成功を見届けてから書く。
@@ -213,6 +226,7 @@ async fn record_sign_out(
     object_type: &str,
     object_id: &str,
     trace_id: Option<&str>,
+    limit: std::time::Duration,
 ) {
     let entry = AuditEntry {
         action,
@@ -222,11 +236,7 @@ async fn record_sign_out(
         trace_id,
         metadata: serde_json::json!({}),
     };
-    if let Err(e) = state
-        .audit
-        .record_chained_within(ctx, entry, SIGN_OUT_AUDIT_LIMIT)
-        .await
-    {
+    if let Err(e) = state.audit.record_chained_within(ctx, entry, limit).await {
         tracing::error!(error = %e, "ログアウトの監査を書けない");
     }
 }

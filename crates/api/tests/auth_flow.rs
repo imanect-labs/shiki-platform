@@ -2020,6 +2020,14 @@ async fn backchannel_logout_rejects_missing_jti() {
 /// token / JWKS に加えて Account REST（credentials・sessions）を返すモック IdP。
 /// 受けた Account API 呼び出しを `"METHOD path?query auth"` 形式で `calls` に記録する。
 async fn spawn_idp_with_account(calls: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+    spawn_idp_with_slow_sign_out(calls, std::time::Duration::ZERO).await
+}
+
+/// [`spawn_idp_with_account`] の、セッションの失効に `delay` だけかかる版。
+async fn spawn_idp_with_slow_sign_out(
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+    delay: std::time::Duration,
+) -> String {
     use axum::{
         extract::{OriginalUri, Request as AxRequest},
         routing::{any, get, post},
@@ -2054,6 +2062,9 @@ async fn spawn_idp_with_account(calls: Arc<std::sync::Mutex<Vec<String>>>) -> St
                 .unwrap_or_else(|| req.uri().clone());
             let line = format!("{} {} {auth}", req.method(), uri);
             calls.lock().unwrap().push(line);
+            if req.method() == Method::DELETE {
+                tokio::time::sleep(delay).await;
+            }
             let path = uri.path().to_string();
             if path.ends_with("/account/credentials") {
                 return Json(serde_json::json!([
@@ -2297,6 +2308,7 @@ async fn sign_out_that_cannot_be_audited_is_reported_as_missing() {
 mod isolated_db;
 
 /// 監査のチェーンのロックが空かなくても、本番のビルドの動きでは期限内に 204 を返し、漏れを error のログに残す。
+/// 失効に時間がかかり、リクエストの期限が監査の待ちの上限より近いときも同じ。
 #[tokio::test]
 async fn sign_out_succeeds_in_time_when_the_audit_is_blocked() {
     // ロックを握る間、同じ組織の監査を書くほかのテストを待たせないよう、専用の DB を使う。
@@ -2304,12 +2316,18 @@ async fn sign_out_succeeds_in_time_when_the_audit_is_blocked() {
         return;
     };
     let pool = sqlx::PgPool::connect(db.url()).await.unwrap();
-    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let idp = spawn_idp_with_account(calls).await;
-    let mut config = config_with(&idp, vec![]);
-    config.database.url = db.url().to_string();
-    let app = api::build_router_with(state_with(config), api::OnMissing::Report);
-    let (session, csrf) = establish_session(app.clone()).await;
+    let secs = std::time::Duration::from_secs;
+    // (失効にかかる時間, リクエストの期限)。2 つ目は失効の後に 3 秒しか残らず、監査の待ちの上限（5 秒）に届かない。
+    let mut cases = Vec::new();
+    for (delay, timeout) in [(secs(0), api::STANDARD_TIMEOUT), (secs(3), secs(6))] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let idp = spawn_idp_with_slow_sign_out(calls, delay).await;
+        let mut config = config_with(&idp, vec![]);
+        config.database.url = db.url().to_string();
+        let app = api::build_router_with(state_with(config), api::OnMissing::Report, timeout);
+        let (session, csrf) = establish_session(app.clone()).await;
+        cases.push((app, session, csrf));
+    }
     // このテストの利用者のチェーン（ログインの監査と同じ）のロックを握る。
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:default|acme', 0))")
@@ -2325,15 +2343,21 @@ async fn sign_out_succeeds_in_time_when_the_audit_is_blocked() {
             .finish(),
     );
     let one = "/me/sessions/4a08901a-ab06-4096-87bb-2d90fc30c148";
-    for uri in [one, "/me/sessions"] {
-        let resp = send(app.clone(), Method::DELETE, uri, &session, Some(&csrf)).await;
-        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{uri}");
+    for (app, session, csrf) in &cases {
+        for uri in [one, "/me/sessions"] {
+            let resp = send(app.clone(), Method::DELETE, uri, session, Some(csrf)).await;
+            assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{uri}");
+        }
     }
     drop(guard);
     holder.rollback().await.unwrap();
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     for action in ["me.session.sign_out）", "me.session.sign_out_others）"] {
-        assert!(logs.contains(action), "{action}: {logs}");
+        assert_eq!(
+            logs.matches(action).count(),
+            cases.len(),
+            "{action}: {logs}"
+        );
     }
 }
 

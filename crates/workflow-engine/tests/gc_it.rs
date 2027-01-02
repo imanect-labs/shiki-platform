@@ -269,6 +269,42 @@ async fn unaudited_counts_of_a_removed_tenant_are_recorded() {
     assert_eq!(by_days, json!([2, 3]));
 }
 
+/// 監査に残す前の控えだけが残るテナントは移行でき、控えた件数は移した先の監査に残る。
+#[tokio::test]
+async fn unaudited_counts_move_with_the_tenant() {
+    use storage::tenant_scope::{
+        count_tenant_rows, rename_tenant_rows, sidecar_migration_blocker, tenant_scoped_tables,
+    };
+    let Some(pool) = setup().await else { return };
+    let from = create_tenant(&pool, 90).await;
+    let to = format!("t-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO workflow_gc_unaudited (tenant_id, org, retention_days, runs) \
+         VALUES ($1, 'org', 7, 2)",
+    )
+    .bind(&from)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let tables = tenant_scoped_tables(&pool).await.unwrap();
+    let counts = count_tenant_rows(&pool, &tables, &from).await.unwrap();
+    assert!(counts.contains(&("workflow_gc_unaudited".to_string(), 1)));
+    assert_eq!(sidecar_migration_blocker(&counts), None);
+    let mut tx = pool.begin().await.unwrap();
+    rename_tenant_rows(&mut tx, &tables, &from, &to)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let store = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
+    store.purge_tenant_history(&to).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &to).await,
+        vec![("system:workflow-retention".to_string(), 2, 7)]
+    );
+}
+
 #[tokio::test]
 async fn expired_terminal_run_is_purged_with_children() {
     let Some(pool) = setup().await else { return };
