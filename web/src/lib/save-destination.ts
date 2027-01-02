@@ -1,6 +1,7 @@
 /// ファイルを作る・上げる API へ、保存先を付けて送る。
 
-import { apiFetch } from "./api";
+import { apiFetch, csrfToken } from "./api";
+import { storageScopeGeneration } from "./user-storage";
 
 /// 保存先にドライブのトップを選んだことを表す `parent_id`。作成・アップロードの API では、`null` と省略は「指定なし」
 /// になるので、トップと決まっているときはこれを送る（一覧・移動・フォルダの作成では、トップは従来どおり `null`）。
@@ -11,6 +12,9 @@ export const DRIVE_TOP = "root";
 /// `DRIVE_TOP` を知らない前の版のサーバー（更新・切り戻しの途中）は、本文を読む段階で「UUID の形でない」と 400 で断り、
 /// 何も作らない。その版では `null` がトップなので、`null` で送り直す。今の版のサーバーは `DRIVE_TOP` を UUID の誤りに
 /// しないので、送り直さない。
+///
+/// 送り直すのは、最初に送ったときと同じログインの間だけ。応答を待つ間に別のタブでログインし直していると、次の人の
+/// ドライブに作ってしまうので、中止する（世代はログアウトで進み、CSRF トークンはログインごとに変わる）。
 export async function postToDestination(
   path: string,
   body: { parent_id: string | null } & Record<string, unknown>,
@@ -21,6 +25,8 @@ export async function postToDestination(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(b),
     });
+  const startedAt = storageScopeGeneration();
+  const token = csrfToken();
   const res = await send(body);
   if (body.parent_id !== DRIVE_TOP || res.status !== 400) return res;
   const error = (await res
@@ -28,5 +34,10 @@ export async function postToDestination(
     .json()
     .catch(() => null)) as { code?: string; message?: string } | null;
   const unknownTop = error?.code === "invalid_input" && error.message?.includes("UUID");
-  return unknownTop ? send({ ...body, parent_id: null }) : res;
+  if (!unknownTop) return res;
+  // 確かめてから送るまでに待ちを挟まない（間にログインが変わる隙を作らない）。
+  if (storageScopeGeneration() !== startedAt || csrfToken() !== token) {
+    throw new Error("ログイン状態が変わったため保存を中止しました");
+  }
+  return send({ ...body, parent_id: null });
 }

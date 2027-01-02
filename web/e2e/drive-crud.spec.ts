@@ -1,5 +1,11 @@
 import { expect, test, type Locator } from "@playwright/test";
 
+import { createDocument, createSheet } from "../src/lib/documents-api";
+import { createNote } from "../src/lib/notes-api";
+import { createSlide } from "../src/lib/slides-api";
+import { uploadFile } from "../src/lib/storage";
+import { saveNewCsv } from "../src/lib/tabular-api";
+import { clearUserStorage } from "../src/lib/user-storage";
 import { cleanupAll, createFolderApi, loginViaKeycloak, trashFileApi, trashFolderApi, uniqueName } from "./helpers";
 
 /// Drive の CRUD（フォルダ作成→アップロード→リネーム→移動→削除→ゴミ箱復元）を
@@ -301,5 +307,67 @@ test("前の版のサーバーが「トップ」を受け付けないときは�
     expect(sent).toEqual(["root"]);
   } finally {
     await cleanupAll(...made.map((id) => () => trashFileApi(page, id)));
+  }
+});
+
+/// 前の版の 400 を待つ間にログインが変わったら、送り直さない（次の人のドライブに作らない）。ログアウトの知らせ（世代）と、
+/// 知らせがまだ届いていないときの CSRF トークンの変化の、どちらでも止まる。何も変わらなければ 1 回だけ送り直す。
+test("前の版への送り直しは、最初に送ったときのログインの間だけにする", async () => {
+  const parentId = "root";
+  const calls: [string, () => Promise<unknown>][] = [
+    ["/api/notes", () => createNote({ parentId, name: "a" })],
+    ["/api/documents", () => createDocument({ parentId, name: "a" })],
+    ["/api/sheets", () => createSheet({ parentId, name: "a" })],
+    ["/api/slides", () => createSlide({ parentId, name: "a" })],
+    ["/api/tabular/save", () => saveNewCsv({ parentId, name: "a", csv: "x" })],
+    ["/api/files", () => uploadFile({ parentId, file: new File(["x"], "a.txt", { type: "text/plain" }) })],
+  ];
+  const g = globalThis as { document?: unknown };
+  const original = { fetch: globalThis.fetch, document: g.document };
+  try {
+    for (const change of ["logout", "login", "none"] as const) {
+      for (const [path, call] of calls) {
+        const doc = { cookie: "shiki_csrf=first" };
+        g.document = doc;
+        const sent: { url: string; parent: unknown }[] = [];
+        let release!: (response: Response) => void;
+        const held = new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+        globalThis.fetch = async (input, init) => {
+          sent.push({ url: String(input), parent: JSON.parse(String(init?.body)).parent_id });
+          // 2 回目は、送られたことだけを見る（その先の処理へ進ませない）。
+          return sent.length === 1 ? held : Response.json({}, { status: 500 });
+        };
+        const outcome = call().then(
+          () => "ok",
+          (e: unknown) => String(e),
+        );
+        await expect.poll(() => sent.length).toBe(1);
+        if (change === "logout") clearUserStorage();
+        if (change === "login") doc.cookie = "shiki_csrf=second";
+        release(
+          Response.json(
+            {
+              code: "invalid_input",
+              message: "本文（JSON）を読めません: 識別子（UUID）の形が正しくありません（1 行 19 列目）",
+            },
+            { status: 400 },
+          ),
+        );
+        const result = await outcome;
+        const first = { url: path, parent: "root" };
+        if (change === "none") {
+          expect(sent, path).toEqual([first, { url: path, parent: null }]);
+        } else {
+          expect(result, `${change} ${path}`).toContain("ログイン状態が変わった");
+          expect(sent, `${change} ${path}`).toEqual([first]);
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = original.fetch;
+    if (original.document === undefined) delete g.document;
+    else g.document = original.document;
   }
 });
