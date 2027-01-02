@@ -3,6 +3,8 @@ mod config;
 pub mod delivery;
 pub mod github;
 pub use config::*;
+mod feature_request;
+pub use feature_request::OfferRefused;
 mod help_case;
 mod model;
 pub use help_case::*;
@@ -107,6 +109,32 @@ mod tests {
         c.title = " ".into();
         assert!(c.validate().is_err());
         assert!(serde_json::from_value::<ReportContent>(serde_json::json!({"category":"bug","title":"x","symptom":"","steps_tried":"","expected_behavior":"","attachment":"x"})).is_err());
+    }
+    #[test]
+    fn problem_names_the_field_and_the_reason() {
+        use ReportField::*;
+        use ReportProblem::*;
+        for (field, text, problem) in [
+            (Title, " ".to_owned(), Empty),
+            (Title, "あ".repeat(201), TooLong { limit: 200 }),
+            (Symptom, "あ".repeat(2001), TooLong { limit: 2000 }),
+            (Symptom, "https://example.com".into(), Link),
+            (StepsTried, "a < b".into(), Markup),
+            (ExpectedBehavior, "Bearer x".into(), Secret),
+            (ExpectedBehavior, "\u{0007}".into(), Control),
+        ] {
+            let mut c = content();
+            match field {
+                Title => c.title = text,
+                Symptom => c.symptom = text,
+                StepsTried => c.steps_tried = text,
+                ExpectedBehavior => c.expected_behavior = text,
+            }
+            assert_eq!(c.problem(), Some((field, problem)));
+            assert!(c.validate().is_err());
+            assert!(!problem.message().is_empty());
+        }
+        assert_eq!(content().problem(), None);
     }
     #[test]
     fn api_key_validation_respects_boundaries_and_length() {

@@ -10,6 +10,10 @@
 //   - figs_avail: 本文で引いたヘルプ（[Hn]）に付いた図の数 / figs_text: そのうちモデルが本文に入れた数
 //   - figs_shown: 画面に表示され、読み込めた図の数
 //   - dangling: 図が 1 枚も出ていないのに、本文が ① などの図の番号を使っているか
+//   - form: 要望のフォームが出たか（questions.json の form が期待。無い質問は「出ない」が正しい）
+// 要望のフォームは、組織が本文の共有を許可しているときだけ出る（受付設定）。出た下書きは「送らない」で閉じてから消す。
+//     下書きの中身（draft）も残す。本人が言っていないことを足していないかは、目で確かめる
+//     出た数は 1 人 24 時間で 20 件まで（それを超えるとフォームは出ない）なので、続けて流すときは数を見る
 // 作った会話は最後に消す（--keep で残す）。プレビューは共有環境なので、後に残さない。
 import { createRequire } from "node:module";
 import { readFileSync, appendFileSync, existsSync } from "node:fs";
@@ -66,6 +70,7 @@ async function runOne(q, run) {
   const page = await ctx.newPage();
   const rec = { id: q.id, run, q: q.q };
   let threadId = null;
+  let drafts = [];
   try {
     await page.goto("/");
     await page.getByLabel("メッセージを入力").fill(q.q);
@@ -83,6 +88,12 @@ async function runOne(q, run) {
     const body = await res.json();
     const msgs = Array.isArray(body) ? body : body.messages;
     const blocks = msgs.at(-1).content;
+    drafts = blocks.filter((b) => b.type === "feature_request_draft").map((b) => b.report_id);
+    // 下書きの中身は、本人が言っていないことが混ざっていないかを目で確かめるために残す。
+    for (const id of drafts) {
+      const detail = await ctx.request.get(`/api/bug-reports/${id}`);
+      if (detail.ok()) rec.draft = (await detail.json()).report.content;
+    }
     const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
     const calls = blocks.filter((b) => b.type === "tool_call").map((b) => b.name);
     const searches = calls.filter((n) => n === "help_search" || n === "doc_search");
@@ -115,6 +126,9 @@ async function runOne(q, run) {
       help: calls.includes("help_search"),
       help_first: searches[0] === "help_search",
       doc: calls.includes("doc_search"),
+      form: blocks.some((b) => b.type === "feature_request_draft"),
+      form_expected: q.form ?? false,
+      group: q.group ?? "help",
       screen: q.screen ? text.includes(`](${q.screen})`) : null,
       figs_avail: availUrls.size,
       figs_text: [...availUrls].filter((u) => embedded.has(u)).length,
@@ -131,6 +145,15 @@ async function runOne(q, run) {
     if (threadId && !opt.keep) {
       // 状態を変える API は double-submit の CSRF（Cookie shiki_csrf と同じ値のヘッダ）を要る。
       const csrf = (await ctx.cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
+      // 評価で出た要望の下書きを、送らずに閉じる（本人の一覧に下書きを残さない）。
+      for (const id of drafts) {
+        await ctx.request
+          .post(`/api/bug-reports/${id}/cancel`, {
+            headers: { Origin: opt.base, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+            data: { expected_rev: 1 },
+          })
+          .catch(() => null);
+      }
       const r = await ctx.request
         .delete(`/api/threads/${threadId}`, { headers: { Origin: opt.base, "X-CSRF-Token": csrf } })
         .catch(() => null);
@@ -142,7 +165,7 @@ async function runOne(q, run) {
   appendFileSync(opt.out, JSON.stringify(rec) + "\n");
   console.log(
     `${rec.id}#${run}`,
-    rec.error ? `ERROR ${rec.error}` : `help=${rec.help} first=${rec.help_first} doc=${rec.doc} screen=${rec.screen} figs=${rec.figs_shown}/${rec.figs_avail}(text ${rec.figs_text}) dangling=${rec.dangling} ${Math.round(rec.ms / 1000)}s`,
+    rec.error ? `ERROR ${rec.error}` : `help=${rec.help} first=${rec.help_first} doc=${rec.doc} form=${rec.form}/${rec.form_expected} screen=${rec.screen} figs=${rec.figs_shown}/${rec.figs_avail}(text ${rec.figs_text}) dangling=${rec.dangling} ${Math.round(rec.ms / 1000)}s`,
   );
   return rec;
 }
@@ -177,6 +200,13 @@ console.log("図を出せる回で図が出た  ", rate((r) => r.figs_shown > 0,
 console.log("  うちモデルが本文に入れた", rate((r) => r.figs_text > 0, withFigs));
 console.log("図なしで ① などを使った ", rate((r) => r.dangling));
 console.log("ツールの失敗があった   ", rate((r) => r.errors > 0));
+const missing = ok.filter((r) => r.form_expected);
+const others = ok.filter((r) => !r.form_expected);
+console.log("機能が無い依頼で要望のフォームが出た      ", rate((r) => r.form, missing));
+console.log("出すべきでない質問で要望のフォームが出た  ", rate((r) => r.form, others));
+for (const group of [...new Set(others.map((r) => r.group))]) {
+  console.log(`  ${group}`, rate((r) => r.form, others.filter((r) => r.group === group)));
+}
 console.log("所要時間 中央値 / 最大  ", `${Math.round(ms[Math.floor(ms.length / 2)] / 1000)}s / ${Math.round(ms.at(-1) / 1000)}s`);
 const undeleted = results.filter((r) => r.url && !opt.keep && !r.deleted);
 if (undeleted.length) {

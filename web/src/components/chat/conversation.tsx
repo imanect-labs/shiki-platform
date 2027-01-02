@@ -102,6 +102,7 @@ import { Composer } from "./composer";
 import { PanelEmptyHint } from "./doc-chat-draft";
 import { WorkflowRefCard } from "./workflow-ref-card";
 import { BuilderRefCard, parseBuilderRef } from "./builder-ref-card";
+import { FeatureRequestCard } from "./feature-request-card";
 import { BugReportActionContext, HelpResolutionCard, BugReportDraftCard } from "./bug-report-card";
 import { NoteRefCard } from "./note-ref-card";
 import { NoteDraftCard } from "./note-draft-card";
@@ -1964,6 +1965,7 @@ const AssistantRow = React.memo(function AssistantRow({
     () => blocks.filter((b): b is HelpCitation => b.type === "help_citation"),
     [blocks],
   );
+  const featureRequestId = blocks.find((b) => b.type === "feature_request_draft")?.report_id ?? null;
   const documentRefs = blocks.filter(
     (b): b is Extract<ContentBlock, { type: "document_ref" }> => b.type === "document_ref",
   );
@@ -2003,7 +2005,11 @@ const AssistantRow = React.memo(function AssistantRow({
           {builderRefs.map((b, i) => (
             <BuilderRefCard key={i} raw={b.item} />
           ))}
-          {blocks.map((b, i) => b.type === "help_case_ref" ? <HelpResolutionCard key={`help-${i}`} threadId={threadId} caseId={b.case_id} /> : b.type === "bug_report_draft" ? <BugReportDraftCard key={`bug-${i}`} reportId={b.report_id} /> : null)}
+          {/* 要望のフォームを出した回答では、解決の確認と不具合のカードを重ねない。 */}
+          {featureRequestId ? (
+            <FeatureRequestCard key={featureRequestId} reportId={featureRequestId} />
+          ) : null}
+          {blocks.map((b, i) => b.type === "help_case_ref" && featureRequestId ? null : b.type === "help_case_ref" ? <HelpResolutionCard key={`help-${i}`} threadId={threadId} caseId={b.case_id} /> : b.type === "bug_report_draft" ? <BugReportDraftCard key={`bug-${i}`} reportId={b.report_id} /> : null)}
           {noteRefs.map((b, i) => (
             <NoteRefCard key={i} raw={b.note} />
           ))}

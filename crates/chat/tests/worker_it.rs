@@ -1198,6 +1198,8 @@ mod bug_report;
 mod compaction;
 #[path = "worker_it/context_snapshot.rs"]
 mod context_snapshot;
+#[path = "worker_it/feature_request.rs"]
+mod feature_request;
 #[path = "worker_it/retrieval_signal.rs"]
 mod retrieval_signal;
 #[path = "worker_it/retry_takeover.rs"]

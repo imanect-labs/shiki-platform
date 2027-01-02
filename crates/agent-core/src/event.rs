@@ -75,6 +75,10 @@ pub enum AgentEvent {
         report_id: String,
         rev: i64,
     },
+    /// 機能の要望の下書き（本文は載せず、本人の権限で読む ID だけを渡す）。
+    FeatureRequestDraft {
+        report_id: String,
+    },
     /// ツールが保存した成果物（code_interpreter）。chat 側で FileRef へ写す。
     Artifact {
         tool_call_id: String,

@@ -64,6 +64,10 @@ pub enum StreamEventKind {
         report_id: String,
         rev: i64,
     },
+    /// 会話の中に出す機能の要望のフォーム。本文は載せない（本人だけが ID で読む）。
+    FeatureRequestDraft {
+        report_id: String,
+    },
     /// ツール成果物のファイル参照（code_interpreter の保存済み成果物・Task 4.11）。
     FileRef {
         node_id: String,
@@ -203,6 +207,7 @@ impl StreamEventKind {
             StreamEventKind::HelpCitation(_) => "help_citation",
             StreamEventKind::HelpCaseRef { .. } => "help_case_ref",
             StreamEventKind::BugReportDraft { .. } => "bug_report_draft",
+            StreamEventKind::FeatureRequestDraft { .. } => "feature_request_draft",
             StreamEventKind::FileRef { .. } => "file_ref",
             StreamEventKind::WorkflowRef { .. } => "workflow_ref",
             StreamEventKind::NoteRef { .. } => "note_ref",

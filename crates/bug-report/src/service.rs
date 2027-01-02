@@ -1,4 +1,5 @@
 use crate::{
+    feature_request::{accept_offer, check_draft_limit},
     store::{self, json},
     BugReport, BugReportPolicy, BugReportStatus as Status, BugReportStore, Command, Error,
     ReportContent,
@@ -128,11 +129,17 @@ impl BugReportService {
         if !policy.enabled {
             return Err(Error::Disabled);
         }
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM bug_report WHERE tenant_id=$1 AND org=$2 AND reporter_id=$3 AND created_at > now() - interval '1 day'")
-            .bind(ctx.tenant_id()).bind(ctx.org()).bind(&ctx.principal().id).fetch_one(&mut *conn).await?;
-        if count >= 20 {
-            return Err(Error::RateLimited);
-        }
+        check_draft_limit(conn, ctx).await?;
+        self.insert_draft(conn, ctx, content, trace).await
+    }
+    /// 下書きを 1 件作る。受付の条件と上限は呼び出し側が確かめる。
+    pub(crate) async fn insert_draft(
+        &self,
+        conn: &mut PgConnection,
+        ctx: &AuthContext,
+        content: ReportContent,
+        trace: &str,
+    ) -> Result<BugReport, Error> {
         let report = BugReport {
             id: Uuid::new_v4(),
             reporter_id: ctx.principal().id.clone(),
@@ -200,6 +207,7 @@ impl BugReportService {
             return Err(Error::Conflict);
         }
         check_content_sharing(&store::policy(&mut tx, ctx).await?, &content)?;
+        accept_offer(&mut tx, ctx, id).await?;
         report.content = content;
         save(&mut tx, ctx, &mut report).await?;
         audit(
@@ -284,6 +292,7 @@ impl BugReportService {
                 let (payload, content_consent) =
                     submission_payload(&policy, &report.content, *consent)?;
                 check_submit_limit(&mut tx, ctx).await?;
+                accept_offer(&mut tx, ctx, report.id).await?;
                 report.submission_rev += 1;
                 sqlx::query("INSERT INTO bug_report_submission (tenant_id,org,report_id,submission_rev,payload,payload_hash,sink_profile_id,sink_config_version,policy_rev,consent_actor,content_consent,notice_version,principal) VALUES ($1,$2,$3,$4,$5,$6,$11,$12,$7,$8,$9,$10,$13)")
                     .bind(ctx.tenant_id()).bind(ctx.org()).bind(report.id).bind(report.submission_rev).bind(json(&payload)?).bind(hash_content(&payload)?)
@@ -368,7 +377,7 @@ fn owner(ctx: &AuthContext, report: &BugReport) -> Result<(), Error> {
     }
     Ok(())
 }
-fn hash(value: &serde_json::Value) -> String {
+pub(crate) fn hash(value: &serde_json::Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 fn hash_content(content: &ReportContent) -> Result<String, Error> {

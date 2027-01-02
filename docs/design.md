@@ -1555,6 +1555,9 @@ envelope encryption（マスターキーは `KeyProvider` トレイト）・利�
 本番は承認 ON が既定、OFF にしても二重ゲートは省けない。送り先未決は held（承認設定に関係なく未送信）。
 held/rejected は本人が draft に戻して再提出する。設定変更だけで held を配送しない。
 変化系監査は同一 transaction の Chain::Yes。本文・token・却下理由を監査 metadata に入れない。
+会話の中の要望フォームは、AI の `feature_request_draft` が作った下書きの ID だけを会話に残し、画面が本人の権限で中身を読んで
+Shiki の決めた形で描く（FR-16 の例外・PIT-85）。1 回の回答に 1 つまでで、run との結び付きと、本人が操作したかを
+`feature_request_offer` に持つ。受付が無効・本文の共有を禁止した組織、自律・ミニアプリ・スキルの会話には道具を渡さない。
 外部配送の timeout/crash は delivery_unknown とし、照合で不明なら人間確認（盲目的な再 POST 禁止）。
 外部保持・消去手順と保存期間の最終値、本番送り先はリリース前に決定する。
 PR1 は disabled のローカル受付のみ。配送 worker・lease/fence は PR2、HTTP/手動画面は PR3、

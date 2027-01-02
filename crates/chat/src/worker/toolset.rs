@@ -97,6 +97,18 @@ impl ChatWorker {
                         run_id: run.run_id,
                         fencing: run.fencing_token,
                     };
+                    // ヘルプを引けない構成では、確かめずに要望へ流れるので渡さない。
+                    if self.help_search.is_some() {
+                        if let Ok(settled) = service.feature_request_context(&ctx, &binding).await {
+                            tools.push(Arc::new(
+                                super::feature_request_tool::FeatureRequestDraftTool::new(
+                                    service.clone(),
+                                    binding.clone(),
+                                    &settled,
+                                ),
+                            ));
+                        }
+                    }
                     if let Ok(case_id) = service.available_help_case(&ctx, &binding).await {
                         tools.push(Arc::new(super::bug_report_tool::BugReportDraftTool {
                             service: service.clone(),

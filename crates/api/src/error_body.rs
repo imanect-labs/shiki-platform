@@ -395,6 +395,10 @@ pub struct BugReportErrorBody {
     pub code: Option<BugReportErrorCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 直す欄（`invalid_input` で、欄が分かるときだけ）。`message` は欄の名前を含まない（見出しは種別で変わり、
+    /// 画面が付ける）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<shiki_bug_report::ReportField>,
 }
 
 impl BugReportErrorBody {
@@ -426,6 +430,19 @@ impl BugReportErrorBody {
             title: title.into(),
             code: Some(code),
             message: Some(message.into()),
+            field: None,
+        }
+    }
+
+    /// 受け付けられない欄と、直し方。
+    pub fn invalid_field(
+        field: shiki_bug_report::ReportField,
+        problem: shiki_bug_report::ReportProblem,
+    ) -> Self {
+        BugReportErrorBody {
+            message: Some(problem.message()),
+            field: Some(field),
+            ..Self::new(BugReportErrorCode::InvalidInput)
         }
     }
 }

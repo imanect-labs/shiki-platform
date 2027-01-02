@@ -199,6 +199,12 @@ pub(crate) async fn emit_tool_events(
         })
         .await?;
     }
+    if let Some(report_id) = &outcome.feature_request_draft {
+        sink.emit(AgentEvent::FeatureRequestDraft {
+            report_id: report_id.to_string(),
+        })
+        .await?;
+    }
     if let Some(receipt) = &outcome.help_search_receipt {
         sink.emit(AgentEvent::HelpSearchReceipt {
             tool_call_id: call.id.clone(),

@@ -984,4 +984,5 @@ async fn feature_request_is_refused_while_sharing_is_prohibited() {
     assert_eq!(cancelled.status, Status::Cancelled);
 }
 
+mod feature_offers;
 mod help_cases;

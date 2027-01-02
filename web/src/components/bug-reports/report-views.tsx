@@ -32,7 +32,7 @@ type Schema = components["schemas"];
 type Report = Schema["BugReport"];
 type Policy = Schema["BugReportPolicy"];
 type Detail = Schema["ReportDetail"];
-const statuses: Record<Report["status"], string> = {
+export const statuses: Record<Report["status"], string> = {
   draft: "下書き",
   pending_approval: "管理者の確認待ち",
   held: "保留（外部には未送信）",
@@ -44,10 +44,12 @@ const statuses: Record<Report["status"], string> = {
   failed: "送信失敗",
   delivery_unknown: "送信結果を確認中",
 };
-class RequestError extends Error {
+export class RequestError extends Error {
   constructor(
     public status: number,
     reason?: string,
+    /** 受け付けられない欄（`message` はその理由で、欄の名前は含まない）。 */
+    public field?: Schema["ReportField"],
   ) {
     super(
       reason ??
@@ -63,35 +65,52 @@ class RequestError extends Error {
     );
   }
 }
-/** 種別が理由で断られたときだけ、サーバーの文言を出す（他の本文は画面に出さない）。 */
-async function refusal(res: Response): Promise<string | undefined> {
-  if (res.status !== 400 && res.status !== 403) return undefined;
+/** 理由が分けて届いたときだけ、サーバーの文言を出す（他の本文は画面に出さない）。 */
+async function refusal(
+  res: Response,
+): Promise<{ message?: string; field?: Schema["ReportField"] }> {
+  if (res.status !== 400 && res.status !== 403) return {};
   const body = (await res.json().catch(() => null)) as Partial<
     Schema["BugReportErrorBody"]
   > | null;
+  const message = body?.message ?? undefined;
+  if (body?.code === "invalid_input" && body.field)
+    return { message, field: body.field };
   return body?.code === "content_sharing_disabled" ||
     body?.code === "consent_required" ||
     body?.code === "content_required"
-    ? (body.message ?? undefined)
-    : undefined;
+    ? { message }
+    : {};
 }
-async function request<T>(
+export async function request<T>(
   path: string,
   method = "GET",
   body?: unknown,
+  /** 同じ操作のやり直しで同じ値を渡すと、二重に受け付けない。 */
+  key: string = crypto.randomUUID(),
 ): Promise<T> {
   const res = await apiFetch(path, {
     method,
     headers: {
       "Content-Type": "application/json",
-      ...(method === "POST" ? { "Idempotency-Key": crypto.randomUUID() } : {}),
+      ...(method === "POST" ? { "Idempotency-Key": key } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (!res.ok) throw new RequestError(res.status, await refusal(res));
+  if (!res.ok) {
+    const { message, field } = await refusal(res);
+    throw new RequestError(res.status, message, field);
+  }
   return res.json() as Promise<T>;
 }
-function message(e: unknown) {
+/** 受け付けられない欄の名前を、種別ごとの見出しで添える。 */
+function contentMessage(e: unknown, category: Category) {
+  const field = e instanceof RequestError ? e.field : undefined;
+  const label =
+    field && fieldsFor(category).find((f) => f.key === field)?.input;
+  return label ? `「${label}」を直してください。${message(e)}` : message(e);
+}
+export function message(e: unknown) {
   return e instanceof Error
     ? e.message
     : "通信できませんでした。もう一度お試しください。";
@@ -469,7 +488,7 @@ export function NewReport({
       if (cancel) router.push("/bug-reports");
       else toast({ title: "下書きを保存しました" });
     } catch (e) {
-      setError(message(e));
+      setError(contentMessage(e, content.category));
       await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
@@ -512,7 +531,7 @@ export function NewReport({
       });
       router.push(`/bug-reports/${current.id}?submitted=1`);
     } catch (e) {
-      setError(message(e));
+      setError(contentMessage(e, content.category));
       await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {

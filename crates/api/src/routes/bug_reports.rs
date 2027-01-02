@@ -58,6 +58,22 @@ pub(crate) fn error(e: shiki_bug_report::Error) -> Response {
     }
     .into_response()
 }
+/// 本文を受け取る操作の誤り。受け付けられない欄が分かるときは、欄と理由を返す。
+fn content_error(
+    e: shiki_bug_report::Error,
+    problem: Option<(
+        shiki_bug_report::ReportField,
+        shiki_bug_report::ReportProblem,
+    )>,
+) -> Response {
+    match (e, problem) {
+        (shiki_bug_report::Error::Invalid, Some((field, problem))) => {
+            ApiError::UnprocessableJson(to_body(&BugReportErrorBody::invalid_field(field, problem)))
+                .into_response()
+        }
+        (e, _) => error(e),
+    }
+}
 #[derive(Deserialize, IntoParams)]
 pub struct PageQuery {
     pub cursor: Option<Uuid>,
@@ -155,19 +171,20 @@ pub async fn policy(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。種別が本文を要するときに断った理由は code と message で返す", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn create(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
     trace: TraceIdExt,
     Json(content): Json<ReportContent>,
 ) -> Result<Json<BugReport>, Response> {
+    let problem = content.problem();
     Ok(Json(
         service(&state)
             .map_err(IntoResponse::into_response)?
             .create(&ctx, content, trace.0.as_deref().unwrap_or(""))
             .await
-            .map_err(error)?,
+            .map_err(|e| content_error(e, problem))?,
     ))
 }
 #[utoipa::path(get, path="/bug-reports/{id}", params(("id"=Uuid, Path)), responses((status=200, description="成功", body=ReportDetail), (status=409, description="変更が競合"), (status=403, description="権限なし")), security(("session"=[])))]
@@ -185,7 +202,7 @@ pub async fn detail(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。種別が本文を要するときに断った理由は code と message で返す", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
+#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn update(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -193,6 +210,7 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateReport>,
 ) -> Result<Json<BugReport>, Response> {
+    let problem = req.content.problem();
     Ok(Json(
         service(&state)
             .map_err(IntoResponse::into_response)?
@@ -204,10 +222,10 @@ pub async fn update(
                 trace.0.as_deref().unwrap_or(""),
             )
             .await
-            .map_err(error)?,
+            .map_err(|e| content_error(e, problem))?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。種別が本文を要するときに断った理由は code と message で返す", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn submit(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,

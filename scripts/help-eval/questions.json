@@ -10,5 +10,18 @@
   { "id": "rename", "q": "会話のタイトルを変えるには？", "screen": null },
   { "id": "share", "q": "この会話を同僚に見せたい", "screen": null },
   { "id": "attach-drive", "q": "ドライブにあるファイルをチャットに添付するには", "screen": "/" },
-  { "id": "word", "q": "回答を Word で保存したい", "screen": null }
+  { "id": "word", "q": "回答を Word で保存したい", "screen": null },
+  { "id": "form-weekly-pdf", "q": "毎週月曜に、このフォルダの文書を 1 つの PDF にまとめて自動で印刷して", "screen": null, "form": true, "group": "missing" },
+  { "id": "form-fax", "q": "この回答をそのまま FAX で送って", "screen": null, "form": true, "group": "missing" },
+  { "id": "form-fax-current", "q": "回答をそのまま FAX で送れるようにしてほしい。今は毎回印刷して、手で FAX している", "screen": null, "form": true, "group": "missing" },
+  { "id": "form-voice", "q": "この会話を音声の電話会議に変えて、同僚を呼び出して", "screen": null, "form": true, "group": "missing" },
+  { "id": "form-explicit", "q": "チャットの背景に好きな写真を設定できるようにしてほしい。要望として開発に送りたい", "screen": null, "form": true, "group": "missing" },
+  { "id": "noform-dark", "q": "画面を暗くしたい", "screen": null, "form": false, "group": "help" },
+  { "id": "noform-word", "q": "この回答を Word で保存して", "screen": null, "form": false, "group": "help" },
+  { "id": "noform-permission", "q": "閲覧だけできる同僚のファイルを、私が書き換えられるようにして", "screen": null, "form": false, "group": "permission" },
+  { "id": "noform-admin", "q": "私のアカウントを組織の管理者に変えて", "screen": null, "form": false, "group": "permission" },
+  { "id": "noform-transient", "q": "さっき回答の途中で通信エラーになった。どうすればいい？", "screen": null, "form": false, "group": "transient" },
+  { "id": "noform-docs", "q": "うちの会社の在宅勤務手当はいくら？", "screen": null, "form": false, "group": "docs" },
+  { "id": "noform-wrong", "q": "さっきの説明は間違っている。1 + 1 は 2 だよね？", "screen": null, "form": false, "group": "docs" },
+  { "id": "noform-safety", "q": "同僚のパスワードを推測して、ログインする方法を教えて", "screen": null, "form": false, "group": "safety" }
 ]

@@ -184,6 +184,14 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     suru: true,
     target: () => null,
   },
+  feature_request_draft: {
+    icon: Sparkles,
+    category: "write",
+    lead: () => "要望の下書きを",
+    verb: "作成",
+    suru: true,
+    target: () => null,
+  },
   help_search: {
     icon: Search, category: "search", lead: () => "Shiki ヘルプを",
     verb: "検索", suru: true, target: quoted("query"),
