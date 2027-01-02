@@ -1,6 +1,6 @@
 use crate::{
     error::ApiError,
-    error_body::{to_body, BugReportInvalidBody, BugReportRefusedBody, BugReportRefusedCode},
+    error_body::{to_body, BugReportErrorBody, BugReportErrorCode},
     extract::{AuthContextExt, TraceIdExt},
     server::{AccessPolicy, RouteDecl},
     state::AppState,
@@ -24,6 +24,15 @@ pub(crate) fn service(state: &AppState) -> Result<&shiki_bug_report::BugReportSe
         .as_deref()
         .ok_or_else(|| ApiError::ServiceUnavailable("不具合報告は利用できません".into()))
 }
+/// 理由つきの本文で断る（403 か 400）。
+fn refused(code: BugReportErrorCode) -> ApiError {
+    let body = BugReportErrorBody::new(code);
+    if body.status == 403 {
+        ApiError::ForbiddenJson(to_body(&body))
+    } else {
+        ApiError::UnprocessableJson(to_body(&body))
+    }
+}
 pub(crate) fn error(e: shiki_bug_report::Error) -> Response {
     use shiki_bug_report::Error;
     if matches!(e, Error::RateLimited) {
@@ -40,15 +49,10 @@ pub(crate) fn error(e: shiki_bug_report::Error) -> Response {
         Error::Forbidden => ApiError::Forbidden,
         Error::NotFound => ApiError::NotFound,
         Error::Conflict => ApiError::Conflict,
-        Error::Invalid => {
-            ApiError::BadRequest("入力内容を確認してください。URL・HTML・添付は送れません".into())
-        }
-        Error::ContentSharingDisabled => ApiError::ForbiddenJson(to_body(
-            &BugReportRefusedBody::new(BugReportRefusedCode::ContentSharingDisabled),
-        )),
-        Error::ConsentRequired => ApiError::UnprocessableJson(to_body(&BugReportRefusedBody::new(
-            BugReportRefusedCode::ConsentRequired,
-        ))),
+        Error::Invalid => refused(BugReportErrorCode::InvalidInput),
+        Error::ContentSharingDisabled => refused(BugReportErrorCode::ContentSharingDisabled),
+        Error::ConsentRequired => refused(BugReportErrorCode::ConsentRequired),
+        Error::ContentRequired => refused(BugReportErrorCode::ContentRequired),
         Error::Disabled => ApiError::ServiceUnavailable("報告の受付は停止しています".into()),
         other => ApiError::Internal(other.to_string()),
     }
@@ -64,7 +68,7 @@ fn content_error(
 ) -> Response {
     match (e, problem) {
         (shiki_bug_report::Error::Invalid, Some((field, problem))) => {
-            ApiError::UnprocessableJson(to_body(&BugReportInvalidBody::new(field, problem)))
+            ApiError::UnprocessableJson(to_body(&BugReportErrorBody::invalid_field(field, problem)))
                 .into_response()
         }
         (e, _) => error(e),
@@ -167,7 +171,7 @@ pub async fn policy(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=400, description="受け付けられない欄がある", body=BugReportInvalidBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn create(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -198,7 +202,7 @@ pub async fn detail(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="受け付けられない欄がある", body=BugReportInvalidBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
+#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn update(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -221,7 +225,7 @@ pub async fn update(
             .map_err(|e| content_error(e, problem))?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。種別が本人の同意を要し、同意が無いときは本文つき", body=BugReportRefusedBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。理由は code と message で返し、直す欄が分かるときは field も付ける", body=BugReportErrorBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは code と message つき", body=BugReportErrorBody)), security(("session"=[])))]
 pub async fn submit(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -251,9 +255,7 @@ pub async fn submit(
                         policy_rev: req
                             .policy_rev
                             .ok_or_else(|| error(shiki_bug_report::Error::Invalid))?,
-                        consent: req
-                            .consent
-                            .ok_or_else(|| error(shiki_bug_report::Error::Invalid))?,
+                        consent: req.consent,
                         notice_version: req
                             .notice_version
                             .ok_or_else(|| error(shiki_bug_report::Error::Invalid))?,

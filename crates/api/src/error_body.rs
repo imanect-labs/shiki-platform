@@ -157,6 +157,50 @@ impl ArtifactConflictBody {
     }
 }
 
+/// ドライブのファイル・フォルダの操作に付けた条件が合わなかった理由（409 の `code`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveConflictCode {
+    /// 申告した `base_version` が今の版と違う。`current_version` に今の版。
+    VersionConflict,
+    /// `only_if_empty` を付けた削除で、フォルダの中にゴミ箱に入っていないものがある。
+    FolderNotEmpty,
+}
+
+/// ドライブのファイル・フォルダの 409。条件（`base_version`・`only_if_empty`）が合わなければ `code` を持つ。
+/// 同じ名前のものがあるときの 409 は `code` を持たない。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DriveConflictBody {
+    /// 常に 409。
+    pub status: u16,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<DriveConflictCode>,
+    /// 今の版（`version_conflict` のときだけ。呼んだ人は editor を確かめてある）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<i64>,
+}
+
+impl DriveConflictBody {
+    pub fn version_conflict(current: i64) -> Self {
+        DriveConflictBody {
+            status: 409,
+            title: "Conflict".into(),
+            code: Some(DriveConflictCode::VersionConflict),
+            current_version: Some(current),
+        }
+    }
+
+    pub fn folder_not_empty() -> Self {
+        DriveConflictBody {
+            status: 409,
+            title: "Conflict".into(),
+            code: Some(DriveConflictCode::FolderNotEmpty),
+            current_version: None,
+        }
+    }
+}
+
 /// ゴミ箱の完全削除で何も消さなかった理由（`DELETE /trash/{id}` の 409 の `code`・GAP-108b）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -327,77 +371,78 @@ impl InvalidRunInputBody {
     }
 }
 
-/// 報告の種別が本文の共有を要するときに断る理由。
+/// 報告を断る理由のうち、画面が見分けるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum BugReportRefusedCode {
-    /// 組織の設定で本文の共有が禁止されている（403）。
+pub enum BugReportErrorCode {
+    /// 本文が要る種別だが、組織の設定で本文の共有が禁止されている（403）。
     ContentSharingDisabled,
-    /// 本文の共有に本人が同意していない（400）。
+    /// 本文が要る種別だが、本文の共有に本人が同意していない（400。未指定を含む）。
     ConsentRequired,
+    /// 本文が要る種別だが、利用者が何も書いていない（400）。
+    ContentRequired,
+    /// その他の入力の誤り（400）。
+    InvalidInput,
 }
 
-/// 報告を受け付けない理由つきの本文（構造化 403・400）。`message` は利用者に見せてよい日本語。
+/// 報告の作成・更新・提出の 400・403 の本文。`code` と `message` は理由を見せてよいときだけ入る
+/// （権限が無いだけの 403 などには無い）。`message` は利用者に見せてよい日本語。
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct BugReportRefusedBody {
+pub struct BugReportErrorBody {
     pub status: u16,
     pub title: String,
-    pub code: BugReportRefusedCode,
-    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<BugReportErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 直す欄（`invalid_input` で、欄が分かるときだけ）。`message` は欄の名前を含まない（見出しは種別で変わり、
+    /// 画面が付ける）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<shiki_bug_report::ReportField>,
 }
 
-impl BugReportRefusedBody {
-    pub fn new(code: BugReportRefusedCode) -> Self {
+impl BugReportErrorBody {
+    pub fn new(code: BugReportErrorCode) -> Self {
         let (status, title, message) = match code {
-            BugReportRefusedCode::ContentSharingDisabled => (
+            BugReportErrorCode::ContentSharingDisabled => (
                 403,
                 "Forbidden",
                 "組織の設定で、書いた内容を送れないため、「機能の要望」は受け付けられません。",
             ),
-            BugReportRefusedCode::ConsentRequired => (
+            BugReportErrorCode::ConsentRequired => (
                 400,
                 "Bad Request",
                 "「機能の要望」は、書いた内容の共有に同意しないと送れません。",
             ),
+            BugReportErrorCode::ContentRequired => (
+                400,
+                "Bad Request",
+                "「機能の要望」は、欲しい機能を書かないと送れません。",
+            ),
+            BugReportErrorCode::InvalidInput => (
+                400,
+                "Bad Request",
+                "入力内容を確認してください。URL・HTML・添付は送れません",
+            ),
         };
-        BugReportRefusedBody {
+        BugReportErrorBody {
             status,
             title: title.into(),
-            code,
-            message: message.into(),
+            code: Some(code),
+            message: Some(message.into()),
+            field: None,
         }
     }
-}
 
-/// 報告の欄が受け付けられないときに断る理由（400）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BugReportInvalidCode {
-    InvalidField,
-}
-
-/// どの欄をどう直せばよいか（構造化 400）。`message` は利用者に見せてよい日本語で、欄の名前は含めない
-/// （見出しは種別で変わるので、画面が付ける）。
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct BugReportInvalidBody {
-    pub status: u16,
-    pub title: String,
-    pub code: BugReportInvalidCode,
-    pub field: shiki_bug_report::ReportField,
-    pub message: String,
-}
-
-impl BugReportInvalidBody {
-    pub fn new(
+    /// 受け付けられない欄と、直し方。
+    pub fn invalid_field(
         field: shiki_bug_report::ReportField,
         problem: shiki_bug_report::ReportProblem,
     ) -> Self {
-        BugReportInvalidBody {
-            status: 400,
-            title: "Bad Request".into(),
-            code: BugReportInvalidCode::InvalidField,
-            field,
-            message: problem.message(),
+        BugReportErrorBody {
+            message: Some(problem.message()),
+            field: Some(field),
+            ..Self::new(BugReportErrorCode::InvalidInput)
         }
     }
 }

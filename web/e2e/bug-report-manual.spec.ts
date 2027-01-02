@@ -642,3 +642,119 @@ test("機能の要望：下書きの保存が共有禁止で断られたら、�
   ).toBeVisible();
   expect(saved).toMatchObject({ category: "other", symptom: "" });
 });
+
+test("機能の要望：種別だけの報告の下書きから変えると、自動の題名を持ち越さない", async ({
+  page,
+}) => {
+  await loginReport(page);
+  const blank = {
+    category: "bug",
+    title: "不具合報告（カテゴリのみ）",
+    symptom: "",
+    steps_tried: "",
+    expected_behavior: "",
+  };
+  await page.route(/\/api\/bug-reports\/.+$/, (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).pathname.endsWith("/policy")
+        ? { policy, destination_available: false, destination_version: null }
+        : {
+            report: { ...report, status: "draft", content: blank },
+            submission: null,
+          },
+    }),
+  );
+  await page.goto(`/bug-reports/${report.id}`);
+  await expect(page.getByLabel("題名（必須）")).toHaveValue(blank.title);
+  await page.getByRole("combobox").selectOption({ label: "機能の要望" });
+  const title = page.getByLabel("欲しい機能をひとことで（必須）");
+  await expect(title).toHaveValue("");
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "送信内容を確認" }).click();
+  await expect(title).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("下書きに戻して種別を変えて取り下げたら、詳細も変えた後の種別を出し、前回の提出は分けて見せる", async ({
+  page,
+}) => {
+  await loginReport(page);
+  const wish = { ...content, category: "feature_request", title: "前回の要望" };
+  await page.route(`**/api/bug-reports/${report.id}`, (route) =>
+    route.fulfill({
+      json: {
+        report: { ...report, status: "cancelled", content },
+        submission: {
+          content: wish,
+          content_consent: true,
+          sink_profile_id: "disabled",
+          sink_config_version: 1,
+          notice_version: "bug-report-v1",
+          approved_by: null,
+          rejection_reason: null,
+        },
+      },
+    }),
+  );
+  await page.goto(`/bug-reports/${report.id}`);
+  await expect(
+    page.getByRole("heading", { name: content.title }),
+  ).toBeVisible();
+  await expect(page.getByRole("definition").first()).toHaveText(
+    "うまく動かない",
+  );
+  const previous = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "前回提出した内容", exact: true }) });
+  await expect(previous.getByRole("definition").first()).toHaveText(
+    "機能の要望",
+  );
+  await expect(previous).toContainText("前回の要望");
+  await shot(page, "edited-after-submission");
+});
+
+test("種別だけを提出した後に下書きで本文を変えて取り下げたら、今の本文と提出した内容を分けて見せる", async ({
+  page,
+}) => {
+  await loginReport(page);
+  const shared = {
+    category: "bug",
+    title: "不具合報告（カテゴリのみ）",
+    symptom: "",
+    steps_tried: "",
+    expected_behavior: "",
+  };
+  let status = "cancelled";
+  await page.route(`**/api/bug-reports/${report.id}`, (route) =>
+    route.fulfill({
+      json: {
+        report: { ...report, status, content },
+        submission: {
+          content: shared,
+          content_consent: false,
+          sink_profile_id: "disabled",
+          sink_config_version: 1,
+          notice_version: "bug-report-v1",
+          approved_by: null,
+          rejection_reason: null,
+        },
+      },
+    }),
+  );
+  await page.goto(`/bug-reports/${report.id}`);
+  const previous = page.getByRole("heading", {
+    name: "前回提出した内容（種別だけを共有しました）",
+  });
+  await expect(previous).toBeVisible();
+  const current = page.locator("dl").first();
+  await expect(current).toContainText(content.title);
+  await expect(current).toContainText(content.symptom);
+  await expect(page.locator("dl").last()).toContainText(shared.title);
+  // 提出したままの報告は、今までどおり共有した内容だけを出す。
+  status = "held";
+  await page.reload();
+  await expect(page.getByText("本文は共有していません")).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await expect(page.locator("dl")).toHaveCount(1);
+  await expect(page.locator("dl")).toContainText(shared.title);
+});

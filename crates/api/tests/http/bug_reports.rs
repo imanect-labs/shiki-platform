@@ -256,10 +256,42 @@ async fn feature_request_http_follows_bug_flow_and_explains_refusals() {
     ] {
         let (status, body) = call(&app, method, uri, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["code"], "invalid_field");
+        assert_eq!(body["code"], "invalid_input");
         assert_eq!(body["field"], "symptom");
         assert!(body["message"].as_str().unwrap().contains("URL"));
     }
+    // 同意の未指定も同じ理由で断る。
+    let mut missing = submit(&report["rev"], false);
+    missing.as_object_mut().unwrap().remove("consent");
+    let (status, body) = call(&app, "POST", &format!("{path}/submit"), missing).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "consent_required");
+    // 何も書いていない要望は、題名が自動のものでも空でも同じ理由で断る。
+    let mut blank = content.clone();
+    for (key, value) in [("symptom", ""), ("expected_behavior", "")] {
+        blank[key] = json!(value);
+    }
+    for title in ["不具合報告（カテゴリのみ）", ""] {
+        blank["title"] = json!(title);
+        let (status, body) = call(&app, "POST", "/bug-reports", blank.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "content_required");
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &path,
+            json!({"expected_rev":report["rev"],"content":blank}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "content_required");
+    }
+    // 種別によらない入力の誤りも、同じ形の本文で返す。
+    let mut invalid = content.clone();
+    invalid["symptom"] = json!("<b>");
+    let (status, body) = call(&app, "POST", "/bug-reports", invalid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
 
     // 提出 → 差し戻し → 下書きに戻す → 再提出 → 承認 → 取り下げが不具合と同じに動く。
     let mut rev = report["rev"].clone();

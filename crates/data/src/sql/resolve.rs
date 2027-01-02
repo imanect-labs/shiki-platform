@@ -10,6 +10,7 @@
 //! - WHERE は最上位の AND で表ごとに振り分ける（FROM の表 → `filter`・結合先 → 結合の `filter`）。
 //!   1 つの項に複数の表の列を混ぜた OR / NOT は拒否する（参照先の行述語の適用位置をずらさない）。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
@@ -21,7 +22,7 @@ use crate::query::ir::{
     CondOp, Condition, DataQuery, GroupSortKey, HavingCmp, HavingCond, JoinSpec, Metric,
     MetricSpec, SortKey, MAX_GROUP_LIMIT, MAX_LIMIT,
 };
-use crate::query::limits::charge;
+use crate::query::limits::{charge, QueryLimits};
 use crate::query::reject::{NameKind, QueryRejection, RejectCode};
 
 type R<T> = Result<T, QueryRejection>;
@@ -168,16 +169,9 @@ impl Resolver<'_> {
 
 /// `SELECT` を IR へ変換する（`tables[0]` は FROM・`tables[i]` は `joins[i-1]`）。
 #[allow(clippy::too_many_lines)] // 句ごとの変換を 1 か所で読めるようにする。
-pub(crate) fn compile(
-    sel: &Select,
-    tables: &[TableInfo<'_>],
-    max_join_depth: usize,
-) -> R<Compiled> {
-    if sel.joins.len() > max_join_depth {
-        return Err(QueryRejection::limit(
-            "max_join_depth",
-            max_join_depth as u64,
-        ));
+pub(crate) fn compile(sel: &Select, tables: &[TableInfo<'_>], limits: &QueryLimits) -> R<Compiled> {
+    if sel.joins.len() > limits.max_join_depth {
+        return Err(limits.joins());
     }
     let mut quals: Vec<String> = Vec::with_capacity(tables.len());
     quals.push(sel.from.qualifier().to_string());
@@ -269,6 +263,11 @@ pub(crate) fn compile(
 
     // WHERE: 最上位の AND を表ごとに振り分け、3 値論理 → 2 値論理へ翻訳する。
     let mut per_table: Vec<Vec<Condition>> = vec![Vec::new(); tables.len()];
+    // IR のノードの予算（数え方は `check_ir` と同じ。結合 1 つが 1 ノード）。
+    let mut nodes_left = limits
+        .max_ast_nodes
+        .checked_sub(joins.len())
+        .ok_or_else(|| limits.nodes())?;
     if let Some(f) = &sel.filter {
         let conj: Vec<&BExpr> = match f {
             BExpr::And(v) => v.iter().collect(),
@@ -308,23 +307,40 @@ pub(crate) fn compile(
             };
             let translated = Translator {
                 resolve: &mut resolve,
+                nodes_left: &mut nodes_left,
+                limits,
             }
             .tr(c, true)?;
             per_table[src].push(translated);
         }
     }
-    let merge = |v: Vec<Condition>| -> Option<Condition> {
-        match v.len() {
+    let mut merge = |v: Vec<Condition>| -> R<Option<Condition>> {
+        Ok(match v.len() {
             0 => None,
             1 => v.into_iter().next(),
-            _ => Some(Condition::All(v)),
-        }
+            _ => {
+                nodes_left = nodes_left.checked_sub(1).ok_or_else(|| limits.nodes())?;
+                Some(Condition::All(v))
+            }
+        })
     };
     let mut per_table = per_table.into_iter();
-    let base_filter = per_table.next().and_then(merge);
+    let base_filter = merge(per_table.next().unwrap_or_default())?;
     for (j, conds) in joins.iter_mut().zip(per_table) {
-        j.filter = merge(conds);
+        j.filter = merge(conds)?;
     }
+
+    // ここから先（HAVING・射影・グループ化・整列）も、足す前に同じ予算から引く。
+    let nodes_left = Cell::new(nodes_left);
+    let spend = |n: usize| -> R<()> {
+        nodes_left.set(
+            nodes_left
+                .get()
+                .checked_sub(n)
+                .ok_or_else(|| limits.nodes())?,
+        );
+        Ok(())
+    };
 
     // 射影の別名（ORDER BY から参照できる）。
     let alias_of: HashMap<String, usize> = sel
@@ -370,6 +386,7 @@ pub(crate) fn compile(
             }
             let key = ir_key(i, &k);
             if !group_keys.contains(&key) {
+                spend(1)?;
                 group_keys.push(key);
             }
         }
@@ -402,6 +419,7 @@ pub(crate) fn compile(
             if let Some(i) = metrics.iter().position(|x| *x == m) {
                 return Ok(i);
             }
+            spend(1)?;
             metrics.push(m);
             Ok(metrics.len() - 1)
         };
@@ -434,10 +452,11 @@ pub(crate) fn compile(
         // HAVING（集計値 × リテラル・3 値論理の翻訳は集計値が値なし＝抑制のときも同じ）。
         let having = match &sel.having {
             None => None,
-            Some(h) => Some(having(h, true, &mut |a| spec_of(a))?),
+            Some(h) => Some(having(h, true, &mut |a| spec_of(a), &spend)?),
         };
         let mut group_sort = Vec::new();
         for (t, desc, loc) in &sel.order_by {
+            spend(1)?;
             let target = match t {
                 OrdTarget::Col(c)
                     if c.qual.is_none() && alias_of.contains_key(&c.name.to_lowercase()) =>
@@ -486,6 +505,7 @@ pub(crate) fn compile(
         q.aggregate = metrics;
         if q.aggregate.is_empty() {
             // GROUP BY だけ（射影が列だけ）でもグループを返すために件数を数える（出力しない）。
+            spend(1)?;
             q.aggregate.push(MetricSpec {
                 metric: Metric::Count,
                 field: None,
@@ -508,6 +528,7 @@ pub(crate) fn compile(
             if !PSEUDO.contains(&k.as_str()) || i > 0 {
                 let key = ir_key(i, &k);
                 if !select.contains(&key) {
+                    spend(1)?;
                     select.push(key);
                 }
             }
@@ -518,6 +539,7 @@ pub(crate) fn compile(
         }
         q.select = Some(select);
         for (t, desc, loc) in &sel.order_by {
+            spend(1)?;
             let target = match t {
                 OrdTarget::Col(c)
                     if c.qual.is_none() && alias_of.contains_key(&c.name.to_lowercase()) =>
@@ -597,12 +619,22 @@ fn agg_name(a: &Agg) -> String {
 }
 
 /// HAVING の翻訳（3 値論理: 抑制・値なしの集計値は UNKNOWN で、`T` にも `F` にも入らない）。
-fn having(e: &BExpr, want: bool, metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>) -> R<HavingCond> {
+fn having(
+    e: &BExpr,
+    want: bool,
+    metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>,
+    spend: &dyn Fn(usize) -> R<()>,
+) -> R<HavingCond> {
+    match e {
+        BExpr::Not(_) => {}
+        BExpr::Cmp { .. } => spend(2)?,
+        _ => spend(1)?,
+    }
     Ok(match e {
         BExpr::And(v) | BExpr::Or(v) => {
             let kids = v
                 .iter()
-                .map(|x| having(x, want, metric))
+                .map(|x| having(x, want, metric, spend))
                 .collect::<R<Vec<_>>>()?;
             if matches!(e, BExpr::And(_)) == want {
                 HavingCond::All(kids)
@@ -610,7 +642,7 @@ fn having(e: &BExpr, want: bool, metric: &mut dyn FnMut(&Agg) -> R<MetricSpec>) 
                 HavingCond::Any(kids)
             }
         }
-        BExpr::Not(x) => having(x, !want, metric)?,
+        BExpr::Not(x) => having(x, !want, metric, spend)?,
         BExpr::Const(b) => {
             if *b == want {
                 HavingCond::All(Vec::new())

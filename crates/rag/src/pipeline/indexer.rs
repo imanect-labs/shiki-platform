@@ -405,9 +405,17 @@ async fn fan_out_folder(
     ctx: &AuthContext,
     message: &IngestMessage,
 ) -> Result<IndexOutcome, RagError> {
+    // delete は、いまゴミ箱に入っているファイルだけへ展開する。展開先の版は「いまの版」なので、復元した後や別の所から
+    // 移した後の生きたファイルへ展開すると、`remove_node` の遅延の判定（版の比較）を通り抜けて索引を消してしまう。
+    // ゴミ箱に入っている間に展開したものは、その後に復元されれば版が進むので、`remove_node` が捨てる。
     let files = deps
         .indexer_storage
-        .descendant_files(ctx.tenant_id(), message.node_id)
+        .descendant_files(
+            ctx.tenant_id(),
+            ctx.org(),
+            message.node_id,
+            message.op == "delete",
+        )
         .await?;
     if files.is_empty() {
         return Ok(IndexOutcome::Skipped("empty-folder"));

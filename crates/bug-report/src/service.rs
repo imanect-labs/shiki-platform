@@ -472,12 +472,16 @@ async fn approve_submission(
 fn submission_payload(
     policy: &BugReportPolicy,
     content: &ReportContent,
-    agreed: bool,
+    agreed: Option<bool>,
 ) -> Result<(ReportContent, bool), Error> {
-    if policy.allow_content_sharing && agreed {
+    if policy.allow_content_sharing && agreed == Some(true) {
+        if content.lacks_required_content() {
+            return Err(Error::ContentRequired);
+        }
         return Ok((content.clone(), true));
     }
     if !content.category.requires_content() {
+        agreed.ok_or(Error::Invalid)?;
         return Ok((content.metadata_only(), false));
     }
     Err(if policy.allow_content_sharing {
@@ -489,6 +493,9 @@ fn submission_payload(
 
 fn check_content_sharing(policy: &BugReportPolicy, content: &ReportContent) -> Result<(), Error> {
     if policy.allow_content_sharing {
+        if content.lacks_required_content() {
+            return Err(Error::ContentRequired);
+        }
         return Ok(());
     }
     if content.category.requires_content() {

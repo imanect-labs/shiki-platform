@@ -37,6 +37,9 @@ impl BugReportStatus {
     }
 }
 
+/// 本文を共有しない報告に自動で入れる題名。
+const CATEGORY_ONLY_TITLE: &str = "不具合報告（カテゴリのみ）";
+
 /// 添付・会話参照・任意環境 JSON は受け取らない閉じた DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +67,7 @@ impl Category {
 }
 impl ReportContent {
     pub fn validate(&self) -> Result<(), Error> {
+        // 何も書いていない要望は、共有の設定と合わせてサービスが理由を分けて断る。
         if self.problem().is_some()
             || serde_json::to_vec(self).map_err(|_| Error::Invalid)?.len() > 16 * 1024
         {
@@ -79,17 +83,25 @@ impl ReportContent {
             (ReportField::StepsTried, &self.steps_tried, 2000),
             (ReportField::ExpectedBehavior, &self.expected_behavior, 2000),
         ];
-        if self.title.trim().is_empty() {
+        if self.title.trim().is_empty() && !self.lacks_required_content() {
             return Some((ReportField::Title, ReportProblem::Empty));
         }
         fields
             .into_iter()
             .find_map(|(field, text, limit)| text_problem(text, limit).map(|p| (field, p)))
     }
+    /// 本文が要る種別なのに、利用者が何も書いていないか。自動で入った題名は書いたものに数えない。
+    pub(crate) fn lacks_required_content(&self) -> bool {
+        self.category.requires_content()
+            && matches!(self.title.trim(), "" | CATEGORY_ONLY_TITLE)
+            && [&self.symptom, &self.steps_tried, &self.expected_behavior]
+                .iter()
+                .all(|text| text.trim().is_empty())
+    }
     pub(crate) fn metadata_only(&self) -> Self {
         Self {
             category: self.category,
-            title: "不具合報告（カテゴリのみ）".into(),
+            title: CATEGORY_ONLY_TITLE.into(),
             symptom: String::new(),
             steps_tried: String::new(),
             expected_behavior: String::new(),
@@ -129,7 +141,8 @@ pub struct BugReport {
 pub enum Command {
     Submit {
         policy_rev: i64,
-        consent: bool,
+        /// 未指定は同意とみなさない。断る理由を種別で分けるため、未指定のまま受け取る。
+        consent: Option<bool>,
         notice_version: String,
     },
     Approve,

@@ -85,7 +85,7 @@ async function open(page: Page, change: Partial<Fake> = {}): Promise<Fake> {
     if (sent.expected_rev !== fake.report.rev) return route.fulfill({ status: 409, json: {} });
     if (request.method() === "PATCH") {
       if (sent.content.symptom.includes("://"))
-        return route.fulfill({ status: 400, json: { status: 400, title: "Bad Request", code: "invalid_field", field: "symptom", message: "URL は書けません。" } });
+        return route.fulfill({ status: 400, json: { status: 400, title: "Bad Request", code: "invalid_input", field: "symptom", message: "URL は書けません。" } });
       fake.report = { ...fake.report, rev: fake.report.rev + 1, content: sent.content };
       return route.fulfill({ json: body() });
     }

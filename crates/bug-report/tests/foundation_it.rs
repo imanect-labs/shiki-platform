@@ -105,7 +105,7 @@ fn submit(id: Uuid, rev: i64, policy_rev: i64, consent: bool, key: &str) -> Comm
         key: key.into(),
         command: Command::Submit {
             policy_rev,
-            consent,
+            consent: Some(consent),
             notice_version: "bug-report-v1".into(),
         },
     }
@@ -811,6 +811,123 @@ async fn feature_request_needs_org_permission_and_consent() {
     let inbox = svc.list(&ctx, true, None, "inbox").await.unwrap().items;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].category, Category::FeatureRequest);
+}
+
+#[tokio::test]
+async fn category_only_report_cannot_become_a_blank_feature_request() {
+    let Some((_db, _fga, svc, ctx)) = setup().await else {
+        return;
+    };
+    let mut policy = svc.policy(&ctx, "policy").await.unwrap();
+    policy.allow_content_sharing = false;
+    let mut policy = svc.set_policy(&ctx, policy, "prohibit").await.unwrap();
+    let category_only = ReportContent {
+        category: Category::Bug,
+        title: "不具合報告（カテゴリのみ）".into(),
+        symptom: String::new(),
+        steps_tried: String::new(),
+        expected_behavior: String::new(),
+    };
+    let report = svc
+        .create(&ctx, category_only.clone(), "create")
+        .await
+        .unwrap();
+    let report = svc
+        .command(
+            &ctx,
+            submit(report.id, report.rev, policy.rev, false, "category-only"),
+            "submit",
+        )
+        .await
+        .unwrap();
+    policy.allow_content_sharing = true;
+    let policy = svc.set_policy(&ctx, policy, "allow").await.unwrap();
+    let draft = svc
+        .command(
+            &ctx,
+            CommandRequest {
+                id: report.id,
+                expected_rev: report.rev,
+                key: "reopen".into(),
+                command: Command::Reopen,
+            },
+            "reopen",
+        )
+        .await
+        .unwrap();
+    // 自動で入った題名のまま種別だけを変えたものは、保存も新規作成もできない。
+    let mut blank = category_only;
+    blank.category = Category::FeatureRequest;
+    assert!(matches!(
+        svc.update(&ctx, draft.id, draft.rev, blank.clone(), "blank")
+            .await,
+        Err(Error::ContentRequired)
+    ));
+    assert!(matches!(
+        svc.create(&ctx, blank.clone(), "blank").await,
+        Err(Error::ContentRequired)
+    ));
+    // すべて空（空白だけを含む）でも理由は同じ。本文だけを書いて題名が空なら、ただの入力の誤り。
+    let mut empty = blank.clone();
+    empty.title = " ".into();
+    empty.steps_tried = "\n".into();
+    assert!(matches!(
+        svc.create(&ctx, empty.clone(), "empty").await,
+        Err(Error::ContentRequired)
+    ));
+    empty.symptom = "月末に集計したい".into();
+    assert!(matches!(
+        svc.create(&ctx, empty, "untitled").await,
+        Err(Error::Invalid)
+    ));
+    // 題名が自動のままでも、本文を書けば送れる。
+    let mut written = blank;
+    written.symptom = "月末に集計したい".into();
+    let written = svc
+        .update(&ctx, draft.id, draft.rev, written, "written")
+        .await
+        .unwrap();
+    let held = svc
+        .command(
+            &ctx,
+            submit(written.id, written.rev, policy.rev, true, "written"),
+            "submit",
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.status, Status::Held);
+}
+
+#[tokio::test]
+async fn missing_consent_is_never_agreement() {
+    let Some((_db, _fga, svc, ctx)) = setup().await else {
+        return;
+    };
+    for (content, request) in [(content(), false), (feature_request(), true)] {
+        let draft = svc.create(&ctx, content, "draft").await.unwrap();
+        let result = svc
+            .command(
+                &ctx,
+                CommandRequest {
+                    id: draft.id,
+                    expected_rev: draft.rev,
+                    key: draft.id.to_string(),
+                    command: Command::Submit {
+                        policy_rev: 1,
+                        consent: None,
+                        notice_version: "bug-report-v1".into(),
+                    },
+                },
+                "submit",
+            )
+            .await;
+        if request {
+            assert!(matches!(result, Err(Error::ConsentRequired)));
+        } else {
+            assert!(matches!(result, Err(Error::Invalid)));
+        }
+        assert_eq!(svc.get(&ctx, draft.id, "get").await.unwrap().rev, draft.rev);
+    }
 }
 
 #[tokio::test]
