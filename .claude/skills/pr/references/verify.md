@@ -166,7 +166,7 @@ cd web && E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test e2e/<対�
 
 ```bash
 # 0. base を導出する（remote-tracking ref。ローカル main は古いことが多い）
-BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
+BASE=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
 
 # 1. 変更した web の領域を出す
 git diff --name-only "$BASE"...HEAD -- web/src \

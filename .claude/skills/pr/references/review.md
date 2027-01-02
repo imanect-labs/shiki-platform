@@ -17,7 +17,7 @@
 ```bash
 # base は必ず remote-tracking ref（origin/...）にする。ローカルの main はしばしば古く、
 # `main...HEAD` は無関係な数千ファイルを差分に含めてしまう（実測 2427 件 vs 1 件）。
-BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
+BASE=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
 # スタック PR なら BASE は親ブランチ（origin/<親ブランチ名>）
 git diff "$BASE"...HEAD > "$SCRATCH/pr-diff.patch"
 git diff --stat "$BASE"...HEAD    # 件数がおかしければ base が間違っている

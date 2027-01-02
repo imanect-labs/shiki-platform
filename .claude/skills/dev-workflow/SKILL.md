@@ -15,12 +15,24 @@ shiki-platform の開発タスクを進める標準手順。docs/roadmap.md の�
   - あったら、寄っている点、一般化した案、そのとき依頼者が失うものを計画に書く。
   - 一般化しても依頼の目的が果たせるなら、計画でそれを示したうえで、その案で進める。果たせないなら、作る前に human に聞く。
   - ブランチ名と Issue には、一般化した言葉だけを使う。
-- **main は古いことがある。** 必ず最新化してからブランチを切る（main で直接作業しない）。
+- **作業は develop から切り、PR も develop 宛てに出す。** 手元のブランチは古いことがあるので、必ず最新化してから切る
+  （main や develop で直接作業しない）。
 
   ```bash
-  git fetch origin main
-  git switch -c <branch-name> origin/main   # 作業中のブランチは git rebase origin/main
+  git fetch origin develop
+  git switch -c <branch-name> origin/develop   # 作業中のブランチは git rebase origin/develop
   ```
+
+  - **develop に入れる:** レビューと検品が済み、PR の軽い検査（`ci-ok`）が通ったら、すぐ入れる（squash）。
+    最新の develop の取り込みは要らない（衝突したときだけ取り込む）。
+  - **main に入れる:** 1日2回、develop を最新の main に重ねた PR（`factory/release-*`）で全量の CI を回し、通ったら
+    merge commit で入れる。squash にしない（履歴が離れて、次のまとめが衝突する）。
+  - **落ちたとき:** 原因の PR を直すか取り消すまで、main には入れない。直す PR も develop 宛てに出す。
+  - preview と本番に載るのは main だけ。develop に入っただけの変更は、まだ載っていない。
+  - main が壊れていてすぐ直すものだけは、main から切って main 宛てに出す（省かない CI が回る）。
+  - 入れ先は、まず依頼の指示（ファクトリーの指示文など）に書いてあるものに従う。指示に `main` とあれば、`develop` があっても
+    main から切って main 宛てに出す（`develop` を `main` と読み替える）。
+  - 指示が無く、`develop` も無いとき（`git ls-remote --heads origin develop` が空）も、`main` と読み替える。
 
   ブランチ名はタスク内容が分かる名前にする。
 - human から issue URL が指定されていない場合は、着手前にタスク内容を Issue 化する。
