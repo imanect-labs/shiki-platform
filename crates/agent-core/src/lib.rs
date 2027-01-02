@@ -71,7 +71,7 @@ pub mod tool;
 mod tool_search;
 pub mod tools;
 pub mod vocab;
-/// 旧チェックポイントの作業記録の読み替え。
+/// 種別の無い旧チェックポイントの作業記録の読み替え。
 pub(crate) mod work_log_upgrade;
 pub mod workspace;
 

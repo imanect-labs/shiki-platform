@@ -112,8 +112,14 @@ pub async fn run_agent(
     }
 
     // 再開 or 新規開始の状態。ループ検出器はチェックポイントから復元する（resume で失敗履歴を失わない）。
-    let mut state = resume.unwrap_or_else(|| Checkpoint::start(messages));
-    crate::work_log_upgrade::upgrade(&mut state);
+    // 種別の無い旧チェックポイントの作業記録は、組み直した履歴と照合して読み替える。
+    let mut state = match resume {
+        Some(mut state) => {
+            crate::work_log_upgrade::upgrade(&mut state, &messages);
+            state
+        }
+        None => Checkpoint::start(messages),
+    };
     let mut detector = state.loop_detector.clone();
     let mut warned: std::collections::HashSet<crate::budget::BudgetKind> =
         std::collections::HashSet::new();

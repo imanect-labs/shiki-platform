@@ -58,10 +58,6 @@ pub struct Checkpoint {
     /// 最後に呼ぶツールの催促を済ませたか（圧縮で催促の文が消えても 2 度目を出さない）。
     #[serde(default)]
     pub final_tool_nudged: bool,
-    /// 履歴の作業記録が種別（[`llm_gateway::Block::WorkLog`]）で入っているか。欄の無い旧チェック
-    /// ポイントは偽で、再開時に読み替える（[`crate::work_log_upgrade`]）。
-    #[serde(default)]
-    pub typed_work_logs: bool,
 }
 
 impl Checkpoint {
@@ -83,7 +79,6 @@ impl Checkpoint {
             recalls: 0,
             final_tool_done: false,
             final_tool_nudged: false,
-            typed_work_logs: true,
         }
     }
 }

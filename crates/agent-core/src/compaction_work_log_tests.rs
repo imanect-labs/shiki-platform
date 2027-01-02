@@ -55,10 +55,7 @@ fn work_log_is_rendered_under_its_own_heading() {
     let prompt = summarizer_prompt(&m, split(1, 4), 100_000);
     assert_eq!(task_of(&prompt), "最初の依頼");
     assert!(
-        prompt.contains(&format!(
-            "{WORK_LOG_HEADING}\n{}",
-            llm_gateway::WORK_LOG_MARK
-        )),
+        prompt.contains(&format!("{WORK_LOG_HEADING}\n- doc_read")),
         "{prompt}"
     );
     assert!(prompt.contains("合計 4321"), "{prompt}");
@@ -68,6 +65,8 @@ fn work_log_is_rendered_under_its_own_heading() {
     );
     assert_eq!(prompt.matches("[利用者]\n").count(), 1, "{prompt}");
     assert!(SUMMARIZER_SYSTEM.contains(WORK_LOG_HEADING));
+    // 回答を書くモデル向けの前置きは渡さない。
+    assert!(!prompt.contains("ツールと結果の記録です"), "{prompt}");
 
     let out = rebuild(&m, split(1, 4), "要約", &Plan::default(), 1_000);
     assert!(

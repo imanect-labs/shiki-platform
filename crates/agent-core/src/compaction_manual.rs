@@ -79,6 +79,12 @@ pub async fn summarize_conversation(
     let original = synthetic.clone();
     let original_split = split;
     let mut middle = synthetic.split_off(split.head_end);
+    // 前置きは先に外す（中ほどを削ると、前置きと中身の境目が分からなくなる）。
+    for b in middle.iter_mut().flat_map(|m| &mut m.content) {
+        if let Block::WorkLog { text } = b {
+            *text = llm_gateway::work_log_body(text).to_string();
+        }
+    }
     fit_text_to_budget(&mut middle, prompt_budget.saturating_sub(fixed).max(1_000));
     synthetic.extend(middle);
     let split = Split {

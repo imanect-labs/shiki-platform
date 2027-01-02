@@ -379,3 +379,41 @@ async fn context_overflow_is_recovered_once_and_the_run_continues() {
     .await;
     assert!(err.is_err());
 }
+
+/// 作業記録（種別付き）は、ゲートウェイを通ると本文としてプロバイダに届く。種別の無い旧チェックポイントから
+/// 再開すると、渡した履歴と照合して種別が付く。
+#[tokio::test]
+async fn work_logs_reach_the_provider_and_old_checkpoints_are_upgraded() {
+    let Some(pool) = setup().await else { return };
+    let gateway = small_window_gateway(pool);
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let log = format!("{} 記録 LOG-4321", llm_gateway::WORK_LOG_MARK);
+    let own = || Block::Text {
+        text: "echohistory: 続けて".into(),
+    };
+    let message = |first: Block| LlmMessage {
+        role: LlmRole::User,
+        content: vec![first, own()],
+    };
+    let typed = message(Block::WorkLog { text: log.clone() });
+    let old = Checkpoint::start(vec![message(Block::Text { text: log })]);
+    for resume in [None, Some(old)] {
+        let mut sink = RecordingSink { events: Vec::new() };
+        let out = run_agent(
+            &gateway,
+            &[],
+            vec![typed.clone()],
+            &run_context(&c),
+            &opts(true),
+            resume,
+            None,
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        let messages = &out.checkpoint.messages;
+        assert_eq!(messages[0], typed);
+        let answer = format!("{:?}", messages.last().unwrap());
+        assert!(answer.contains("LOG-4321"), "{answer}");
+    }
+}

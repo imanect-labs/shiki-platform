@@ -331,6 +331,10 @@ mod tests {
         );
         assert!(log.contains(CLIPPED), "切れた結果に印が付く: {log}");
         assert_eq!(log.matches("</work_log>").count(), 1, "{log}");
+        // 圧縮の要約係には、前置きと枠を除いた中身だけが渡る。
+        let body = llm_gateway::work_log_body(&log);
+        assert!(body.starts_with("- "), "{body}");
+        assert!(!body.contains("</work_log>"), "{body}");
         let longest = log.lines().map(|l| l.chars().count()).max().unwrap();
         assert!(
             longest < Detail::OLDER.input_chars + Detail::OLDER.result_chars + 50,

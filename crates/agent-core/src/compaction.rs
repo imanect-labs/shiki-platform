@@ -175,13 +175,21 @@ fn render_record(head_logs: &[&str], messages: &[Message], max_tokens: usize) ->
     // (見出し, 本文, 削ってよいか)
     let mut entries: Vec<(String, String, bool)> = head_logs
         .iter()
-        .map(|log| (WORK_LOG_HEADING.into(), (*log).to_string(), true))
+        .map(|log| {
+            (
+                WORK_LOG_HEADING.into(),
+                llm_gateway::work_log_body(log).to_string(),
+                true,
+            )
+        })
         .collect();
     for m in messages {
         for b in &m.content {
             match b {
                 Block::WorkLog { text } => {
-                    entries.push((WORK_LOG_HEADING.into(), text.clone(), true));
+                    // 前置きは回答を書くモデル向けなので、要約係には中身だけを渡す。
+                    let body = llm_gateway::work_log_body(text);
+                    entries.push((WORK_LOG_HEADING.into(), body.to_string(), true));
                 }
                 // ハーネスの連絡（未完了の確認・続きの催促など）は利用者の発言として扱わない。
                 Block::Text { text }
