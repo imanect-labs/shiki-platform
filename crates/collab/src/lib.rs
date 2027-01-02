@@ -27,6 +27,7 @@ pub mod doc;
 pub mod doc_kind;
 pub mod error;
 pub mod hub;
+mod nesting_guard;
 pub mod note;
 pub mod saver;
 pub mod session;

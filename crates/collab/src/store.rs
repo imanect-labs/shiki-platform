@@ -148,6 +148,48 @@ impl DocStore {
         Ok(seq)
     }
 
+    /// 次の seq が `expected_seq` のときだけ update を追記する（ロード時の修復用）。
+    ///
+    /// ロードしてから他のプロセスが追記していたら、何も書かずに false を返す。同じ修復を
+    /// 2 つのプロセスが別々に記録すると、置き直した本文が二重になるため。
+    pub async fn append_update_at(
+        &self,
+        node_id: Uuid,
+        org: &str,
+        tenant_id: &str,
+        payload: &[u8],
+        author: &str,
+        expected_seq: i64,
+    ) -> Result<bool, CollabError> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE collab_doc SET next_seq = next_seq + 1, updated_at = now()
+             WHERE node_id = $1 AND tenant_id = $2 AND org = $3 AND next_seq = $4",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(org)
+        .bind(expected_seq)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO collab_update (node_id, tenant_id, seq, payload, author)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(expected_seq)
+        .bind(payload)
+        .bind(author)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// `upto_seq` までを snapshot に圧縮し、取り込み済み update 行を削除する。
     pub async fn compact(
         &self,

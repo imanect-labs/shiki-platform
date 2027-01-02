@@ -37,6 +37,9 @@ pub enum AccessMode {
 /// セッション中の権限再チェック間隔の既定値（PIT-37②・WOPI と同じ「定期再チェック」）。
 const DEFAULT_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// ロード中に他のプロセスの追記とぶつかったときに、読み直す回数の上限。
+const LOAD_ATTEMPTS: usize = 3;
+
 /// ライブドキュメントの共有ハブ。1 プロセスに 1 つ（AppState 常駐）。
 pub struct CollabHub {
     docs: tokio::sync::Mutex<HashMap<Uuid, DocEntry>>,
@@ -147,35 +150,8 @@ impl CollabHub {
         let doc = if let Some(entry) = docs.get(&node_id) {
             Arc::clone(&entry.doc)
         } else {
-            let persisted = self
-                .store
-                .load_or_init(node_id, &node.org, &node.tenant_id)
-                .await?;
-            let kind = DocKind::from_name(&node.name);
-            let live = Arc::new(LiveDoc::restore(
-                node_id,
-                &node.tenant_id,
-                kind,
-                &persisted,
-            )?);
+            let (live, kind) = self.load(ctx, node).await?;
             let saver = if kind.is_some() {
-                saver::import_if_stale(
-                    &live,
-                    &self.store,
-                    &self.storage,
-                    ctx,
-                    node_id,
-                    node.version,
-                    persisted.saved_node_version,
-                    persisted.pending_save,
-                    persisted.next_seq - 1,
-                )
-                .await?;
-                if kind == Some(DocKind::Note) {
-                    if let Err(e) = live.repair_note_attrs(&self.store).await {
-                        tracing::warn!(%node_id, error = %e, "ノートの数値属性の修復を記録できず");
-                    }
-                }
                 Some(saver::spawn(
                     Arc::clone(&live),
                     self.store.clone(),
@@ -195,6 +171,50 @@ impl CollabHub {
         };
         doc.conn_joined();
         Ok(doc)
+    }
+
+    /// 永続状態から復元し、共有できる形に揃える（インポート判定・ノートの修復）。
+    async fn load(
+        &self,
+        ctx: &AuthContext,
+        node: &Node,
+    ) -> Result<(Arc<LiveDoc>, Option<DocKind>), CollabError> {
+        let node_id = node.id;
+        let kind = DocKind::from_name(&node.name);
+        for _ in 0..LOAD_ATTEMPTS {
+            let persisted = self
+                .store
+                .load_or_init(node_id, &node.org, &node.tenant_id)
+                .await?;
+            let live = Arc::new(LiveDoc::restore(
+                node_id,
+                &node.tenant_id,
+                kind,
+                &persisted,
+            )?);
+            if kind.is_some() {
+                saver::import_if_stale(
+                    &live,
+                    &self.store,
+                    &self.storage,
+                    ctx,
+                    node_id,
+                    node.version,
+                    persisted.saved_node_version,
+                    persisted.pending_save,
+                    persisted.next_seq - 1,
+                )
+                .await?;
+            }
+            // 修復を記録できなかったものは共有しない。他のプロセスが先に書いていたら読み直す。
+            if kind != Some(DocKind::Note) || live.repair_note(&self.store, &node.org).await? {
+                return Ok((live, kind));
+            }
+            tracing::info!(%node_id, "ロード中に他の追記があったため読み直す");
+        }
+        Err(CollabError::InvalidUpdate(
+            "ロード中の追記が続いたため開けない".into(),
+        ))
     }
 
     /// ドキュメントから離脱する。最終接続なら保存を flush し、最終圧縮してアンロードする。

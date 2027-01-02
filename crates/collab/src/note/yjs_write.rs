@@ -55,10 +55,10 @@ pub fn insert_blocks_at(
 /// 以前の書き込みが BigInt で残した数値の属性（見出しの level・番号付きリストの start）を
 /// Number に直す（#886）。直した要素の数を返す（0 なら何も書かない）。
 pub fn repair_number_attrs<F: XmlFragment>(txn: &mut TransactionMut<'_>, parent: &F) -> usize {
-    let children: Vec<XmlOut> = parent.children(txn).collect();
+    let mut pending: Vec<XmlOut> = parent.children(txn).collect();
     let mut fixed = 0;
-    for child in children {
-        let XmlOut::Element(el) = child else {
+    while let Some(node) = pending.pop() {
+        let XmlOut::Element(el) = node else {
             continue;
         };
         let key = match &**el.tag() {
@@ -73,7 +73,7 @@ pub fn repair_number_attrs<F: XmlFragment>(txn: &mut TransactionMut<'_>, parent:
                 fixed += 1;
             }
         }
-        fixed += repair_number_attrs(txn, &el);
+        pending.extend(el.children(txn));
     }
     fixed
 }
@@ -90,43 +90,69 @@ pub fn mark_deleted(txn: &mut TransactionMut<'_>, el: &XmlElementRef) {
 }
 
 fn mark_all(txn: &mut TransactionMut<'_>, el: &XmlElementRef, key: &str) {
-    // 文字を持たない要素（区切り線・埋め込み・空の段落）と、文字が書式を持てないコードブロックは
-    // 要素の属性に付ける（エディタはノードの属性として読み、承認/棄却で同じように扱う）。
-    let tag = el.tag().to_string();
-    if tag == "codeBlock" || !has_text(txn, el) {
-        el.insert_attribute(txn, key, Any::Bool(true));
-        return;
+    struct Node {
+        el: XmlElementRef,
+        /// 親の位置（先頭は自分自身）。
+        parent: usize,
+        /// 中に 1 文字でも文字があるか。
+        has_text: bool,
+        /// 自分か先祖の属性に印を付けたので、中の文字には付けない。
+        covered: bool,
     }
-    // 表は丸ごとの提案であることを要素の属性で示す（セルの文字だけへの提案と区別する）。
-    // 中の文字にも印を付けて、取り消し線などで見えるようにする。
-    if tag == "table" {
-        el.insert_attribute(txn, key, Any::Bool(true));
-    }
-    // 子を先に収集してから編集する（走査中の変更を避ける）。
-    let children: Vec<XmlOut> = el.children(txn).collect();
-    for child in children {
-        match child {
-            XmlOut::Text(text) => {
-                let len = text.len(txn);
-                if len > 0 {
-                    let mut attrs: Attrs = HashMap::new();
-                    attrs.insert(Arc::from(key), Any::Bool(true));
-                    text.format(txn, 0, len, attrs);
+    let node = |el, parent| Node {
+        el,
+        parent,
+        has_text: false,
+        covered: false,
+    };
+    // 先に全部集めてから編集する（走査中の変更を避ける）。子は必ず親より後ろに並ぶ。
+    let mut nodes = vec![node(el.clone(), 0)];
+    let mut texts = Vec::new();
+    let mut i = 0;
+    while i < nodes.len() {
+        let children: Vec<XmlOut> = nodes[i].el.children(txn).collect();
+        for child in children {
+            match child {
+                XmlOut::Text(text) if text.len(txn) > 0 => {
+                    nodes[i].has_text = true;
+                    texts.push((i, text));
                 }
+                XmlOut::Element(inner) => nodes.push(node(inner, i)),
+                XmlOut::Text(_) | XmlOut::Fragment(_) => {}
             }
-            XmlOut::Element(inner) => mark_all(txn, &inner, key),
-            XmlOut::Fragment(_) => {}
+        }
+        i += 1;
+    }
+    for i in (1..nodes.len()).rev() {
+        if nodes[i].has_text {
+            let parent = nodes[i].parent;
+            nodes[parent].has_text = true;
         }
     }
-}
-
-/// 要素の中に 1 文字でも文字があるか。
-fn has_text(txn: &TransactionMut<'_>, el: &XmlElementRef) -> bool {
-    el.children(txn).any(|c| match c {
-        XmlOut::Text(t) => t.len(txn) > 0,
-        XmlOut::Element(e) => has_text(txn, &e),
-        XmlOut::Fragment(_) => false,
-    })
+    for i in 0..nodes.len() {
+        if nodes[nodes[i].parent].covered {
+            nodes[i].covered = true;
+            continue;
+        }
+        let node = &mut nodes[i];
+        let tag = node.el.tag().to_string();
+        // 文字を持たない要素（区切り線・埋め込み・空の段落）と、文字が書式を持てないコードブロックは
+        // 要素の属性に付ける（エディタはノードの属性として読み、承認/棄却で同じように扱う）。
+        node.covered = tag == "codeBlock" || !node.has_text;
+        // 表は丸ごとの提案であることを要素の属性で示す（セルの文字だけへの提案と区別する）。
+        // 中の文字にも印を付けて、取り消し線などで見えるようにする。
+        if node.covered || tag == "table" {
+            node.el.insert_attribute(txn, key, Any::Bool(true));
+        }
+    }
+    for (i, text) in texts {
+        if !nodes[i].covered {
+            let mut attrs: Attrs = HashMap::new();
+            attrs.insert(Arc::from(key), Any::Bool(true));
+            let len = text.len(txn);
+            text.format(txn, 0, len, attrs);
+        }
+    }
 }
 
 /// リストのブロック（同じ種類のリスト）の項目を、既存のリスト `list` の `at` 番目へ入れる

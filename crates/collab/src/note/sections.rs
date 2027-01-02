@@ -10,6 +10,7 @@ use yrs::types::text::YChange;
 use yrs::{Any, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut};
 
 use super::ai_text::DELETION;
+use super::nesting::Walk;
 use super::yjs_map::is_on;
 
 /// 最上位の見出し 1 つ。
@@ -106,8 +107,10 @@ pub(super) fn heading_at<T: ReadTxn>(
 /// 要素の中の、削除の提案が付いていない文字（書式のタグは含まない）。
 pub(super) fn visible_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
     let mut out = String::new();
-    for child in el.children(txn) {
-        match child {
+    let mut walk = Walk::new(txn);
+    walk.enter(el);
+    while let Some(node) = walk.next() {
+        match node {
             XmlOut::Text(t) => {
                 for d in t.diff(txn, YChange::identity) {
                     let deleted = d
@@ -119,7 +122,7 @@ pub(super) fn visible_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
                     }
                 }
             }
-            XmlOut::Element(e) => out.push_str(&visible_text(txn, &e)),
+            XmlOut::Element(e) => walk.enter(&e),
             XmlOut::Fragment(_) => {}
         }
     }

@@ -602,3 +602,258 @@ async fn bigint_heading_levels_are_repaired_on_load() {
     let repaired = rebuild(&env.hub.store().load(node.id, "default").await.unwrap());
     assert_eq!(level_of(&repaired), Some(Out::Any(Any::Number(2.0))));
 }
+
+/// 上限より深い引用の Yjs の状態（文字は「本文1」から外側の順）。
+fn deep_state(levels: usize) -> Vec<u8> {
+    use yrs::{Doc, ReadTxn, StateVector, Transact};
+    use yrs::{XmlElementPrelim, XmlFragment, XmlTextPrelim};
+    let doc = Doc::new();
+    let fragment = doc.get_or_insert_xml_fragment(collab::note::yjs_map::FRAGMENT_NAME);
+    {
+        let mut txn = doc.transact_mut();
+        let mut cur = fragment.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+        for level in 1..=levels {
+            let para = cur.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            para.push_back(&mut txn, XmlTextPrelim::new(format!("本文{level}。")));
+            if level < levels {
+                cur = cur.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            }
+        }
+    }
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    state
+}
+
+/// 記録（snapshot と update）をそのまま復元した Yjs。
+async fn recorded_doc(env: &Env, node: &Node) -> yrs::Doc {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Transact, Update};
+    let store = env.hub.store();
+    let persisted = store.load(node.id, &node.tenant_id).await.unwrap();
+    let doc = yrs::Doc::new();
+    for bytes in persisted.snapshot.iter().chain(&persisted.updates) {
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(bytes).unwrap())
+            .unwrap();
+    }
+    doc
+}
+
+/// 引用だけを内側へ辿った段数。
+fn quote_depth(doc: &yrs::Doc) -> usize {
+    use yrs::{Transact, XmlFragment, XmlOut};
+    let quote = |c: XmlOut| match c {
+        XmlOut::Element(e) if &**e.tag() == "blockquote" => Some(e),
+        _ => None,
+    };
+    let fragment = doc.get_or_insert_xml_fragment(collab::note::yjs_map::FRAGMENT_NAME);
+    let txn = doc.transact();
+    let mut next = fragment.children(&txn).find_map(quote);
+    let mut depth = 0;
+    while let Some(el) = next {
+        depth += 1;
+        next = el.children(&txn).find_map(quote);
+    }
+    depth
+}
+
+/// `state` を記録に持つノートを作る（ファイルは保存済みの扱い）。
+async fn note_with_record(env: &Env, owner: &AuthContext, state: &[u8], snapshot: bool) -> Node {
+    let node = create_note(env, owner, "# 元の版\n").await;
+    let (store, tenant) = (env.hub.store(), &node.tenant_id);
+    store
+        .load_or_init(node.id, &node.org, tenant)
+        .await
+        .unwrap();
+    if snapshot {
+        store
+            .overwrite_snapshot(node.id, tenant, state, 0)
+            .await
+            .unwrap();
+    } else {
+        store
+            .append_update(node.id, tenant, state, "alice")
+            .await
+            .unwrap();
+    }
+    store
+        .set_saved_node_version(node.id, tenant, node.version)
+        .await
+        .unwrap();
+    node
+}
+
+/// 上限より深い記録が残るノートも読め、開いただけではファイルが変わらず、編集して保存すると
+/// 平らな形の新しい版になる。記録を直すのは、エディタで編集できない深さのときだけ。
+#[tokio::test]
+async fn recorded_notes_beyond_the_nesting_limit_open_read_and_save() {
+    use collab::note::nesting::{MAX_NESTING, MAX_STORED_DEPTH};
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let bob = ctx_for("bob");
+    env.authz.grant(&bob.subject(), Relation::Viewer);
+
+    for (levels, recorded, snapshot) in [
+        (2 * MAX_NESTING, 2 * MAX_NESTING, true),
+        (2 * MAX_NESTING, 2 * MAX_NESTING, false),
+        (MAX_STORED_DEPTH + 1, MAX_STORED_DEPTH, true),
+        (MAX_STORED_DEPTH + 1, MAX_STORED_DEPTH, false),
+    ] {
+        let node = note_with_record(&env, &alice, &deep_state(levels), snapshot).await;
+        let md = env.hub.read_note_markdown(&bob, &node).await.unwrap();
+        for level in 1..=levels {
+            assert!(md.contains(&format!("本文{level}。")), "本文{level} がある");
+        }
+        let read = || env.storage.read_file_internal(&alice, node.id, None);
+        let (current, _) = read().await.unwrap();
+        assert_eq!(current.version, node.version, "開いただけでは版を作らない");
+        assert_eq!(quote_depth(&recorded_doc(&env, &node).await), recorded);
+        let again = env.hub.read_note_markdown(&bob, &node).await.unwrap();
+        assert_eq!(again, md);
+
+        // 内容を一意にする（create_note と同じ理由）。
+        let added = format!("追記 {}。\n", Uuid::new_v4());
+        let op = EditOp::Append {
+            markdown: added.clone(),
+        };
+        env.hub
+            .apply_ai_edit(&alice, &node, &[op], EditMode::Direct)
+            .await
+            .expect("編集");
+        let (saved, bytes) = read().await.unwrap();
+        assert_eq!(saved.version, node.version + 1);
+        assert_eq!(String::from_utf8_lossy(&bytes), format!("{md}\n{added}"));
+    }
+}
+
+/// 切断中に上限より深い所へ書いた文字は、サーバが読み直したあとに届いても残る。
+#[tokio::test]
+async fn offline_edits_below_the_limit_survive_a_reload() {
+    offline_edit_survives(false).await;
+}
+
+/// 切断中に、同じ親から分かれる枝がロード時の修復の対象になっても、書いた文字は残る。
+#[tokio::test]
+async fn offline_edits_survive_the_repair_of_a_sibling_branch() {
+    offline_edit_survives(true).await;
+}
+
+async fn offline_edit_survives(repair_sibling: bool) {
+    use collab::note::nesting::MAX_STORED_DEPTH;
+    use yrs::{GetString, ReadTxn, Text, Transact};
+    use yrs::{XmlElementPrelim, XmlFragment, XmlOut};
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    // 編集できる一番深い所に書く。
+    let levels = MAX_STORED_DEPTH;
+    let node = note_with_record(&env, &alice, &deep_state(levels), true).await;
+    let last = format!("本文{levels}。");
+
+    // 内容を一意にする（create_note と同じ理由）。
+    let added = format!("切断中の追記 {}。", Uuid::new_v4());
+    // 利用者のタブが持つ文書。切断中に、一番深い段落へ書き足す。
+    let client = recorded_doc(&env, &node).await;
+    let bottom = |txn: &yrs::TransactionMut<'_>, doc: &yrs::XmlFragmentRef| {
+        doc.successors(txn)
+            .find_map(|n| match n {
+                XmlOut::Text(t) if t.get_string(txn) == last => Some(t),
+                _ => None,
+            })
+            .expect("一番深い段落")
+    };
+    let name = collab::note::yjs_map::FRAGMENT_NAME;
+    let before = client.transact().state_vector();
+    {
+        let fragment = client.get_or_insert_xml_fragment(name);
+        let mut txn = client.transact_mut();
+        bottom(&txn, &fragment).push(&mut txn, &added);
+    }
+    let update = client.transact().encode_state_as_update_v1(&before);
+
+    if repair_sibling {
+        // その間に別の人が、同じ引用の中に編集できない深さの枝を足す（直すのはその枝だけ）。
+        let other = recorded_doc(&env, &node).await;
+        let before = other.transact().state_vector();
+        {
+            let fragment = other.get_or_insert_xml_fragment(name);
+            let mut txn = other.transact_mut();
+            let Some(XmlOut::Element(para)) = yrs::Xml::parent(&bottom(&txn, &fragment)) else {
+                panic!("段落の中にある")
+            };
+            let Some(XmlOut::Element(mut cur)) = yrs::Xml::parent(&para) else {
+                panic!("引用の中にある")
+            };
+            for _ in 0..3 {
+                cur = cur.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            }
+        }
+        let deeper = other.transact().encode_state_as_update_v1(&before);
+        env.hub
+            .store()
+            .append_update(node.id, &node.tenant_id, &deeper, "bob")
+            .await
+            .unwrap();
+    }
+
+    // その間に別の人が開いて閉じる。続けて再接続し、溜めた編集を送る。
+    env.hub.read_note_markdown(&alice, &node).await.unwrap();
+    let store = env.hub.store();
+    let repaired = store.load(node.id, &node.tenant_id).await.unwrap();
+    assert_eq!(repaired.next_seq > 2, repair_sibling, "修復の記録");
+    let live = env.hub.join(&alice, &node).await.unwrap();
+    live.apply_and_persist(store, &update, &alice)
+        .await
+        .unwrap();
+    let expected = format!("{last}{added}");
+    assert!(live.to_markdown().unwrap().contains(&expected));
+    env.hub.leave(&live).await;
+
+    // 保存された版でも、記録から開き直しても残っている。
+    let (node, bytes) = env
+        .storage
+        .read_file_internal(&alice, node.id, None)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(&expected));
+    let md = env.hub.read_note_markdown(&alice, &node).await.unwrap();
+    assert!(md.contains(&expected));
+}
+
+/// 修復を記録できなければ知らせる（呼び出し側は共有しない）。同じ修復は 1 回だけ記録する。
+#[tokio::test]
+async fn repairs_that_are_not_recorded_are_reported() {
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let levels = collab::note::nesting::MAX_STORED_DEPTH + 1;
+    let node = note_with_record(&env, &alice, &deep_state(levels), true).await;
+    let store = env.hub.store();
+    let loaded = store.load(node.id, &node.tenant_id).await.unwrap();
+    let restore = || {
+        let kind = Some(collab::DocKind::Note);
+        LiveDoc::restore(node.id, &node.tenant_id, kind, &loaded).unwrap()
+    };
+
+    // 書き込めない接続では Err になる。
+    let closed = PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/closed")
+        .unwrap();
+    closed.close().await;
+    let closed = collab::DocStore::new(closed);
+    assert!(restore().repair_note(&closed, &node.org).await.is_err());
+
+    // 別の org の指定では書かない。
+    assert!(!restore().repair_note(store, "other").await.unwrap());
+
+    // 同じ状態から 2 つが直すと、記録されるのは片方だけ。
+    let (first, second) = (restore(), restore());
+    assert!(first.repair_note(store, &node.org).await.unwrap());
+    assert!(!second.repair_note(store, &node.org).await.unwrap());
+    let count = store.pending_update_count(node.id, &node.tenant_id).await;
+    assert_eq!(count.unwrap(), 1);
+    // 記録から開き直すと、本文は 1 回ずつある。
+    let md = env.hub.read_note_markdown(&alice, &node).await.unwrap();
+    assert_eq!(md, first.to_markdown().unwrap());
+    assert_eq!(md.matches(&format!("本文{levels}。")).count(), 1);
+}

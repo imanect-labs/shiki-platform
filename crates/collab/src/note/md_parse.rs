@@ -7,8 +7,11 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::ast::{Block, Inline, Marks, Table, TaskItem, EMBED_FENCE_LANG};
+use super::nesting::MAX_NESTING;
 
 /// md 本文（frontmatter を除いた部分）を AST へパースする。
+///
+/// 引用・リストの入れ子は [`MAX_NESTING`] 段まで。超えた分の中身は上限の段に平らに並べる。
 pub fn parse_markdown(md: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
@@ -104,6 +107,10 @@ enum InlineKind {
 struct Builder {
     /// ブロックコンテナのスタック（底は文書ルート）。
     frames: Vec<Frame>,
+    /// 開いている引用・リストの段数（`frames` に積んだもの）。
+    nesting: usize,
+    /// 上限を超えて開いている引用・リストの数（`frames` に積まず、中身だけを受ける）。
+    beyond: usize,
     /// 構築中のインライン（Some の間はインラインコンテキスト）。
     inline: Option<InlineAcc>,
     /// インラインの行き先（段落/見出し/表セル）。
@@ -143,6 +150,8 @@ impl Builder {
                 self.flush_html();
                 self.push_block(Block::HorizontalRule);
             }
+            // 上限を超えた項目は入れ物を持たないので、チェックの付け先も無い。
+            Event::TaskListMarker(_) if self.beyond > 0 => {}
             Event::TaskListMarker(checked) => {
                 // Item 開始直後: Blocks フレームの下の List フレームの末尾項目に付く。
                 let idx = self.frames.len().checked_sub(2);
@@ -174,7 +183,9 @@ impl Builder {
             }
             Tag::BlockQuote(_) => {
                 self.flush_loose_inline();
-                self.frames.push(Frame::Blocks(Vec::new()));
+                if self.open_level() {
+                    self.frames.push(Frame::Blocks(Vec::new()));
+                }
             }
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
@@ -187,11 +198,14 @@ impl Builder {
                 // tight リスト項目（Paragraph タグ無し）の途中でネストが始まる場合、
                 // 蓄積中のインラインを段落として確定してからフレームを積む。
                 self.flush_loose_inline();
-                self.frames.push(Frame::List {
-                    start,
-                    items: Vec::new(),
-                });
+                if self.open_level() {
+                    self.frames.push(Frame::List {
+                        start,
+                        items: Vec::new(),
+                    });
+                }
             }
+            Tag::Item if self.beyond > 0 => self.flush_loose_inline(),
             Tag::Item => {
                 if let Some(Frame::List { items, .. }) = self.frames.last_mut() {
                     items.push(ListItemAcc {
@@ -239,7 +253,13 @@ impl Builder {
                 self.inline_kind = InlineKind::Paragraph;
                 self.push_block(block);
             }
+            TagEnd::BlockQuote(_) | TagEnd::List(_) if self.beyond > 0 => {
+                self.flush_loose_inline();
+                self.beyond -= 1;
+            }
+            TagEnd::Item if self.beyond > 0 => self.flush_loose_inline(),
             TagEnd::BlockQuote(_) => {
+                self.nesting = self.nesting.saturating_sub(1);
                 if let Some(Frame::Blocks(blocks)) = self.frames.pop() {
                     self.push_block(Block::Blockquote(blocks));
                 }
@@ -272,6 +292,7 @@ impl Builder {
                 }
             }
             TagEnd::List(_) => {
+                self.nesting = self.nesting.saturating_sub(1);
                 if let Some(Frame::List { start, items }) = self.frames.pop() {
                     for block in finish_list(start, items) {
                         self.push_block(block);
@@ -316,6 +337,16 @@ impl Builder {
             }),
             _ => {}
         }
+    }
+
+    /// 引用・リストを 1 段開く。上限に達していれば数えるだけで false（入れ物を積まない）。
+    fn open_level(&mut self) -> bool {
+        if self.nesting >= MAX_NESTING {
+            self.beyond += 1;
+            return false;
+        }
+        self.nesting += 1;
+        true
     }
 
     fn mark(&mut self, f: impl FnOnce(&mut MarkStack)) {

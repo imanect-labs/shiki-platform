@@ -202,8 +202,7 @@ fn find_unique(
     for (i, needle) in needles.iter().enumerate() {
         let mut found = Found::default();
         for (top, el) in &tops {
-            let mut path = vec![(root.clone(), *top)];
-            collect(txn, el, &mut path, *top, needle, &mut found);
+            collect(txn, &root, *top, el, needle, &mut found);
         }
         match (found.first, found.tops.len()) {
             (None, _) => {}
@@ -241,53 +240,78 @@ struct Found {
     tops: Vec<u32>,
 }
 
-/// 要素の中の段落・見出し・コードを辿り、`needle` の一致を集める。
+/// 最上位の要素 `el` の中の段落・見出し・コードを辿り、`needle` の一致を集める。
 fn collect(
     txn: &TransactionMut<'_>,
+    root: &Parent,
+    top: u32,
     el: &XmlElementRef,
-    path: &mut Vec<(Parent, u32)>,
+    needle: &str,
+    found: &mut Found,
+) {
+    let mut path = vec![(root.clone(), top)];
+    // 開いている入れ物と、まだ見ていない子。`path` の末尾はいつも、いま見ている要素の位置。
+    let mut open = Vec::new();
+    let mut next = Some(el.clone());
+    loop {
+        if let Some(el) = next.take() {
+            if matches!(&**el.tag(), "paragraph" | "heading" | "codeBlock") {
+                collect_in_block(txn, &el, &path, top, needle, found);
+                path.pop();
+            } else {
+                let children = el.children(txn).enumerate();
+                open.push((Parent::Element(el), children));
+            }
+        }
+        let Some((parent, children)) = open.last_mut() else {
+            break;
+        };
+        match children.next() {
+            Some((i, XmlOut::Element(inner))) => {
+                path.push((parent.clone(), i as u32));
+                next = Some(inner);
+            }
+            Some(_) => {}
+            None => {
+                open.pop();
+                path.pop();
+            }
+        }
+    }
+}
+
+/// 段落・見出し・コード 1 つの中の一致を集める。
+fn collect_in_block(
+    txn: &TransactionMut<'_>,
+    el: &XmlElementRef,
+    path: &[(Parent, u32)],
     top: u32,
     needle: &str,
     found: &mut Found,
 ) {
-    let tag = el.tag().to_string();
-    match tag.as_str() {
-        "paragraph" | "heading" | "codeBlock" => {
-            let in_code = tag == "codeBlock";
-            let children: Vec<XmlOut> = el.children(txn).collect();
-            let single = children.len() == 1;
-            for child in children {
-                let XmlOut::Text(text) = child else {
-                    continue;
-                };
-                let Some(segment) = Segment::read(txn, text) else {
-                    continue;
-                };
-                for start in overlapping_matches(&segment.plain, needle) {
-                    found.tops.push(top);
-                    if found.first.is_none() {
-                        found.first = Some(Hit {
-                            top,
-                            path: path.clone(),
-                            whole_block: single && needle.len() == segment.plain.len(),
-                            start,
-                            found: needle.to_string(),
-                            segment: segment.clone(),
-                            bare: false,
-                            in_code,
-                        });
-                    }
-                }
-            }
-        }
-        _ => {
-            let parent = Parent::Element(el.clone());
-            for (i, child) in el.children(txn).enumerate() {
-                if let XmlOut::Element(inner) = child {
-                    path.push((parent.clone(), i as u32));
-                    collect(txn, &inner, path, top, needle, found);
-                    path.pop();
-                }
+    let in_code = &**el.tag() == "codeBlock";
+    let children: Vec<XmlOut> = el.children(txn).collect();
+    let single = children.len() == 1;
+    for child in children {
+        let XmlOut::Text(text) = child else {
+            continue;
+        };
+        let Some(segment) = Segment::read(txn, text) else {
+            continue;
+        };
+        for start in overlapping_matches(&segment.plain, needle) {
+            found.tops.push(top);
+            if found.first.is_none() {
+                found.first = Some(Hit {
+                    top,
+                    path: path.to_vec(),
+                    whole_block: single && needle.len() == segment.plain.len(),
+                    start,
+                    found: needle.to_string(),
+                    segment: segment.clone(),
+                    bare: false,
+                    in_code,
+                });
             }
         }
     }
