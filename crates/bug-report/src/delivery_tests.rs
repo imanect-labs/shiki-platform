@@ -120,7 +120,7 @@ fn submit(id: Uuid, rev: i64, policy_rev: i64, consent: bool, key: &str) -> Comm
         key: key.into(),
         command: Command::Submit {
             policy_rev,
-            consent,
+            consent: Some(consent),
             notice_version: "bug-report-v1".into(),
         },
     }
@@ -300,6 +300,39 @@ async fn retry_limit_unknown_and_database_failure_preserve_lease() {
         svc.get(&ctx, r.id, "get").await.unwrap().status,
         Status::DeliveryUnknown
     );
+}
+
+#[tokio::test]
+async fn unreadable_report_is_deferred_without_blocking_later_deliveries() {
+    let Some((db, fga, svc, ctx)) = setup().await else {
+        return;
+    };
+    // この版が知らない種別（新しい版が書いたもの）を、先に配送待ちにする。
+    let unknown = queued(&svc, &ctx).await;
+    for sql in [
+        "UPDATE bug_report SET snapshot=jsonb_set(snapshot,'{content,category}','\"from_newer_version\"') WHERE tenant_id=$1 AND org=$2 AND id=$3",
+        "UPDATE bug_report_submission SET payload=jsonb_set(payload,'{category}','\"from_newer_version\"') WHERE tenant_id=$1 AND org=$2 AND report_id=$3",
+        "UPDATE bug_report_delivery SET next_attempt_at=now()-interval '1 minute' WHERE tenant_id=$1 AND org=$2 AND report_id=$3",
+    ] {
+        sqlx::query(sql)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(unknown.id)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let healthy = queued(&svc, &ctx).await;
+    let (sink, _requests) = stub(vec![]).await;
+    let w = worker(&db, fga.clone(), sink);
+    // 読めない 1 件は後回しになり、次の周で後続が取れる。
+    assert!(w.claim(ctx.tenant(), ctx.org()).await.unwrap().is_none());
+    let claim = w.claim(ctx.tenant(), ctx.org()).await.unwrap().unwrap();
+    assert_eq!(claim.identity.report_id, healthy.id);
+    let (outcome, code, attempts, later): (String, String, i32, bool) = sqlx::query_as("SELECT outcome,error_code,attempt_count,next_attempt_at>now()+interval '50 minutes' FROM bug_report_delivery WHERE tenant_id=$1 AND org=$2 AND report_id=$3")
+        .bind(ctx.tenant_id()).bind(ctx.org()).bind(unknown.id).fetch_one(&db).await.unwrap();
+    assert_eq!((outcome.as_str(), code.as_str()), ("queued", "unreadable"));
+    assert!(attempts == 0 && later);
 }
 
 #[tokio::test]
