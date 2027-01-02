@@ -1,6 +1,6 @@
 //! skill の body スキーマ＋検証（Task 6.7 / FR-7）。
 //!
-//! skill = SKILL.md 相当の指示文＋知識スコープ＋使うツール（誘導）＋モデル既定＋few-shot＋
+//! skill = SKILL.md 相当の指示文＋参考にするフォルダ（手がかり）＋使うツール（誘導）＋モデル既定＋few-shot＋
 //! （任意）script＋（任意）参照資料のバージョン付きアーティファクト（kind=skill）。
 //! 本モジュールは**保存時検証**（構造・上限・閉語彙照合）を担い、実行面（チャット適用）は
 //! chat 側が [`SkillBody`] を読んで構成する。script は保存のみ（実行は呼び出し面・Stage B）。
@@ -30,7 +30,7 @@ pub mod skill_limits {
     pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
     /// script パスの最大文字数。
     pub const MAX_SCRIPT_PATH_CHARS: usize = 128;
-    /// 知識スコープの参照数上限（フォルダ＋ファイル）。
+    /// 参考にする場所の数の上限（フォルダ＋ファイル）。
     pub const MAX_SCOPE_REFS: usize = 100;
     /// 参照資料の数上限。
     pub const MAX_REFERENCES: usize = 50;
@@ -57,7 +57,8 @@ pub struct SkillBody {
     pub description: String,
     /// SKILL.md 本文（用途・振る舞いを書く指示文。システムプロンプトへ注入される）。
     pub instructions: String,
-    /// 知識スコープ（RAG 参照範囲の限定）。None は全可読範囲。
+    /// 参考にするフォルダ・ファイル。AI がまず探す場所の**手がかり**で、検索の範囲は制限しない
+    /// （見られる範囲は使う人の権限だけで決まる）。None は手がかりなし。
     #[serde(default)]
     pub knowledge_scope: Option<KnowledgeScope>,
     /// 使うツールの宣言（None は宣言なし）。閉語彙照合する。**提示ツールは絞らない** — モデルへの
@@ -90,7 +91,7 @@ pub struct SkillBody {
     pub opening: Option<String>,
 }
 
-/// 知識スコープ（folders は配下全体・files は個別）。両方空の Some は保存時に拒否。
+/// 参考にする場所（folders は配下全体・files は個別）。両方空の Some は保存時に拒否。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -209,7 +210,7 @@ pub fn validate_skill_body(raw: &serde_json::Value) -> Result<SkillBody, Vec<Gui
                 GuiValidationError::new(
                     "skill.empty_scope",
                     "knowledge_scope は folders/files のいずれかを 1 件以上指定してください\
-                     （制限しない場合は knowledge_scope 自体を省略）",
+                     （参考にする場所が無ければ knowledge_scope 自体を省略）",
                 )
                 .at("knowledge_scope"),
             );

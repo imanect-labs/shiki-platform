@@ -7,7 +7,8 @@
 //! 認可は他の文書系ツールと同じく `StorageService::get_metadata`（viewer・監査つき）を通す。
 //! 権限なしと存在しないは同じ文言に畳む（存在秘匿・#326 と同じ契約）。読むのは呼び出し
 //! ユーザーの権限で読める文書だけで、エージェントに権限を足さない（confused-deputy 回避）。
-//! skill の知識スコープがあれば、その範囲の文書だけを読む（スコープ ∩ ReBAC・検索と同じ契約）。
+//! 会話の検索フォルダがあれば、その中の文書だけを読む（検索フォルダ ∩ ReBAC・検索と同じ契約）。
+//! skill が参考にするフォルダは手がかりなので、ここでは課さない（外の文書も、本人が見られれば読める）。
 
 use std::sync::Arc;
 
@@ -24,14 +25,13 @@ use uuid::Uuid;
 const MAX_OFFSET: i64 = 1_000_000_000;
 
 const DENIED: &str = "指定された文書にアクセスできません（存在しないか、権限がありません）。";
-const OUT_OF_SCOPE: &str = "この文書は、適用中の skill の参照範囲の外にあるため読めない。";
+const OUT_OF_SCOPE: &str = "この文書は、この会話で選ばれている検索フォルダの外にあるため読めない。";
 
 /// 索引済み文書の本文を読むツール。
 pub struct DocReadTool {
     search: Arc<SearchService>,
     storage: Arc<StorageService>,
-    /// 課された範囲（skill の知識スコープ・Task 6.8／会話の検索フォルダ・#965）。空なら
-    /// 全可読範囲。交差前のまま持ち、読むたびに全部の内側かを確かめる。
+    /// 課された範囲（会話の検索フォルダ・#965）。空なら全可読範囲。読むたびに全部の内側かを確かめる。
     bounds: Vec<SearchScope>,
     /// 会話の回答のための読み出しなら、その会話と回答（監査に残す・#829）。
     answer: Option<(Uuid, Uuid)>,
@@ -39,24 +39,15 @@ pub struct DocReadTool {
 
 impl DocReadTool {
     pub fn new(search: Arc<SearchService>, storage: Arc<StorageService>) -> Self {
-        Self::with_scope(search, storage, None)
-    }
-
-    /// 知識スコープ付きで構成する（skill 適用時・doc_search と同じスコープを渡す）。
-    pub fn with_scope(
-        search: Arc<SearchService>,
-        storage: Arc<StorageService>,
-        scope: Option<SearchScope>,
-    ) -> Self {
         DocReadTool {
             search,
             storage,
-            bounds: scope.into_iter().filter(|s| !s.is_empty()).collect(),
+            bounds: Vec::new(),
             answer: None,
         }
     }
 
-    /// 範囲をもう 1 つ課す（会話の検索フォルダ・#965。`DocSearchTool::within` と同じものを渡す）。
+    /// 範囲を課す（会話の検索フォルダ・#965。`DocSearchTool::within` と同じものを渡す）。
     #[must_use]
     pub fn within(mut self, bound: SearchScope) -> Self {
         if !bound.is_empty() {

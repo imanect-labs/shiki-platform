@@ -47,7 +47,7 @@ pub struct VectorSearch<'a> {
     pub vector: &'a [f32],
     pub limit: usize,
     pub prefilter: &'a PreFilter,
-    /// 知識スコープの絞り込みタグ（skill・Task 6.8）。空 = 絞らない。
+    /// 検索範囲の絞り込みタグ（会話の検索フォルダ・モデルの指定）。空 = 絞らない。
     ///
     /// **権限境界（prefilter/post-filter）とは独立の AND 句**であり、常に狭める方向にのみ働く
     /// （TenantOnly 縮退時もスコープ句は維持される）。チャンクは祖先フォルダ全ての構造タグを

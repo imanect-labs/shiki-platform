@@ -276,11 +276,17 @@ pub(crate) fn shorten_middle(s: &str, max_bytes: usize) -> String {
 }
 
 /// 計画をコードで描く（要約させない）。
+/// 計画の節の見出し。
+const PLAN_HEADING: &str = "## 現在の計画（plan ツールの最新の状態）";
+
+/// 計画の節の項目の書き出し（この後に題が続く）。
+const PLAN_ITEMS: &[&str] = &["- [todo] ", "- [doing] ", "- [done] ", "- [blocked] "];
+
 fn render_plan(plan: &Plan) -> Option<String> {
     if plan.subtasks.is_empty() {
         return None;
     }
-    let mut s = String::from("## 現在の計画（plan ツールの最新の状態）\n");
+    let mut s = format!("{PLAN_HEADING}\n");
     for t in &plan.subtasks {
         let status = match t.status {
             crate::plan::SubtaskStatus::Todo => "todo",
@@ -296,24 +302,78 @@ fn render_plan(plan: &Plan) -> Option<String> {
 /// 途中の利用者発話を写す節の見出し（コードだけが書く・要約モデルの本文からは消す）。
 const USER_VERBATIM_HEADING: &str = "## 利用者の発言（原文）";
 
+/// 写した利用者発話の 2 行目以降の字下げ。
+const VERBATIM_INDENT: &str = "  ";
+
+/// 要約ブロックのうち、コードが写した利用者発話の節（見出しから、次の見出しの前まで）。
+///
+/// 原文の 2 行目以降は字下げして写す（[`render_user_messages`]）ので、原文に `## ` や `- ` で始まる行が
+/// あっても、節の終わりや次の発話と取り違えない。
+fn verbatim_span(block: &str) -> Option<std::ops::Range<usize>> {
+    let start = block.find(&format!("\n{USER_VERBATIM_HEADING}\n"))? + 1;
+    let body = start + USER_VERBATIM_HEADING.len() + 1;
+    let end = block[body - 1..]
+        .find("\n## ")
+        .map_or(block.len(), |at| body + at);
+    Some(start..end)
+}
+
 /// 前回の要約ブロックから、コードが写した利用者発話の原文（`- ` で始まる項目）を取り出す。
 fn previous_verbatim(prev_block: &str) -> Vec<String> {
-    let Some(at) = prev_block.find(&format!("\n{USER_VERBATIM_HEADING}\n")) else {
+    let Some(span) = verbatim_span(prev_block) else {
         return Vec::new();
     };
     let mut items: Vec<String> = Vec::new();
-    for line in prev_block[at + USER_VERBATIM_HEADING.len() + 2..].lines() {
-        if line.starts_with("## ") {
-            break;
-        }
+    for line in prev_block[span].lines().skip(1) {
         if let Some(item) = line.strip_prefix("- ") {
             items.push(item.to_string());
         } else if let Some(last) = items.last_mut() {
             last.push('\n');
-            last.push_str(line);
+            last.push_str(line.strip_prefix(VERBATIM_INDENT).unwrap_or(line));
         }
     }
+    for item in &mut items {
+        item.truncate(item.trim_end().len());
+    }
     items
+}
+
+/// 要約ブロックのうち、モデルの書いた文（要約の本文と計画の題）だけを書き換える。ブロックの目印と前置き、
+/// 利用者発話の原文、計画の見出しと状態は変えない（再圧縮で前の要約を見つけられなくなる）。
+pub(crate) fn edit_summary(block: &mut String, edit: &mut dyn FnMut(&mut String)) {
+    let fixed = format!("{SUMMARY_MARK}\n{SUMMARY_PREAMBLE}");
+    let from = if block.starts_with(&fixed) {
+        fixed.len()
+    } else {
+        SUMMARY_MARK.len()
+    };
+    let user = verbatim_span(block).unwrap_or(block.len()..block.len());
+    let mut out = block[..from].to_string();
+    edit_lines(&block[from..user.start], &mut out, edit);
+    out.push_str(&block[user.clone()]);
+    edit_lines(&block[user.end..], &mut out, edit);
+    *block = out;
+}
+
+fn edit_lines(text: &str, out: &mut String, edit: &mut dyn FnMut(&mut String)) {
+    for line in text.split_inclusive('\n') {
+        let (line, end) = line
+            .strip_suffix('\n')
+            .map_or((line, ""), |line| (line, "\n"));
+        let kept = if line == PLAN_HEADING {
+            line.len()
+        } else {
+            PLAN_ITEMS
+                .iter()
+                .find(|item| line.starts_with(**item))
+                .map_or(0, |item| item.len())
+        };
+        out.push_str(&line[..kept]);
+        let mut rest = line[kept..].to_string();
+        edit(&mut rest);
+        out.push_str(&rest);
+        out.push_str(end);
+    }
 }
 
 /// 途中の利用者発話を原文で写す（要約に任せない）。長すぎる分は削る。
@@ -346,7 +406,8 @@ fn render_user_messages(
     let per = (max_tokens / texts.len()).max(64) * 3;
     for t in texts {
         s.push_str("- ");
-        s.push_str(&shorten_middle(t, per));
+        let text = shorten_middle(t, per);
+        s.push_str(&text.replace('\n', &format!("\n{VERBATIM_INDENT}")));
         s.push('\n');
     }
     Some(s)
@@ -656,6 +717,45 @@ mod tests {
     fn nothing_to_summarize_returns_none() {
         assert!(plan_split(&convo(1, 100), 10).is_none());
         assert!(plan_split(&[user("x")], 10).is_none());
+    }
+
+    /// 目印や見出しに含まれる語を置き換えても、次の圧縮が前の要約と利用者の原文を見つけられる。
+    #[test]
+    fn editing_a_summary_keeps_its_marks_and_the_users_words() {
+        let said = "方針:\n## 資料\n- 規程集だけを使う\n- 作業は止めない";
+        let mut messages = convo(3, 10);
+        messages.insert(2, user(said));
+        messages.insert(3, Message::text(Role::Assistant, "はい"));
+        let split = Split {
+            head_end: 1,
+            tail_start: messages.len() - 2,
+        };
+        let plan = Plan {
+            subtasks: vec![crate::plan::Subtask {
+                id: "1".into(),
+                title: "規程集の作業".into(),
+                status: crate::plan::SubtaskStatus::Todo,
+            }],
+            revision: 1,
+        };
+        let once = rebuild(&messages, split, "作業: 規程集を見た", &plan, 1_000);
+        let Some(Block::Text { text }) = once[0].content.last() else {
+            panic!("要約がある");
+        };
+        let mut text = text.clone();
+        assert_eq!(previous_verbatim(&text), [said]);
+        edit_summary(&mut text, &mut |s| {
+            for word in ["作業", "規程集", "計画", "利用者", "todo"] {
+                *s = s.replace(word, "＊");
+            }
+        });
+        assert!(text.starts_with(&format!("{SUMMARY_MARK}\n{SUMMARY_PREAMBLE}")));
+        assert!(text.contains("＊: ＊を見た"), "{text}");
+        assert!(
+            text.contains(&format!("{PLAN_HEADING}\n- [todo] ＊の＊")),
+            "{text}"
+        );
+        assert_eq!(previous_verbatim(&text), [said], "{text}");
     }
 
     #[test]

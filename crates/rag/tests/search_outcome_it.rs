@@ -288,7 +288,7 @@ async fn empty_scope_intersection_is_no_readable() {
     let Some(env) = setup().await else { return };
     seed(&env, "doc-a", 0.9).await;
     let svc = service(&env, readable(&env), config());
-    // 知識スコープと絞り込みが別々のファイルだけ → 交差は空で、検索せずに 0 件。
+    // 2 つの絞り込みが別々のファイルだけ → 交差は空で、検索せずに 0 件。
     let base = SearchScope {
         folders: vec![],
         files: vec![Uuid::new_v4()],
@@ -298,13 +298,12 @@ async fn empty_scope_intersection_is_no_readable() {
         files: vec![Uuid::new_v4()],
     };
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             &env.ctx,
             QUERY,
             Some(5),
             SearchMode::Hybrid,
-            Some(&base),
-            &narrow,
+            &[&base, &narrow],
             None,
         )
         .await

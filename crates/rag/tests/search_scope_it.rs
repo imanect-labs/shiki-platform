@@ -1,4 +1,4 @@
-//! 知識スコープの検証（Task 6.8 受け入れ条件）。
+//! 検索範囲の絞り込み（会話の検索フォルダ・モデルの指定）の検証。
 //!
 //! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`）。authz は台本フェイク:
 //! - スコープを設定すると検索範囲がそのフォルダ/ファイルに絞られる
@@ -175,7 +175,7 @@ async fn scope_narrows_search_and_none_keeps_full_range() {
     let in_scope = seed_chunk(&env, "in-scope", query, 0.9, folder_a).await;
     let out_scope = seed_chunk(&env, "out-scope", query, 0.8, folder_b).await;
 
-    // スコープ未設定 → 全可読範囲（両方ヒット・受け入れ条件③）。
+    // スコープ未設定 → 全可読範囲（両方ヒット）。
     let svc = service(
         &env,
         allow_all_authz(&env, &[folder_a, folder_b]),
@@ -188,7 +188,7 @@ async fn scope_narrows_search_and_none_keeps_full_range() {
     let files: HashSet<Uuid> = output.results.iter().map(|r| r.file_id).collect();
     assert!(files.contains(&in_scope) && files.contains(&out_scope));
 
-    // フォルダスコープ → 配下のみ（受け入れ条件①）。
+    // フォルダスコープ → 配下のみ。
     let scope = SearchScope {
         folders: vec![folder_a],
         files: vec![],
@@ -242,7 +242,7 @@ async fn scope_never_widens_post_filter_still_applies() {
     let readable = seed_chunk(&env, "readable", query, 0.9, folder).await;
     let unreadable = seed_chunk(&env, "unreadable", query, 0.8, folder).await;
 
-    // スコープ内でも本人が読めないファイルは post-filter で落ちる（受け入れ条件②）。
+    // スコープ内でも本人が読めないファイルは post-filter で落ちる。
     let authz = ScriptedAuthz {
         readable_folders: vec![env
             .ctx
@@ -406,9 +406,9 @@ fn files(ids: &[Uuid]) -> SearchScope {
     }
 }
 
-/// モデルの絞り込み（#423）は知識スコープとの**交差**で、スコープを広げない。
+/// モデルの絞り込み（#423）は会話の検索フォルダとの**交差**で、範囲を広げない。
 #[tokio::test]
-async fn narrow_scope_intersects_with_knowledge_scope() {
+async fn narrow_scope_intersects_with_the_search_folder() {
     let Some(env) = setup().await else { return };
     // R ─┬─ A ── A1 ── fa1
     //    └─ B ── fb
@@ -425,9 +425,9 @@ async fn narrow_scope_intersects_with_knowledge_scope() {
         async move { svc.narrow_scope(ctx, base.as_ref(), &n).await.unwrap() }
     };
 
-    // 知識スコープ無し → 絞り込みがそのまま実効スコープ。
+    // 範囲がまだ無い → 絞り込みがそのまま実効スコープ。
     assert_eq!(narrow(None, files(&[fb, fb])).await, files(&[fb]));
-    // 絞り込み無し → 知識スコープのまま。
+    // 絞り込み無し → これまでの範囲のまま。
     assert_eq!(
         narrow(Some(folders(&[a])), SearchScope::default()).await,
         folders(&[a])
@@ -437,7 +437,7 @@ async fn narrow_scope_intersects_with_knowledge_scope() {
         narrow(Some(folders(&[a])), folders(&[a1])).await,
         folders(&[a1])
     );
-    // 外側を指定しても知識スコープより広がらない。
+    // 外側を指定しても、これまでの範囲より広がらない。
     assert_eq!(
         narrow(Some(folders(&[a1])), folders(&[r])).await,
         folders(&[a1])
@@ -448,13 +448,13 @@ async fn narrow_scope_intersects_with_knowledge_scope() {
     );
     // 交わらない → 空（呼び出し側は検索せず 0 件にする）。
     assert!(narrow(Some(folders(&[a])), folders(&[b])).await.is_empty());
-    // ファイル単位: 知識スコープ内のものだけ残る。
+    // ファイル単位: これまでの範囲の内側のものだけ残る。
     assert_eq!(
         narrow(Some(folders(&[a])), files(&[fa1, fb])).await,
         files(&[fa1])
     );
 
-    // 種別をまたいだ一致は認めない: skill がフォルダ ID を files に保存していても
+    // 種別をまたいだ一致は認めない: フォルダ ID が files に入っていても
     // （`file:` タグは何にも一致しない）、folder_ids で同じ ID を渡して配下へ広げられない。
     assert!(narrow(Some(files(&[a])), folders(&[a])).await.is_empty());
     assert!(narrow(Some(folders(&[fb])), files(&[fb])).await.is_empty());
@@ -468,10 +468,10 @@ async fn narrow_scope_intersects_with_knowledge_scope() {
     assert!(got.is_empty());
 }
 
-/// 交差で検索するときは、元の知識スコープで候補を検索時点の木に対して再検証する（#423・Codex）。
+/// 交差で検索するときは、課した絞り込みの全部で候補を検索時点の木に対して再検証する（#423・Codex）。
 /// 交差が空なら検索せず 0 件だが、`rag.search` の監査は残す。
 #[tokio::test]
-async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
+async fn search_narrowed_within_rechecks_the_tree_and_audits_empty_intersection() {
     let Some(env) = setup().await else { return };
     let query = "移動後の資料";
     // A ── B（絞り込み先）／C ── moved（索引上はまだ B 配下のタグを持つ）
@@ -490,13 +490,12 @@ async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
     let ctx = &env.ctx;
 
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             ctx,
             query,
             Some(5),
             SearchMode::Dense,
-            Some(&folders(&[a])),
-            &folders(&[b]),
+            &[&folders(&[a]), &folders(&[b])],
             None,
         )
         .await
@@ -520,13 +519,12 @@ async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
         },
     );
     let out = narrow_pool
-        .search_narrowed(
+        .search_narrowed_within(
             ctx,
             query,
             Some(1),
             SearchMode::Dense,
-            Some(&folders(&[a])),
-            &folders(&[b]),
+            &[&folders(&[a]), &folders(&[b])],
             None,
         )
         .await
@@ -534,16 +532,15 @@ async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
     let got: Vec<Uuid> = out.results.iter().map(|r| r.file_id).collect();
     assert_eq!(got, vec![stays], "上限外で落ちた分を次のラウンドで埋める");
 
-    // 知識スコープ無しの絞り込みでも、木の上で絞り込み先の外にあるファイルは返さない
+    // 絞り込みが 1 つでも、木の上で絞り込み先の外にあるファイルは返さない
     // （moved は索引上まだ B のタグを持つが、木の上では C 配下・Codex）。
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             ctx,
             query,
             Some(5),
             SearchMode::Dense,
-            None,
-            &folders(&[b]),
+            &[&folders(&[b])],
             None,
         )
         .await
@@ -551,45 +548,48 @@ async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
     let got: Vec<Uuid> = out.results.iter().map(|r| r.file_id).collect();
     assert_eq!(got, vec![stays], "絞り込み先も検索時点の木で確かめる");
 
-    // 交わらない絞り込み → 0 件。監査は残る。
-    let before: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'rag.search'",
-    )
-    .bind(ctx.tenant_id())
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
-    let out = svc
-        .search_narrowed(
-            ctx,
-            query,
-            Some(5),
-            SearchMode::Dense,
-            Some(&folders(&[b])),
-            &folders(&[c]),
-            None,
+    // 監査には、実際に検索した範囲（交差）と、モデルが指定した範囲の両方が残る。交差で一部が消えても、
+    // 交わらず 0 件（検索しない）でも、指定は消えない。
+    for (bound, asked, searched) in [
+        (folders(&[b]), folders(&[a]), vec![b]),
+        (folders(&[b]), folders(&[a, c]), vec![b]),
+        (folders(&[b]), folders(&[c]), vec![]),
+    ] {
+        let out = svc
+            .search_narrowed_within(
+                ctx,
+                query,
+                Some(5),
+                SearchMode::Dense,
+                &[&bound, &asked],
+                rag::AuditTrail::default().with_requested(&asked),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.results.is_empty(), searched.is_empty());
+        let audited: serde_json::Value = sqlx::query_scalar(
+            "SELECT metadata FROM audit_log \
+             WHERE tenant_id = $1 AND action = 'rag.search' ORDER BY id DESC LIMIT 1",
         )
+        .bind(ctx.tenant_id())
+        .fetch_one(&env.pool)
         .await
         .unwrap();
-    assert!(out.results.is_empty());
-    let after: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'rag.search'",
-    )
-    .bind(ctx.tenant_id())
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
-    assert_eq!(after, before + 1, "交差が空でも rag.search を監査に残す");
+        assert_eq!(audited["scope"]["folders"], serde_json::json!(searched));
+        assert_eq!(
+            audited["requested_scope"]["folders"],
+            serde_json::json!(asked.folders)
+        );
+    }
 
-    // 絞り込み無しは知識スコープそのままの検索（再検証なし・従来どおり）。
+    // 空の絞り込みは捨てる（残らなければ、読める全体を探す）。
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             ctx,
             query,
             Some(5),
             SearchMode::Dense,
-            Some(&folders(&[a])),
-            &SearchScope::default(),
+            &[&SearchScope::default()],
             None,
         )
         .await
@@ -597,14 +597,13 @@ async fn search_narrowed_rechecks_base_and_audits_empty_intersection() {
     assert_eq!(out.results.len(), 2);
 }
 
-/// 課された範囲が複数（skill の知識スコープと会話の検索フォルダ）でも、交差前のまま全部で
-/// 確かめる（#965・Codex）。検索フォルダが知識スコープの外へ移動された後は、索引のタグが古い
-/// ままでも、検索フォルダの中の文書を返さない（知識スコープの制約が失われない）。
+/// 課された範囲が複数でも、交差前のまま全部で確かめる（#965・Codex）。片方のフォルダがもう片方の外へ
+/// 移動された後は、索引のタグが古いままでも、その中の文書を返さない（先に課した範囲の制約が失われない）。
 #[tokio::test]
 async fn search_narrowed_within_keeps_every_bound() {
     let Some(env) = setup().await else { return };
     let query = "検索フォルダの資料";
-    // A（skill の範囲）── inside ── kept／C ── moved_out ── left
+    // A（先に課した範囲）── inside ── kept／C ── moved_out ── left
     // moved_out は A の外へ移動済み（索引上はまだ A 配下のタグを持つ）。
     let a = make_node(&env, "folder", None).await;
     let c = make_node(&env, "folder", None).await;
@@ -632,8 +631,7 @@ async fn search_narrowed_within_keeps_every_bound() {
             query,
             Some(5),
             SearchMode::Dense,
-            Some(&folders(&[a])),
-            &[&folders(&[inside])],
+            &[&folders(&[a]), &folders(&[inside])],
             None,
         )
         .await
@@ -646,15 +644,14 @@ async fn search_narrowed_within_keeps_every_bound() {
             query,
             Some(5),
             SearchMode::Dense,
-            Some(&folders(&[a])),
-            &[&folders(&[moved_out])],
+            &[&folders(&[a]), &folders(&[moved_out])],
             None,
         )
         .await
         .unwrap();
     assert!(
         out.results.is_empty(),
-        "検索フォルダが知識スコープの外へ出たら何も返さない: {:?}",
+        "もう片方の範囲の外へ出たら何も返さない: {:?}",
         found(out)
     );
 
@@ -666,7 +663,6 @@ async fn search_narrowed_within_keeps_every_bound() {
             query,
             Some(5),
             SearchMode::Dense,
-            None,
             &[&folders(&[moved_out])],
             None,
         )
@@ -681,8 +677,8 @@ async fn search_narrowed_within_keeps_every_bound() {
             query,
             Some(5),
             SearchMode::Dense,
-            Some(&folders(&[a])),
             &[
+                &folders(&[a]),
                 &folders(&[moved_out]),
                 &SearchScope {
                     folders: Vec::new(),
@@ -773,7 +769,7 @@ async fn non_finite_rerank_score_is_normalized() {
     assert!(json["rerank_score"].is_number());
 }
 
-/// 本文の読み出し（doc_read）にも知識スコープを課す判定（#425）。
+/// 本文の読み出し（doc_read）にも検索フォルダを課す判定（#425）。
 #[tokio::test]
 async fn file_in_scope_follows_the_tree() {
     let Some(env) = setup().await else { return };

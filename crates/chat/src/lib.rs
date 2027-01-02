@@ -56,6 +56,7 @@ pub mod selection;
 pub(crate) mod skill;
 pub mod skill_catalog;
 pub mod skill_draft_tool;
+pub(crate) mod skill_places;
 pub(crate) mod skill_search_tool;
 pub(crate) mod skill_tool;
 pub mod slide_code;

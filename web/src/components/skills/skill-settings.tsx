@@ -1,6 +1,6 @@
 "use client";
 
-/// スキルエディタの設定（#919）。本文の上に畳める「詳細設定」（知識スコープ・使うツール・モデル既定）、
+/// スキルエディタの設定（#919）。本文の上に畳める「詳細設定」（参照するフォルダー・使うツール・モデル既定）、
 /// 本文の下に「お手本の対話」と「スクリプト」を置く（ノートのプロパティ欄と同じ並び）。
 /// 値は [`SkillDraft`]（保存 API の SkillBody と相互変換する編集状態）を直接読み書きする。
 
@@ -111,7 +111,7 @@ function Pill({
   );
 }
 
-/// 本文の上の「詳細設定」。知識スコープ・使うツール・モデル既定は、多くのスキルで既定のままで
+/// 本文の上の「詳細設定」。参照するフォルダー・使うツール・モデル既定は、多くのスキルで既定のままで
 /// よいので畳んでおき、見出しの横に今の値を 1 行で出す（#1039）。
 export function SkillProperties({ draft, update }: { draft: SkillDraft; update: Update }) {
   const [scopePickerOpen, setScopePickerOpen] = React.useState(false);
@@ -124,7 +124,7 @@ export function SkillProperties({ draft, update }: { draft: SkillDraft; update: 
     : "システム既定";
   // 畳んでいても、何が設定されているかは 1 行で見せる（AI の下書きで変わった値も気づける）。
   const summary = [
-    `知識スコープ: ${scopeCount === 0 ? "すべての文書" : `${scopeCount} 件`}`,
+    `参照するフォルダー: ${scopeCount === 0 ? "指定なし" : `${scopeCount} 件`}`,
     `ツール: ${draft.allowedTools === null ? "すべて" : `${draft.allowedTools.length} 件`}`,
     `モデル: ${modelLabel}`,
   ];
@@ -187,7 +187,7 @@ export function SkillProperties({ draft, update }: { draft: SkillDraft; update: 
   );
 }
 
-/// 詳細設定の中身（知識スコープ・使うツール・モデル既定）。
+/// 詳細設定の中身（参照するフォルダー・使うツール・モデル既定）。
 function SettingsRows({
   draft,
   update,
@@ -208,11 +208,11 @@ function SettingsRows({
     <>
       <PropertyRow
         icon={FolderTree}
-        label="知識スコープ"
+        label="参照するフォルダー"
         hint={
           draft.scopeFolders.length + draft.scopeFiles.length === 0
-            ? "未指定なら、使う人が読めるすべての文書から探します。"
-            : "社内文書検索をこの範囲に絞ります（読めるかどうかは使う人の権限で確かめます）。"
+            ? "選ばないときは、使う人が見られるすべての文書から探します。"
+            : "AI がまずここから探します。足りないときや、頼まれたときは、使う人が見られるほかの文書も探します。"
         }
       >
         <div className="flex flex-wrap items-center gap-1.5">
@@ -243,7 +243,7 @@ function SettingsRows({
             data-testid="skill-scope-add"
           >
             <Plus className="size-4" aria-hidden />
-            フォルダを追加
+            フォルダーを追加
           </Button>
         </div>
       </PropertyRow>

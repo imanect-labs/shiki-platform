@@ -222,6 +222,7 @@ mod tests {
             id,
             version: 1,
             name: "deep-research".into(),
+            places: Vec::new(),
             body: serde_json::from_value(serde_json::json!({
                 "description": "d",
                 "instructions": "i",

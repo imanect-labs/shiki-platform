@@ -15,7 +15,7 @@ export type SkillDraft = {
   description: string;
   /// SKILL.md 本文（Markdown・ドライブ参照は `shiki://drive/...` のリンク）。
   instructions: string;
-  /// 知識スコープのフォルダ id（表示はパスを引き直す）。
+  /// 参照するフォルダーの id（表示はパスを引き直す）。
   scopeFolders: string[];
   /// ファイル単位スコープ（エディタでは一覧表示と削除のみ）。
   scopeFiles: string[];

@@ -156,7 +156,6 @@ async fn classic(env: &Env) -> DocSearchResult {
         &env.ctx,
         QUERY,
         Some(5),
-        None,
         &[],
         AuditTrail::for_answer(Some("t"), Uuid::new_v4(), Uuid::new_v4())
             .with_caller(SearchCaller::ClassicRag),
@@ -254,6 +253,25 @@ async fn all_denied_output_equals_no_candidates() {
     assert_eq!(tool(&denied).await, tool(&empty).await, "doc_search の結果");
 }
 
+/// モデルが絞った検索が 0 件なら、外して探し直すよう促す。絞っていなければ促さない。
+/// （見られない文書だけが当たったときも同じ文になることは、chat の `skill_places_it` が確かめる。）
+#[tokio::test]
+async fn narrowed_zero_results_suggest_widening() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup(Seed::Readable).await else {
+        return;
+    };
+    let input = serde_json::json!({ "query": QUERY, "folder_ids": [Uuid::new_v4()] });
+    let out = DocSearchTool::new(Arc::clone(&env.search))
+        .call(&env.ctx, input, None)
+        .await
+        .unwrap();
+    assert!(out.content.contains("省いて探し直す"), "{}", out.content);
+    assert!(out.citations.is_empty());
+    let (whole, hits) = tool(&env).await;
+    assert!(hits > 0 && !whole.contains("省いて探し直す"), "{whole}");
+}
+
 /// ミニアプリの agent.invoke が提示する doc_search は source=app で数える。
 #[tokio::test]
 async fn doc_search_tool_from_app_counts_app_source() {
@@ -292,7 +310,6 @@ async fn search_record_carries_outcome_reason() {
                 &ctx,
                 QUERY,
                 Some(top_k),
-                None,
                 &[],
                 AuditTrail::for_answer(Some("t"), Uuid::new_v4(), Uuid::new_v4())
                     .with_caller(SearchCaller::ClassicRag),

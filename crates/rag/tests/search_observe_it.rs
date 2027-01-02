@@ -267,13 +267,12 @@ async fn empty_scope_intersection_is_counted_as_no_readable() {
     let (base, narrow) = (one(Uuid::new_v4()), one(Uuid::new_v4()));
     let before = telemetry::search_results("zero", "no_readable", "workflow");
     let out = svc
-        .search_narrowed(
+        .search_narrowed_within(
             &env.ctx,
             QUERY,
             Some(5),
             SearchMode::Hybrid,
-            Some(&base),
-            &narrow,
+            &[&base, &narrow],
             AuditTrail::from(None).with_source(SearchSource::Workflow),
         )
         .await

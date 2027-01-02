@@ -44,8 +44,9 @@ impl ChatWorker {
             run.trace_id.as_deref(),
         )
         .await?;
-        // 社内文書検索に課す範囲（skill の知識スコープと会話の検索フォルダ・#965）。
-        let bounds = self.search_bounds(run, &skills).await?;
+        // 社内文書検索に課す範囲は会話の検索フォルダだけ（#965）。skill が参考にするフォルダは、
+        // モデルが引数を選べないこの経路では使い道が無いので、絞り込みにも案内にも使わない。
+        let folder = self.search_folder(run).await?;
         let mut history = history;
 
         // 直近ユーザー発話で事前検索し、文脈注入＋引用イベント。
@@ -85,8 +86,7 @@ impl ChatWorker {
                 ctx,
                 &query,
                 None,
-                bounds.skill.as_ref(),
-                &bounds.folder.iter().collect::<Vec<_>>(),
+                &[&folder],
                 // この回答のための検索として監査に残す（#829）。
                 rag::AuditTrail::for_answer(run.trace_id.as_deref(), run.thread_id, run.message_id)
                     .with_caller(rag::SearchCaller::ClassicRag),

@@ -87,7 +87,7 @@ pub struct SearchOutcome {
 ///   `Low`／それ以外 = `Hit`。
 /// - `Zero` の理由は次の順で最初に当たったもの: `Degraded` → `NoReadable` → `NoCandidates` →
 ///   `AllDenied` → `StaleIndex`（post-filter 通過分が rerank に 1 件も届かず、落ちたのが
-///   hydrate だけ）→ `BelowMinScore`。どれにも当たらない（post-filter 後の上限スコープの再検証で
+///   hydrate だけ）→ `BelowMinScore`。どれにも当たらない（post-filter 後の絞り込みの再検証で
 ///   全部外れた）ときは `NoCandidates`（範囲内に候補が無かった）。
 /// - `Low` の理由は、`Degraded` が優先、次に件数を最も削った段（同数なら上の順で前の段）。
 ///   件数は満たしていて関連度だけが低い場合、削った段は無いので `None`。
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn zero_without_any_stage_cut_falls_back_to_no_candidates() {
-        // post-filter・hydrate は通ったが、上限スコープの再検証で全部外れた。
+        // post-filter・hydrate は通ったが、絞り込みの再検証で全部外れた。
         let d = SearchDebug {
             dense_hits: 2,
             fused: 2,

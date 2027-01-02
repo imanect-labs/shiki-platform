@@ -57,8 +57,8 @@ pub use reingest::{
 };
 pub use reread::Reread;
 
-/// 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
-/// 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
+/// 検索範囲の絞り込み → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
+/// 空スコープは「絞らない」として扱う（空の絞り込みは [`SearchService::search_narrowed_within`] が先に捨てる）。
 /// 交差が空になった絞り込みは、呼び出し側が検索せずに 0 件を返す（`narrow_scope` の契約）。
 fn scope_tags(ctx: &AuthContext, scope: Option<&SearchScope>) -> Vec<String> {
     scope.map_or_else(Vec::new, |s| {
@@ -300,8 +300,8 @@ impl SearchService {
         SearchOutput { results, debug }
     }
 
-    /// permission-aware 検索。`scope` は知識スコープ（skill・Task 6.8）、またはそれとモデルの
-    /// 絞り込みの交差（[`Self::narrow_scope`]・#423）による**絞り込み**で、`None` は従来どおり
+    /// permission-aware 検索。`scope` は絞り込み（会話の検索フォルダとモデルの指定の
+    /// 交差・[`Self::narrow_scope`]・#423）で、`None` は従来どおり
     /// 全可読範囲。スコープを広く設定しても最終可読性は post-filter
     /// （OpenFGA file check）が常に再検証する（広げる方向には一切働かない）。
     pub async fn search(
@@ -319,8 +319,8 @@ impl SearchService {
     }
 
     /// [`Self::search`] の本体。`bounds` は**検索時点の木で**候補を再検証するスコープ群で、
-    /// 候補のファイルは全部の内側になければならない（モデルの絞り込みを交差させた検索で、元の
-    /// 知識スコープと絞り込みを渡す・[`Self::search_narrowed`]）。`scope` は索引のタグで絞るため、
+    /// 候補のファイルは全部の内側になければならない（交差で検索するときに、元の
+    /// 絞り込みを全部渡す・[`Self::search_narrowed_within`]）。`scope` は索引のタグで絞るため、
     /// 交差を取った後のフォルダ移動や、移動後の非同期な再タグ付けが済む前の古いタグで範囲を外れ得る。
     ///
     /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
@@ -487,7 +487,7 @@ impl SearchService {
                 .into_iter()
                 .filter(|c| live.contains(&c.chunk_id))
                 .collect();
-            // 上限スコープの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
+            // 絞り込みの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
             // 次ラウンドのバックフィルが上限内の候補で埋め直す・Codex）。
             let before_bounds = round_live.len();
             for bound in bounds {
@@ -697,8 +697,8 @@ impl SearchService {
             "cited_file_ids": results.iter().map(|r| r.file_id).collect::<Vec<_>>(),
             "file_decisions": { "allowed": allowed_files, "denied": denied_files },
         });
-        // 知識スコープ（skill・Task 6.8/6.12）を適用した検索であることを監査に残す。
-        // モデルの絞り込み（#423）があれば交差後の実効スコープ（実際に検索した範囲）になる。
+        // 範囲を絞った検索であることを監査に残す。会話の検索フォルダとモデルの絞り込み（#423）が
+        // 両方あれば、交差後の実効スコープ（実際に検索した範囲）になる。
         if let Some(scope) = scope {
             metadata["scope"] = serde_json::json!({
                 "folders": scope.folders,

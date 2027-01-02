@@ -5,7 +5,7 @@ use llm_gateway::{
     StreamDelta, Usage,
 };
 
-use crate::agent::{map_llm_error, preview, usage_source, RunContext};
+use crate::agent::{map_llm_error, usage_source, RunContext};
 use crate::agent_observation::demand_final_answer;
 use crate::checkpoint::Checkpoint;
 use crate::event::{
@@ -110,7 +110,7 @@ pub(crate) async fn land_on_budget(
                 usage,
                 trace_id: run.trace_id.clone(),
                 input_preview: run.input_preview.clone(),
-                output_preview: preview(&text_acc),
+                output_preview: opts.output_preview(&text_acc),
                 app_id: run.app_id,
                 source: usage_source(opts, run.app_id),
                 // step 0 がそのリクエストの最初の生成。

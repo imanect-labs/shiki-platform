@@ -21,6 +21,9 @@ pub struct AuditTrail<'a> {
     /// 検索を始めた時刻（検索の記録の `started_at`・同じ回答の検索の回を開始順で数える）。
     /// 監査の metadata には載せない。
     pub started: Option<std::time::SystemTime>,
+    /// モデルが引数で指定した検索範囲（空なら付けない）。監査の `scope` は会話の検索フォルダとの交差の後
+    /// なので、交差で消えた指定も追えるように、指定そのものを `requested_scope` に残す。
+    pub requested: Option<&'a crate::search_types::SearchScope>,
 }
 
 impl<'a> AuditTrail<'a> {
@@ -57,6 +60,13 @@ impl<'a> AuditTrail<'a> {
         self
     }
 
+    /// モデルが引数で指定した検索範囲を付ける（空なら何もしない）。
+    #[must_use]
+    pub fn with_requested(mut self, requested: &'a crate::search_types::SearchScope) -> Self {
+        self.requested = (!requested.is_empty()).then_some(requested);
+        self
+    }
+
     /// 検索の開始時刻を付ける（既に付いていれば変えない）。
     #[must_use]
     pub fn started_now(mut self) -> Self {
@@ -64,7 +74,7 @@ impl<'a> AuditTrail<'a> {
         self
     }
 
-    /// 監査の metadata に会話と回答を書き足す（無ければ何もしない）。
+    /// 監査の metadata に会話と回答・モデルが指定した検索範囲を書き足す（無ければ何もしない）。
     pub fn annotate(&self, metadata: &mut serde_json::Value) {
         if let Some(obj) = metadata.as_object_mut() {
             if let Some(t) = self.thread_id {
@@ -72,6 +82,10 @@ impl<'a> AuditTrail<'a> {
             }
             if let Some(m) = self.message_id {
                 obj.insert("message_id".into(), serde_json::json!(m));
+            }
+            if let Some(r) = self.requested {
+                let scope = serde_json::json!({ "folders": r.folders, "files": r.files });
+                obj.insert("requested_scope".into(), scope);
             }
         }
     }

@@ -24,15 +24,16 @@ impl ChatWorker {
         skills: &[crate::skill::AppliedSkill],
         attachments: &[AttachmentRef],
         user_urls: Vec<url::Url>,
-        retrieval: &Arc<agent_core::RetrievalRecorder>,
+        sink: &super::sink::WorkerSink,
     ) -> Result<Vec<Arc<dyn Tool>>, crate::ChatError> {
         let mut tools = self
-            .core_tools(skills, attachments, run, user_urls, retrieval)
+            .core_tools(skills, attachments, run, user_urls, sink.retrieval())
             .await?;
         // AI ワークフロー編集（説明文に発話ユーザーのモデル一覧を載せる・Task 10.13）と、ワークフローを探すツール。
         self.push_workflow_tools(&mut tools, ctx, run).await;
         // skill ツール（カタログ引き・#344 Task 10.11）。
-        self.push_skill_tool(&mut tools, ctx, run, skills).await;
+        self.push_skill_tool(&mut tools, ctx, run, skills, sink.hinted())
+            .await;
         // AI ドキュメント共同編集（ノート/スライド・Task 11P.4/11.3）＋下書き系＋Office 編集/CSV。
         self.push_collab_tools(&mut tools);
         self.push_office_and_csv_tools(&mut tools);
@@ -46,8 +47,8 @@ impl ChatWorker {
     ///
     /// `attachments` は会話の添付で、`code_interpreter` が実行前に `/workspace` へ置く（#379）。
     ///
-    /// doc_search / doc_read には skill の知識スコープと会話の検索フォルダを交差前のまま課す
-    /// （[`Self::search_bounds`]・絞り込みのみ・#965）。
+    /// doc_search / doc_read には会話の検索フォルダだけを課す（[`Self::search_folder`]・#965）。
+    /// skill が参考にするフォルダは課さず、指示文と一緒にモデルへ伝える（[`crate::skill_places`]）。
     pub(super) async fn core_tools(
         &self,
         skills: &[crate::skill::AppliedSkill],
@@ -65,26 +66,21 @@ impl ChatWorker {
         }
 
         if let Some(search) = &self.search {
-            let bounds = self.search_bounds(run, skills).await?;
-            let folder = bounds.folder.clone().unwrap_or_default();
+            let folder = self.search_folder(run).await?;
             // この回答のための検索・読み出しとして監査に残す（1 回答の判定と引用を引ける・#829）。
-            let doc_search = DocSearchTool::with_scope(search.clone(), bounds.skill.clone())
+            let doc_search = DocSearchTool::new(search.clone())
                 .within(folder.clone())
                 .for_answer(run.thread_id, run.message_id)
                 // 回答単位の検索の要約（数と ID だけ）を記録器へ足す（取りこぼし信号・#40）。
                 .record_into(Arc::clone(retrieval));
             // 当たった文書を引用の外まで読む（#425）。認可は StorageService の viewer 判定で、
-            // 知識スコープは検索と同じものを課す（スコープ ∩ ReBAC）。
+            // 会話の検索フォルダは検索と同じものを課す（検索フォルダ ∩ ReBAC）。
             if let Some(storage) = &self.storage {
                 tools.push(Arc::new(doc_search.with_doc_read()));
                 tools.push(Arc::new(
-                    crate::doc_read_tool::DocReadTool::with_scope(
-                        search.clone(),
-                        storage.clone(),
-                        bounds.skill,
-                    )
-                    .within(folder)
-                    .for_answer(run.thread_id, run.message_id),
+                    crate::doc_read_tool::DocReadTool::new(search.clone(), storage.clone())
+                        .within(folder)
+                        .for_answer(run.thread_id, run.message_id),
                 ));
             } else {
                 tools.push(Arc::new(doc_search));
@@ -493,6 +489,7 @@ impl ChatWorker {
         tools: &mut Vec<Arc<dyn Tool>>,
         run: &ClaimedRun,
         cancel: Arc<std::sync::atomic::AtomicBool>,
+        hinted: crate::skill_places::hinted::Hinted,
     ) {
         /// 子が使えるツール（調査に必要な読み取りだけ）。ここに破壊系を足さないこと。
         const CHILD_TOOLS: [agent_core::ToolName; 9] = [
@@ -524,9 +521,10 @@ impl ChatWorker {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<agent_core::AgentEvent>();
         let store = self.store.clone();
         let (run_id, fencing) = (run.run_id, run.fencing_token);
+        let preview = hinted.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                let kind = super::stream_map::to_child_stream_kind(&event);
+                let kind = super::stream_map::to_child_stream_kind(&hinted.hide(event));
                 if store
                     .append_stream_event(run_id, fencing, &kind)
                     .await
@@ -547,6 +545,7 @@ impl ChatWorker {
             .with_model(self.config.model.clone())
             .with_session_id(Some(run.thread_id.to_string()))
             .with_tool_events(tx)
+            .with_preview(Arc::new(move |text: &str| preview.redact(text)))
             // 子は親の system を引き継がないので、今日の日付は明示して渡す（#546）。
             .with_system_note(super::opts::today_note(
                 run.created_at,
@@ -566,6 +565,7 @@ impl ChatWorker {
         ctx: &AuthContext,
         run: &ClaimedRun,
         skills: &[crate::skill::AppliedSkill],
+        hinted: &crate::skill_places::hinted::Hinted,
     ) {
         let (Some(artifacts), Some(catalog)) = (&self.skill_artifacts, &self.skill_catalog) else {
             return;
@@ -595,6 +595,8 @@ impl ChatWorker {
                 if let Some(tool) = crate::skill_tool::SkillTool::build(
                     artifacts.clone(),
                     self.db.clone(),
+                    self.places_storage().cloned(),
+                    hinted.clone(),
                     run,
                     entries,
                 ) {

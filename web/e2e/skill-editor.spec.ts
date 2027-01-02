@@ -131,15 +131,18 @@ test("ドライブのフォルダをパスのラベルで参照し、保存後�
   await expect(body).not.toContainText("@");
   await page.keyboard.type("を参照して答える。");
 
-  // 知識スコープもパスで出る（フォルダピッカーから追加）。
+  // 参照するフォルダーもパスで出る（フォルダピッカーから追加）。制限ではなく、AI がまず探す場所だと説明する。
   await page.getByTestId("skill-settings-toggle").click();
+  const settings = page.getByRole("region", { name: "スキルの設定" });
+  await expect(settings.getByText("選ばないときは、使う人が見られるすべての文書から探します。")).toBeVisible();
   await page.getByTestId("skill-scope-add").click();
   const scopePicker = page.getByRole("dialog", { name: "フォルダを選択" });
   await scopePicker.getByTestId("drive-ref-search").fill(parent);
   await scopePicker.getByRole("button", { name: `「${parent}」を選択` }).click();
-  await expect(page.getByRole("region", { name: "スキルの設定" }).getByTestId("drive-ref-chip")).toHaveText(
-    parent,
-  );
+  await expect(settings.getByTestId("drive-ref-chip")).toHaveText(parent);
+  await expect(
+    settings.getByText("AI がまずここから探します。足りないときや、頼まれたときは、使う人が見られるほかの文書も探します。"),
+  ).toBeVisible();
 
   await page.getByTestId("skill-save-button").click();
   await page.waitForURL(/\/skills\/([0-9a-f-]{36})/i, { timeout: 15_000 });

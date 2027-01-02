@@ -7,7 +7,7 @@
 /// スキルを共有・公開した相手にそのフォルダ構成が見えてしまう）。パスは表示のたびに閲覧者
 /// 本人の権限で引き直す。選んだ直後に「読み込み中」を挟まないよう、引いたパスは先に入れておく。
 ///
-/// `accept="folder"` は知識スコープ用（フォルダだけを選べる）。
+/// `accept="folder"` はスキルの「参照するフォルダー」用（フォルダだけを選べる）。
 
 import { ChevronLeft, ChevronRight, Loader2, Search, X } from "lucide-react";
 import * as React from "react";
@@ -123,7 +123,7 @@ export function DriveRefPicker({
           <DialogTitle>{folderOnly ? "フォルダを選択" : "ドライブから参照"}</DialogTitle>
           <DialogDescription>
             {folderOnly
-              ? "知識スコープに含めるフォルダを選んでください（配下のファイルすべてが対象になります）。"
+              ? "AI がまず探すフォルダーを選んでください（中のフォルダーの文書も探します）。"
               : "指示文で参照するファイル・フォルダを選びます。本文にはパスのラベルで入ります。"}
           </DialogDescription>
         </DialogHeader>

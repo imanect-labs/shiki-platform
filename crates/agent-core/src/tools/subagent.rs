@@ -31,7 +31,7 @@ use llm_gateway::{LlmGateway, Message as LlmMessage, Role as LlmRole};
 use crate::agent::{run_agent, RunContext};
 use crate::approval::ApprovalPolicy;
 use crate::event::{AgentError, AgentEvent};
-use crate::profile::AgentOptions;
+use crate::profile::{AgentOptions, PreviewFilter};
 use crate::tool::{Tool, ToolError, ToolOutcome, ToolUsage};
 use crate::vocab::ToolName;
 
@@ -113,6 +113,8 @@ pub struct SubagentTool {
     /// **LLM コンテキストへは入れない**（隔離の不変条件はそのまま）。`Citation` を UI へ
     /// 伝播させているのと同じ扱いで、親が読むのは合成済み findings だけ。
     tool_events: Option<tokio::sync::mpsc::UnboundedSender<AgentEvent>>,
+    /// トレースの控えに残す依頼文と、子の生成の写像（既定はそのまま。記録に残さない語を呼び出し側が外す）。
+    preview: Option<PreviewFilter>,
 }
 
 impl SubagentTool {
@@ -137,6 +139,7 @@ impl SubagentTool {
             spawned: AtomicUsize::new(0),
             cancel,
             tool_events: None,
+            preview: None,
         }
     }
 
@@ -144,6 +147,13 @@ impl SubagentTool {
     #[must_use]
     pub fn with_tool_events(mut self, tx: tokio::sync::mpsc::UnboundedSender<AgentEvent>) -> Self {
         self.tool_events = Some(tx);
+        self
+    }
+
+    /// トレースの控えに残す依頼文と、子の生成の写像を設定する（子と親に渡す文は変えない）。
+    #[must_use]
+    pub fn with_preview(mut self, filter: PreviewFilter) -> Self {
+        self.preview = Some(filter);
         self
     }
 
@@ -180,6 +190,7 @@ impl SubagentTool {
             self.model.as_deref(),
         );
         opts.session_id.clone_from(&self.session_id);
+        opts.preview_filter.clone_from(&self.preview);
         opts
     }
 }
@@ -351,7 +362,10 @@ impl Tool for SubagentTool {
             // 親と衝突しない冪等キー（会計・Langfuse の相関に使われる）。
             idempotency_prefix: format!("{}:sub{index}", self.idempotency_prefix),
             trace_id: trace_id.map(str::to_string),
-            input_preview: objective.clone(),
+            input_preview: self
+                .preview
+                .as_ref()
+                .map_or_else(|| objective.clone(), |f| f(&objective)),
             app_id: None,
             // 親の trace に相乗りする。trace input は親のものを残す。
             owns_trace: false,

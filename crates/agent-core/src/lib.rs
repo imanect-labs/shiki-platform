@@ -87,7 +87,7 @@ pub use event::{
 };
 pub use plan::{Plan, Subtask, SubtaskStatus};
 pub use profile::{
-    AgentOptions, AgentOutcome, AgentProfile, HarnessAids, ToolSearchOptions,
+    AgentOptions, AgentOutcome, AgentProfile, HarnessAids, PreviewFilter, ToolSearchOptions,
     DEFAULT_PARALLEL_READ_TOOLS, DEFAULT_TOOL_SEARCH_MIN_DEFERRED_TOKENS,
 };
 pub use retrieval_signal::{
@@ -99,11 +99,12 @@ pub use tool::{
     Tool, ToolError, ToolOutcome, ToolUsage, WebSource,
 };
 pub use tool_search::CatalogSearch;
+pub use tools::document_envelope;
 pub use tools::{
     doc_context, run_doc_search, BrowserTool, CodeInterpreterTool, DocSearchResult, DocSearchTool,
     FsAppendTool, FsDeleteTool, FsEditTool, FsListTool, FsReadTool, FsWriteTool, GrepTool,
     QuoteCheckTool, ShellTool, SubagentLimits, SubagentTool, TranslateLimits, WebFetchTool,
-    WebSearchTool, WebTranslateTool,
+    WebSearchTool, WebTranslateTool, MAX_NARROW_IDS,
 };
 pub use vocab::{MetaToolName, ToolLoading, ToolName, USER_SELECTABLE_TOOLS};
 pub use workspace::{WorkspaceEntry, WorkspaceStore, WorkspaceWrite};

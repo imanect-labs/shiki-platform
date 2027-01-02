@@ -32,6 +32,9 @@ impl AgentProfile {
     }
 }
 
+/// モデルとやり取りした文から、トレースの控えに残す文を作る。
+pub type PreviewFilter = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 /// ループのオプション。予算（step/time/token/cost）は [`Budget`] に集約する。
 #[derive(Clone)]
 pub struct AgentOptions {
@@ -91,6 +94,8 @@ pub struct AgentOptions {
     /// 1 度だけ呼ぶよう促す（自律版・`aids.completion_check` が有効なとき）。計画の未完了による
     /// 確認の代わりに使う（成功していれば計画が未更新でも促さない）。`None` は従来どおり計画で見る。
     pub final_tool: Option<String>,
+    /// トレースの控えに残す生成の文の写像（既定はそのまま。記録に残さない語を呼び出し側が外す）。
+    pub preview_filter: Option<PreviewFilter>,
 }
 
 /// 小さいモデル（Gemma 4・Qwen 3.x の 30B 級・Claude Haiku）でも作業を完遂させるための補助
@@ -247,6 +252,14 @@ impl Default for ToolSearchOptions {
 pub const DEFAULT_PARALLEL_READ_TOOLS: usize = 4;
 
 impl AgentOptions {
+    /// トレースの控えに残す生成の文。
+    pub(crate) fn output_preview(&self, text: &str) -> String {
+        match &self.preview_filter {
+            Some(filter) => crate::agent::preview(&filter(text)),
+            None => crate::agent::preview(text),
+        }
+    }
+
     /// チャット制約版の既定（現行挙動と互換・max_steps=8・token/cost 無制限・剪定/計画/ループ検出なし）。
     #[must_use]
     pub fn chat(max_steps: usize) -> Self {
@@ -272,6 +285,7 @@ impl AgentOptions {
             aids: HarnessAids::default(),
             archive: None,
             final_tool: None,
+            preview_filter: None,
         }
     }
 
@@ -306,6 +320,7 @@ impl AgentOptions {
             aids: HarnessAids::default(),
             archive: None,
             final_tool: None,
+            preview_filter: None,
         }
     }
 

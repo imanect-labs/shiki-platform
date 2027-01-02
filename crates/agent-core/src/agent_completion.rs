@@ -20,6 +20,24 @@ pub(crate) const DISCIPLINE_PROMPT: &str = "\n\n## 作業の作法\n\
 /// 未完了の計画を確かめさせる注記の目印（1 run で 1 度だけ・冪等判定）。
 pub(crate) const UNFINISHED_PLAN_MARK: &str = "［自動確認: 計画に未完了の項目が残っています］";
 
+/// 注記の中で、計画の題の前と後に置く文。
+const UNFINISHED_TITLES: &str = "\n未完了: ";
+const UNFINISHED_ASK: &str = "\n依頼された作業";
+
+/// 注記に写した計画の題だけを書き換える（注記でなければ何もしない）。
+pub(crate) fn edit_unfinished_titles(text: &mut String, edit: &mut dyn FnMut(&mut String)) {
+    let fixed = format!("{UNFINISHED_PLAN_MARK}{UNFINISHED_TITLES}");
+    let Some((titles, ask)) = text
+        .strip_prefix(&fixed)
+        .and_then(|rest| Some(rest.split_at(rest.rfind(UNFINISHED_ASK)?)))
+    else {
+        return;
+    };
+    let mut titles = titles.to_string();
+    edit(&mut titles);
+    *text = format!("{fixed}{titles}{ask}");
+}
+
 /// 計画に未完了（todo / doing）が残ったまま本文で終えたら、利用者発話として 1 度だけ確かめさせる。
 /// 仕込んだら `true`（ループは続ける）。
 ///
@@ -48,7 +66,7 @@ pub(crate) fn nudge_unfinished_plan(
     messages.push(LlmMessage::text(
         llm_gateway::Role::User,
         format!(
-            "{UNFINISHED_PLAN_MARK}\n未完了: {}\n依頼された作業（提出・保存・処理などの操作を含む）で\
+            "{UNFINISHED_PLAN_MARK}{UNFINISHED_TITLES}{}{UNFINISHED_ASK}（提出・保存・処理などの操作を含む）で\
              まだ実行していないものがあれば、今すぐツールで実行してください。すべて終わっているなら、\
              計画は更新せずに最終回答だけを書いてください。",
             open.join(" / ")

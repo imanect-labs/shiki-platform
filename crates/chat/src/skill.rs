@@ -1,8 +1,8 @@
 //! skill のチャット適用（Task 6.9 → #344 Task 10.11 で一般化）。
 //!
 //! ピンされた skill（複数可・順序付き）を**発話ユーザーの権限**で読み（ミニアプリ経由は
-//! バンドル権限チョークポイント）、system 指示文・few-shot・モデル既定・知識スコープを生成へ
-//! 反映する。`allowed_tools` は「そのスキルが使うツールの宣言＝モデルへの誘導」であり、
+//! バンドル権限チョークポイント）、system 指示文・few-shot・モデル既定を生成へ反映する。参考にする
+//! フォルダ（`knowledge_scope`）は検索を制限せず、手がかりとして伝える（[`crate::skill_places`]）。`allowed_tools` は「そのスキルが使うツールの宣言＝モデルへの誘導」であり、
 //! 提示ツールの縮小はしない（#344 で再定義。決定性はツール実装＋認可＋承認ゲートが担う）。
 //! **承認ポリシ（破壊系の明示許可・Task 3.9）には一切触れない** — skill はそれを無効化できない。
 //!
@@ -31,6 +31,8 @@ pub(crate) struct AppliedSkill {
     pub(crate) version: i64,
     pub(crate) name: String,
     pub(crate) body: gui::SkillBody,
+    /// 参考にする場所のうち、発話した本人が見られるもの（[`crate::skill_places::attach`] が付ける）。
+    pub(crate) places: Vec<crate::skill_places::Place>,
 }
 
 impl AppliedSkill {
@@ -77,6 +79,7 @@ impl AppliedSkill {
             version: skill_version,
             name: meta_name,
             body,
+            places: Vec::new(),
         })
     }
 
@@ -119,9 +122,15 @@ impl AppliedSkill {
         system.push_str(&self.name);
         system.push('\n');
         system.push_str(&self.body.instructions);
-        if let Some(guidance) = self.tool_guidance() {
-            system.push_str("\n\n");
-            system.push_str(&guidance);
+        self.push_guidance(system);
+    }
+
+    /// 指示文の後ろに添える案内（使うツール・参考にする場所）。ピンと途中の読み込みで同じ文にする。
+    fn push_guidance(&self, out: &mut String) {
+        let places = crate::skill_places::guidance(&self.places);
+        for guidance in self.tool_guidance().into_iter().chain(places) {
+            out.push_str("\n\n");
+            out.push_str(&guidance);
         }
     }
 
@@ -148,17 +157,7 @@ impl AppliedSkill {
     /// skill ツールの観測テキスト（途中発動で instructions を読み込んだ結果・#344）。
     pub(crate) fn loaded_content(&self) -> String {
         let mut out = format!("# Skill: {}\n\n{}", self.name, self.body.instructions);
-        if let Some(guidance) = self.tool_guidance() {
-            out.push_str("\n\n");
-            out.push_str(&guidance);
-        }
-        if self.body.knowledge_scope.is_some() {
-            // doc_search のスコープはツール構築時に固定されるため、途中発動では遡及しない。
-            out.push_str(
-                "\n\n（注: このスキルの知識スコープは途中読み込みでは検索絞り込みに反映されません。\
-                 スレッドにピンすると反映されます。）",
-            );
-        }
+        self.push_guidance(&mut out);
         out
     }
 
@@ -220,28 +219,6 @@ impl AppliedSkill {
     }
 }
 
-/// 複数ピンの実効検索スコープ（doc_search の絞り込み・#344 の合成規則）。
-///
-/// **全ピンが scope を持つ場合のみ** union で絞る。1 つでも scope 無し（=全可読範囲）の
-/// スキルがあれば絞らない（束の join・スキルは能力を増やさないが、他スキルの範囲も奪わない）。
-pub(crate) fn combined_scope(skills: &[AppliedSkill]) -> Option<rag::SearchScope> {
-    if skills.is_empty() {
-        return None;
-    }
-    let mut folders = Vec::new();
-    let mut files = Vec::new();
-    for s in skills {
-        let scope = s.body.knowledge_scope.as_ref()?;
-        folders.extend(scope.folders.iter().copied());
-        files.extend(scope.files.iter().copied());
-    }
-    folders.sort_unstable();
-    folders.dedup();
-    files.sort_unstable();
-    files.dedup();
-    Some(rag::SearchScope { folders, files })
-}
-
 /// 複数ピンの実効モデル既定（classic 経路用・指定があるフィールドだけ適用順の後勝ち）。
 pub(crate) fn combined_model_defaults(skills: &[AppliedSkill]) -> Option<gui::ModelDefaults> {
     let mut acc: Option<gui::ModelDefaults> = None;
@@ -288,6 +265,7 @@ mod tests {
             version: 1,
             name: "test-skill".into(),
             body: gui::validate_skill_body(&body).unwrap(),
+            places: Vec::new(),
         }
     }
 
@@ -408,33 +386,9 @@ mod tests {
         );
     }
 
-    /// 複数ピンの合成規則: scope は全ピンが持つ時のみ union、model は後勝ち。
+    /// 複数ピンの合成規則: model は後勝ち。
     #[test]
-    fn combined_scope_and_model_defaults() {
-        let f1 = Uuid::new_v4();
-        let f2 = Uuid::new_v4();
-        let a = skill(serde_json::json!({
-            "description": "a", "instructions": "A",
-            "model": { "model": "model-a", "temperature": 0.1 },
-            "knowledge_scope": { "folders": [f1], "files": [] }
-        }));
-        let b = skill(serde_json::json!({
-            "description": "b", "instructions": "B",
-            "model": { "max_tokens": 256 },
-            "knowledge_scope": { "folders": [f2], "files": [] }
-        }));
-        // 両方 scope 持ち → union。
-        let scope = combined_scope(&[a, b]).expect("union で絞る");
-        assert_eq!(scope.folders.len(), 2);
-
-        // 片方 scope 無し → narrow しない。
-        let a = skill(serde_json::json!({
-            "description": "a", "instructions": "A",
-            "knowledge_scope": { "folders": [f1], "files": [] }
-        }));
-        let c = skill(serde_json::json!({ "description": "c", "instructions": "C" }));
-        assert!(combined_scope(&[a, c]).is_none());
-
+    fn combined_model_defaults_last_wins() {
         // model 既定は指定フィールドのみ後勝ち。
         let a = skill(serde_json::json!({
             "description": "a", "instructions": "A",

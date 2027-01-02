@@ -19,7 +19,8 @@ description: string,
  */
 instructions: string, 
 /**
- * 知識スコープ（RAG 参照範囲の限定）。None は全可読範囲。
+ * 参考にするフォルダ・ファイル。AI がまず探す場所の**手がかり**で、検索の範囲は制限しない
+ * （見られる範囲は使う人の権限だけで決まる）。None は手がかりなし。
  */
 knowledge_scope: KnowledgeScope | null, 
 /**

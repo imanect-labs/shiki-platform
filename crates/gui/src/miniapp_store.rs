@@ -103,8 +103,8 @@ pub enum ResolvedSkill {
     Ready(Box<SkillBody>),
     /// ピンはあるが使えない（skill が削除された・本文が壊れている）。アプリは開けて、skill だけが使えない。
     ///
-    /// **ピンが無い（[`ResolvedSkill::None`]）のと同じに扱わないこと**。skill の知識スコープ・許可ツールは
-    /// 絞る側なので、外して動かすと広がる（skill の適用は fail-closed・Task 6.7）。
+    /// **ピンが無い（[`ResolvedSkill::None`]）のと同じに扱わないこと**。skill の指示文が
+    /// 抜けたまま動いてしまう（skill の適用は fail-closed・Task 6.7）。
     Unavailable(GuiValidationError),
 }
 

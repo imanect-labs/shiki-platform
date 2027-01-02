@@ -25,6 +25,9 @@ pub(crate) struct CheckpointEnvelope {
     /// projection seed の上限 seq（この境界までのイベントだけが確定済み）。
     pub(crate) event_seq: i64,
     pub(crate) checkpoint: Checkpoint,
+    /// skill が参考にする場所として案内したものの控え（再開の前に今の権限で引き直す）。
+    #[serde(default)]
+    pub(crate) hinted: crate::skill_places::hinted::Saved,
 }
 
 /// 生成イベントの受け口（1 run 分）。
@@ -54,6 +57,8 @@ pub(crate) struct WorkerSink {
     /// takeover / 承認後の再開で、イベントログから続きを組み直したか。再開前の検索は記録器に
     /// 無いので、取りこぼし信号は残さない（誤った判定を残さない）。
     resumed: bool,
+    /// skill が参考にする場所として案内した ID（流すイベントと保存するメッセージから外す）。
+    hinted: crate::skill_places::hinted::Hinted,
 }
 
 impl WorkerSink {
@@ -78,6 +83,7 @@ impl WorkerSink {
             snapshot: SnapshotBuilder::default(),
             retrieval: agent_core::RetrievalRecorder::shared(),
             resumed: false,
+            hinted: crate::skill_places::hinted::Hinted::default(),
         }
     }
 
@@ -109,6 +115,11 @@ impl WorkerSink {
     /// この回答の検索の記録器（ツール・古典注入へ渡す）。
     pub(crate) fn retrieval(&self) -> &Arc<agent_core::RetrievalRecorder> {
         &self.retrieval
+    }
+
+    /// 案内した ID の控え（案内を作る側・委譲の中継へ渡す）。
+    pub(crate) fn hinted(&self) -> &crate::skill_places::hinted::Hinted {
+        &self.hinted
     }
 
     /// 再開した run か（再開前の検索が記録器に無い）。
@@ -365,6 +376,7 @@ impl EventSink for WorkerSink {
                 Err(e) => return Err(AgentError::Sink(e.to_string())),
             }
         }
+        let event = self.hinted.hide(event);
         let kind = to_stream_kind(&event);
         match self
             .store
@@ -409,6 +421,7 @@ impl EventSink for WorkerSink {
         let value = serde_json::json!({
             "event_seq": self.last_seq,
             "checkpoint": checkpoint,
+            "hinted": self.hinted.saved(),
         });
         match self
             .store

@@ -61,6 +61,24 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    /// 計画の題と、ハーネスが文脈に書き足した文（圧縮した要約・未完了の計画の連絡）のうち、モデルの書いた
+    /// 部分を書き換える。どれも元の呼び出しが履歴から消えても残る。目印・見出し・利用者の発言の原文は変えない。
+    pub fn edit_carried_text(&mut self, edit: &mut dyn FnMut(&mut String)) {
+        for task in &mut self.plan.subtasks {
+            edit(&mut task.title);
+        }
+        for block in self.messages.iter_mut().flat_map(|m| &mut m.content) {
+            let llm_gateway::Block::Text { text } = block else {
+                continue;
+            };
+            if text.starts_with(crate::compaction::SUMMARY_MARK) {
+                crate::compaction::edit_summary(text, edit);
+            } else {
+                crate::agent_completion::edit_unfinished_titles(text, edit);
+            }
+        }
+    }
+
     /// 空の初期チェックポイント（履歴を起点に新規開始）。
     #[must_use]
     pub fn start(messages: Vec<Message>) -> Self {
@@ -87,6 +105,29 @@ impl Checkpoint {
 mod tests {
     use super::*;
     use llm_gateway::Role;
+
+    /// 未完了の計画の連絡は、題だけが変わり、1 度だけ出す判定に使う目印は残る。
+    #[test]
+    fn editing_carried_text_keeps_the_unfinished_plan_mark() {
+        let mut cp = Checkpoint::start(vec![Message::text(Role::User, "計画を立てて")]);
+        cp.plan.revise(vec![crate::plan::SubtaskInput {
+            title: "計画の作業".into(),
+            status: Some("doing".into()),
+        }]);
+        assert!(crate::agent_completion::nudge_unfinished_plan(
+            &mut cp.messages,
+            &cp.plan
+        ));
+        cp.edit_carried_text(&mut |s| *s = s.replace("計画", "＊").replace("作業", "＊"));
+        assert_eq!(cp.plan.subtasks[0].title, "＊の＊");
+        let text = serde_json::to_string(&cp.messages).expect("serialize");
+        assert!(text.contains("未完了: ＊の＊") && text.contains("計画を立てて"));
+        assert!(text.contains("依頼された作業"), "{text}");
+        assert!(!crate::agent_completion::nudge_unfinished_plan(
+            &mut cp.messages,
+            &cp.plan
+        ));
+    }
 
     #[test]
     fn roundtrips_through_json() {
