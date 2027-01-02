@@ -432,6 +432,9 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 変わらない。新旧の server を混ぜて動かすと、**新しい server が出した承認の要求を古い server が受けたとき**、画面では受け付けた
 ように見えて実行されず、30 分で却下になる。ハッシュの無い決定を受け入れると前の承認の使い回しが戻るため、コードでは救わない。
 
+- server より先に ingestion-worker を更新する。古い worker には見本の pptx を扱う口（`/pptx/template/read`・
+  `/pptx/template/fill`）が無く、`/healthz` が通っていても、見本から作る道具が「サービスが応答しない」と返る。入れ替えた後に、
+  会話で見本の pptx を 1 つ読ませて確かめる
 - 更新は、古い server を全部止めてから新しい server を起動する（1 台の構成なら、ふつうの入れ替えでよい）
 - 混ぜて入れ替えたときは、入れ替えが終わった後に、承認待ちの会話の画面を再読み込みして承認を押し直す
 - 更新の前から承認待ちだった実行は、新しい server が引き継いで承認を求め直す。引き継ぐまでの間（前の server のリースが

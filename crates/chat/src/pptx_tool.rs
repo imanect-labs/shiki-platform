@@ -195,10 +195,13 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
         PptxError::Stopped => {
             ToolOutcome::error("生成が止められたので、作るのをやめました（ファイルは作っていません）。")
         }
-        PptxError::StopUnknown => ToolOutcome::error(
-            "生成が止められていないかを確かめられなかったので、作るのをやめました（ファイルは作っていません）。\
-             少し時間をおいて頼み直すよう利用者に伝えてください。",
-        ),
+        PptxError::StopUnknown => {
+            tracing::warn!("停止の記録を読めなかったため、pptx を保存しなかった");
+            ToolOutcome::error(
+                "生成が止められていないかを確かめられなかったので、作るのをやめました（ファイルは作っていません）。\
+                 少し時間をおいて頼み直すよう利用者に伝えてください。",
+            )
+        }
         PptxError::Worker(detail) => {
             tracing::warn!(kind = detail, "pptx の worker の呼び出しに失敗");
             ToolOutcome::error(
