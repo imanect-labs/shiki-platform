@@ -17,7 +17,6 @@ use std::{collections::BTreeMap, time::Duration};
 
 use authz::TenantId;
 use serde_json::Value;
-use shiki_http_trace::TracedSend;
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     PgPool, Postgres, Transaction,
@@ -227,7 +226,7 @@ async fn check_version(
     let body: Value = http
         .get(url)
         .timeout(Duration::from_secs(10))
-        .send_traced()
+        .send()
         .await
         .map_err(unreachable)?
         .error_for_status()
