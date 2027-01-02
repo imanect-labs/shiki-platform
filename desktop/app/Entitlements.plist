@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- hardened runtime の例外は 1 つも求めない。WKWebView の JavaScript は Apple の別プロセスで動くので、JIT の例外は
+     要らない。足すときは docs/desktop/packaging.md の表と installer/check-macos.sh も直す。 -->
+<plist version="1.0">
+<dict/>
+</plist>

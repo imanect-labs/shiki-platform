@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MSI の日本語の文。WixUI の画面の文は WiX が持つ日本語を使い、ここは Tauri が英語で足す文と、足した文だけを持つ。 -->
+<WixLocalization Culture="ja-jp" Codepage="932" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="LaunchApp">Shiki Desktop Preview を起動する</String>
+  <String Id="DowngradeErrorMessage">新しい版の Shiki Desktop Preview が入っているため、古い版は入れられません。</String>
+  <String Id="PathEnvVarFeature">Shiki Desktop Preview の実行ファイル</String>
+  <String Id="InstallAppFeature">Shiki Desktop Preview を入れます。</String>
+  <String Id="ShikiArpComments">アンインストールしても、利用者のデータ（%APPDATA% と %LOCALAPPDATA% の app.imanect.shiki.desktop.preview）は残ります。</String>
+  <String Id="VerifyReadyDlgRemoveText">[\[]削除[\]] を押すと、[ProductName] をこの PC から削除します。利用者のデータ（%APPDATA% と %LOCALAPPDATA% の app.imanect.shiki.desktop.preview）は残ります。</String>
+</WixLocalization>
