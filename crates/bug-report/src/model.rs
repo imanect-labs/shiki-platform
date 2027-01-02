@@ -37,6 +37,9 @@ impl BugReportStatus {
     }
 }
 
+/// 本文を共有しない報告に自動で入れる題名。
+const CATEGORY_ONLY_TITLE: &str = "不具合報告（カテゴリのみ）";
+
 /// 添付・会話参照・任意環境 JSON は受け取らない閉じた DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -53,10 +56,21 @@ pub enum Category {
     Bug,
     Usage,
     Other,
+    /// 機能の要望。種別だけでは意味を成さないため、本文を共有できるときだけ受け付ける。
+    FeatureRequest,
+}
+impl Category {
+    /// 本文の共有（組織の許可と本人の同意）が無ければ受け付けない種別か。
+    pub fn requires_content(self) -> bool {
+        matches!(self, Self::FeatureRequest)
+    }
 }
 impl ReportContent {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.title.trim().is_empty() || self.title.chars().count() > 200 {
+        // 何も書いていない要望は、共有の設定と合わせてサービスが理由を分けて断る。
+        if (self.title.trim().is_empty() && !self.lacks_required_content())
+            || self.title.chars().count() > 200
+        {
             return Err(Error::Invalid);
         }
         for text in [
@@ -86,10 +100,18 @@ impl ReportContent {
         }
         Ok(())
     }
+    /// 本文が要る種別なのに、利用者が何も書いていないか。自動で入った題名は書いたものに数えない。
+    pub(crate) fn lacks_required_content(&self) -> bool {
+        self.category.requires_content()
+            && matches!(self.title.trim(), "" | CATEGORY_ONLY_TITLE)
+            && [&self.symptom, &self.steps_tried, &self.expected_behavior]
+                .iter()
+                .all(|text| text.trim().is_empty())
+    }
     pub(crate) fn metadata_only(&self) -> Self {
         Self {
             category: self.category,
-            title: "不具合報告（カテゴリのみ）".into(),
+            title: CATEGORY_ONLY_TITLE.into(),
             symptom: String::new(),
             steps_tried: String::new(),
             expected_behavior: String::new(),
@@ -129,7 +151,8 @@ pub struct BugReport {
 pub enum Command {
     Submit {
         policy_rev: i64,
-        consent: bool,
+        /// 未指定は同意とみなさない。断る理由を種別で分けるため、未指定のまま受け取る。
+        consent: Option<bool>,
         notice_version: String,
     },
     Approve,
@@ -161,6 +184,7 @@ pub struct ReportSummary {
     pub status: BugReportStatus,
     pub rev: i64,
     pub title: String,
+    pub category: Category,
 }
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ReportPage {
