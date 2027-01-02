@@ -188,13 +188,12 @@ struct Env {
 }
 
 async fn env() -> Option<Env> {
-    let var = |name: &str| shiki_testenv::var(name).ok();
-    let db_url = var("STORAGE_TEST_DATABASE_URL")?;
-    let fga_url = var("OPENFGA_TEST_URL")?;
-    let redis_url = var("REDIS_TEST_URL")?;
-    let s3_url = var("STORAGE_TEST_S3_ENDPOINT")?;
-    let qdrant_url = var("RAG_TEST_QDRANT_URL")?;
-    let qdrant_key = var("RAG_TEST_QDRANT_API_KEY");
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").ok()?;
+    let fga_url = shiki_testenv::var("OPENFGA_TEST_URL").ok()?;
+    let redis_url = shiki_testenv::var("REDIS_TEST_URL").ok()?;
+    let s3_url = shiki_testenv::var("STORAGE_TEST_S3_ENDPOINT").ok()?;
+    let qdrant_url = shiki_testenv::var("RAG_TEST_QDRANT_URL").ok()?;
+    let qdrant_key = shiki_testenv::var("RAG_TEST_QDRANT_API_KEY").ok();
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect(&db_url)
