@@ -115,6 +115,9 @@ async fn workspace_editors_from_thread_shares_are_copied() {
     let bob = ShareTarget::User { id: "bob".into() };
     let sales = ShareTarget::Role { id: "sales".into() };
 
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
+    shiki_testenv::directory::add_role(&pool, alice.tenant_id(), alice.org(), "sales").await;
+
     let (shared, shared_folder) = workspace(&pool, fga.as_ref(), &store, &alice, "共有").await;
     for target in [&bob, &sales] {
         store

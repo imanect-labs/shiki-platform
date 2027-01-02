@@ -102,10 +102,10 @@ fn make_ctx(tenant: &str, org: &str, uid: &str) -> AuthContext {
     )
 }
 
-/// 新しい org のメンバー（最上位にフォルダを作れる）。
+/// 新しいテナントと org のメンバー（最上位にフォルダを作れる）。共有の相手（名簿は 1 テナント 1 人 1 組織）も載せる。
 async fn new_member(env: &Env, uid: &str) -> AuthContext {
     let org = format!("org{}", Uuid::new_v4().simple());
-    let ctx = make_ctx("default", &org, uid);
+    let ctx = make_ctx(&org, &org, uid);
     env.fga
         .write_tuple(
             &ctx.subject(),
@@ -114,6 +114,9 @@ async fn new_member(env: &Env, uid: &str) -> AuthContext {
         )
         .await
         .unwrap();
+    for id in ["bob", "carol", "gone", "in", "out", "drive"] {
+        shiki_testenv::directory::add_user(&env.pool, &org, &org, id).await;
+    }
     ctx
 }
 
@@ -303,7 +306,7 @@ async fn member_backfill_counts_only_others() {
 async fn thread_owner_counts_on_someone_elses_folder() {
     let Some(env) = setup().await else { return };
     let alice = new_member(&env, "alice").await;
-    let bob = make_ctx("default", alice.org(), "bob");
+    let bob = make_ctx(alice.tenant_id(), alice.org(), "bob");
     env.fga
         .write_tuple(
             &bob.subject(),

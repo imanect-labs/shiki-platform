@@ -236,6 +236,13 @@ async fn folder(env: &Env, name: &str, share: bool) -> Uuid {
         .await
         .unwrap();
     if share {
+        shiki_testenv::directory::add_user(
+            &env.pool,
+            env.alice.tenant_id(),
+            env.alice.org(),
+            "bob",
+        )
+        .await;
         env.service
             .share_node(
                 &env.alice,

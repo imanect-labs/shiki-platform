@@ -53,7 +53,7 @@ impl ArtifactStore {
         let rows: Vec<(Uuid, i64, String, Json<serde_json::Value>)> = sqlx::query_as(
             "SELECT v.artifact_id, v.version, a.kind, v.body FROM artifact_version v \
              JOIN artifact a ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id \
-                            AND a.deleted_at IS NULL \
+                            AND a.org = $4 AND a.deleted_at IS NULL \
              JOIN UNNEST($2::uuid[], $3::bigint[]) AS p(id, version) \
                ON p.id = v.artifact_id AND p.version = v.version \
              WHERE v.tenant_id = $1",
@@ -61,6 +61,7 @@ impl ArtifactStore {
         .bind(ctx.tenant_id())
         .bind(&ids)
         .bind(&versions)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;

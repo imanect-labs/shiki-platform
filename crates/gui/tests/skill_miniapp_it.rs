@@ -639,6 +639,7 @@ async fn live_fga_bundle_authority_and_version_pinning() {
     ));
 
     // ミニアプリ**本体だけ**を bob に共有（部品は共有しない）。
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
     s.artifacts
         .share(
             &alice,

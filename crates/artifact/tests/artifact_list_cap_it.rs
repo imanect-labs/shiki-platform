@@ -175,6 +175,7 @@ async fn make(
         .await
         .expect("create");
     if let Some(who) = share_to {
+        shiki_testenv::directory::add_user(&env.pool, owner.tenant_id(), owner.org(), who).await;
         env.store
             .share(
                 owner,

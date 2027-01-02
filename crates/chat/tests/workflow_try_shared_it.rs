@@ -576,6 +576,13 @@ async fn audience_is_judged_at_each_render() {
 
         // (e) ロールへの共有も相手として数える。
         let role = ShareTarget::Role { id: "keiri".into() };
+        shiki_testenv::directory::add_role(
+            &env.pool,
+            env.alice.tenant_id(),
+            env.alice.org(),
+            "keiri",
+        )
+        .await;
         env.chat
             .share_thread(&env.alice, thread, &role, ThreadRole::Viewer, None)
             .await

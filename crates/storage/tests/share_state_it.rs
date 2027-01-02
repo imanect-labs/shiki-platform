@@ -101,10 +101,10 @@ fn make_ctx(tenant: &str, org: &str, uid: &str) -> AuthContext {
     )
 }
 
-/// 新しい org のメンバー（最上位にフォルダを作れる）。
+/// 新しいテナントと org のメンバー（最上位にフォルダを作れる）。共有の相手（名簿は 1 テナント 1 人 1 組織）も載せる。
 async fn new_member(env: &Env, uid: &str) -> AuthContext {
     let org = format!("org{}", Uuid::new_v4().simple());
-    let ctx = make_ctx("default", &org, uid);
+    let ctx = make_ctx(&org, &org, uid);
     env.fga
         .write_tuple(
             &ctx.subject(),
@@ -113,6 +113,10 @@ async fn new_member(env: &Env, uid: &str) -> AuthContext {
         )
         .await
         .unwrap();
+    for id in ["alice", "bob"] {
+        shiki_testenv::directory::add_user(&env.pool, &org, &org, id).await;
+    }
+    shiki_testenv::directory::add_role(&env.pool, &org, &org, "sales").await;
     ctx
 }
 
@@ -254,7 +258,7 @@ async fn self_share_and_other_scopes_do_not_count() {
     assert_eq!(state(&env, &alice, top).await, ShareState::Direct);
     for outsider in [
         make_ctx("other-tenant", alice.org(), "alice"),
-        make_ctx("default", "other-org", "alice"),
+        make_ctx(alice.tenant_id(), "other-org", "alice"),
     ] {
         assert_eq!(state(&env, &outsider, top).await, ShareState::None);
     }

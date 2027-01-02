@@ -378,10 +378,11 @@ impl ArtifactStore {
         .await?;
         let kind: Option<String> = sqlx::query_scalar(
             "UPDATE artifact SET deleted_at = now(), updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING kind",
+             WHERE tenant_id = $1 AND org = $3 AND id = $2 AND deleted_at IS NULL RETURNING kind",
         )
         .bind(ctx.tenant_id())
         .bind(id)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -408,17 +409,18 @@ impl ArtifactStore {
         let row: Option<ArtifactRow> = sqlx::query_as(concat!(
             "SELECT ",
             artifact_columns!(),
-            " FROM artifact WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL"
+            " FROM artifact WHERE tenant_id = $1 AND org = $3 AND id = $2 AND deleted_at IS NULL"
         ))
         .bind(ctx.tenant_id())
         .bind(id)
+        .bind(ctx.org())
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
         row.ok_or(ArtifactError::NotFound)?.into_artifact()
     }
 
-    /// アーティファクトへの relation を確かめる（不足は監査 deny＋Forbidden）。保存の前に前の版を読んで比べる
+    /// アーティファクトへの relation を確かめる（不足は監査 deny＋Forbidden・組織が違えば NotFound）。保存の前に前の版を読んで比べる
     /// 呼び出し側（ミニアプリの保存・BUG-80）が、読む前に保存できる人かを確かめるのに使う。
     pub async fn require_relation(
         &self,
@@ -438,26 +440,58 @@ impl ArtifactStore {
     ///
     /// [`Self::require_relation`] と同じ問い方（同じ relation・`HigherConsistency`）で、拒否の監査を残さない。画面の
     /// 出し分けのための判定（試運転の下見の「試運転できるか」・D-197）はこれを呼び、実際に止める判定
-    /// （`require_relation`）と問いを 2 か所に分けない（`require` もこの関数で判定する）。
+    /// （`require_relation`）と問いを 2 か所に分けない（`require` もこの関数と同じ 2 つの問いで判定する）。
+    ///
+    /// relation があっても、行の組織が `ctx.org()` と違えば `false`（組織はテナントの中の隔離の境界・PIT-45）。
     pub async fn allows(
         &self,
         ctx: &AuthContext,
         id: Uuid,
         relation: Relation,
     ) -> Result<bool, ArtifactError> {
-        let obj = ctx.ns().artifact(&id.to_string());
+        let (related, in_org) =
+            tokio::try_join!(self.related(ctx, id, relation), self.in_org(ctx, id))?;
+        Ok(related && in_org)
+    }
+
+    /// OpenFGA の relation だけの判定（組織は見ない・[`Self::allows`] と [`Self::require`] の片方の問い）。
+    async fn related(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        relation: Relation,
+    ) -> Result<bool, ArtifactError> {
         self.authz
             .check(
                 &ctx.subject(),
                 relation,
-                &obj,
+                &ctx.ns().artifact(&id.to_string()),
                 Consistency::HigherConsistency,
             )
             .await
             .map_err(|e| ArtifactError::Internal(e.to_string()))
     }
 
+    /// 行が呼ぶ人の組織（`ctx.org()`）にあるか（消した行も含む・生きているかは各操作の SQL が見る）。
+    ///
+    /// 権限の判定ではない。relation を付ける前に対象の組織を確かめる所（公式スキルのインストール）だけが直接呼び、
+    /// 読み書きの判定は [`Self::allows`]・[`Self::require_relation`] を使う。
+    pub async fn in_org(&self, ctx: &AuthContext, id: Uuid) -> Result<bool, ArtifactError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM artifact WHERE tenant_id = $1 AND org = $2 AND id = $3)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(id)
+        .fetch_one(&self.db)
+        .await
+        .map_err(map_db)
+    }
+
     /// アーティファクトへの relation を要求する（不足は監査 deny＋Forbidden・剥奪即時反映）。
+    ///
+    /// relation があっても、行の組織が `ctx.org()` と違えば NotFound（ファイル・会話と同じ・PIT-45）。relation の無い人には
+    /// 今までどおり Forbidden で、組織の違いも id の有無も区別しない。
     pub(crate) async fn require(
         &self,
         ctx: &AuthContext,
@@ -467,7 +501,9 @@ impl ArtifactStore {
         trace_id: Option<&str>,
     ) -> Result<authz::FgaObject, ArtifactError> {
         let obj = ctx.ns().artifact(&id.to_string());
-        if !self.allows(ctx, id, relation).await? {
+        let (related, in_org) =
+            tokio::try_join!(self.related(ctx, id, relation), self.in_org(ctx, id))?;
+        if !related {
             let _ = self
                 .audit
                 .record(
@@ -483,6 +519,9 @@ impl ArtifactStore {
                 )
                 .await;
             return Err(ArtifactError::Forbidden);
+        }
+        if !in_org {
+            return Err(ArtifactError::NotFound);
         }
         Ok(obj)
     }

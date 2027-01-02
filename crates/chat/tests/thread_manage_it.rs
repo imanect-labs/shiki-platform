@@ -397,6 +397,7 @@ async fn delete_revokes_all_shares() {
         .await
         .unwrap();
     for (id, role) in [("bob", ThreadRole::Viewer), ("carol", ThreadRole::Editor)] {
+        shiki_testenv::directory::add_user(&pool, c.tenant_id(), c.org(), id).await;
         store
             .share_thread(
                 &c,

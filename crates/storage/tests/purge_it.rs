@@ -149,6 +149,8 @@ async fn new_org(c: &Ctx) -> Org {
         .await
         .expect("admin");
     wait_check(c, &admin, Relation::Admin, &org_obj).await;
+    let bob_id = &bob.principal().id;
+    shiki_testenv::directory::add_user(&c.pool, TENANT, &org, bob_id).await;
     Org { alice, bob, admin }
 }
 

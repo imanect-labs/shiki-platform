@@ -172,6 +172,7 @@ async fn search_sees_owned_and_shared_only_within_the_tenant() {
         ),
     )
     .await;
+    shiki_testenv::directory::add_user(&pool, bob.tenant_id(), bob.org(), "alice").await;
     artifacts
         .share(
             &bob,

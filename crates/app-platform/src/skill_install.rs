@@ -223,6 +223,15 @@ impl SkillInstallService {
         if entry.yanked {
             return Err(AppPlatformError::Conflict(crate::YANKED_VERSION.into()));
         }
+        // 掲載と同じく、入れられるのは呼ぶ人の組織のスキルだけ（viewer を付ける前に確かめる・PIT-45）。
+        if !self
+            .artifacts
+            .in_org(ctx, entry.artifact_id)
+            .await
+            .map_err(map_artifact)?
+        {
+            return Err(AppPlatformError::NotFound);
+        }
 
         // ② 信頼ティア検証（first-party=署名必須／in-house=viewer 必須／その他=拒否）。
         match entry.trust_tier.as_str() {
@@ -279,12 +288,14 @@ impl SkillInstallService {
         }
 
         // ③ installation 行（同名は置換＝バージョン更新・ユーザー単位）。
+        // querylint: allow(scope/column-write, scope/conflict-target) 行は本人のカタログで 1 人 1 名前。org を移った人が入れ直したら、確かめ済みの今の org の行にする。
         let row: SkillInstallation = sqlx::query_as(
             "INSERT INTO skill_installation \
              (tenant_id, org, user_id, name, registry_entry_id, registry_version, \
               skill_id, skill_version, trust_tier) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (tenant_id, user_id, name) DO UPDATE SET \
+               org = excluded.org, \
                registry_entry_id = excluded.registry_entry_id, \
                registry_version = excluded.registry_version, \
                skill_id = excluded.skill_id, \
@@ -380,11 +391,13 @@ impl SkillInstallService {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT i.name, i.registry_version FROM skill_installation i \
              JOIN artifact a \
-               ON a.tenant_id = i.tenant_id AND a.id = i.skill_id AND a.deleted_at IS NULL \
-             WHERE i.tenant_id = $1 AND i.user_id = $2",
+               ON a.tenant_id = i.tenant_id AND a.org = $3 AND a.id = i.skill_id \
+              AND a.deleted_at IS NULL \
+             WHERE i.tenant_id = $1 AND i.org = $3 AND i.user_id = $2",
         )
         .bind(ctx.tenant_id())
         .bind(&ctx.principal().id)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;
@@ -408,15 +421,17 @@ impl SkillInstallService {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT i.name, i.registry_version FROM skill_installation i \
              JOIN artifact a \
-               ON a.tenant_id = i.tenant_id AND a.id = i.skill_id AND a.deleted_at IS NULL \
+               ON a.tenant_id = i.tenant_id AND a.org = $3 AND a.id = i.skill_id \
+              AND a.deleted_at IS NULL \
              JOIN artifact_version v \
                ON v.tenant_id = i.tenant_id AND v.artifact_id = i.skill_id \
               AND v.version = i.skill_version \
-             WHERE i.tenant_id = $1 AND i.user_id = $2 \
+             WHERE i.tenant_id = $1 AND i.org = $3 AND i.user_id = $2 \
                AND jsonb_path_exists(v.body, '$.scripts[*] ? (@.kind == \"shiki\")')",
         )
         .bind(ctx.tenant_id())
         .bind(&ctx.principal().id)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;

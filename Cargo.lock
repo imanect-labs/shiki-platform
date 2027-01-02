@@ -6051,6 +6051,9 @@ dependencies = [
 [[package]]
 name = "shiki-testenv"
 version = "0.0.0"
+dependencies = [
+ "sqlx",
+]
 
 [[package]]
 name = "shiki-textenc"

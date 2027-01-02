@@ -16,6 +16,8 @@
 //! 結合テストの門番になる変数を `std::env::var` で直接読むことは `scripts/check-it-env.sh`
 //! （CI の quality ジョブ）が禁じる。
 
+pub mod directory;
+
 use std::env::VarError;
 
 /// 未設定を失敗にするかどうかを決める環境変数（`1` で有効）。

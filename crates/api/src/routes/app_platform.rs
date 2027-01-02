@@ -203,15 +203,28 @@ pub struct BundleUploadResponse {
         (status = 200, description = "保存済み（sha256 を返す）", body = BundleUploadResponse),
         (status = 400, description = "空/サイズ超過"),
         (status = 403, description = "owner でない"),
+        (status = 404, description = "存在しない"),
     ),
     security(("session" = [])),
 )]
 pub async fn upload_bundle(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
     Path(id): Path<Uuid>,
     body: axum::body::Bytes,
 ) -> Result<Json<BundleUploadResponse>, ApiError> {
+    // アーティファクトの読み書きと同じ口で、持ち主と組織を確かめる（組織が違えば 404・PIT-45）。
+    state
+        .artifacts
+        .require_relation(
+            &ctx,
+            id,
+            authz::Relation::Owner,
+            storage::audit::AuditAction::AppBundlePut,
+            trace.as_deref(),
+        )
+        .await?;
     let sha256 = state.bundles.put(&ctx, id, &body).await?;
     Ok(Json(BundleUploadResponse { sha256 }))
 }

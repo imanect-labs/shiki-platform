@@ -572,6 +572,33 @@ async fn partial_failure_compensates_created_tables() {
     assert_eq!(rows, 0);
 }
 
+/// マニフェストは、権限があっても行の組織が違えば、読むことも書くこともできない。
+#[tokio::test]
+async fn manifests_require_the_row_org() {
+    let Some(pool) = setup().await else { return };
+    let h = harness(pool.clone(), false);
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let acme = ctx(&tenant, "admin");
+    let beta = acme.clone().with_org("beta");
+    let m = manifest("org-manifest", TrustTier::InHouse, vec![]);
+    let id = h.code.create(&acme, &m, None).await.unwrap();
+    let missing = |r: Result<(), app_platform::AppPlatformError>| {
+        assert!(matches!(r, Err(app_platform::AppPlatformError::NotFound)));
+    };
+
+    missing(h.code.get(&beta, id, None, None).await.map(drop));
+    missing(h.code.update(&beta, id, &m, None, None).await.map(drop));
+    missing(h.code.publish(&beta, id, None, None, None).await.map(drop));
+
+    assert_eq!(h.code.get(&acme, id, None, None).await.unwrap().0, 1);
+    assert_eq!(h.code.update(&acme, id, &m, None, None).await.unwrap(), 2);
+    h.code.publish(&acme, id, None, None, None).await.unwrap();
+    // 公開した後も、ほかの組織からは入れられない。
+    let req = install_req("org-manifest", &["data.read"]);
+    missing(h.installs.install(&beta, req, None).await.map(drop));
+    common::purge_tenant_rows(&pool, &tenant).await;
+}
+
 /// ほかの組織の有効なインストールは、この組織から入れ直せず（テーブルとクライアントを作る前に断る）、アンインストール
 /// もできない（理由を言って 409・PIT-45・BUG-212）。入れた組織のアプリはそのまま動き続ける。
 #[tokio::test]

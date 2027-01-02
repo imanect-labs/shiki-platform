@@ -64,8 +64,12 @@ fn ctx(tenant: &str, user: &str) -> AuthContext {
 }
 
 /// 1 つの筋書き（作った行は呼ぶ側が消す）。
-type Scenario =
-    for<'a> fn(&'a ArtifactStore, &'a DataStore, &'a str) -> futures::future::BoxFuture<'a, ()>;
+type Scenario = for<'a> fn(
+    &'a sqlx::PgPool,
+    &'a ArtifactStore,
+    &'a DataStore,
+    &'a str,
+) -> futures::future::BoxFuture<'a, ()>;
 
 /// テナントと OpenFGA のストアを作って筋書きを走らせ、落ちても作った行とストアを消す。
 async fn run(scenario: Scenario) {
@@ -101,7 +105,7 @@ async fn run(scenario: Scenario) {
     let data = DataStore::new(pool.clone(), Arc::clone(&fga), Arc::new(NoRefs));
     let tenant = format!("t-list-{}", Uuid::new_v4().simple());
 
-    let outcome = AssertUnwindSafe(scenario(&artifacts, &data, &tenant))
+    let outcome = AssertUnwindSafe(scenario(&pool, &artifacts, &data, &tenant))
         .catch_unwind()
         .await;
 
@@ -126,17 +130,23 @@ async fn run(scenario: Scenario) {
 
 #[tokio::test]
 async fn owned_and_shared_continuations_are_read_separately() {
-    run(|artifacts, data, tenant| Box::pin(scenario(artifacts, data, tenant))).await;
+    run(|pool, artifacts, data, tenant| Box::pin(scenario(pool, artifacts, data, tenant))).await;
 }
 
 /// 共有されたミニアプリを使う人（editor でない viewer）には、一覧でも取得でも公開した版だけを見せる（下書きの番号・
 /// 前に公開していた版・下書きの保存の時刻を見せない・BUG-213）。作る人（持ち主・editor）には今までどおり見せる。
 #[tokio::test]
 async fn users_of_a_shared_app_see_only_the_published_version() {
-    run(|artifacts, data, tenant| Box::pin(drafts_scenario(artifacts, data, tenant))).await;
+    run(|pool, artifacts, data, tenant| Box::pin(drafts_scenario(pool, artifacts, data, tenant)))
+        .await;
 }
 
-async fn drafts_scenario(artifacts: &ArtifactStore, data: &DataStore, tenant: &str) {
+async fn drafts_scenario(
+    pool: &sqlx::PgPool,
+    artifacts: &ArtifactStore,
+    data: &DataStore,
+    tenant: &str,
+) {
     let alice = ctx(tenant, &format!("alice-{}", Uuid::new_v4().simple()));
     let bob = ctx(tenant, &format!("bob-{}", Uuid::new_v4().simple()));
     let carol = ctx(tenant, &format!("carol-{}", Uuid::new_v4().simple()));
@@ -156,6 +166,13 @@ async fn drafts_scenario(artifacts: &ArtifactStore, data: &DataStore, tenant: &s
         let to = ShareTarget::User {
             id: who.principal().id.clone(),
         };
+        shiki_testenv::directory::add_user(
+            pool,
+            alice.tenant_id(),
+            alice.org(),
+            &who.principal().id,
+        )
+        .await;
         artifacts
             .share(&alice, app.id, &to, role, None)
             .await
@@ -280,7 +297,7 @@ async fn page(
     .unwrap_or_else(|e| panic!("list_page: {e:?}"))
 }
 
-async fn scenario(artifacts: &ArtifactStore, data: &DataStore, tenant: &str) {
+async fn scenario(pool: &sqlx::PgPool, artifacts: &ArtifactStore, data: &DataStore, tenant: &str) {
     let alice = ctx(tenant, &format!("alice-{}", Uuid::new_v4().simple()));
     let bob = ctx(tenant, &format!("bob-{}", Uuid::new_v4().simple()));
     let to_alice = ShareTarget::User {
@@ -309,6 +326,13 @@ async fn scenario(artifacts: &ArtifactStore, data: &DataStore, tenant: &str) {
             .await
             .expect("create");
         if who.principal().id == bob.principal().id {
+            shiki_testenv::directory::add_user(
+                pool,
+                bob.tenant_id(),
+                bob.org(),
+                &alice.principal().id,
+            )
+            .await;
             artifacts
                 .share(&bob, a.id, &to_alice, ArtifactRole::Viewer, None)
                 .await

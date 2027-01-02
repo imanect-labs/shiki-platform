@@ -363,11 +363,31 @@ async fn new_member(c: &Ctx, org: &str) -> AuthContext {
             .await
             .expect("member check")
         {
+            seed_share_targets(c, &ctx).await;
             return ctx;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("seed した org member タプルが見えませんでした");
+}
+
+/// 共有の相手の id。テナントはテストで共用で、名簿は 1 テナント 1 人 1 組織なので、組織ごとに分ける。
+fn peer(owner: &AuthContext) -> String {
+    format!("peer-{}", owner.org())
+}
+
+/// 共有の相手（人・部署）を `owner` の組織の名簿に載せる。
+async fn seed_share_targets(c: &Ctx, owner: &AuthContext) {
+    let peer = peer(owner);
+    for id in [
+        peer.clone(),
+        format!("kept-{peer}"),
+        format!("fresh-{peer}"),
+    ] {
+        shiki_testenv::directory::add_user(&c.pool, owner.tenant_id(), owner.org(), &id).await;
+    }
+    let dept = format!("sales/{peer}");
+    shiki_testenv::directory::add_role(&c.pool, owner.tenant_id(), owner.org(), &dept).await;
 }
 
 fn new_org() -> String {
@@ -656,7 +676,7 @@ async fn dropped_share_keeps_tuple_and_audit_together() {
         .write_file_internal(&owner, None, "共有.txt", b"share", "text/plain", None)
         .await
         .unwrap();
-    let target_id = format!("tcpeer{}", Uuid::new_v4().simple());
+    let target_id = peer(&owner);
     let target = ShareTarget::User {
         id: target_id.clone(),
     };
@@ -715,9 +735,9 @@ async fn share_and_unshare_keep_mirror_rows() {
         .create_folder(&owner, None, "写し", None)
         .await
         .unwrap();
-    let user = ShareTarget::User { id: "peer".into() };
+    let user = ShareTarget::User { id: peer(&owner) };
     let dept = ShareTarget::Role {
-        id: "sales/team-1".into(),
+        id: format!("sales/{}", peer(&owner)),
     };
     let row = |s: &str, r: &str| (s.to_string(), r.to_string());
 
@@ -736,9 +756,9 @@ async fn share_and_unshare_keep_mirror_rows() {
         assert_eq!(
             mirror_of(&c.pool, &owner, node).await,
             vec![
-                row("role:sales/team-1#member", "viewer"),
-                row("user:peer", "editor"),
-                row("user:peer", "viewer"),
+                row(&format!("role:sales/{}#member", peer(&owner)), "viewer"),
+                row(&format!("user:{}", peer(&owner)), "editor"),
+                row(&format!("user:{}", peer(&owner)), "viewer"),
             ]
         );
     }
@@ -754,7 +774,7 @@ async fn share_and_unshare_keep_mirror_rows() {
     }
     assert_eq!(
         mirror_of(&c.pool, &owner, file.id).await,
-        vec![row("user:peer", "editor")],
+        vec![row(&format!("user:{}", peer(&owner)), "editor")],
         "外した相手と権限の行だけが消える"
     );
     assert_eq!(
@@ -799,8 +819,12 @@ async fn refuse_writes(pool: &PgPool, table: &str, op: &str, column: &str, node:
 async fn failed_mirror_or_audit_undoes_share_change() {
     let Some(c) = setup().await else { return };
     let owner = new_member(&c, &new_org()).await;
-    let kept = ShareTarget::User { id: "kept".into() };
-    let fresh = ShareTarget::User { id: "fresh".into() };
+    let kept = ShareTarget::User {
+        id: format!("kept-{}", peer(&owner)),
+    };
+    let fresh = ShareTarget::User {
+        id: format!("fresh-{}", peer(&owner)),
+    };
 
     for table in ["node_direct_share", "audit_log"] {
         let file = c
@@ -852,11 +876,19 @@ async fn failed_mirror_or_audit_undoes_share_change() {
             );
             let tuples = tuples_of(&c.fga, &obj).await;
             assert!(
-                has(&tuples, &owner.ns().user("kept"), Relation::Viewer),
+                has(
+                    &tuples,
+                    &owner.ns().user(&format!("kept-{}", peer(&owner))),
+                    Relation::Viewer
+                ),
                 "{what}: もとの共有は残る: {tuples:?}"
             );
             assert!(
-                !has(&tuples, &owner.ns().user("fresh"), Relation::Viewer),
+                !has(
+                    &tuples,
+                    &owner.ns().user(&format!("fresh-{}", peer(&owner))),
+                    Relation::Viewer
+                ),
                 "{what}: 失敗した付与のタプルが残らない: {tuples:?}"
             );
             assert_eq!(mirror_of(&c.pool, &owner, file.id).await, before, "{what}");
@@ -874,7 +906,7 @@ async fn compensation_finishes_before_next_share() {
         .write_file_internal(&owner, None, "補償.txt", b"undo", "text/plain", None)
         .await
         .unwrap();
-    let target = ShareTarget::User { id: "peer".into() };
+    let target = ShareTarget::User { id: peer(&owner) };
     let share = || {
         c.service
             .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
@@ -904,7 +936,11 @@ async fn compensation_finishes_before_next_share() {
     shared.unwrap();
 
     let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
-    assert!(has(&tuples, &owner.ns().user("peer"), Relation::Viewer));
+    assert!(has(
+        &tuples,
+        &owner.ns().user(&peer(&owner)),
+        Relation::Viewer
+    ));
     assert_eq!(mirror_of(&c.pool, &owner, file.id).await.len(), 1);
 }
 
@@ -944,7 +980,7 @@ async fn commit_failure_compensation_does_not_undo_next_unshare() {
         .write_file_internal(&owner, None, "確定.txt", b"commit", "text/plain", None)
         .await
         .unwrap();
-    let target = ShareTarget::User { id: "peer".into() };
+    let target = ShareTarget::User { id: peer(&owner) };
     c.service
         .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
         .await
@@ -996,7 +1032,7 @@ async fn commit_failure_compensation_does_not_undo_next_unshare() {
 
     let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
     assert!(
-        !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+        !has(&tuples, &owner.ns().user(&peer(&owner)), Relation::Viewer),
         "成功した解除の後に権限が残らない: {tuples:?}"
     );
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
@@ -1018,7 +1054,7 @@ async fn cut_lock_holder(pool: &PgPool, node: Uuid) {
 }
 
 async fn change(c: &Ctx, owner: &AuthContext, node: Uuid, grant: bool) -> Result<(), StorageError> {
-    let target = ShareTarget::User { id: "peer".into() };
+    let target = ShareTarget::User { id: peer(owner) };
     if grant {
         c.service
             .share_node(owner, node, &target, ShareRole::Viewer, None)
@@ -1070,7 +1106,7 @@ async fn lost_connection_restores_state_unless_another_change_succeeded() {
             let shared = if other_succeeds { grant } else { !grant };
             let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
             assert_eq!(
-                has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+                has(&tuples, &owner.ns().user(&peer(&owner)), Relation::Viewer),
                 shared,
                 "{what}: {tuples:?}"
             );
@@ -1113,7 +1149,7 @@ async fn connection_lost_during_undo_does_not_revive_access() {
 
     let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
     assert!(
-        !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+        !has(&tuples, &owner.ns().user(&peer(&owner)), Relation::Viewer),
         "成功した解除の後に権限が復活しない: {tuples:?}"
     );
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
@@ -1153,7 +1189,7 @@ async fn unverifiable_undo_never_grants_access() {
         );
         let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
         assert!(
-            !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+            !has(&tuples, &owner.ns().user(&peer(&owner)), Relation::Viewer),
             "grant={grant}: {tuples:?}"
         );
     }
@@ -1251,7 +1287,11 @@ async fn undo_retry_does_not_wait_for_its_own_lock() {
     let failed = last.expect("自分のロックを待って止まらない");
     assert!(matches!(failed, Err(StorageError::Db(_))), "{failed:?}");
     let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
-    assert!(!has(&tuples, &owner.ns().user("peer"), Relation::Viewer));
+    assert!(!has(
+        &tuples,
+        &owner.ns().user(&peer(&owner)),
+        Relation::Viewer
+    ));
 }
 
 /// テナント撤去は進行中の共有の終わりを待ち、写しもタプルも残さない。撤去の間に来た共有は断る。
@@ -1274,12 +1314,13 @@ async fn tenant_purge_waits_for_inflight_share() {
         )
         .await
         .unwrap();
+    seed_share_targets(&c, &owner).await;
     let file = c
         .service
         .write_file_internal(&owner, None, "撤去.txt", b"purge", "text/plain", None)
         .await
         .unwrap();
-    let target = ShareTarget::User { id: "peer".into() };
+    let target = ShareTarget::User { id: peer(&owner) };
     let share = || {
         c.service
             .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
@@ -1320,7 +1361,7 @@ async fn unshare_waits_for_inflight_share_of_same_node() {
         .write_file_internal(&owner, None, "競合.txt", b"race", "text/plain", None)
         .await
         .unwrap();
-    let target = ShareTarget::User { id: "peer".into() };
+    let target = ShareTarget::User { id: peer(&owner) };
 
     let (reached, release) = c.gated.arm(Op::Write, Relation::Viewer, When::After);
     let share = c
@@ -1345,7 +1386,11 @@ async fn unshare_waits_for_inflight_share_of_same_node() {
     unshared.unwrap();
 
     let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
-    assert!(!has(&tuples, &owner.ns().user("peer"), Relation::Viewer));
+    assert!(!has(
+        &tuples,
+        &owner.ns().user(&peer(&owner)),
+        Relation::Viewer
+    ));
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
 }
 

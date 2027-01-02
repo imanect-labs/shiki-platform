@@ -526,6 +526,7 @@ async fn trash_routes_list_purge_and_empty() {
         &alice.ns().folder(&dir.to_string()),
     )
     .await;
+    shiki_testenv::directory::add_user(&env.pool, alice.tenant_id(), alice.org(), "bob").await;
     env.storage
         .share_node(
             &alice,

@@ -181,6 +181,16 @@ impl Env {
     }
 
     async fn share(&self, ctx: &AuthContext, node: Uuid, target: &ShareTarget, role: ShareRole) {
+        match target {
+            ShareTarget::User { id } => {
+                shiki_testenv::directory::add_user(&self.pool, ctx.tenant_id(), ctx.org(), id)
+                    .await;
+            }
+            ShareTarget::Role { id } => {
+                shiki_testenv::directory::add_role(&self.pool, ctx.tenant_id(), ctx.org(), id)
+                    .await;
+            }
+        }
         self.service
             .share_node(ctx, node, target, role, None)
             .await

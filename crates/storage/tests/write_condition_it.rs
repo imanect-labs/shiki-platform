@@ -673,6 +673,13 @@ async fn conditions_do_not_leak_to_unauthorized_callers() {
     let file = new_file(&c, &owner, Some(dir), "a.txt").await;
     let viewer = make_ctx(owner.org(), &format!("wcview{}", Uuid::new_v4().simple()));
     let stranger = make_ctx(owner.org(), &format!("wcnone{}", Uuid::new_v4().simple()));
+    shiki_testenv::directory::add_user(
+        &c.pool,
+        owner.tenant_id(),
+        owner.org(),
+        &viewer.principal().id,
+    )
+    .await;
     c.service
         .share_node(
             &owner,

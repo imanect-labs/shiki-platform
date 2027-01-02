@@ -6,32 +6,25 @@
 use authz::{AuthContext, Relation};
 use serde_json::json;
 use storage::audit::AuditAction;
+use storage::directory::{validate_share_id, DirectoryStore};
 use storage::model::ShareTarget;
+use storage::StorageError;
 use uuid::Uuid;
 
 use crate::model::ArtifactRole;
 use crate::store::ArtifactStore;
 use crate::ArtifactError;
 
-/// 共有先 id を FGA subject 組み立て前に検証する（storage の共有経路と同一ルール）。
-///
-/// 前後空白・構造文字（`:` `#` `|` 等）を弾き、不正 id を authz/内部エラーではなく 400 相当の
-/// `Invalid` にする（tenant 名前空間化の区切り `|` 混入によるタプル形状崩れも防ぐ）。
-fn validate_share_target(target: &ShareTarget) -> Result<(), ArtifactError> {
-    let id = match target {
-        ShareTarget::User { id } | ShareTarget::Role { id } => id,
-    };
-    if id != id.trim() {
-        return Err(ArtifactError::Invalid(
-            "共有先 id の前後に空白は使えません".into(),
-        ));
+/// 共有先の検証（storage と同じ 1 つの決まり）の誤りを写す。不正な相手は 400 相当の `Invalid`。
+fn map_target(e: StorageError) -> ArtifactError {
+    match e {
+        StorageError::Invalid(m) => ArtifactError::Invalid(m),
+        other => ArtifactError::Internal(format!("共有先の確認: {other}")),
     }
-    authz::validate_local_id(id)
-        .map_err(|v| ArtifactError::Invalid(format!("共有先 id が不正です: {v}")))
 }
 
 impl ArtifactStore {
-    /// アーティファクトを共有する（owner 権限・viewer/editor）。
+    /// アーティファクトを共有する（owner 権限・viewer/editor・相手は同じ組織の名簿にいる人か部署だけ）。
     pub async fn share(
         &self,
         ctx: &AuthContext,
@@ -40,7 +33,7 @@ impl ArtifactStore {
         role: ArtifactRole,
         trace_id: Option<&str>,
     ) -> Result<(), ArtifactError> {
-        validate_share_target(target)?;
+        validate_share_id(target).map_err(map_target)?;
         let obj = self
             .require(
                 ctx,
@@ -50,6 +43,10 @@ impl ArtifactStore {
                 trace_id,
             )
             .await?;
+        DirectoryStore::new(self.db.clone())
+            .ensure_shareable(ctx, target)
+            .await
+            .map_err(map_target)?;
         let granted = self
             .authz
             .write_tuple(&target.subject(&ctx.ns()), role.relation(), &obj)
@@ -85,7 +82,7 @@ impl ArtifactStore {
         role: ArtifactRole,
         trace_id: Option<&str>,
     ) -> Result<(), ArtifactError> {
-        validate_share_target(target)?;
+        validate_share_id(target).map_err(map_target)?;
         let obj = self
             .require(
                 ctx,

@@ -242,6 +242,7 @@ async fn workflow_action_runs_pinned_version_as_caller() {
         )
         .await
         .expect("bundle");
+    shiki_testenv::directory::add_user(&pool, alice.tenant_id(), alice.org(), "bob").await;
     artifacts
         .share(
             &alice,

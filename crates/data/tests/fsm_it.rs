@@ -187,6 +187,26 @@ async fn approval_flow_transitions_and_guards() {
         .update_table_schema(&alice, table.id, schema, Some(1), None)
         .await
         .expect("pin fsm");
+    // 定義は、権限があっても行の組織が違えば読めず、書き換えられない。
+    let away = alice.clone().with_org("beta");
+    let body = approval_fsm();
+    let read = fsms.get(&away, fsm_id, None, None).await;
+    assert!(matches!(read, Err(DataError::NotFound)), "{read:?}");
+    let written = fsms
+        .update(&away, fsm_id, table.id, &body, None, None)
+        .await;
+    assert!(matches!(written, Err(DataError::NotFound)), "{written:?}");
+    let table_view = fsms.table_fsm(&away, table.id, None).await;
+    assert!(
+        matches!(table_view, Err(DataError::NotFound)),
+        "{table_view:?}"
+    );
+    fsms.get(&alice, fsm_id, None, None)
+        .await
+        .expect("同じ組織");
+    fsms.table_fsm(&alice, table.id, None)
+        .await
+        .expect("同じ組織");
     // bob をテーブル editor に（遷移は editor 必要）。
     authz
         .write_tuple(

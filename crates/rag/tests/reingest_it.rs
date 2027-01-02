@@ -402,6 +402,13 @@ async fn files_without_a_record_are_reingested_once_by_editors() {
         let memo = env.orphan("memo.txt", "四半期の議事録").await;
         assert_eq!(env.state(&memo).await, IndexState::NotIngested);
         // bob は見えるだけ（viewer）、carol は共有されていない。
+        shiki_testenv::directory::add_user(
+            &env.pool,
+            env.alice.tenant_id(),
+            env.alice.org(),
+            "bob",
+        )
+        .await;
         env.storage
             .share_node(
                 &env.alice,

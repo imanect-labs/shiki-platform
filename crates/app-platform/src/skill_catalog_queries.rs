@@ -69,12 +69,14 @@ impl SkillInstallService {
                ON v.tenant_id = i.tenant_id AND v.artifact_id = i.skill_id \
               AND v.version = i.skill_version \
              JOIN artifact a \
-               ON a.tenant_id = i.tenant_id AND a.id = i.skill_id AND a.deleted_at IS NULL \
-             WHERE i.tenant_id = $1 AND i.user_id = $2 \
+               ON a.tenant_id = i.tenant_id AND a.org = $3 AND a.id = i.skill_id \
+              AND a.deleted_at IS NULL \
+             WHERE i.tenant_id = $1 AND i.org = $3 AND i.user_id = $2 \
              ORDER BY (i.trust_tier <> 'first_party'), i.created_at DESC LIMIT 200",
         )
         .bind(ctx.tenant_id())
         .bind(&ctx.principal().id)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;

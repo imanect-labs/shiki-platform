@@ -55,10 +55,12 @@ impl ArtifactStore {
             sqlx::query_as(
                 "SELECT kind, current_version, published_version, previous_published_version, \
                         published_at \
-                 FROM artifact WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+                 FROM artifact WHERE tenant_id = $1 AND org = $3 AND id = $2 \
+                   AND deleted_at IS NULL FOR UPDATE",
             )
             .bind(ctx.tenant_id())
             .bind(id)
+            .bind(ctx.org())
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db)?;
@@ -85,12 +87,13 @@ impl ArtifactStore {
         let published_at: DateTime<Utc> = sqlx::query_scalar(
             "UPDATE artifact SET previous_published_version = published_version, \
                     published_version = $3, published_at = now(), published_by = $4, updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 RETURNING published_at",
+             WHERE tenant_id = $1 AND org = $5 AND id = $2 RETURNING published_at",
         )
         .bind(ctx.tenant_id())
         .bind(id)
         .bind(version)
         .bind(&ctx.principal().id)
+        .bind(ctx.org())
         .fetch_one(&mut *tx)
         .await
         .map_err(map_db)?;
