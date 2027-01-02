@@ -1,8 +1,11 @@
-//! 結合テスト（tests/webview.rs）が実物のアプリを動かすための口。`e2e` フィーチャのときだけ入る。
+//! 結合テスト（tests/）が実物のアプリを動かすための口。`e2e` フィーチャのときだけ入る。
 //!
 //! 置き場所は環境変数 `SHIKI_DESKTOP_E2E_DIR`。
 //! - `command-N.json` を置くと実行し、結果を `result-N.json` に書く。
-//! - `events.log` に、ブラウザへ渡した URL（external）と断った移動（refused）を書く。
+//! - `events.log` に、ブラウザへ渡した URL（external）・断った移動（refused）・通知の行方（notification）を書く。
+
+#[cfg(windows)]
+mod notify;
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -37,6 +40,19 @@ enum Command {
     /// まだ解放されていない Web の窓の数。
     #[cfg(target_os = "macos")]
     LiveWebviews,
+    /// OS の通知を、名札 `tag` を付けて出す。押すとアプリが前に出て、Shiki の `path` を開く。
+    #[cfg(windows)]
+    Notify {
+        tag: String,
+        text: String,
+        path: String,
+    },
+    /// 通知の一覧に残っている、`Notify` で出した通知の名札。
+    #[cfg(windows)]
+    Notifications,
+    /// `Notify` で出した通知を、一覧から消す。
+    #[cfg(windows)]
+    ClearNotifications,
     /// 開いている窓と URL。
     Windows,
     /// 窓が見えているか・前にあるか・大きさ・場所・最大化。
@@ -86,8 +102,14 @@ enum Command {
     Exit,
 }
 
+/// `isolate` で変える前の識別子。インストーラーは、この名前で OS に登録する。
+#[cfg(windows)]
+static INSTALLED_IDENTIFIER: OnceLock<String> = OnceLock::new();
+
 /// 同じ PC で動いている、ふだんのアプリやほかのテストと「1 つだけ」を取り合わないようにする。
 pub fn isolate(context: &mut tauri::Context) {
+    #[cfg(windows)]
+    INSTALLED_IDENTIFIER.get_or_init(|| context.config().identifier.clone());
     let name = dir().and_then(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()));
     if let Some(name) = name {
         let identifier = &mut context.config_mut().identifier;
@@ -259,6 +281,21 @@ fn run(app: &AppHandle, command: Command) -> Value {
                 _ => json!({ "error": "主スレッドが答えない" }),
             }
         }
+        #[cfg(windows)]
+        Command::Notify { tag, text, path } => match notify::show(app, &tag, &text, path) {
+            Ok(()) => json!({}),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
+        #[cfg(windows)]
+        Command::Notifications => match notify::listed() {
+            Ok(tags) => json!({ "value": tags }),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
+        #[cfg(windows)]
+        Command::ClearNotifications => match notify::clear() {
+            Ok(()) => json!({}),
+            Err(error) => json!({ "error": error.to_string() }),
+        },
         Command::Windows => {
             let windows: serde_json::Map<_, _> = app
                 .webview_windows()

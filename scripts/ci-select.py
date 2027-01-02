@@ -87,6 +87,8 @@ IGNORED_PREFIXES = ("docs/", ".claude/")
 # ジョブだけが見る。サーバーと Web のテストは読まないので選ばない。
 DESKTOP_PREFIX = "desktop/"
 DESKTOP_WORKFLOW = ".github/workflows/desktop.yml"
+# Windows の画面を撮る試し。自分の paths で動き、ci-ok に入らない。これだけを直しても ci.yml のジョブは選ばない。
+DESKTOP_SCREEN_WORKFLOW = ".github/workflows/desktop-windows-screen.yml"
 
 # querylint（SQL の構文木検査・#1418）の設定とベースライン。ci.yml の querylint ジョブが変更の選択に依らず
 # 毎回回すので、ここが変わっても workspace のテストは選ばない。
@@ -295,6 +297,8 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
             pass  # querylint の設定とベースライン。専用の querylint ジョブが毎回回す（#1418）
         elif is_desktop(f):
             pass  # 専用の desktop ジョブが回す（desktop_changed）
+        elif f == DESKTOP_SCREEN_WORKFLOW:
+            pass  # そのワークフロー自身が pull_request の paths で動く
         else:
             full = True
             reasons.append(f"全量（選択規則に無いパス）: {f}")
@@ -521,7 +525,7 @@ def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     PR では変更から選んで速く回し、取りこぼしはマージ前（マージキュー）の全量で止める。docs だけの変更まで
     全量にすると、キューの待ち時間が CI 1 回分（約 30 分）伸びるだけなので、選択と同じ無視規則で外す。
     """
-    if any(not is_ignored(f) for f in files):
+    if any(not is_ignored(f) and f != DESKTOP_SCREEN_WORKFLOW for f in files):
         return True, []
     return False, files
 

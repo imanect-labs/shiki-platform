@@ -1,0 +1,102 @@
+<!-- 偽の Shiki の最初の画面。中身はすべて作り物。入力欄は 2 つとも、起きたことを順に送る。 -->
+<style>
+  body { font: 18px "Yu Gothic UI", sans-serif; margin: 0; background: #f4f6fb; color: #1c2333 }
+  header { background: #2747a8; color: #fff; padding: 12px 24px; font-size: 22px }
+  main { padding: 20px 24px; display: grid; gap: 12px; max-width: 760px }
+  input, #chat { font: inherit; border: 2px solid #8a96b8; border-radius: 8px; background: #fff; padding: 10px }
+  #chat { min-height: 72px }
+  #sent { min-height: 24px; color: #2747a8 }
+</style>
+<header>テスト用の Shiki</header>
+<main>
+  <form><label>ふつうの入力欄<br /><input id="field" size="40" autocomplete="off" /></label></form>
+  <div>チャットと同じ形の入力欄<div id="chat" contenteditable="true"></div></div>
+  <div>送信された文: <span id="sent"></span></div>
+</main>
+<script>
+  const [field, chat, sent] = ["field", "chat", "sent"].map((id) => document.getElementById(id));
+  let seq = 0;
+  let queue = Promise.resolve();
+  const text = (e) => (e === field ? e.value : e.innerText.replace(/\n$/, ""));
+  // 届くまで、同じものを送り直す。届いたのに返事だけ失われた分は、受け側が番号で捨てる。
+  async function deliver(path, report) {
+    for (;;) {
+      try {
+        if ((await fetch(path, { method: "POST", body: JSON.stringify(report) })).ok) return;
+      } catch {
+        // 下で少し待って、もう一度送る。
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
+  function tell(target, type, more) {
+    const event = { seq: seq++, target: target.id, type, text: text(target), ...more };
+    // 起きた順に届くよう、前の分が届いてから送る。
+    queue = queue.then(() => deliver("/event", event));
+  }
+  // 欄の中の文字がある所（ページの中の位置）。文字が無いか測れなければ null。欄全体では代用しない。
+  function textBox(target) {
+    if (target === chat) {
+      const range = document.createRange();
+      range.selectNodeContents(chat);
+      return range.getClientRects()[0] ?? null;
+    }
+    if (field.value === "") return null;
+    // input の中の文字の位置は DOM から取れないので、同じ書体で幅を測る。
+    const style = getComputedStyle(field);
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = style.font;
+    const box = field.getBoundingClientRect();
+    const inset = (side) => parseFloat(style[`border${side}Width`]) + parseFloat(style[`padding${side}`]);
+    const left = box.left + inset("Left") - field.scrollLeft;
+    return {
+      left,
+      top: box.top + inset("Top"),
+      right: left + pen.measureText(field.value).width,
+      bottom: box.bottom - inset("Bottom"),
+    };
+  }
+  // 画面の点に直す。
+  function onScreen(box) {
+    if (!box) return null;
+    const ratio = devicePixelRatio;
+    const left = screenX + (outerWidth - innerWidth) / 2;
+    const top = screenY + (outerHeight - innerHeight) - (outerWidth - innerWidth) / 2;
+    return [box.left + left, box.top + top, box.right + left, box.bottom + top].map((v) => Math.round(v * ratio));
+  }
+  function send(target) {
+    tell(target, "send");
+    sent.textContent = text(target);
+    if (target === field) field.value = "";
+    else chat.textContent = "";
+  }
+  for (const target of [field, chat]) {
+    for (const type of ["compositionstart", "compositionupdate", "compositionend", "input", "focus"])
+      target.addEventListener(type, (e) => tell(target, type, { data: e.data ?? null, place: onScreen(textBox(target)) }));
+    target.addEventListener("keydown", (e) => {
+      tell(target, "keydown", { key: e.key, code: e.keyCode, button: e.code, composing: e.isComposing });
+      // web/src/components/prompt-kit/prompt-input-editor.tsx と同じ判定。
+      if (target !== chat || e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      send(chat);
+    });
+  }
+  // ふつうの入力欄は、ブラウザ自身のフォームの送信に任せる。
+  document.querySelector("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    send(field);
+  });
+  // いまの文字と、その位置を、同じ瞬間に測って送り続ける。前の分が届いてから次を測るので、ある時点より後に 2 つ
+  // 届けば、2 つ目はその時点より後に測ったものだと分かる。
+  async function watchText() {
+    for (let seq = 0; ; seq++) {
+      const target = document.activeElement;
+      if (target === field || target === chat)
+        await deliver("/now", { seq, target: target.id, text: text(target), place: onScreen(textBox(target)) });
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
+  watchText();
+  const whole = (target) => onScreen(target.getBoundingClientRect());
+  tell(field, "ready", { field: whole(field), chat: whole(chat) });
+</script>

@@ -8,8 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# 結合テスト（tests/webview.rs）が実物のアプリを動かすための口。配るビルドには入れない。
-e2e = []
+# 結合テスト（tests/）が実物のアプリを動かすための口。配るビルドには入れない。
+# 下の windows の機能は、試しの通知を出すためだけに使う（src/e2e/notify.rs）。
+e2e = ["windows/Data_Xml_Dom", "windows/Foundation", "windows/UI_Notifications"]
 
 [dependencies]
 shiki-desktop-policy = { path = "../policy" }
@@ -40,6 +41,20 @@ objc2-foundation = "0.3"
 objc2-service-management = "0.3"
 objc2-user-notifications = "0.3"
 objc2-web-kit = "0.3"
+
+# 画面の写真・OS のキー入力・窓の検出（tests/windows_screen/）。
+[target.'cfg(windows)'.dev-dependencies]
+png = "0.18"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 tauri-build = "2.8"

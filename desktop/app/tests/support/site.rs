@@ -49,6 +49,10 @@ struct Shared {
     requests: Mutex<Vec<String>>,
     reports: Mutex<HashMap<String, Value>>,
     commands: Mutex<Vec<String>>,
+    home: Mutex<Option<String>>,
+    page_events: Mutex<Vec<Value>>,
+    /// `/now` に届いた数と、最後の 1 つ。
+    page_now: Mutex<(usize, Value)>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
     login_down: AtomicBool,
@@ -166,6 +170,31 @@ impl Site {
 
     pub fn set_commands(&self, commands: &[String]) {
         *self.shared.commands.lock().unwrap() = commands.to_vec();
+    }
+
+    /// 最初の画面（`/`）の中身を決める。
+    pub fn set_home(&self, html: &str) {
+        *self.shared.home.lock().unwrap() = Some(html.to_owned());
+    }
+
+    /// 画面が `/event` に送ってきた出来事を、画面で起きた順（`seq`）に返す。
+    pub fn page_events(&self) -> Vec<Value> {
+        let mut events = self.shared.page_events.lock().unwrap().clone();
+        events.sort_by_key(|event| event["seq"].as_u64());
+        events
+    }
+
+    /// 画面が `/now` に送ってきた、いまの様子の数。
+    pub fn page_now_count(&self) -> usize {
+        self.shared.page_now.lock().unwrap().0
+    }
+
+    /// `seen`（ある時点の `page_now_count`）より後に測った、いちばん新しい様子。
+    ///
+    /// 1 つ目は、その時点より前に測って、届く途中だったかもしれない。画面は前の分が届いてから次を測るので、2 つ目からを使う。
+    pub fn page_now_after(&self, seen: usize) -> Option<Value> {
+        let now = self.shared.page_now.lock().unwrap();
+        (now.0 >= seen + 2).then(|| now.1.clone())
     }
 
     /// 受けた要求のパス（クエリなし）。
@@ -297,6 +326,32 @@ fn respond(
             state.reports.lock().unwrap().insert(name, report);
             json("{}")
         }
+        (Kind::Shiki { .. }, "/now") => {
+            let report: Value = serde_json::from_str(body).unwrap();
+            let mut now = state.page_now.lock().unwrap();
+            // 画面は、返事が失われると同じものを送り直す。
+            if now.1["seq"] != report["seq"] {
+                *now = (now.0 + 1, report);
+            }
+            json("{}")
+        }
+        (Kind::Shiki { .. }, "/event") => {
+            let event: Value = serde_json::from_str(body).unwrap();
+            let mut events = state.page_events.lock().unwrap();
+            if !events.iter().any(|known| known["seq"] == event["seq"]) {
+                events.push(event);
+            }
+            json("{}")
+        }
+        (Kind::Shiki { .. }, "/") => page(
+            state
+                .home
+                .lock()
+                .unwrap()
+                .as_deref()
+                .unwrap_or("<h1>ok</h1>"),
+        ),
+        (Kind::Shiki { .. }, "/approvals") => page("<h1>承認待ち（テスト用の画面）</h1>"),
         (_, "/ipc" | "/realms/shiki/ipc") => page(&format!("<script>{IPC}</script>")),
         (Kind::Shiki { other, .. }, "/frames") => page(&format!(
             "<iframe src='/ipc?page=same-origin-frame&to={origin}'></iframe>\

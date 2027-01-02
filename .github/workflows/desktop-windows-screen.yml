@@ -1,0 +1,99 @@
+name: Desktop Windows screen
+
+# Shiki Desktop を GitHub の Windows で人と同じように操作し、画面の写真を撮る試し（docs/desktop/webview-poc.md §5）。
+# ci.yml の外に置く。落ちても ci-ok は落ちず、マージを止めない。desktop/ かこの定義を変えた PR でだけ動く。
+on:
+  pull_request:
+    paths:
+      - desktop/**
+      - .github/workflows/desktop-windows-screen.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-screen-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  screen:
+    name: ${{ matrix.name }}
+    # 標準のランナーだけを使う（公開リポジトリでは無料）。
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 起動・通知
+            id: start-notification
+            japanese: false
+          - name: 日本語入力
+            id: japanese
+            japanese: true
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    env:
+      SHIKI_DESKTOP_SHOTS: ${{ github.workspace }}\shots
+      # 続けて何回動かすか。
+      REPEAT: "5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+      - name: インストーラーを作る（テスト用の口なし）
+        run: npx --yes @tauri-apps/cli@2.13.1 build --ci -- --locked
+      - name: 入れる
+        run: |
+          $setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe).FullName
+          $installer = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "インストーラーが $($installer.ExitCode) で終わった" }
+      - name: 操作するテストを作る
+        run: cargo test --locked -p shiki-desktop --features e2e --test windows_screen --no-run
+      # テスト用の口を入れたビルドには印があり、入れたアプリには無いこと。印が無くなって検査が空振りするのも防ぐ。
+      - name: 配るビルドにテスト用の口が無い
+        id: built
+        run: |
+          $mark = "SHIKI_DESKTOP_E2E_DIR"
+          $has = { param($path) [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($path)).Contains($mark) }
+          if (-not (& $has "$PWD/target/debug/shiki-desktop.exe")) { throw "テスト用のビルドに印が無い（検査が効いていない）" }
+          if (& $has "$env:LOCALAPPDATA/Shiki Desktop Preview/shiki-desktop.exe") { throw "配るビルドにテスト用の口が入っている" }
+          "配るビルドにテスト用の口は無い"
+      # 項目ごとに分ける。前の項目や準備が落ちても、作るところまで済んでいれば、次の項目の結果は残す。
+      - name: 起動を動かす
+        if: ${{ !matrix.japanese }}
+        run: ./app/tests/windows_screen/run.ps1 the_installed_app_opens_and_connects
+      - name: 通知の「応答不可」を切る
+        id: notifications
+        if: ${{ !matrix.japanese && !cancelled() && steps.built.outcome == 'success' }}
+        run: ./app/tests/windows_screen/setup.ps1 -Notifications
+      - name: 通知を動かす
+        if: ${{ !cancelled() && steps.notifications.outcome == 'success' }}
+        run: ./app/tests/windows_screen/run.ps1 a_notification_is_shown_and_opens_the_app
+      # 10 分前後かかり、回によって大きく変わる（docs/desktop/webview-poc.md §5.2）。
+      - name: 日本語の入力方式を入れる
+        if: matrix.japanese
+        timeout-minutes: 25
+        run: ./app/tests/windows_screen/setup.ps1 -Japanese
+      - name: 日本語入力を動かす
+        if: matrix.japanese
+        run: ./app/tests/windows_screen/run.ps1 japanese_is_typed_with_the_real_input_method
+      # 写真・画面に届いた出来事・回ごとの結果。映るのは作り物の文と localhost のアドレスだけ。
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shiki-desktop-windows-screen-${{ matrix.id }}
+          path: shots
+          if-no-files-found: warn
+          retention-days: 3
