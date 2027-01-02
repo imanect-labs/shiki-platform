@@ -264,7 +264,8 @@ impl ChatStore {
     /// 生成イベントを append-only で追記する（単調 seq・exactly-once）＋Redis publish。
     ///
     /// **fencing 一致（＝現リース保持ワーカー）時のみ**追記する（ゾンビ書込拒否）。fencing 不一致
-    /// は seq を返さず `None`（呼び出し側はリース喪失として停止する）。
+    /// は seq を返さず `None`（呼び出し側はリース喪失として停止する）。終わった run にも積まない（購読は閉じて
+    /// いて届かず、採番が行を書き換えると、同じ回答をもう一度知らせてしまう。遅れた自動タイトルなど）。
     pub async fn append_stream_event(
         &self,
         run_id: Uuid,
@@ -274,7 +275,7 @@ impl ChatStore {
         let payload = serde_json::to_value(event)
             .map_err(|e| ChatError::Internal(format!("event serialize: {e}")))?;
         let kv = [KeyValue::Uuid(run_id)];
-        let seq = durable::append_event(
+        let seq = durable::append_event_while(
             &self.db,
             &RUN_SPEC,
             &EVENT_SPEC,
@@ -282,6 +283,7 @@ impl ChatStore {
             event.tag(),
             &payload,
             fencing_token,
+            &["running", "waiting_approval"],
         )
         .await
         .map_err(map_db)?;
@@ -361,6 +363,22 @@ impl ChatStore {
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
+        // 終わりは 1 回だけ。孤児回収が失敗にした後（fencing は進まない）に、止まっていた元のワーカーが別の結果で
+        // 確定すると、同じ回答の「失敗した」と「できた」の両方を知らせてしまう。
+        let open: Option<Uuid> = sqlx::query_scalar(
+            // tenant-sql: allow(fencing 付きの内部 run_id で確定の前に状態を確かめる)
+            // org-sql: allow(fencing 付きの内部 run_id で確定の前に状態を確かめる)
+            "SELECT run_id FROM generation_run WHERE run_id = $1 \
+               AND status IN ('queued', 'running', 'waiting_approval') FOR UPDATE",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if open.is_none() {
+            tx.rollback().await.map_err(map_db)?;
+            return Ok(false);
+        }
         let kv = [KeyValue::Uuid(run_id)];
         let message_id: Option<Uuid> = durable::fenced_finalize(
             &mut *tx,
@@ -396,9 +414,11 @@ impl ChatStore {
         if let Some((entries, truncated)) = context_snapshot {
             super::context_snapshot::insert_in_tx(&mut tx, run_id, entries, truncated).await?;
         }
-        // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。
+        // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。取り直しで
+        // 残っていた承認待ちの記録も消す。
         // tenant-sql: allow(fencing 確定済みの run の checkpoint を消去)
-        sqlx::query("UPDATE generation_run SET checkpoint = NULL WHERE run_id = $1")
+        // org-sql: allow(fencing 確定済みの run の checkpoint を消去)
+        sqlx::query("UPDATE generation_run SET checkpoint = NULL, pending_approval = NULL WHERE run_id = $1")
             .bind(run_id)
             .execute(&mut *tx)
             .await
@@ -449,18 +469,36 @@ impl ChatStore {
             trace_id,
         )
         .await?;
+        // 終わった run には書かない（止めるものが無い）。書くと行が新しくなり、同じ回答をもう一度知らせてしまう
+        // （[`super::finished_answers`] は、終わった run の行が書き換わらないことを前提にする）。
         let updated = sqlx::query(
             "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3",
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 \
+               AND status IN ('queued', 'running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
+        .bind(ctx.org())
         .execute(&self.db)
         .await
         .map_err(map_db)?;
         if updated.rows_affected() == 0 {
-            return Err(ChatError::NotFound);
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM generation_run \
+                 WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 \
+                 AND org = $4)",
+            )
+            .bind(run_id)
+            .bind(thread_id)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .fetch_one(&self.db)
+            .await
+            .map_err(map_db)?;
+            if !exists {
+                return Err(ChatError::NotFound);
+            }
         }
         Ok(())
     }

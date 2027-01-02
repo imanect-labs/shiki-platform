@@ -951,13 +951,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "03e6ed898589bc65"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "7955614d9b0b68dc"
     },
     {
@@ -973,20 +966,6 @@
       "rule": "scope/missing-predicate",
       "table": "generation_run",
       "fingerprint": "8fbf4254ae418429"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "cd8089a7c2717485"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "fa8be4abefa9358d"
     },
     {
       "path": "crates/chat/src/store/approval.rs",
@@ -1339,13 +1318,6 @@
       "fingerprint": "d0d4a79d8bd940ef"
     },
     {
-      "path": "crates/chat/src/store/pending_approvals.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "thread",
-      "fingerprint": "5af1b175298f2810"
-    },
-    {
       "path": "crates/chat/src/store/post.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
@@ -1407,13 +1379,6 @@
       "rule": "scope/missing-predicate",
       "table": "generation_run",
       "fingerprint": "2aba4620d3f1cf67"
-    },
-    {
-      "path": "crates/chat/src/store/reaper.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "461a24f55489a230"
     },
     {
       "path": "crates/chat/src/store/reaper.rs",
@@ -1518,21 +1483,7 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "7a1985644eaa59f4"
-    },
-    {
-      "path": "crates/chat/src/store/runs.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "92f11edb8ab211e3"
-    },
-    {
-      "path": "crates/chat/src/store/runs.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "b5e607d4fedb2386"
     },
     {
       "path": "crates/chat/src/store/runs.rs",

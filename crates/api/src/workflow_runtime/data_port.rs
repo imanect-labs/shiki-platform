@@ -91,7 +91,9 @@ pub(super) fn map_data(e: DataError) -> PortError {
         e @ (DataError::QueryTooExpensive { .. } | DataError::Rejected(_)) => {
             PortError::invalid(e.to_string())
         }
-        DataError::Internal(m) => PortError::unavailable(format!("data: {m}")),
+        DataError::Internal(m) | DataError::AuthzUnavailable(m) => {
+            PortError::unavailable(format!("data: {m}"))
+        }
     }
 }
 

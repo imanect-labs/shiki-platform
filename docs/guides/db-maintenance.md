@@ -77,6 +77,19 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_thread_idx
 CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_waiting_actor_idx
     ON generation_run (tenant_id, actor)
     WHERE status = 'waiting_approval';
+
+-- migration 0184: 自分あての通知（GET /me/notifications）が、終わった回答を本人ごとに終わった順で引く（配備の順は §9）
+CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_finished_actor_idx
+    ON generation_run (tenant_id, actor, updated_at)
+    WHERE status IN ('done', 'failed');
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_pending_actor_idx
+    ON generation_run (tenant_id, actor)
+    WHERE pending_approval IS NOT NULL;
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS run_event_failed_idx
+    ON run_event (tenant_id, created_at, run_id)
+    WHERE kind = 'run.failed';
 ```
 
 停止時間を取れる環境なら、事前作成せずにそのまま migration に任せてもよい（通常の
@@ -425,3 +438,29 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
 `174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
 （`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
+
+---
+## 9. 自分あての通知（`GET /me/notifications`）の配備（migration 0183・0184）
+
+0183 は関数と列（`workflow_approval_assignee.created_at`）、0184 は索引 3 本を足す。別のトランザクションなので、列の
+追加が長い読み取りを待っても、`run_event` と `generation_run` への書き込みは止まらない。
+
+1. 大きな DB では、デプロイの前に §1 の索引 3 本（`generation_run_finished_actor_idx`・
+   `generation_run_pending_actor_idx`・`run_event_failed_idx`）を作り、有効（`pg_index.indisvalid`）なことを確かめる。
+   有効な索引があれば、0184 は対象表のロックを取らない。無効な索引は 0184 が作り直すので、その間は対象表への書き込みが
+   止まる。
+2. バックアップなど、長いトランザクションが無い時間にデプロイする。どちらの migration も、ロックを 5 秒待って取れなければ
+   失敗し、サーバーは起動しない。長いトランザクションが終わってから起動し直せば、続きから流れる。
+3. **前の版の shiki-server（API とチャットのワーカー）が 1 つも残っていないことを確かめてから、クライアントにこの API を
+   使わせる。** 前の版は終わった回答の行を書き換え、承認待ちに入った印も残さない。混在中に使うと、同じ回答の完了を 2 回
+   知らせたり、承認待ちを知らせなかったりする。
+4. 混在中に取った `cursor` は捨て、`cursor` なしの取得から始める。
+
+**切り替えの前からある承認待ちは、件数（`counts`）だけで扱う。** 出来事（`events`）には載らない。新しい版のワーカーが
+run を引き継いで承認を求め直したときは、その時点の出来事として載る。
+
+**長いトランザクションがある間の遅さ:** `GET /me/notifications` は、差分を読む時刻の下限を、実行中のトランザクションの開始時刻から決める。アプリと別の
+ロールで動くトランザクション（`pg_dump`、psql の閉じ忘れなど）は開始時刻が読めないので、動いている間は下限を置かずに
+読む（取りこぼさないが、履歴の量だけ遅くなる。20 万行で約 0.15 秒）。気になるときは、長いトランザクションを残さない
+か、アプリのロールに `pg_read_all_stats` を付ける（ほかのセッションの実行中の SQL も読めるようになるので、付けるかは
+運用で決める）。

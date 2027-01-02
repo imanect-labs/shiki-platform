@@ -210,7 +210,7 @@ pub(crate) fn denied(err: &DataError) -> ToolOutcome {
         | DataError::QueryTooExpensive { .. }
         | DataError::ReadOverloaded
         | DataError::ReadTimeout => err.to_string(),
-        DataError::Internal(_) => {
+        DataError::Internal(_) | DataError::AuthzUnavailable(_) => {
             tracing::warn!(error = %err, "data ツールが失敗（モデルへは汎用メッセージを返す）");
             "データの操作に失敗しました。".into()
         }

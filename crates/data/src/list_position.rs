@@ -52,6 +52,8 @@ pub enum ListCursorKind {
     DriveSearch,
     /// ワークフローの「フォルダ一覧」（storage.list・`Shiki.storage.list`・AI エージェントの道具）。
     WorkflowFolder,
+    /// 自分あての通知（`GET /me/notifications`）。範囲は聞いた人の組織と id。
+    Notifications,
 }
 
 impl ListCursorKind {
@@ -60,6 +62,7 @@ impl ListCursorKind {
             ListCursorKind::DriveFolder => b"drive-folder",
             ListCursorKind::DriveSearch => b"drive-search",
             ListCursorKind::WorkflowFolder => b"workflow-folder",
+            ListCursorKind::Notifications => b"notifications",
         }
     }
 
@@ -263,7 +266,11 @@ mod tests {
             invalid(open_cursor(&c, folder, "t-a", "n:desc:f-1", &token)),
             "別の並び"
         );
-        for other in [ListCursorKind::DriveSearch, ListCursorKind::WorkflowFolder] {
+        for other in [
+            ListCursorKind::DriveSearch,
+            ListCursorKind::WorkflowFolder,
+            ListCursorKind::Notifications,
+        ] {
             assert!(
                 invalid(open_cursor(&c, other, "t-a", "n:asc:f-1", &token)),
                 "{other:?}"

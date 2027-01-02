@@ -118,7 +118,9 @@ impl From<data::DataError> for AppPlatformError {
             e @ DataError::QueryTooExpensive { .. } => AppPlatformError::Invalid(e.to_string()),
             // 入口での拒否（資源上限・部分集合外）。
             DataError::Rejected(r) => AppPlatformError::Invalid(r.message),
-            DataError::Internal(m) => AppPlatformError::Internal(m),
+            DataError::Internal(m) | DataError::AuthzUnavailable(m) => {
+                AppPlatformError::Internal(m)
+            }
         }
     }
 }

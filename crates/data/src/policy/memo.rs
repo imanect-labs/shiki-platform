@@ -127,7 +127,7 @@ pub(crate) struct AuthzMemo<'r> {
 
 #[allow(clippy::needless_pass_by_value)] // map_err へそのまま渡すため。
 fn authz_err(e: authz::AuthzError) -> DataError {
-    DataError::Internal(format!("authz: {e}"))
+    DataError::AuthzUnavailable(format!("authz: {e}"))
 }
 
 impl<'r> AuthzMemo<'r> {

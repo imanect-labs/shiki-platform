@@ -57,6 +57,16 @@ pub struct WorkflowRunCount {
     pub failed: i64,
 }
 
+/// 実行の失敗 1 回の見分け（名前も理由も持たない・自分あての通知）。
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct FailedRunKey {
+    pub run_id: Uuid,
+    pub workflow_id: Uuid,
+    pub failed_at: DateTime<Utc>,
+    /// 本人が起動した実行か（偽なら、本人が所有するワークフローの、ほかの起動の実行）。
+    pub started_by_me: bool,
+}
+
 /// 失敗した実行 1 件（どのワークフローの・いつの・なぜ）。
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct FailedRun {
@@ -366,6 +376,45 @@ impl WorkflowSummaryStore {
         .bind(ids)
         .bind(since)
         .bind(limit.clamp(1, 20))
+        .fetch_all(&self.db)
+        .await
+    }
+
+    /// 範囲の中で起きた、本人のワークフローの実行か、本人が起動した実行の失敗（（時刻, 実行）の順・`after` より後から
+    /// `limit` 件・**認可の前の候補**。本人への知らせ）。共有されただけのワークフローの、他人や予定の実行は
+    /// 含めない。名前と失敗の理由は引かない。削除済みのワークフローは載せない。
+    ///
+    /// 実行の行（`workflow_run`）は、失敗の後も再開や起動元の追記で書き換わるので見ない。失敗のたびに 1 行だけ積まれ、
+    /// その後は書き換わらない `run_event` の `run.failed` を起点にする（再開して再び失敗したら、別のできごと）。
+    pub async fn failures_in(
+        &self,
+        ctx: &authz::AuthContext,
+        window: &storage::CommitWindow,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<FailedRunKey>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT e.run_id, r.workflow_id, e.created_at AS failed_at, \
+                    (r.principal = $9 AND r.principal_kind = 'user') AS started_by_me \
+             FROM run_event e \
+             JOIN workflow_run r ON r.tenant_id = $1 AND r.run_id = e.run_id AND r.org = $2 \
+             JOIN artifact a ON a.tenant_id = $1 AND a.id = r.workflow_id \
+                            AND a.org = $2 AND a.deleted_at IS NULL \
+             WHERE e.tenant_id = $1 AND e.kind = 'run.failed' AND e.created_at >= $3 \
+               AND (a.owner = $9 OR (r.principal = $9 AND r.principal_kind = 'user')) \
+               AND shiki_committed_between(e.xmin, $4::pg_snapshot, $5::pg_snapshot) \
+               AND ($6::timestamptz IS NULL OR (e.created_at, e.run_id) > ($6, $7)) \
+             ORDER BY e.created_at, e.run_id LIMIT $8",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(window.since)
+        .bind(&window.after)
+        .bind(&window.upto)
+        .bind(after.map(|a| a.0))
+        .bind(after.map(|a| a.1))
+        .bind(limit)
+        .bind(&ctx.principal().id)
         .fetch_all(&self.db)
         .await
     }

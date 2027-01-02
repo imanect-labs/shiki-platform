@@ -123,7 +123,7 @@ impl From<data::DataError> for GatewayError {
             }
             // 入口での拒否（資源上限・部分集合外）。文言は構造化理由の説明（存在オラクルを含まない）。
             DataError::Rejected(r) => GatewayError::Invalid(r.message),
-            DataError::Internal(m) => {
+            DataError::Internal(m) | DataError::AuthzUnavailable(m) => {
                 tracing::error!(error = %m, "gateway data 内部エラー");
                 GatewayError::Internal(INTERNAL_MSG.into())
             }

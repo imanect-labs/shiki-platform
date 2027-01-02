@@ -485,6 +485,10 @@ pub enum DataError {
     DerivedRecomputing { field: String },
     #[error("内部エラー: {0}")]
     Internal(String),
+    /// 認可の基盤（OpenFGA）に聞けず、見えるかを決められない（再試行可・応答は `Internal` と同じ。区別が要る
+    /// 呼び出し側だけが見分ける）。
+    #[error("認可を確認できません: {0}")]
+    AuthzUnavailable(String),
     /// スナップショット読取の基準位置が保持期間を過ぎた（410・最初から取り直す・data-platform §3.3）。
     #[error("保持期間を過ぎました: {0}")]
     Gone(String),
@@ -629,7 +633,7 @@ impl DataError {
 
     /// 時間を置いて同じ要求を繰り返せば通りうる誤り（一時障害）か。偽なら確定的で、繰り返しても直らない。
     ///
-    /// DB・認可基盤の障害（`Internal`）・読取の時間切れ・混雑・派生値の再計算中・索引の準備中・並行の
+    /// DB の障害（`Internal`）・認可基盤の障害（`AuthzUnavailable`）・読取の時間切れ・混雑・派生値の再計算中・索引の準備中・並行の
     /// スキーマ切替などの競合（`Conflict`）・rev の不一致（rev を指定しない書込は読み直して通り得る）。
     /// 権限・不在・入力の誤り・索引の承認待ち（管理者の承認が要る）は確定的。
     ///
@@ -638,6 +642,7 @@ impl DataError {
         matches!(
             self,
             DataError::Internal(_)
+                | DataError::AuthzUnavailable(_)
                 | DataError::ReadTimeout
                 | DataError::ReadOverloaded
                 | DataError::DerivedRecomputing { .. }

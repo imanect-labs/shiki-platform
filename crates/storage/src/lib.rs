@@ -29,6 +29,7 @@ pub mod audit_chain;
 pub mod audit_retention;
 pub mod audit_view;
 pub mod blob_storage;
+pub mod commit_window;
 pub mod content_address;
 pub mod db_tenant;
 pub mod directory;
@@ -49,6 +50,7 @@ pub mod trash_retention;
 pub mod tuple_commit;
 pub mod upload_gc_timer;
 
+pub use commit_window::{CommitPoint, CommitWindow, TxSnapshot};
 pub use directory::{
     escape_like, DirectoryEntry, DirectoryPage, DirectoryRole, DirectoryRolePage, DirectoryStore,
     DirectoryUser, PrincipalProfile, ShareProfiles, DEFAULT_SEARCH_LIMIT,

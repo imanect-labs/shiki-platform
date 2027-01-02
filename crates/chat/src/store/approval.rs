@@ -180,6 +180,14 @@ impl ChatStore {
     }
 
     /// 承認待ちのツール呼び出しを run に記録する（承認要求の SSE を出す前・fencing 一致時のみ）。
+    ///
+    /// 記録の中身（ツール呼び出しの id・ツール名）は、必ず今回のものにする（承認の照合と監査はこの値を使う。id を
+    /// 使い回すプロバイダでは、生成し直した呼び出しが同じ id で別のツールになり得る）。
+    ///
+    /// 前の記録が未決のまま残っているのは、待っている間に別のワーカーが run を取り直したとき（ふつうの決着は
+    /// [`Self::clear_pending_approval`] を通る）。同じツールの承認を求め直したなら、[`Self::set_run_status_fenced`] の
+    /// 印（`waiting_xid`）と最初に求めた時刻だけを引き継ぎ、起案者から見て続いている 1 回の承認待ちとして扱う。別の
+    /// ツールになったら引き継がない（新しい承認待ちとして、もう一度通知する）。
     pub async fn set_pending_approval(
         &self,
         run_id: Uuid,
@@ -189,8 +197,20 @@ impl ChatStore {
     ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
-            "UPDATE generation_run SET pending_approval = $3, updated_at = now() \
-             WHERE run_id = $1 AND fencing_token = $2",
+            // org-sql: allow(fencing 付きの内部 run_id で更新)
+            "UPDATE generation_run r SET updated_at = now(), pending_approval = CASE \
+                 WHEN r.pending_approval ? 'waiting_xid' \
+                      AND r.pending_approval->'tool_name' = $3->'tool_name' \
+                      AND NOT EXISTS ( \
+                          SELECT 1 FROM run_approval a \
+                          WHERE a.tenant_id = r.tenant_id AND a.run_id = r.run_id \
+                            AND a.tool_call_id = r.pending_approval->>'tool_call_id') \
+                     THEN $3 || jsonb_build_object( \
+                              'waiting_xid', r.pending_approval->'waiting_xid', \
+                              'requested_at', r.pending_approval->'requested_at') \
+                 ELSE $3 END \
+             WHERE r.run_id = $1 AND r.fencing_token = $2 \
+               AND r.status IN ('running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(fencing_token)
@@ -213,8 +233,10 @@ impl ChatStore {
     ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で更新)
+            // org-sql: allow(fencing 付きの内部 run_id で更新)
             "UPDATE generation_run SET pending_approval = NULL \
-             WHERE run_id = $1 AND fencing_token = $2 AND pending_approval IS NOT NULL",
+             WHERE run_id = $1 AND fencing_token = $2 AND pending_approval IS NOT NULL \
+               AND status IN ('running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(fencing_token)
@@ -244,6 +266,10 @@ impl ChatStore {
     }
 
     /// run の status を fencing 一致時のみ更新する（waiting_approval ⇄ running）。
+    ///
+    /// 承認待ちに入るときは、その Tx の番号を承認待ちの記録に残す（`waiting_xid`・1 つの呼び出しで最初の 1 回だけ）。
+    /// 待っている間も run の行はハートビートで書き換わるので、いつ待ちに入ったかは行の xmin からは分からない
+    /// （[`super::pending_approvals`]）。
     /// 戻り `true` = 更新された、`false` = fencing 不一致（ゾンビ）で no-op。
     pub async fn set_run_status_fenced(
         &self,
@@ -253,8 +279,14 @@ impl ChatStore {
     ) -> Result<bool, ChatError> {
         let updated = sqlx::query(
             // tenant-sql: allow(fencing 付きの内部 run_id で状態更新)
-            "UPDATE generation_run SET status = $3, updated_at = now() \
-             WHERE run_id = $1 AND fencing_token = $2",
+            // org-sql: allow(fencing 付きの内部 run_id で状態更新)
+            "UPDATE generation_run SET status = $3, updated_at = now(), pending_approval = \
+                 CASE WHEN $3 = 'waiting_approval' AND NOT pending_approval ? 'waiting_xid' \
+                      THEN pending_approval || jsonb_build_object( \
+                               'waiting_xid', pg_current_xact_id()::text) \
+                      ELSE pending_approval END \
+             WHERE run_id = $1 AND fencing_token = $2 \
+               AND status IN ('running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(fencing_token)

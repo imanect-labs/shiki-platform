@@ -138,6 +138,30 @@ pub(super) async fn count(
     ctx: &AuthContext,
 ) -> Result<ApprovalCountResponse, ApiError> {
     let roles = my_roles(state, ctx, None).await?;
+    let n = count_for(state, ctx, &roles, ApiError::from).await?;
+    Ok(ApprovalCountResponse {
+        count: n.count,
+        more: n.over_cap || n.truncated,
+    })
+}
+
+/// 承認待ちの数え方の結果（[`count_for`]）。
+pub(super) struct InboxCount {
+    /// 見える承認の数（[`COUNT_CAP`] で打ち切り）。
+    pub count: u32,
+    /// 見える承認が [`COUNT_CAP`] を超えた。
+    pub over_cap: bool,
+    /// 台帳の行の上限で数えるのをやめた（見えない承認が多い。見える数だけを返す API では表に出さないこと）。
+    pub truncated: bool,
+}
+
+/// [`count`] の本体（所属ロールを引き終えているとき。data の誤りの写し方は呼び出し側が決める）。
+pub(super) async fn count_for(
+    state: &AppState,
+    ctx: &AuthContext,
+    roles: &[String],
+    data_error: fn(data::DataError) -> ApiError,
+) -> Result<InboxCount, ApiError> {
     let mut count = 0usize;
     let mut scanned = 0usize;
     let mut truncated = false;
@@ -149,7 +173,7 @@ pub(super) async fn count(
                 ctx.tenant_id(),
                 ctx.org(),
                 &ctx.principal().id,
-                &roles,
+                roles,
                 after,
                 COUNT_PAGE,
             )
@@ -161,7 +185,10 @@ pub(super) async fn count(
             created_at: k.created_at,
             approval_id: k.approval_id,
         });
-        count += visible_count(state, ctx, &keys).await?;
+        count += visible_approvals(state, ctx, &keys)
+            .await
+            .map_err(data_error)?
+            .len();
         if count > COUNT_CAP || (n as i64) < COUNT_PAGE {
             break;
         }
@@ -171,47 +198,49 @@ pub(super) async fn count(
             break;
         }
     }
-    Ok(ApprovalCountResponse {
+    Ok(InboxCount {
         count: u32::try_from(count.min(COUNT_CAP)).unwrap_or(99),
-        more: count > COUNT_CAP || truncated,
+        over_cap: count > COUNT_CAP,
+        truncated,
     })
 }
 
-/// 台帳の承認のうち、行が本人に見えて、今の状態が停止時の状態のものの数（テーブルごとに 1 本のクエリ）。
+/// 台帳の承認のうち、行が本人に見えて、今の状態が停止時の状態のもの（テーブルごとに 1 本のクエリ）。
 ///
 /// 見えない・無い・確定的に読めないテーブルは数えない（一覧と同じ・Deny の監査に残さない・D-68）。一時障害だけを
 /// 応答の誤りにする。
-async fn visible_count(
+pub(super) async fn visible_approvals(
     state: &AppState,
     ctx: &AuthContext,
     keys: &[ApprovalKey],
-) -> Result<usize, ApiError> {
+) -> Result<HashSet<Uuid>, data::DataError> {
     let mut tables: Vec<Uuid> = Vec::new();
     for k in keys {
         if !tables.contains(&k.table_id) {
             tables.push(k.table_id);
         }
     }
-    let mut count = 0;
+    let mut visible = HashSet::new();
     for table_id in tables {
         let mine: Vec<&ApprovalKey> = keys.iter().filter(|k| k.table_id == table_id).collect();
         let ids: Vec<Uuid> = mine.iter().map(|k| k.record_id).collect();
         let states = match state.data.filter_visible_states(ctx, table_id, &ids).await {
             Ok(Some(s)) => s,
             Ok(None) | Err(data::DataError::NotFound | data::DataError::Forbidden) => continue,
-            Err(e) if e.is_transient() => return Err(e.into()),
+            Err(e) if e.is_transient() => return Err(e),
             Err(e) => {
                 tracing::warn!(error = %e, %table_id, "承認のテーブルを読めないので件数に数えない");
                 continue;
             }
         };
-        count += mine
-            .iter()
-            .zip(states)
-            .filter(|(k, s)| {
-                s.as_ref().and_then(|s| s.status.as_deref()) == Some(k.from_state.as_str())
-            })
-            .count();
+        visible.extend(
+            mine.iter()
+                .zip(states)
+                .filter(|(k, s)| {
+                    s.as_ref().and_then(|s| s.status.as_deref()) == Some(k.from_state.as_str())
+                })
+                .map(|(k, _)| k.approval_id),
+        );
     }
-    Ok(count)
+    Ok(visible)
 }

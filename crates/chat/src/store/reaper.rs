@@ -33,10 +33,24 @@ impl ChatStore {
         };
         let payload = serde_json::to_value(&event)
             .map_err(|e| ChatError::Internal(format!("event serialize: {e}")))?;
-        // 端末でない run にだけ Error を追記（次 seq・fencing 無視の backstop）。
+        // 失敗のイベント・run の failed 化・終わった会話を履歴の先頭へ上げる更新（[`Self::finalize_run_with_ui`]
+        // と同じ・サイドバーの「生成が終了（未読）」の根拠）を 1 つのトランザクションで確定する
+        // （イベントだけ先に見えると、間に元のワーカーが完了を確定したとき、購読が「失敗」で閉じてしまう）。
+        // 行ロックは thread → run の順に取る（削除・投稿と同じ。逆順だと削除との間でデッドロックし得る）。
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        sqlx::query(
+            "UPDATE thread t SET updated_at = now() FROM generation_run r \
+             WHERE r.run_id = $1 AND t.id = r.thread_id AND t.tenant_id = r.tenant_id \
+               AND t.deleted_at IS NULL",
+        )
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        // 端末でない run にだけ Error を追記（次 seq・fencing 無視の backstop）。run の行のロックもここで取る。
         let kv = [KeyValue::Uuid(run_id)];
         let seq = durable::append_event_unfenced(
-            &self.db,
+            &mut *tx,
             &RUN_SPEC,
             &EVENT_SPEC,
             &Key::new(RUN_KEY_COLUMNS, &kv),
@@ -49,26 +63,19 @@ impl ChatStore {
         .map_err(map_db)?;
 
         let Some(seq) = seq else {
-            return Ok(false); // 既に端末状態
+            // 既に端末状態（待っている間に確定した場合も）。会話の更新日も戻す。
+            tx.rollback().await.map_err(map_db)?;
+            return Ok(false);
         };
-        // run の failed 化と、終わった会話を履歴の先頭へ上げる更新（[`Self::finalize_run_with_ui`]
-        // と同じ・サイドバーの「生成が終了（未読）」の根拠）を 1 つのトランザクションで確定する。
-        // 行ロックは thread → run の順に取る（削除・投稿と同じ。逆順だと削除との間でデッドロックし得る）。
-        let mut tx = self.db.begin().await.map_err(map_db)?;
-        sqlx::query(
-            "UPDATE thread t SET updated_at = now() FROM generation_run r \
-             WHERE r.run_id = $1 AND t.id = r.thread_id AND t.tenant_id = r.tenant_id \
-               AND t.deleted_at IS NULL",
-        )
-        .bind(run_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db)?;
+        // 終わりは 1 回だけ（終わった run の行は書き換えない・自分あての通知の前提）。間に確定していれば書かない。
+        // 止まっていた元のワーカーが後から別の結果で確定するのは、確定の側（`finalize_run_with_ui`）が断る。
         let thread_id: Option<Uuid> = sqlx::query_scalar(
             // tenant-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)
+            // org-sql: allow(ワーカーや reaper の内部 run_id で強制失敗)
             "UPDATE generation_run SET status = 'failed', last_error = $2, \
              lease_until = NULL, pending_approval = NULL, updated_at = now() \
-             WHERE run_id = $1 RETURNING thread_id",
+             WHERE run_id = $1 AND status IN ('queued', 'running', 'waiting_approval') \
+             RETURNING thread_id",
         )
         .bind(run_id)
         .bind(detail)

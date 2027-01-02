@@ -145,6 +145,10 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/me/approvals", &["GET"], Session, || {
             get(routes::me_today::list_pending_approvals)
         }),
+        // 自分あての通知（クライアントが定期的に取得する軽い API）。
+        r("/me/notifications", &["GET"], Session, || {
+            get(routes::me_notifications::list_notifications)
+        }),
         r("/me/workflow-runs", &["GET"], Session, || {
             get(routes::me_today::workflow_run_digest)
         }),

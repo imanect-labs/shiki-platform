@@ -97,6 +97,6 @@ pub use scheduler::{
 };
 pub use store::{WorkflowStore, WorkflowStoreError};
 pub use summary::{
-    FailedRun, WorkflowInputs, WorkflowRunCount, WorkflowSearchHit, WorkflowSummary,
+    FailedRun, FailedRunKey, WorkflowInputs, WorkflowRunCount, WorkflowSearchHit, WorkflowSummary,
     WorkflowSummaryStore,
 };

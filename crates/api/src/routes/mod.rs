@@ -50,6 +50,8 @@ pub mod map_style;
 pub mod me;
 pub mod me_chatgpt;
 pub mod me_custom_instructions;
+pub mod me_notifications;
+mod me_notifications_cursor;
 pub mod me_preferences;
 pub mod me_security;
 pub mod me_today;
