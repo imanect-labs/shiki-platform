@@ -11,12 +11,18 @@ export type Translation = {
   failedChunks: number;
   chunks: number;
   sourceImages: string[];
+  /// 取得の上限で、後ろを読み込んでいない。
   sourceTruncated: boolean;
+  /// 抽出の上限で、原文の一部を取り出せていない。
+  sourceClipped: boolean;
   fetchedAt: string | null;
   /// 長いページの部（1 始まり）と総数。
   part: number;
   parts: number;
 };
+
+/// 抽出で原文の一部が欠けたときの注記（画面・印刷・コピー・書き出しで共用）。続きの部にも出てこないので、どの部にも出す。
+export const SOURCE_CLIPPED_NOTE = "ページの構造が複雑なため、原文の一部は取り出せていません。";
 
 const LANG_LABELS: Record<string, string> = {
   ja: "日本語",
@@ -63,6 +69,7 @@ export function parseTranslation(raw: unknown): Translation | null {
     chunks: typeof r.chunks === "number" ? r.chunks : 0,
     sourceImages: images,
     sourceTruncated: r.source_truncated === true,
+    sourceClipped: r.source_clipped === true,
     fetchedAt: str(r.fetched_at),
     part: typeof r.part === "number" ? r.part : 1,
     parts: typeof r.parts === "number" ? r.parts : 1,

@@ -15,13 +15,20 @@ import { Check, Copy, ExternalLink, Languages, TriangleAlert } from "lucide-reac
 import { Markdown } from "@/components/prompt-kit/markdown";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { collectImageSources, type ImageProxy } from "@/lib/answer-images";
-import { langLabel, parseTranslation, translationTitle, type Translation } from "@/lib/translation";
+import {
+  langLabel,
+  parseTranslation,
+  SOURCE_CLIPPED_NOTE,
+  translationTitle,
+  type Translation,
+} from "@/lib/translation";
 
 /// コピーする本文（見出し・出典・機械翻訳の注記を添える）。
 function copyText(t: Translation): string {
   const title = translationTitle(t);
   const head = title ? `# ${title}\n\n` : "";
-  return `${head}出典: ${t.sourceUrl}（機械翻訳）\n\n${t.markdown}\n`;
+  const note = t.sourceClipped ? `。${SOURCE_CLIPPED_NOTE}` : "";
+  return `${head}出典: ${t.sourceUrl}（機械翻訳）${note}\n\n${t.markdown}\n`;
 }
 
 /// `print` は書き出しの印刷（PDF）用: コピーの操作と「続けて」の案内を出さない（紙面では押せない）。
@@ -44,6 +51,11 @@ export function TranslationBlock({
   if (!t) return null;
   const title = translationTitle(t);
   const more = t.part < t.parts;
+  const notices = [
+    t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま表示しています。" : null,
+    t.sourceTruncated && !more ? "ページが非常に長いため、取得できた範囲までを訳しています。" : null,
+    t.sourceClipped ? SOURCE_CLIPPED_NOTE : null,
+  ].filter(Boolean);
 
   return (
     <section className="my-2" data-testid="translation-block" aria-label={`${title ?? t.host} の翻訳`}>
@@ -72,16 +84,13 @@ export function TranslationBlock({
         </button>
         )}
       </p>
-      {t.failedChunks > 0 || t.sourceTruncated ? (
+      {notices.length > 0 ? (
         <p
           className="mt-1.5 flex items-start gap-1.5 text-[13px] text-amber-700 dark:text-amber-300"
           data-testid="translation-notice"
         >
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>
-            {t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま表示しています。" : null}
-            {t.sourceTruncated && !more ? "ページが非常に長いため、取得できた範囲までを訳しています。" : null}
-          </span>
+          <span>{notices.join("")}</span>
         </p>
       ) : null}
       <div className="mt-3" data-testid="translation-body">

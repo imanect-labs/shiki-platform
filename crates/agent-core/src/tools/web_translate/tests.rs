@@ -12,6 +12,7 @@ use super::chunk::split;
 use super::protect::{placeholders, protect};
 use super::*;
 use crate::tools::web_fetch::tests::{ctx, stub_server};
+use crate::tools::web_fetch::MAX_HTML_DEPTH;
 
 type Script_ = dyn Fn(&GenerateRequest, usize) -> Result<String, LlmError> + Send + Sync;
 
@@ -235,6 +236,45 @@ async fn translates_a_page_and_restores_links_code_and_images() {
     // 用語集はページに実在する語だけが残り、該当するチャンクの文脈に載る。
     assert!(translate_calls.iter().any(|u| u.contains("- Rust => Rust")));
     assert!(translate_calls.iter().all(|u| !u.contains("NotOnThePage")));
+}
+
+/// 抽出の上限で原文の一部を切ったら、モデルへの要約と結果データの両方で伝える。
+#[tokio::test]
+async fn a_page_clipped_at_extraction_is_reported() {
+    let page = |depth: usize| {
+        PAGE.replace(
+            "</article>",
+            &format!("{}<p>Tail.</p></article>", "<div>".repeat(depth)),
+        )
+    };
+    for (depth, clipped) in [(1, false), (MAX_HTML_DEPTH, true)] {
+        let (addr, _) = stub_server(page_response(&page(depth))).await;
+        let out = run(&tool(addr, translator()), addr.port()).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.translations[0]["source_clipped"], clipped);
+        assert_eq!(out.translations[0]["source_truncated"], false);
+        assert_eq!(
+            out.content.contains("原文の一部を取り出せていない"),
+            clipped,
+            "{}",
+            out.content
+        );
+    }
+    // 続きの部がある途中の部でも、続きの案内とは別に伝える。
+    let long = long_page(50).replace(
+        "</body>",
+        &format!("{}<p>Tail.</p></body>", "<div>".repeat(MAX_HTML_DEPTH + 1)),
+    );
+    let (addr, _) = stub_server(page_response(&long)).await;
+    let out = run(&tool(addr, translator()), addr.port()).await;
+    assert_eq!(out.translations[0]["part"], 1);
+    assert_eq!(out.translations[0]["source_clipped"], true);
+    assert!(out.content.contains("part=2"), "{}", out.content);
+    assert!(
+        out.content.contains("原文の一部を取り出せていない"),
+        "{}",
+        out.content
+    );
 }
 
 #[tokio::test]

@@ -638,11 +638,9 @@ impl Tool for WebTranslateTool {
             fresh_tokens,
             cost_usd_micros: cost,
         });
-        let stopped = self.stopped(&shared);
-        if let Some(msg) = stopped {
-            let mut out = ToolOutcome::error(msg);
-            out.usage = usage;
-            return Ok(out);
+        if let Some(msg) = self.stopped(&shared) {
+            let out = ToolOutcome::error(msg);
+            return Ok(ToolOutcome { usage, ..out });
         }
 
         let assembled = assemble::assemble(&chunks[range.clone()], &results, &protected);
@@ -655,6 +653,7 @@ impl Tool for WebTranslateTool {
             attempts = results.iter().map(|r| r.attempts).sum::<usize>(),
             glossary = terms.len(),
             chars_in = page.body.chars().count(),
+            clipped = page.clipped,
             chars_out = assembled.markdown.chars().count(),
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             tokens,
@@ -668,6 +667,7 @@ impl Tool for WebTranslateTool {
             parts,
             &assembled,
             source_capped,
+            page.clipped,
         ));
         out.translations.push(serde_json::json!({
             "source_url": url.as_str(),
@@ -681,6 +681,7 @@ impl Tool for WebTranslateTool {
             "parts": parts,
             "source_images": protected.image_urls,
             "source_truncated": source_capped,
+            "source_clipped": page.clipped,
             "fetched_at": chrono::Utc::now().to_rfc3339(),
         }));
         out.usage = usage;
@@ -706,6 +707,7 @@ fn summary(
     parts: usize,
     assembled: &assemble::Assembled,
     source_capped: bool,
+    clipped: bool,
 ) -> String {
     use std::fmt::Write as _;
     let mut content = format!(
@@ -727,6 +729,12 @@ fn summary(
     } else if source_capped {
         content.push_str(
             "ページが非常に長く、取得できた範囲の最後まで訳した（それより後ろは取得していない）。",
+        );
+    }
+    if clipped {
+        // 続きの部とは別の話なので、どの部でも伝える。
+        content.push_str(
+            "ページの構造が複雑で、原文の一部を取り出せていない（続きを訳しても出てこない。表示に注記あり）。",
         );
     }
     content

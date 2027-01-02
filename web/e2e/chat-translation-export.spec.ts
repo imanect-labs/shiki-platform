@@ -37,10 +37,11 @@ const TRANSLATION = {
   parts: 2,
   source_images: [],
   source_truncated: false,
+  source_clipped: false,
   fetched_at: "2026-11-10T00:00:00Z",
 };
 
-async function askWithTranslation(page: Page) {
+async function askWithTranslation(page: Page, translation: Record<string, unknown> = TRANSLATION) {
   await loginViaKeycloak(page);
   await page.goto("/");
   const input = page.getByLabel("メッセージを入力");
@@ -55,7 +56,7 @@ async function askWithTranslation(page: Page) {
     const res = await route.fetch();
     const data = (await res.json()) as { messages: { role: string; content: unknown[] }[] };
     const last = [...data.messages].reverse().find((m) => m.role === "assistant");
-    last?.content.push({ type: "translation", translation: TRANSLATION });
+    last?.content.push({ type: "translation", translation });
     await route.fulfill({ response: res, json: data });
   });
   await page.reload();
@@ -95,6 +96,27 @@ test.describe("書き出しに Web ページの訳文が入る（#1161）", () =
     expect(md.indexOf("回答: 申請先はどこ")).toBeLessThan(md.indexOf("訳したタイトル"));
     expect(md).toContain("これは訳した本文です。");
     expectPageRules(md, 2);
+  });
+
+  test("原文の一部を取り出せなかったことを、途中の部でも画面・コピー・書き出しで伝える", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        configurable: true,
+        value: async (text: string) => {
+          (window as unknown as { copied?: string }).copied = text;
+        },
+      });
+    });
+    const notice = "ページの構造が複雑なため、原文の一部は取り出せていません。";
+    const exportButton = await askWithTranslation(page, { ...TRANSLATION, source_clipped: true });
+    await expect(page.getByTestId("translation-notice")).toHaveText(notice);
+    await expect(page.getByTestId("translation-more")).toBeVisible();
+    await page.getByRole("button", { name: "訳文をコピー" }).click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied))
+      .toContain(notice);
+    await exportButton.click();
+    expect(await download(page, "message-export-md")).toContain(notice);
   });
 
   test("会話全体の Markdown では、訳文が「回答」の節の中に入る", async ({ page }) => {

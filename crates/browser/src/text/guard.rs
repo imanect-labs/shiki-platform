@@ -11,7 +11,7 @@
 
 mod end_tag;
 
-use end_tag::close;
+use end_tag::{close, is_special};
 
 /// 解析器へ渡す入れ子の深さの上限。
 pub(crate) const MAX_PARSE_DEPTH: usize = 1024;
@@ -108,7 +108,7 @@ const FOREIGN_BREAKOUT: &[&str] = &[
 /// - 自己終了（`<x/>`）は、解析器が従う SVG・MathML の中でだけ閉じたとみなす（HTML の要素では無視される）。
 /// - 終了タグは、開いている要素に同じ名前があり、間に境界（`table` 等）が無いときだけ閉じる
 ///   （対応しない終了タグを並べて数を減らさせない）。
-pub(crate) fn clip_depth(html: &str, max_depth: usize) -> (&str, bool) {
+pub fn clip_depth(html: &str, max_depth: usize) -> (&str, bool) {
     let b = html.as_bytes();
     let mut i = 0;
     let mut open: Vec<Open> = Vec::new();
@@ -212,6 +212,7 @@ pub(crate) fn clip_depth(html: &str, max_depth: usize) -> (&str, bool) {
                 Ns::Math => !MATH_INTEGRATION.contains(&lower.as_str()),
             };
             open.push(Open {
+                special: is_special(ns, &lower),
                 name: lower.clone(),
                 ns,
                 content_foreign,
@@ -260,6 +261,8 @@ struct Open {
     name: String,
     ns: Ns,
     content_foreign: bool,
+    /// 特別な要素か（[`is_special`]）。終了タグのたびに名前を引き直さないよう、開いたときに決める。
+    special: bool,
 }
 
 /// SVG の HTML 統合点（中の開始タグは HTML として解析される）。

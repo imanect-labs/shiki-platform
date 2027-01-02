@@ -52,10 +52,18 @@ pub const PAGE_OPEN: &str = envelope::OPEN;
 /// 封筒の閉じタグ。ページ由来の本文の同じ文字列は実体参照に潰すので、最初のものが本物。
 pub const PAGE_CLOSE: &str = envelope::CLOSE;
 mod extract;
+mod extract_code;
 mod extract_dom;
+mod extract_limits;
+mod extract_markdown;
+mod extract_sink;
+mod extract_table;
+mod extract_urls;
 mod input;
 mod render;
 mod sections;
+#[cfg(test)]
+pub(crate) use extract_limits::MAX_DEPTH as MAX_HTML_DEPTH;
 
 use input::{
     file_name_of, is_html, is_textual, parse_options, sniff_html, validate_url, FetchTarget,
@@ -251,13 +259,14 @@ impl Tool for WebFetchTool {
             "URL のページを取得し、本文を抽出して Markdown で返す（広告・ナビ・スクリプトは除去済み・\
              リダイレクトは追従しない）。PDF や Office 文書も本文を抽出できる。web_search で得た URL の\
              内容を読むときに使う。長いページは query に知りたい論点を書くと関連する節だけ返り、\
-             offset で続きを読める。取得できるのは公開ホストの http/https のみで、内部ネットワークへは通信しない。\
+             結果に続きの位置が示されたら offset で続きを読める。取得できるのは公開ホストの http/https のみで、内部ネットワークへは通信しない。\
              本文の画像は ![説明](URL) で残る。説明に役立つ図・写真は、その記法を URL ごと一字一句そのまま\
              回答に書くと会話に表示される（取得したページに無い URL・書き換えた URL の画像は表示されない）。"
         } else {
             "URL のページを取得し、本文を抽出して Markdown で返す（広告・ナビ・スクリプトは除去済み・\
              リダイレクトは追従しない）。web_search で得た URL の内容を読むときに使う。\
-             長いページは query に知りたい論点を書くと関連する節だけ返り、offset で続きを読める。\
+             長いページは query に知りたい論点を書くと関連する節だけ返り、\
+             結果に続きの位置が示されたら offset で続きを読める。\
              取得できるのは公開ホストの http/https のみで、内部ネットワークへは通信しない。\
              本文の画像は ![説明](URL) で残る。説明に役立つ図・写真は、その記法を URL ごと一字一句そのまま\
              回答に書くと会話に表示される（取得したページに無い URL・書き換えた URL の画像は表示されない）。"
@@ -277,8 +286,8 @@ impl Tool for WebFetchTool {
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "続きを読む開始位置（任意・文字単位）。前回の結果が\
-                                    打ち切られたときに、示された値をそのまま渡す。"
+                    "description": "続きを読む開始位置（任意・文字単位）。前回の結果に\
+                                    続きの位置（offset=…）が示されたときだけ、その値をそのまま渡す。"
                 }
             },
             "required": ["url"],
@@ -340,6 +349,7 @@ impl Tool for WebFetchTool {
             status,
             kind = page.kind,
             extractor = page.extractor,
+            clipped = page.clipped,
             encoding = %page.encoding,
             bytes_in,
             chars_body = page.body.chars().count(),
@@ -603,6 +613,7 @@ async fn document_page(
             "docling"
         },
         encoding: "binary".into(),
+        clipped: false,
     })
 }
 
@@ -629,6 +640,7 @@ async fn text_page(
             kind: "text",
             extractor: "raw",
             encoding,
+            clipped: false,
         });
     }
     let url = target.url.to_string();
@@ -646,6 +658,7 @@ async fn text_page(
         kind: "html",
         extractor: article.extractor,
         encoding,
+        clipped: article.clipped,
     })
 }
 

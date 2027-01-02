@@ -29,6 +29,8 @@ pub(crate) struct Page {
     pub extractor: &'static str,
     /// 実際に使った文字コード（バイナリ文書は `binary`）。
     pub encoding: String,
+    /// HTML の入れ子か量が上限を超えたため、本文の一部を切ったか。
+    pub clipped: bool,
 }
 
 /// 組み立てのパラメータ。
@@ -61,10 +63,16 @@ pub(super) fn render(page: &Page, opts: &RenderOpts<'_>) -> String {
     let body_budget = opts.max_chars.saturating_sub(header.chars().count()).max(1);
     let (body, notes) = body_slice(page, opts, total_chars, body_budget);
 
+    // 本文の後ろの注記は、履歴を畳むと消える。残る先頭にも、長さの決まらない URL などより前に短く書く。
+    let clipped = if page.clipped {
+        "抽出の上限で本文は途中まで・残りは読めない | "
+    } else {
+        ""
+    };
     let mut out = String::with_capacity(body.len() + header.len() + 512);
     let _ = writeln!(
         out,
-        "HTTP {} | {} | {} | {}",
+        "HTTP {} | {clipped}{} | {} | {}",
         opts.status,
         opts.content_type.unwrap_or("(Content-Type なし)"),
         opts.url,
@@ -111,6 +119,9 @@ fn body_slice(
     };
     if opts.source_capped {
         notes.push("（ページ自体が取得上限 256KiB で切れているため末尾は欠落）".into());
+    }
+    if page.clipped {
+        notes.push("（HTML の構造が抽出の上限を超えたため、本文は途中まで。欠けた部分は offset でも読めない）".into());
     }
     (body, notes)
 }
@@ -186,6 +197,7 @@ mod tests {
             kind: "html",
             extractor: "readability",
             encoding: "UTF-8".into(),
+            clipped: false,
         }
     }
 
@@ -222,6 +234,32 @@ mod tests {
         assert!(head.contains("記事タイトル"), "{head}");
         assert!(head.contains("https://example.com/a"), "{head}");
         assert!(head.contains("市場規模"), "{head}");
+    }
+
+    /// 抽出の上限で切ったことは、畳んだ後に残る先頭 400 バイトにも入る（題名と節の一覧も残る）。
+    #[test]
+    fn clipped_status_survives_the_400_byte_fold() {
+        let mut p = page(DOC);
+        p.clipped = true;
+        let out = render(&p, &opts("https://example.com/a"));
+        let head = &out[..out.floor_char_boundary(400)];
+        assert!(before_envelope(&out).contains("途中まで"), "{head}");
+        for text in [
+            "途中まで",
+            "https://example.com/a",
+            "記事タイトル",
+            "市場規模",
+        ] {
+            assert!(head.contains(text), "{text}: {head}");
+        }
+        // URL と Content-Type が長くても残る。
+        let long = format!("https://example.com/{}", "a".repeat(500));
+        let content_type = format!("text/html; x={}", "b".repeat(500));
+        let mut o = opts(&long);
+        o.content_type = Some(&content_type);
+        let out = render(&p, &o);
+        let head = &out[..out.floor_char_boundary(400)];
+        assert!(head.contains("途中まで"), "{head}");
     }
 
     #[test]
@@ -381,6 +419,19 @@ mod tests {
         o.max_chars = 10_000;
         let out = render(&page(DOC), &o);
         assert!(out.contains("256KiB"), "{out}");
+    }
+
+    /// 抽出の上限で切ったことは、封筒の外（こちらが書いた文）で伝える。
+    #[test]
+    fn reports_extraction_level_truncation() {
+        let mut o = opts("https://example.com/a");
+        o.max_chars = 10_000;
+        let mut p = page(DOC);
+        assert!(!render(&p, &o).contains("本文は途中まで"));
+        p.clipped = true;
+        let out = render(&p, &o);
+        let (_, after) = out.split_once("</web_page>").unwrap();
+        assert!(after.contains("本文は途中まで"), "{out}");
     }
 
     #[test]
