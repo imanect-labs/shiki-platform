@@ -82,7 +82,7 @@ curl -s -X PUT "$SHIKI/admin/tenants/acme/workflow-retention" \
   `provisioner:<client>`、metadata に `retention_days` と変更前の `previous`）。自律ポリシ
   （`PUT /admin/tenants/{t}/autonomous-policy`）の変更も同様に `tenant.autonomous_policy.set` として残る。
 - 掃除で消した件数は、1 回ごとに `workflow.retention.purge` として監査に 1 行残る（actor は
-  `system:workflow-retention`、metadata に種類ごとの件数と `retention_days`）。消すものが無い回は残さない。
+  `system:workflow-retention`、metadata に種類ごとの件数と、消したときの保持日数ごとの内訳 `by_retention_days`）。消すものが無い回は残さない。
 
 ## 監査の記録の漏れを見張る
 
@@ -105,7 +105,7 @@ shiki-admin audit-retention --tenant acme --days 730
 - 既定 365 日・範囲 90〜3650 日（範囲外は 400）。active でないテナントは 404（#831）。
 - 期限を過ぎた行は日次で消す（不可逆・外部への退避はしない）。間隔は `storage.audit_retention.interval_secs`
   （既定 1 日）、`storage.audit_retention.enabled=false` で止められる。
-- 実データを変える操作の行（ハッシュチェーン）は先頭から消し、消した最後の行を `audit_chain_anchor` に
+- ハッシュチェーンに連結した行（実データを変える操作のうち、会話の操作やワークフローの実行の開始など数の多いものを除く）は先頭から消し、消した最後の行を `audit_chain_anchor` に
   境目として残す。チェーンの検証（`GET /org-audit/verify`）はこの境目から始まる。消したことは
   `audit.retention.purge` として、設定の変更は `tenant.audit_retention.set` として監査に残る。
 - **テナント撤去の記録（`tenant.purge`）は消さない。** 撤去後は tombstone に残った保持期間で、ほかの行を

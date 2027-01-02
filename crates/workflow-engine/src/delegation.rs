@@ -297,6 +297,7 @@ impl DelegationStore {
                 relation: g.relation.as_str(),
             })
             .collect();
+        lock_registration(tx, tenant, workflow_id).await?;
         let revoked = self
             .revoke_except_within(tx, tenant, workflow_id, &keep)
             .await?;
@@ -593,6 +594,7 @@ impl DelegationStore {
                 // ときに revoke だけが残り、次の棚卸しの対象から外れて登録が有効なままになる。失敗したら行が
                 // 残るので、次の棚卸しがやり直す（タプルの撤去は、無くても成功する）。
                 let mut tx = self.db.begin().await.map_err(map_db)?;
+                lock_registration(&mut tx, tenant_id, d.workflow_id).await?;
                 sqlx::query(
                     "UPDATE workflow_delegation SET revoked_at = now() \
                      WHERE tenant_id = $1 AND workflow_id = $2 AND delegator = $3 \
@@ -714,6 +716,28 @@ impl DelegationStore {
         .await
         .map_err(map_db)
     }
+}
+
+/// 登録の行を先に押さえる（まだ無ければ何もしない）。
+///
+/// 登録と委譲の両方を変える Tx は、どれも**登録 → 委譲**の順にロックする（「権限も取り消す」・ワークフローの削除の
+/// 後始末と同じ順）。逆にすると、棚卸しと手動の取り消しが重なったときにデッドロックする。
+async fn lock_registration(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    workflow_id: Uuid,
+) -> Result<(), DelegationError> {
+    // org-sql: allow((tenant_id, workflow_id) が主キーの 1 行を押さえるだけで、値は読まない)
+    sqlx::query(
+        "SELECT 1 FROM workflow_registration \
+         WHERE tenant_id = $1 AND workflow_id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(workflow_id)
+    .execute(conn)
+    .await
+    .map_err(map_db)?;
+    Ok(())
 }
 
 /// [`DelegationStore::suspend`] の本体（呼び出し側の Tx で止めて、監査も残す）。

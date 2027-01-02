@@ -43,5 +43,5 @@ pub mod workflow_directory;
 pub mod workflow_runtime;
 pub mod workflow_semantics_audit;
 
-pub use server::build_router;
+pub use server::{build_router, build_router_with, OnMissing};
 pub use state::AppState;

@@ -21,6 +21,11 @@ use crate::{
 
 /// アプリの axum ルータを構築する（テストからも利用）。
 pub fn build_router(state: AppState) -> Router {
+    build_router_with(state, OnMissing::of_build())
+}
+
+/// [`build_router`] の、監査の記録の漏れの扱いを決められる版（本番のビルドの動きを結合テストで確かめる）。
+pub fn build_router_with(state: AppState, on_missing: OnMissing) -> Router {
     let session_layer = middleware::from_fn_with_state(state.clone(), require_session);
     let standard_timeout =
         || TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30));
@@ -121,7 +126,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(org_audit)
         .merge(admin);
     // 変更系の操作が、対応表のとおりに監査に残ったかを確かめる（全グループ一律・WOPI は対象外）。
-    let mut router = with_audit_check(router, audit_map(), OnMissing::of_build())
+    let mut router = with_audit_check(router, audit_map(), on_missing)
         .with_state(state)
         // 抽出器の拒否（英語の平文）・ルータの 404 / 405 を構造化本文へ（検証 N14・WOPI は対象外）。
         .layer(middleware::map_response(

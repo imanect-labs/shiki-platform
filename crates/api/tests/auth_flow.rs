@@ -2293,6 +2293,73 @@ async fn sign_out_that_cannot_be_audited_is_reported_as_missing() {
     assert_eq!(calls.len(), 2, "Keycloak の失効は済んでいる: {calls:?}");
 }
 
+#[path = "../../chat/tests/isolated_db/mod.rs"]
+mod isolated_db;
+
+/// 監査のチェーンのロックが空かなくても、本番のビルドの動きでは期限内に 204 を返し、漏れを error のログに残す。
+#[tokio::test]
+async fn sign_out_succeeds_in_time_when_the_audit_is_blocked() {
+    // ロックを握る間、同じ組織の監査を書くほかのテストを待たせないよう、専用の DB を使う。
+    let Some(db) = isolated_db::IsolatedDb::create("shiki_sign_out").await else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(db.url()).await.unwrap();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let idp = spawn_idp_with_account(calls).await;
+    let mut config = config_with(&idp, vec![]);
+    config.database.url = db.url().to_string();
+    let app = api::build_router_with(state_with(config), api::OnMissing::Report);
+    let (session, csrf) = establish_session(app.clone()).await;
+    // このテストの利用者のチェーン（ログインの監査と同じ）のロックを握る。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:default|acme', 0))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let logs = Logs::default();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish(),
+    );
+    let one = "/me/sessions/4a08901a-ab06-4096-87bb-2d90fc30c148";
+    for uri in [one, "/me/sessions"] {
+        let resp = send(app.clone(), Method::DELETE, uri, &session, Some(&csrf)).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{uri}");
+    }
+    drop(guard);
+    holder.rollback().await.unwrap();
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    for action in ["me.session.sign_out）", "me.session.sign_out_others）"] {
+        assert!(logs.contains(action), "{action}: {logs}");
+    }
+}
+
+/// ログをためる書き込み先。
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
+}
+
 /// 署名を信じる鍵の登録と失効が、ルータを通して成功し、鍵の組織の監査に残る。
 #[tokio::test]
 async fn trusted_keys_are_audited_over_http() {

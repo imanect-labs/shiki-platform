@@ -8,7 +8,7 @@ use sqlx::PgConnection;
 use storage::audit::{actor_ctx, record_on, AuditAction, AuditEntry, Chain, Decision};
 use uuid::Uuid;
 
-use super::gc::{PurgedCounts, WEBHOOK_DELIVERY_RETENTION_DAYS};
+use super::gc::{UnauditedPurge, WEBHOOK_DELIVERY_RETENTION_DAYS};
 use super::{map_db, RunStoreError};
 
 /// 保持期間の掃除の主体（監査の actor）。
@@ -109,15 +109,18 @@ pub(super) async fn record_operation(
     .map_err(map_audit)
 }
 
-/// 保持期間の掃除で消した件数を、テナントごとに 1 行残す（件数の控えがあるときだけ呼ぶ）。
+/// 保持期間の掃除で消した件数を、組織ごとに 1 行残す（`purges` は同じ組織の控え・消したときの保持日数ごと）。
 pub(super) async fn record_purge(
     conn: &mut PgConnection,
     tenant_id: &str,
-    org: &str,
-    retention_days: i32,
-    counts: &PurgedCounts,
+    purges: &[UnauditedPurge],
     truncated: bool,
 ) -> Result<(), RunStoreError> {
+    let Some(first) = purges.first() else {
+        return Ok(());
+    };
+    let sum = |of: fn(&UnauditedPurge) -> i64| purges.iter().map(of).sum::<i64>();
+    let org = first.org.as_str();
     let ctx = actor_ctx(tenant_id, org, RETENTION_ACTOR).map_err(map_audit)?;
     record_on(
         conn,
@@ -129,11 +132,11 @@ pub(super) async fn record_purge(
             decision: Decision::Allow,
             trace_id: None,
             metadata: json!({
-                "retention_days": retention_days,
-                "runs": counts.runs,
-                "journal": counts.journal,
-                "decision_cache": counts.decision_cache,
-                "webhook_deliveries": counts.webhook_deliveries,
+                "runs": sum(|p| p.runs),
+                "journal": sum(|p| p.journal),
+                "decision_cache": sum(|p| p.decision_cache),
+                "webhook_deliveries": sum(|p| p.webhook_deliveries),
+                "by_retention_days": purges,
                 "webhook_delivery_retention_days": WEBHOOK_DELIVERY_RETENTION_DAYS,
                 "truncated": truncated,
             }),

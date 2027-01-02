@@ -23,7 +23,7 @@ use super::audit_map::{AuditMap, AuditRule};
 
 /// 漏れを見つけたときの扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OnMissing {
+pub enum OnMissing {
     /// 500 にする（開発とテストのビルド）。
     Fail,
     /// 応答を変えず、ログとメトリクスに残す（本番のビルド）。
@@ -32,7 +32,7 @@ pub(super) enum OnMissing {
 
 impl OnMissing {
     /// このビルドでの扱い。
-    pub(super) const fn of_build() -> Self {
+    pub const fn of_build() -> Self {
         if cfg!(debug_assertions) {
             OnMissing::Fail
         } else {

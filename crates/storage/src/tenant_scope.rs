@@ -41,6 +41,10 @@ pub const PURGE_RETAINED: &[(&str, &str)] = &[
         "保持期間で消した監査ログのチェーンの境目（#831）。残した audit_log を検証する起点なので一緒に残す",
     ),
     (
+        "workflow_gc_unaudited",
+        "実行履歴の掃除で消したが、まだ監査に残していない件数。次の掃除が監査に残してから消す",
+    ),
+    (
         "tenant_placement",
         "内部整数キー tenant_int の台帳（data-platform §3.2）。採番は不変・再利用しないため台帳と同じく残す",
     ),

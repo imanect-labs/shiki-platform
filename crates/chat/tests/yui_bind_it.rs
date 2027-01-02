@@ -360,7 +360,11 @@ async fn same_named_buttons_share_one_target() {
         audits,
         vec![(
             alice.principal().id.clone(),
-            serde_json::json!({ "message_id": m.id, "workflow_id": ids[0] })
+            serde_json::json!({
+                "message_id": m.id,
+                "action_ids": [format!("{hash}:a1"), format!("{hash}:a2")],
+                "workflow_id": ids[0],
+            })
         )],
         "実行先を決めたことが監査に 1 行残る"
     );

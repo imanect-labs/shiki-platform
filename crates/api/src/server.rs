@@ -19,7 +19,8 @@ mod audit_map;
 mod build;
 mod http_util;
 pub(crate) mod rejection;
-pub use build::build_router;
+pub use audit_check::OnMissing;
+pub use build::{build_router, build_router_with};
 
 use crate::{health, openapi, routes, state::AppState};
 

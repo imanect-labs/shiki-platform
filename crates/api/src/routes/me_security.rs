@@ -199,6 +199,9 @@ pub async fn sign_out_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// ログアウトの監査を待つ上限（標準のタイムアウト 30 秒より十分短く。過ぎたら記録の漏れとして報告する）。
+const SIGN_OUT_AUDIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// ログアウトさせたことを監査に残す。セッションは Keycloak にあり同じ Tx に乗らないので、成功を見届けてから書く。
 ///
 /// 書けなくてもログアウトは済んでいるので、応答は変えない（失敗にすると、画面は切れたセッションを残し、やり直しは 404 に
@@ -219,7 +222,11 @@ async fn record_sign_out(
         trace_id,
         metadata: serde_json::json!({}),
     };
-    if let Err(e) = state.audit.record_chained(ctx, entry).await {
+    if let Err(e) = state
+        .audit
+        .record_chained_within(ctx, entry, SIGN_OUT_AUDIT_LIMIT)
+        .await
+    {
         tracing::error!(error = %e, "ログアウトの監査を書けない");
     }
 }

@@ -422,6 +422,38 @@ async fn inventory_retries_when_the_audit_cannot_be_written() {
     holder.rollback().await.unwrap();
     assert!(suspend_audits(&pool, &tenant, workflow_id).await.is_empty());
 
+    // 登録の行を別の Tx が押さえている間、棚卸しは委譲の行を押さえずに待つ（登録 → 委譲の順。逆ならデッドロックする）。
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM workflow_registration WHERE tenant_id = $1 AND workflow_id = $2 FOR UPDATE",
+    )
+    .bind(&tenant)
+    .bind(workflow_id)
+    .execute(&mut *other)
+    .await
+    .unwrap();
+    assert!(failing.inventory(&tenant).await.is_err(), "登録の行で待つ");
+    let waiting = {
+        let (store, tenant) = (
+            DelegationStore::new(pool.clone(), fga.clone()),
+            tenant.clone(),
+        );
+        tokio::spawn(async move { store.inventory(&tenant).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let free = sqlx::query(
+        "SELECT 1 FROM workflow_delegation WHERE tenant_id = $1 AND workflow_id = $2 \
+         FOR UPDATE NOWAIT",
+    )
+    .bind(&tenant)
+    .bind(workflow_id)
+    .execute(&mut *other)
+    .await;
+    assert!(free.is_ok(), "{free:?}");
+    waiting.abort();
+    let _ = waiting.await;
+    other.rollback().await.unwrap();
+
     assert_eq!(store.inventory(&tenant).await.unwrap(), vec![workflow_id]);
     let admission = store
         .check_run_start(&tenant, workflow_id, &scopes)
