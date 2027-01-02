@@ -425,14 +425,11 @@ pub(super) fn message_preview(m: &LlmMessage) -> String {
     m.content
         .iter()
         .filter_map(|b| match b {
-            // 前のターンの作業記録（history_work_log）は発話ではない（検索クエリ・Langfuse の
-            // 入力に混ぜない）。
+            // 前のターンの作業記録（`Block::WorkLog`）は発話ではない（検索クエリ・Langfuse の
+            // 入力に混ぜない）。本文の先頭の文字では判定しない（利用者も同じ文字を書ける）。
             // 圧縮の要約（agent-core の手動・自動の圧縮）も発話ではない。混ぜると、別の話題の質問でも
             // 過去の会話全体に引っ張られた検索になる。
-            llm_gateway::Block::Text { text }
-                if !text.starts_with(llm_gateway::WORK_LOG_MARK)
-                    && !text.starts_with(llm_gateway::SUMMARY_MARK) =>
-            {
+            llm_gateway::Block::Text { text } if !text.starts_with(llm_gateway::SUMMARY_MARK) => {
                 Some(text.as_str())
             }
             _ => None,
@@ -943,5 +940,9 @@ mod tests {
             ],
         };
         assert_eq!(super::message_preview(&m), "新しい質問");
+        // 作業記録の印で始まる文でも、利用者が書いた本文は発話として扱う。
+        let own = format!("{} とは何ですか", llm_gateway::WORK_LOG_MARK);
+        let m = llm_gateway::Message::text(llm_gateway::Role::User, own.clone());
+        assert_eq!(super::message_preview(&m), own);
     }
 }

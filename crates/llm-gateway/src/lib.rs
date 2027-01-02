@@ -69,9 +69,18 @@ pub use tenant::{
 };
 /// 前のターンの作業記録（chat の履歴が user 発話の前に別ブロックで足す）の先頭の印。
 ///
-/// 書式は chat が持つ。ここに置くのは、決定的 stub がこのブロックを利用者の発話として
-/// 読まない（`search:` 等の先頭一致の駆動を崩さない）ために参照するから。
+/// 書式は chat が持つ。作業記録かどうかは [`Block::WorkLog`] の種別で見分け、この印では判定しない
+/// （利用者も同じ文字を書ける）。印で見るのは、種別の消えた要求を受ける決定的 stub だけ。
 pub const WORK_LOG_MARK: &str = "[システムが付けた記録]";
+
+/// 作業記録から、回答を書くモデル向けの前置き（記録の再利用の促しなど）を除いた、記録の中身。
+/// 枠（`<work_log>`）が見つからなければ全文を返す。
+#[must_use]
+pub fn work_log_body(text: &str) -> &str {
+    text.split_once("\n<work_log>\n").map_or(text, |(_, body)| {
+        body.strip_suffix("\n</work_log>").unwrap_or(body)
+    })
+}
 
 /// 圧縮（コンパクション）の要約ブロックの先頭の目印（agent-core の圧縮が付ける）。
 ///

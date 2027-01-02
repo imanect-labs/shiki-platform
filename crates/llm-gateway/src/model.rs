@@ -18,18 +18,26 @@ pub enum Role {
 }
 
 /// 中立 content-block。プロバイダ非依存の会話素片。
+///
+/// 直列化の形は [`BlockWire`]（作業記録だけが違う）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(from = "BlockWire", into = "BlockWire")]
 pub enum Block {
     /// 本文テキスト。
     Text { text: String },
+    /// 前のターンの作業記録（ツールの呼び出しと結果の抜粋・chat の履歴が足す）。発話ではない。
+    ///
+    /// 発話の本文と取り違えないための種別で、書式は chat が持つ。プロバイダへは本文として送る
+    /// （送る直前に [`GenerateRequest::lower_work_logs`] で [`Block::Text`] にする）。
+    /// 保存の形は `text` のまま（`work_log: true` を添える）。種別を知らない版も本文として読め、
+    /// 更新の途中や前の版へ戻したときも、保存した run をステップ境界から続けられる。
+    WorkLog { text: String },
     /// 認可済みの添付画像。URLではなく、上限を確認した画像のbase64実体を渡す。
     Image {
         media_type: String,
         /// 呼び出し元が再読込するための参照。プロバイダへは送信しない。
         source_id: String,
         /// 実体は永続化せず、再開時に現在の権限で再読込する。
-        #[serde(skip)]
         data: ImageData,
     },
     /// 思考（extended thinking）。
@@ -44,14 +52,12 @@ pub enum Block {
     ToolResult {
         tool_use_id: String,
         content: String,
-        #[serde(default)]
         is_error: bool,
         /// この結果で**読み込んだ遅延ツール**の名前（`tool_search` の結果・空が通常）。
         ///
         /// 非空のとき、プロバイダは参照をネイティブに表す（Anthropic の `tool_reference`）か、
         /// 当該ツールを以降の `tools` へ加えて名前を示す（OpenAI 互換）。`content` はどちらも
         /// できない場合（参照先が `tools` に無い等）のフォールバック表示。
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tool_references: Vec<String>,
     },
     /// プロバイダ固有の不透明な推論アイテム（OpenAI Responses の暗号化された reasoning 等）。
@@ -61,6 +67,120 @@ pub enum Block {
         provider: String,
         item: serde_json::Value,
     },
+}
+
+/// [`Block`] の直列化の形（チェックポイント・ミニアプリの AI 呼び出し）。
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BlockWire {
+    Text {
+        text: String,
+        /// [`Block::WorkLog`] の印。知らない版は読み飛ばす。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        work_log: bool,
+    },
+    Image {
+        media_type: String,
+        source_id: String,
+        #[serde(skip)]
+        data: ImageData,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        #[serde(default)]
+        is_error: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_references: Vec<String>,
+    },
+    Reasoning {
+        provider: String,
+        item: serde_json::Value,
+    },
+}
+
+impl From<BlockWire> for Block {
+    fn from(w: BlockWire) -> Self {
+        match w {
+            BlockWire::Text {
+                text,
+                work_log: true,
+            } => Block::WorkLog { text },
+            BlockWire::Text {
+                text,
+                work_log: false,
+            } => Block::Text { text },
+            BlockWire::Image {
+                media_type,
+                source_id,
+                data,
+            } => Block::Image {
+                media_type,
+                source_id,
+                data,
+            },
+            BlockWire::Thinking { text } => Block::Thinking { text },
+            BlockWire::ToolUse { id, name, input } => Block::ToolUse { id, name, input },
+            BlockWire::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                tool_references,
+            } => Block::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                tool_references,
+            },
+            BlockWire::Reasoning { provider, item } => Block::Reasoning { provider, item },
+        }
+    }
+}
+
+impl From<Block> for BlockWire {
+    fn from(b: Block) -> Self {
+        match b {
+            Block::Text { text } => BlockWire::Text {
+                text,
+                work_log: false,
+            },
+            Block::WorkLog { text } => BlockWire::Text {
+                text,
+                work_log: true,
+            },
+            Block::Image {
+                media_type,
+                source_id,
+                data,
+            } => BlockWire::Image {
+                media_type,
+                source_id,
+                data,
+            },
+            Block::Thinking { text } => BlockWire::Thinking { text },
+            Block::ToolUse { id, name, input } => BlockWire::ToolUse { id, name, input },
+            Block::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                tool_references,
+            } => BlockWire::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                tool_references,
+            },
+            Block::Reasoning { provider, item } => BlockWire::Reasoning { provider, item },
+        }
+    }
 }
 
 /// 画像実体はプロバイダ送信にだけ使い、Debug・チェックポイントへは出さない。
@@ -120,6 +240,20 @@ pub struct ToolDef {
     /// 写し方はアダプタが決める（[`crate::tool_loading`]）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_loading: bool,
+}
+
+impl GenerateRequest {
+    /// 作業記録を本文のブロックに変える。アダプタは作業記録を知らなくてよい
+    /// （ゲートウェイがプロバイダへ渡す前に 1 度だけ呼ぶ）。
+    pub(crate) fn lower_work_logs(&mut self) {
+        for b in self.messages.iter_mut().flat_map(|m| &mut m.content) {
+            if let Block::WorkLog { text } = b {
+                *b = Block::Text {
+                    text: std::mem::take(text),
+                };
+            }
+        }
+    }
 }
 
 impl ToolDef {
@@ -324,4 +458,84 @@ pub enum StreamDelta {
         stop_reason: StopReason,
         usage: Usage,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 種別を知らない版の型（`type` と `text` だけを読む）でも、作業記録を本文として読める。
+    #[test]
+    fn work_logs_are_stored_as_text_older_readers_understand() {
+        #[derive(Deserialize, PartialEq, Debug)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum OldBlock {
+            Text { text: String },
+        }
+        let log = Block::WorkLog {
+            text: "記録".into(),
+        };
+        let json = serde_json::to_value(&log).expect("直列化");
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "text", "text": "記録", "work_log": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<OldBlock>(json.clone()).expect("旧版の型で読む"),
+            OldBlock::Text {
+                text: "記録".into()
+            }
+        );
+        assert_eq!(serde_json::from_value::<Block>(json).expect("復元"), log);
+    }
+
+    /// 作業記録のほかは、直列化の形が今までと同じ。
+    #[test]
+    fn other_blocks_keep_their_stored_form() {
+        for json in [
+            serde_json::json!({"type": "text", "text": "a"}),
+            serde_json::json!({"type": "image", "media_type": "image/png", "source_id": "s"}),
+            serde_json::json!({"type": "thinking", "text": "a"}),
+            serde_json::json!({"type": "tool_use", "id": "i", "name": "n", "input": {"a": 1}}),
+            serde_json::json!({"type": "tool_result", "tool_use_id": "i", "content": "c", "is_error": true}),
+            serde_json::json!({"type": "tool_result", "tool_use_id": "i", "content": "c", "is_error": false, "tool_references": ["t"]}),
+            serde_json::json!({"type": "reasoning", "provider": "p", "item": {"a": 1}}),
+        ] {
+            let block: Block = serde_json::from_value(json.clone()).expect("読む");
+            assert_eq!(serde_json::to_value(&block).expect("書く"), json);
+        }
+        // 省ける欄が無くても読める。
+        let block: Block = serde_json::from_value(
+            serde_json::json!({"type": "tool_result", "tool_use_id": "i", "content": "c"}),
+        )
+        .expect("読む");
+        assert_eq!(block, Block::tool_result("i", "c", false));
+    }
+
+    #[test]
+    fn work_logs_are_sent_as_text_in_place() {
+        let mut req = GenerateRequest::new(vec![Message {
+            role: Role::User,
+            content: vec![
+                Block::WorkLog {
+                    text: "記録".into(),
+                },
+                Block::Text {
+                    text: "続けて".into(),
+                },
+            ],
+        }]);
+        req.lower_work_logs();
+        assert_eq!(
+            req.messages[0].content,
+            [
+                Block::Text {
+                    text: "記録".into()
+                },
+                Block::Text {
+                    text: "続けて".into()
+                },
+            ]
+        );
+    }
 }

@@ -39,7 +39,9 @@ pub fn estimate_prompt_tokens(messages: &[Message]) -> usize {
         .iter()
         .flat_map(|m| m.content.iter())
         .map(|b| match b {
-            Block::Text { text } | Block::Thinking { text } => text_tokens(text),
+            Block::Text { text } | Block::WorkLog { text } | Block::Thinking { text } => {
+                text_tokens(text)
+            }
             // base64の文字数は画像トークン数ではない。実測usageで補正するまでの保守的な概算。
             Block::Image { .. } => 4096,
             Block::ToolResult { content, .. } => text_tokens(content),
@@ -85,7 +87,7 @@ pub(crate) fn text_tokens(s: &str) -> usize {
 
 fn block_bytes(b: &Block) -> usize {
     match b {
-        Block::Text { text } | Block::Thinking { text } => text.len(),
+        Block::Text { text } | Block::WorkLog { text } | Block::Thinking { text } => text.len(),
         Block::Image { .. } => 4096 * 4,
         Block::ToolResult { content, .. } => content.len(),
         Block::ToolUse { name, input, .. } => name.len() + input.to_string().len(),

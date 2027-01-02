@@ -253,7 +253,9 @@ fn tool_result_content(
 /// （`tool_reference` を返した tool_result の本文だけ。[`tool_result_content`] 参照）。
 fn to_anthropic_block(b: &Block, refs: &RefRendering<'_>) -> Option<(Value, Option<Value>)> {
     match b {
-        Block::Text { text } => Some((json!({ "type": "text", "text": text }), None)),
+        Block::Text { text } | Block::WorkLog { text } => {
+            Some((json!({ "type": "text", "text": text }), None))
+        }
         Block::Image {
             media_type, data, ..
         } => Some((

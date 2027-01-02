@@ -67,8 +67,8 @@ pub async fn summarize_conversation(
         .min(u32::try_from(effective_window / 4).unwrap_or(u32::MAX))
         .max(512);
     let prompt_budget = effective_window.saturating_sub(max_summary as usize + 1_500);
-    // 記録の書き起こし（render_transcript）が削るのはツール結果だけ。手動の圧縮で渡すのは本文の
-    // テキストなので、ここで本文も予算に収める（収めないと要約の依頼そのものが窓を溢れる）。
+    // 記録の書き起こし（render_transcript）が削るのはツール結果と作業記録だけ。手動の圧縮で渡すのは
+    // 主に本文のテキストなので、ここで本文も予算に収める（収めないと要約の依頼そのものが窓を溢れる）。
     let fixed = synthetic[..split.head_end]
         .iter()
         .map(|m| estimate_prompt_tokens(std::slice::from_ref(m)))
@@ -79,6 +79,12 @@ pub async fn summarize_conversation(
     let original = synthetic.clone();
     let original_split = split;
     let mut middle = synthetic.split_off(split.head_end);
+    // 前置きは先に外す（中ほどを削ると、前置きと中身の境目が分からなくなる）。
+    for b in middle.iter_mut().flat_map(|m| &mut m.content) {
+        if let Block::WorkLog { text } = b {
+            *text = llm_gateway::work_log_body(text).to_string();
+        }
+    }
     fit_text_to_budget(&mut middle, prompt_budget.saturating_sub(fixed).max(1_000));
     synthetic.extend(middle);
     let split = Split {
@@ -178,7 +184,7 @@ fn shrink_large_blocks(messages: &mut [Message], budget: usize) {
             .iter_mut()
             .flat_map(|m| m.content.iter_mut())
             .filter_map(|b| match b {
-                Block::Text { text } => Some(text),
+                Block::Text { text } | Block::WorkLog { text } => Some(text),
                 _ => None,
             })
             .max_by_key(|t| t.len());

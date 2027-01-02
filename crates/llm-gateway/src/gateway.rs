@@ -473,6 +473,7 @@ impl LlmGateway {
         if !self.supports_effort(entry) {
             req.effort = None;
         }
+        req.lower_work_logs();
         // 構造化出力はモデルのモードに合わせ、写せないものは system の指示に落とす（GAP-13）。
         structured::apply_mode(&mut req, structured::mode_for(slot.config.kind, entry));
         req.model = Some(entry.resolved_id().to_string());

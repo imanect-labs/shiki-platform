@@ -184,7 +184,7 @@ fn to_llm(messages: &[crate::model::Message], with_results: bool) -> Vec<LlmMess
             }
             let mut msg = LlmMessage::text(role, text);
             if let Some(log) = log {
-                msg.content.push(llm_gateway::Block::Text { text: log });
+                msg.content.push(llm_gateway::Block::WorkLog { text: log });
             }
             Some(msg)
         })
@@ -240,7 +240,7 @@ mod tests {
             .content
             .iter()
             .filter_map(|b| match b {
-                llm_gateway::Block::Text { text } => Some(text.as_str()),
+                llm_gateway::Block::WorkLog { text } => Some(text.as_str()),
                 _ => None,
             })
             .collect();

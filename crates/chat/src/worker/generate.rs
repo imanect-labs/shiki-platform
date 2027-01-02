@@ -172,7 +172,7 @@ impl ChatWorker {
                 if let Some(log) = pending_log.take() {
                     message
                         .content
-                        .insert(0, llm_gateway::Block::Text { text: log });
+                        .insert(0, llm_gateway::Block::WorkLog { text: log });
                 }
             }
             if let Some(blocks) = images.remove(&m.id) {

@@ -101,7 +101,9 @@ pub fn estimate<'a>(
     let mut names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for b in messages.iter().flat_map(|m| m.content.iter()) {
         match b {
-            Block::Text { text } | Block::Thinking { text } => est[2] += text_tokens(text) as u64,
+            Block::Text { text } | Block::WorkLog { text } | Block::Thinking { text } => {
+                est[2] += text_tokens(text) as u64;
+            }
             Block::Image { .. } => est[2] += 4096,
             Block::ToolUse { id, name, input } => {
                 names.insert(id, name);

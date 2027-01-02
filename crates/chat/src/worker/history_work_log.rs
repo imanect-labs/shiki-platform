@@ -11,7 +11,7 @@
 
 use crate::model::ContentBlock;
 
-/// 作業記録ブロックの先頭（stub プロバイダはこれで始まるブロックを利用者の発話とみなさない）。
+/// 作業記録の先頭の印（履歴へは [`llm_gateway::Block::WorkLog`] として足す）。
 pub(super) use llm_gateway::WORK_LOG_MARK;
 
 /// 作業記録を添える直近の assistant ターン数（古いターンは本文だけ・履歴の膨張を抑える）。
@@ -261,7 +261,7 @@ mod tests {
         let message = llm_gateway::Message {
             role: llm_gateway::Role::User,
             content: vec![
-                llm_gateway::Block::Text { text: log },
+                llm_gateway::Block::WorkLog { text: log },
                 llm_gateway::Block::Text {
                     text: "天候別に集計して".into(),
                 },
@@ -331,6 +331,10 @@ mod tests {
         );
         assert!(log.contains(CLIPPED), "切れた結果に印が付く: {log}");
         assert_eq!(log.matches("</work_log>").count(), 1, "{log}");
+        // 圧縮の要約係には、前置きと枠を除いた中身だけが渡る。
+        let body = llm_gateway::work_log_body(&log);
+        assert!(body.starts_with("- "), "{body}");
+        assert!(!body.contains("</work_log>"), "{body}");
         let longest = log.lines().map(|l| l.chars().count()).max().unwrap();
         assert!(
             longest < Detail::OLDER.input_chars + Detail::OLDER.result_chars + 50,
