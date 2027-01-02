@@ -145,16 +145,15 @@ impl RunStop {
 
 #[async_trait::async_trait]
 impl StopSignal for RunStop {
-    async fn requested(&self) -> bool {
+    async fn requested(&self) -> Option<bool> {
         if !self.cancel.load(Ordering::Relaxed) {
-            let recorded = self.store.is_cancel_requested(self.run_id).await;
-            if !recorded.unwrap_or(false) {
-                return false;
+            if !self.store.is_cancel_requested(self.run_id).await.ok()? {
+                return Some(false);
             }
             // 次のハートビートを待たずに run 全体へ伝える（続きの生成やほかの道具へ進ませない）。
             self.cancel.store(true, Ordering::Relaxed);
         }
-        true
+        Some(true)
     }
 }
 
@@ -196,6 +195,10 @@ fn failed(what: &str, e: &PptxError) -> ToolOutcome {
         PptxError::Stopped => {
             ToolOutcome::error("生成が止められたので、作るのをやめました（ファイルは作っていません）。")
         }
+        PptxError::StopUnknown => ToolOutcome::error(
+            "生成が止められていないかを確かめられなかったので、作るのをやめました（ファイルは作っていません）。\
+             少し時間をおいて頼み直すよう利用者に伝えてください。",
+        ),
         PptxError::Worker(detail) => {
             tracing::warn!(kind = detail, "pptx の worker の呼び出しに失敗");
             ToolOutcome::error(
@@ -377,6 +380,8 @@ struct FromData {
     values: Vec<NamedValue>,
     tables: Vec<SlotTable>,
     problems: Vec<serde_json::Value>,
+    /// values_sql の行数だけが合わなかったときの、列の名前（直せば入る値）。
+    expected_values: Option<Vec<String>>,
     /// SQL ごとの、読んだ資料の版。
     versions: BTreeSet<i64>,
 }
@@ -456,6 +461,7 @@ impl PptxCreateTool {
                             "values_sql の結果が {count} です。ちょうど 1 行を返す SQL にしてください。"
                         ),
                     ));
+                    out.expected_values = Some(resp.columns);
                 }
                 Ok(resp) => {
                     let row = resp.rows.into_iter().next().unwrap_or_default();
@@ -556,14 +562,21 @@ fn refusal(problems: &[serde_json::Value]) -> ToolOutcome {
     ))
 }
 
-/// SQL が失敗した枠と値について、「足りない」と重ねて言わない。
+/// SQL が失敗した枠と値について、「足りない」と重ねて言わない。values_sql の列が分かっていれば、
+/// その列に無い値の不足は残す（行数を直しても入らないので、1 回で知らせる）。
 fn drop_echoes(found: Vec<serde_json::Value>, data: &FromData) -> Vec<serde_json::Value> {
     let failed: Vec<&serde_json::Value> = data.problems.iter().map(|p| &p["slot"]).collect();
     let values_failed = failed.iter().any(|slot| **slot == VALUES_SQL);
     found
         .into_iter()
         .filter(|p| !(p["code"] == "missing_slot" && failed.contains(&&p["slot"])))
-        .filter(|p| !(p["code"] == "missing_value" && values_failed))
+        .filter(|p| {
+            let comes_from_sql = data
+                .expected_values
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|name| p["slot"] == name.as_str()));
+            !(p["code"] == "missing_value" && values_failed && comes_from_sql)
+        })
         .collect()
 }
 

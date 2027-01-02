@@ -29,8 +29,8 @@ struct Never;
 
 #[async_trait::async_trait]
 impl StopSignal for Never {
-    async fn requested(&self) -> bool {
-        false
+    async fn requested(&self) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -285,12 +285,20 @@ async fn every_problem_is_reported_once() {
             json!({ "slot": "lead", "code": "overflow", "message": "長い", "now_chars": 22, "max_chars": 19 }),
             json!({ "slot": "timetable", "code": "missing_slot", "message": "表がない" }),
             json!({ "slot": "回数", "code": "missing_value", "message": "値がない" }),
+            json!({ "slot": "会費", "code": "missing_value", "message": "会費がない" }),
         ],
         ..FakePptx::default()
     });
     let out = refused(&tool, &input("none", "bad")).await;
     assert!(out.contains("0 行") && out.contains("列 x はありません") && out.contains("長い"));
     assert!(!out.contains("表がない") && !out.contains("値がない"));
+    assert!(
+        out.contains("会費がない"),
+        "行数を直しても入らない値は、同じ回に知らせる: {out}"
+    );
+    // SQL そのものの誤りでは列が分からないので、不足は言わない。
+    let out = refused(&tool, &input("bad", "table")).await;
+    assert!(!out.contains("値がない") && !out.contains("会費がない"));
     assert!(
         out.contains(r#""max_chars":19"#),
         "数字で直せる形も返す: {out}"

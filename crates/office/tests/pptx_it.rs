@@ -163,12 +163,13 @@ async fn mock_fill(
     .into_response()
 }
 
+/// 止められたか。2 つ目が立っている間は、確かめられない。
 #[derive(Default)]
-struct Flag(AtomicBool);
+struct Flag(AtomicBool, AtomicBool);
 #[async_trait]
 impl StopSignal for Flag {
-    async fn requested(&self) -> bool {
-        self.0.load(SeqCst)
+    async fn requested(&self) -> Option<bool> {
+        (!self.1.load(SeqCst)).then(|| self.0.load(SeqCst))
     }
 }
 
@@ -616,6 +617,27 @@ async fn the_turn_is_waited_for_before_sending() {
     );
     assert!([a, b, c, d].iter().all(Result::is_ok));
     assert_eq!(env.hold.received.load(SeqCst), 4, "待っている分は送らない");
+}
+
+/// 止められたかを確かめられなければ、できていても保存しない。確かめられるようになれば作れる。
+#[tokio::test]
+async fn an_unknown_stop_saves_nothing() {
+    let Some(env) = setup().await else { return };
+    let template = env.put("見本.pptx", b"PK template").await;
+    let checked = env
+        .pptx
+        .check(&env.owner, template, &content("文", None), None)
+        .await
+        .unwrap();
+    env.stop.1.store(true, SeqCst);
+    let made = soon(env.create(&env.owner, template, &checked, (None, None), "op")).await;
+    assert!(matches!(made, Err(PptxError::StopUnknown)), "{made:?}");
+    assert!(env.names().await.is_empty());
+
+    env.stop.1.store(false, SeqCst);
+    soon(env.create(&env.owner, template, &checked, (None, None), "op"))
+        .await
+        .unwrap();
 }
 
 /// 混雑を待つ間・作っている間に生成を止めたら、その後に枠が空いてもファイルはできない。

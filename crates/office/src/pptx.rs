@@ -65,6 +65,9 @@ pub enum PptxError {
     /// 利用者が生成を止めた。
     #[error("生成が止められました")]
     Stopped,
+    /// 止められたかを確かめられなかった（止められたものを保存しないよう、作らない）。
+    #[error("生成が止められたかを確かめられません")]
+    StopUnknown,
     #[error(transparent)]
     Storage(StorageError),
 }
@@ -250,7 +253,8 @@ struct RefusalDetail {
 /// 利用者が生成を止めたか。**いまの記録**を答える（間を置いて届く写しではなく）。
 #[async_trait::async_trait]
 pub trait StopSignal: Send + Sync {
-    async fn requested(&self) -> bool;
+    /// 確かめられなければ `None`（保存の前は、止められていないと言えるときだけ進む）。
+    async fn requested(&self) -> Option<bool>;
 }
 
 /// 作るファイル。確かめた中身（[`PptxCheck`]）と、どこに何という名前で作るか。
@@ -418,8 +422,10 @@ impl PptxComposer {
             () = stopped(request.stop) => return Err(PptxError::Stopped),
             built = self.build(ctx, request, trace_id) => built?,
         };
-        if request.stop.requested().await {
-            return Err(PptxError::Stopped);
+        match request.stop.requested().await {
+            Some(false) => {}
+            Some(true) => return Err(PptxError::Stopped),
+            None => return Err(PptxError::StopUnknown),
         }
         let (bytes, notes) = built;
         let saved = self
@@ -608,7 +614,7 @@ impl PptxComposer {
             }
             tokio::time::sleep(wait * busy).await;
             if let Some(stop) = stop {
-                if stop.requested().await {
+                if stop.requested().await == Some(true) {
                     return Err(PptxError::Stopped);
                 }
             }
@@ -653,9 +659,9 @@ fn call_failed(e: &reqwest::Error, was_busy: bool) -> PptxError {
     })
 }
 
-/// 止められるまで待つ。
+/// 止められるまで待つ（確かめられない間は待ち続ける。保存の直前にもう一度確かめる）。
 async fn stopped(stop: &dyn StopSignal) {
-    while !stop.requested().await {
+    while stop.requested().await != Some(true) {
         tokio::time::sleep(STOP_POLL).await;
     }
 }

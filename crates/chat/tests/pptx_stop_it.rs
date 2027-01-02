@@ -297,3 +297,20 @@ async fn a_stop_accepted_by_the_api_leaves_no_file_before_the_heartbeat() {
     let names: Vec<_> = page.items.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names, ["見本.pptx"]);
 }
+
+/// 停止の記録を読めないときは「止められていない」と答えない。共有フラグが立っていれば、読まずに答える。
+#[tokio::test]
+async fn an_unreadable_stop_record_is_not_taken_as_running() {
+    use office::pptx::StopSignal as _;
+    let Some(pool) = setup().await else { return };
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = RunStop::new(store, uuid::Uuid::new_v4(), flag.clone());
+    assert_eq!(stop.requested().await, Some(false));
+    pool.close().await;
+    assert_eq!(stop.requested().await, None);
+    flag.store(true, SeqCst);
+    assert_eq!(stop.requested().await, Some(true));
+}
