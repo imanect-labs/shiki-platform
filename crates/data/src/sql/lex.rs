@@ -68,10 +68,9 @@ const STRUCTURAL: &[&str] = &[
 
 /// 項の後にあるとき、次に項が来る語（演算子と、句の始まり）。
 const OPERAND_FOLLOWS: &[&str] = &[
-    "AND", "OR", "XOR", "NOT", "IN", "IS", "LIKE", "ILIKE", "RLIKE", "REGEXP", "SIMILAR", "TO",
-    "ESCAPE", "BETWEEN", "OVERLAPS", "DIV", "COLLATE", "ANY", "ALL", "SOME", "CASE", "WHEN",
-    "THEN", "ELSE", "SELECT", "DISTINCT", "FROM", "JOIN", "ON", "USING", "WHERE", "BY", "HAVING",
-    "QUALIFY", "LIMIT", "OFFSET", "VALUES", "AS",
+    "AND", "OR", "XOR", "NOT", "IN", "IS", "LIKE", "ILIKE", "RLIKE", "REGEXP", "TO", "ESCAPE",
+    "BETWEEN", "OVERLAPS", "DIV", "COLLATE", "CASE", "WHEN", "THEN", "ELSE", "SELECT", "FROM",
+    "JOIN", "ON", "USING", "WHERE", "BY", "HAVING", "QUALIFY", "LIMIT", "OFFSET", "VALUES", "AS",
 ];
 
 /// 括弧の種類。
@@ -80,8 +79,23 @@ enum Open {
     /// 式の括弧（演算子・カンマ・括弧の後）。
     Plain,
     Function,
+    /// 演算子を書く `OPERATOR(…)`。
+    Operator,
     /// 予約語（`NOT (`・`IN (` など）の後と、副問い合わせ。
     Reserved,
+    /// `別名.not AND (` など。パーサは `NOT AND(…)` とも読むので、予約語の 2 段分に数える。
+    Reread,
+}
+
+impl Open {
+    /// 予約語の後の括弧として数える段数。
+    fn reserved(&self) -> usize {
+        match self {
+            Open::Reserved => 1,
+            Open::Reread => 2,
+            Open::Plain | Open::Function | Open::Operator => 0,
+        }
+    }
 }
 
 /// `Reserved` の入れ子の上限。
@@ -162,24 +176,47 @@ impl TypeDepth {
     }
 }
 
-/// `t` の次に項（列・リテラルなど）が来るか。`want` は `t` が項の来る所にあるか、`prev` は 1 つ前の語。
+/// `words[i]` の次に項（列・リテラルなど）が来るか。`want` と `prev_wanted` は、`words[i]` とその 1 つ前の語が項の
+/// 来る所にあるか、`in_open` はいちばん内側の括弧の種類。
 ///
 /// sqlparser は `AND`・`OR` も、項が来る所にあれば列や関数の名前として読む。演算子かどうかは、先頭から順に読んだ
 /// ときの位置で決まる（`1 = and AND (` の 1 つ目の `and` は列、2 つ目は演算子）。
-fn operand_follows(want: bool, prev: Option<&Token>, t: &Token) -> bool {
+fn operand_follows(
+    want: bool,
+    prev_wanted: bool,
+    words: &[&Token],
+    i: usize,
+    in_open: Option<&Open>,
+) -> bool {
+    let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+    let (t, prev) = (words[i], back(1));
+    let is = |names: &[&str]| is_word(Some(t), names);
     match t {
         Token::Word(w) if w.quote_style.is_some() || prev == Some(&Token::Period) => false,
         // 項の前に付く語と、問い合わせの始まり。ほかは、予約語と同じ名前でも列。
         Token::Word(_) if want => {
-            is_word(
-                Some(t),
-                &["NOT", "CASE", "INTERVAL", "DISTINCT", "ALL", "EXISTS"],
-            ) || (is_word(Some(t), &["SELECT"])
-                && matches!(prev, None | Some(Token::LParen | Token::SemiColon)))
+            is(&["NOT", "CASE", "INTERVAL"])
+                // 修飾語なのは `SELECT DISTINCT` と `COUNT(DISTINCT …)` の所だけ（`1 = distinct` は列）。
+                || (is(&["DISTINCT", "ALL"])
+                    && (is_word(prev, &["SELECT"])
+                        || (prev == Some(&Token::LParen) && in_open == Some(&Open::Function))))
+                // `a NOT LIKE` の NOT は演算子の一部（`NOT like = 1` の like は列）。
+                || (!prev_wanted
+                    && is_word(prev, &["NOT"])
+                    && is(&["LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN"]))
+                || (is(&["ANY"]) && is_word(prev, &["LIKE", "ILIKE"]))
+                || (is(&["SELECT"])
+                    && matches!(prev, None | Some(Token::LParen | Token::SemiColon)))
         }
-        Token::Word(_) => is_word(Some(t), OPERAND_FOLLOWS),
+        // `AT TIME ZONE` は 3 語で 1 つの演算子。
+        Token::Word(_) => {
+            is(OPERAND_FOLLOWS)
+                || (is(&["ZONE"]) && is_word(prev, &["TIME"]) && is_word(back(2), &["AT"]))
+        }
         // `*`（全部の列）か、掛け算。
         Token::Mul => !want,
+        // 項の後の `!` は階乗で、その後は演算子。
+        Token::ExclamationMark => want,
         Token::RParen
         | Token::RBracket
         | Token::RBrace
@@ -201,6 +238,84 @@ fn operand_follows(want: bool, prev: Option<&Token>, t: &Token) -> bool {
     }
 }
 
+/// 構造化データの SQL で使う形だけで式を読めているか。読めない構文（`COLLATE`・`OPERATOR(…)`・階乗など）が混じると、
+/// 次に項が来るかを読み違えることがあるので、続く `AND (`・`OR (` の入れ子を予約語と同じ段数までにする。
+fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> bool {
+    let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+    let (t, prev) = (words[i], back(1));
+    match t {
+        Token::Word(w) if w.quote_style.is_some() => true,
+        // `別名.case NOT IN (…)` は、パーサが CASE の続きとしても読む。
+        Token::Word(_) if prev == Some(&Token::Period) => {
+            !(is_word(Some(t), &["CASE"]) && is_word(words.get(i + 1).copied(), &["NOT", "IN"]))
+        }
+        Token::Word(_) if want => {
+            !(is_word(Some(t), &["CASE", "INTERVAL", "EXISTS"])
+                || is_word(Some(t), &["OPERATOR"]) && words.get(i + 1) == Some(&&Token::LParen)
+                // `NOT like = 1` は、パーサが `名前 NOT LIKE …` とも読む。
+                || prev_wanted
+                    && is_word(prev, &["NOT"])
+                    && is_word(
+                        Some(t),
+                        &["LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR"],
+                    ))
+        }
+        Token::Word(_) => is_word(
+            Some(t),
+            &["AND", "OR", "NOT", "IS", "IN", "LIKE", "ILIKE", "BETWEEN"],
+        ),
+        Token::Number(..)
+        | Token::SingleQuotedString(_)
+        | Token::LParen
+        | Token::RParen
+        | Token::Comma
+        | Token::Period
+        | Token::Plus
+        | Token::Minus
+        | Token::Eq
+        | Token::DoubleEq
+        | Token::Neq
+        | Token::Lt
+        | Token::LtEq
+        | Token::Gt
+        | Token::GtEq => true,
+        // `COUNT(*)` と、項の間の掛け算・割り算。
+        Token::Mul => !want || prev == Some(&Token::LParen),
+        Token::Div | Token::Mod => !want,
+        _ => false,
+    }
+}
+
+/// `words[i]` の括弧の種類。`prev_wanted` は 1 つ前の語が項の来る所にあるか、`left_plain` はその前の式を読めたか
+/// （[`is_plain_expr`]）。
+fn open_kind(words: &[&Token], i: usize, prev_wanted: bool, left_plain: bool) -> Open {
+    let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+    let prev = back(1);
+    if !matches!(prev, Some(Token::Word(_))) {
+        return Open::Plain;
+    }
+    if !is_word(prev, STRUCTURAL) {
+        return if !prev_wanted && is_word(prev, &["OPERATOR"]) {
+            Open::Operator
+        } else {
+            Open::Function
+        };
+    }
+    if !is_word(prev, &["AND", "OR"]) {
+        return Open::Reserved;
+    }
+    // 演算子の AND / OR の後は式の括弧。項が来る所の AND / OR は、関数の名前。
+    if prev_wanted {
+        Open::Function
+    } else if is_word(back(2), &["CASE", "NOT", "INTERVAL"]) && back(3) == Some(&Token::Period) {
+        Open::Reread
+    } else if left_plain {
+        Open::Plain
+    } else {
+        Open::Reserved
+    }
+}
+
 /// 括弧の入れ子と関数呼び出しの入れ子を字句の段階で数える（パーサへ渡す前・§16.1.1）。
 ///
 /// sqlparser は関数呼び出しの入れ子や再帰上限付近の入れ子で投機的解析の後戻りが指数的に増える
@@ -212,13 +327,17 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             "NOT・IN などの後の括弧、副問い合わせ、`.` でつないだ名前の入れ子を減らしてください",
         )
     };
-    // 開いている括弧の種類と、括弧の外の `dots`。
-    let mut stack: Vec<(Open, usize)> = Vec::new();
+    // 開いている括弧の種類と、括弧の外の `dots`・`plain`。
+    let mut stack: Vec<(Open, usize, bool)> = Vec::new();
     let mut reserved = 0usize;
     let mut cases = 0usize;
     let mut intervals = 0usize;
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
+    // いまの式（句・括弧・AND / OR の区切りごと）を、知っている形だけで読めているか。
+    let mut plain = true;
+    // 1 つ前の AND / OR までの `plain`。
+    let mut left_plain = true;
     // この語が、項の来る所にあるか。
     let mut want = true;
     // 1 つ前の語が、項の来る所にあったか。
@@ -258,25 +377,15 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                     .hint("`<` で書く型の入れ子を減らしてください"),
             );
         }
+        let mut closed_operator = false;
         match &t.token {
             Token::LParen | Token::LBracket | Token::LBrace => {
-                let kind = match prev {
-                    Some(Token::Word(_)) if !word(prev, STRUCTURAL) => Open::Function,
-                    // 演算子の AND / OR の後は式の括弧。項が来る所の AND / OR は、関数の名前。
-                    Some(Token::Word(_)) if word(prev, &["AND", "OR"]) => {
-                        if prev_wanted {
-                            Open::Function
-                        } else {
-                            Open::Plain
-                        }
-                    }
-                    Some(Token::Word(_)) => Open::Reserved,
-                    _ => Open::Plain,
-                };
+                let kind = open_kind(&words, i, prev_wanted, left_plain);
                 let is_fn = kind == Open::Function;
-                reserved += usize::from(kind == Open::Reserved);
-                stack.push((kind, dots));
+                reserved += kind.reserved();
+                stack.push((kind, dots, plain));
                 dots = 0;
+                plain = true;
                 if reserved > MAX_RESERVED_DEPTH {
                     return Err(too_nested());
                 }
@@ -291,7 +400,7 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                 }
             }
             w if word(Some(w), &["SELECT"]) && prev == Some(&Token::LParen) => {
-                if let Some((o @ Open::Plain, _)) = stack.last_mut() {
+                if let Some((o @ Open::Plain, ..)) = stack.last_mut() {
                     *o = Open::Reserved;
                     reserved += 1;
                 }
@@ -307,21 +416,35 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
                 }
             }
             Token::RParen | Token::RBracket | Token::RBrace => {
-                if let Some((kind, outer)) = stack.pop() {
+                if let Some((kind, outer, outer_plain)) = stack.pop() {
                     dots = outer;
-                    match kind {
-                        Open::Function => fn_depth -= 1,
-                        Open::Reserved => reserved -= 1,
-                        Open::Plain => {}
-                    }
+                    plain = outer_plain;
+                    reserved -= kind.reserved();
+                    fn_depth -= usize::from(kind == Open::Function);
+                    closed_operator = kind == Open::Operator;
                 }
             }
             // 式はカンマをまたがない。
             Token::Comma => intervals = 0,
             _ => {}
         }
-        prev_wanted = want;
-        want = operand_follows(want, prev, &t.token);
+        if !want && word(Some(&t.token), &["AND", "OR"]) {
+            (left_plain, plain) = (plain, true);
+        } else if !want && stack.is_empty() && word(Some(&t.token), &["WHERE", "HAVING", "ON"]) {
+            plain = true;
+        } else {
+            plain = plain && is_plain_expr(want, prev_wanted, &words, i);
+        }
+        let before_wanted = std::mem::replace(&mut prev_wanted, want);
+        // `OPERATOR(…)` は閉じた後に項が来る。
+        want = closed_operator
+            || operand_follows(
+                want,
+                before_wanted,
+                &words,
+                i,
+                stack.last().map(|(kind, ..)| kind),
+            );
     }
     Ok(())
 }

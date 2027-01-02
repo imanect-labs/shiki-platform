@@ -209,6 +209,26 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{word}");
         assert!(t.elapsed().as_millis() < 500, "{word}: {:?}", t.elapsed());
     }
+    // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
+    for d in [20usize, 30, 31, 40, 200] {
+        let sql = format!(
+            "SELECT title FROM orders WHERE {}amount = 1{}",
+            "NOT (".repeat(d),
+            ")".repeat(d)
+        );
+        let t = Instant::now();
+        let r = parse(&sql, &l);
+        assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
+        if d > 32 {
+            assert_eq!(r.unwrap_err().limit.unwrap().name, "max_ast_depth");
+        }
+    }
+}
+
+#[test]
+fn and_or_read_as_function_names_are_limited_before_parsing() {
+    use std::time::Instant;
+    let l = QueryLimits::default();
     // AND / OR も、項が来る所では関数の名前なので、関数の入れ子として拒否する。
     for head in [
         "",
@@ -222,6 +242,18 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         "o.or OR ",
         "title BETWEEN 1 AND ",
         "1 * ",
+        "1 AT TIME ZONE ",
+        "title LIKE ANY ",
+        "title NOT ILIKE ANY ",
+        "1 OPERATOR(pg_catalog.+) ",
+        "1 IS DISTINCT FROM ",
+        "1 IS NOT DISTINCT FROM ",
+        "title SIMILAR TO ",
+        "title NOT SIMILAR TO ",
+        "title NOT LIKE ",
+        "title NOT BETWEEN 1 AND ",
+        "1 ! LIKE ",
+        "'a' COLLATE \"C\" || ",
     ] {
         for op in ["AND", "OR", "and"] {
             for (inner, close) in [("amount", ")"), ("amount amount", ")"), ("amount", "")] {
@@ -245,6 +277,8 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
     for clause in [
         "SELECT AND (OR (1)) FROM orders",
         "SELECT DISTINCT AND (OR (1)) FROM orders",
+        "SELECT COUNT(DISTINCT AND (1)) FROM orders",
+        "SELECT title FROM orders UNION ALL SELECT AND (OR (1)) FROM orders",
         "SELECT title, AND (OR (1)) FROM orders",
         "SELECT title FROM orders GROUP BY AND (OR (1))",
         "SELECT title FROM orders GROUP BY title HAVING AND (OR (1))",
@@ -254,6 +288,12 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         let e = parse(clause, &l).unwrap_err();
         assert!(e.message.contains("関数の入れ子"), "{clause}: {e:?}");
     }
+}
+
+#[test]
+fn and_or_operators_nest_up_to_the_depth_limit() {
+    use std::time::Instant;
+    let l = QueryLimits::default();
     // 演算子の右の括弧は、深さの上限まで入れ子にできる。
     for op in ["AND", "OR"] {
         let nest = |n: usize| {
@@ -285,6 +325,16 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         "(title = 'x') IS TRUE",
         "amount = and",
         "amount = o.or",
+        // 予約語などと同じ名前の、引用符の無い列。
+        "1 = distinct",
+        "distinct = 1",
+        "(distinct = 1)",
+        "1 = zone",
+        "1 = o.zone",
+        "1 = operator",
+        "1 = time",
+        "1 = similar",
+        "title NOT LIKE 'x'",
         "\"and\" = 1",
     ] {
         for op in ["AND", "OR"] {
@@ -297,19 +347,29 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
             assert!(r.is_ok(), "{left} {op}: {:?}", r.err());
         }
     }
-    // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
-    for d in [20usize, 30, 31, 40, 200] {
-        let sql = format!(
-            "SELECT title FROM orders WHERE {}amount = 1{}",
-            "NOT (".repeat(d),
-            ")".repeat(d)
-        );
+    // 知らない構文の後と、`NOT AND(…)` とも読める列の後は、少なめの段数で拒否する。
+    for (left, max) in [
+        ("amount ! = 1", MAX_RESERVED_DEPTH),
+        ("title COLLATE \"C\" = 'x'", MAX_RESERVED_DEPTH),
+        ("title RLIKE NULL", MAX_RESERVED_DEPTH),
+        ("o.case NOT IN (1)", MAX_RESERVED_DEPTH),
+        ("NOT like = 1", MAX_RESERVED_DEPTH),
+        ("1 = o.not", MAX_RESERVED_DEPTH / 2),
+        ("1 = o.case", MAX_RESERVED_DEPTH / 2),
+        ("1 = o.interval", MAX_RESERVED_DEPTH / 2),
+    ] {
+        let nest = |n: usize| {
+            format!(
+                "SELECT title FROM orders o WHERE {}amount = 1{}",
+                format!("{left} AND (").repeat(n),
+                ")".repeat(n)
+            )
+        };
         let t = Instant::now();
-        let r = parse(&sql, &l);
-        assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
-        if d > 32 {
-            assert_eq!(r.unwrap_err().limit.unwrap().name, "max_ast_depth");
-        }
+        let r = parse(&nest(max), &l);
+        assert!(r.err().is_none_or(|e| e.limit.is_none()), "{left}");
+        assert_eq!(limit(&nest(max + 1), &l), "max_ast_depth", "{left}");
+        assert!(t.elapsed().as_millis() < 500, "{left}: {:?}", t.elapsed());
     }
 }
 
