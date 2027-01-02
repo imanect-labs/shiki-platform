@@ -7,19 +7,22 @@
 //! 列挙していない構文・関数は通らない（IR 変換自体が唯一の壁なので）。
 //!
 //! 入口の資源上限（§16.1.1）: 長さ（パーサへ渡す前）→ トークン数・リテラル数（字句解析の後・AST を作る前）→
-//! 入れ子の深さ（パーサの再帰上限と、写した条件木の深さ）→ ノード数・リテラル数（写した後）。
+//! 入れ子の深さ（字句の段階・パーサの再帰上限・条件木を写す途中）→ ノード数・リテラル数（写しながら）。
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
     JoinConstraint, JoinOperator, LimitClause, OrderByKind, Query, SelectFlavor, SelectItem,
-    SetExpr, Spanned, Statement, TableFactor, UnaryOperator, Value,
+    SelectItemQualifiedWildcardKind, SetExpr, TableFactor, UnaryOperator, Value,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
 use super::ast::{Agg, BExpr, Cmp, Item, JoinAst, Lit, Loc, Operand, OrdTarget, Select, TableRef};
-use super::names::{col_of, ident_text, is_predicate, join_on, object_name, snippet, strip};
+use super::names::{
+    at, at_name, at_query, at_table, col_of, ident_text, is_predicate, join_on, object_name,
+    snippet, strip,
+};
 use crate::query::ir::Metric;
 use crate::query::limits::{charge, QueryLimits};
 use crate::query::reject::{QueryRejection, RejectCode, SqlLocation};
@@ -34,10 +37,6 @@ pub(crate) fn loc(l: Location) -> Loc {
         line: l.line,
         column: l.column,
     })
-}
-
-pub(crate) fn at<T: Spanned>(n: &T) -> Loc {
-    loc(n.span().start)
 }
 
 pub(crate) fn unsupported(what: impl Into<String>, l: Loc) -> QueryRejection {
@@ -112,42 +111,16 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     super::lex::nesting(&tokens, l)?;
     // 入れ子は字句の段階で上限内に収めてあるので、パーサの再帰上限には余裕を持たせる（上限付近で
     // 投機的解析が再帰上限に当たって後戻りを繰り返すと指数時間になる）。
-    let stmts = Parser::new(&dialect)
+    let mut parser = Parser::new(&dialect)
         .with_recursion_limit(l.max_ast_depth * 8 + 64)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()
-        .map_err(|e| match e {
-            ParserError::RecursionLimitExceeded => l.depth(),
-            ParserError::TokenizerError(m) | ParserError::ParserError(m) => syntax(&m),
-        })?;
-    let [stmt] = stmts.as_slice() else {
-        return Err(unsupported(
-            "1 回に受け付ける文は SELECT 1 つだけです",
-            None,
-        ));
-    };
-    let Statement::Query(q) = stmt else {
-        return Err(unsupported(
-            "SELECT 文だけを受け付けます（INSERT / UPDATE / DELETE / DDL などは使えません）",
-            at(stmt),
-        ));
-    };
+        .with_tokens_with_locations(tokens);
+    let q = select_query(&mut parser, l)?;
     let mut c = Conv {
         l,
         nodes: 0,
         literals: 0,
     };
-    let sel = c.query(q)?;
-    let depth = sel
-        .filter
-        .iter()
-        .chain(sel.having.iter())
-        .map(depth_of)
-        .max()
-        .unwrap_or(0);
-    if depth > l.max_ast_depth {
-        return Err(l.depth());
-    }
+    let sel = c.query(&q)?;
     if c.nodes > l.max_ast_nodes {
         return Err(l.nodes());
     }
@@ -157,15 +130,108 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     Ok(sel)
 }
 
-/// 条件木の深さ（同じ演算子の連鎖は 1 段・括弧は数えない）。
-fn depth_of(e: &BExpr) -> usize {
-    match e {
-        BExpr::And(v) | BExpr::Or(v) => 1 + v.iter().map(depth_of).max().unwrap_or(0),
-        BExpr::Not(x) | BExpr::Unknown { inner: x, .. } | BExpr::Truth { inner: x, .. } => {
-            1 + depth_of(x)
+/// 読み取り以外の文の拒否。
+pub(crate) fn read_only(l: Loc) -> QueryRejection {
+    unsupported(
+        "SELECT 文だけを受け付けます（INSERT / UPDATE / DELETE / DDL などは使えません）",
+        l,
+    )
+}
+
+/// `SELECT` のほかの文の始まりの語（構文の誤りと区別して、使えない文だと伝える）。
+const OTHER_STATEMENTS: &[&str] = &[
+    "ALTER",
+    "ANALYZE",
+    "BEGIN",
+    "CALL",
+    "COMMENT",
+    "COMMIT",
+    "COPY",
+    "CREATE",
+    "DEALLOCATE",
+    "DECLARE",
+    "DELETE",
+    "DESC",
+    "DESCRIBE",
+    "DROP",
+    "EXECUTE",
+    "EXPLAIN",
+    "FETCH",
+    "GRANT",
+    "INSERT",
+    "LISTEN",
+    "LOCK",
+    "MERGE",
+    "NOTIFY",
+    "PREPARE",
+    "RESET",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "SET",
+    "SHOW",
+    "START",
+    "TRUNCATE",
+    "UPDATE",
+    "USE",
+    "VACUUM",
+];
+
+/// ちょうど 1 文の `SELECT` を読む（ほかの文は、始まりの語で断る）。
+fn select_query(parser: &mut Parser<'_>, l: &QueryLimits) -> R<Box<Query>> {
+    let read = |e| match e {
+        ParserError::RecursionLimitExceeded => l.depth(),
+        ParserError::TokenizerError(m) | ParserError::ParserError(m) => syntax(&m),
+    };
+    let one = || unsupported("1 回に受け付ける文は SELECT 1 つだけです", None);
+    while parser.consume_token(&Token::SemiColon) {}
+    let first = parser.peek_token();
+    match &first.token {
+        Token::EOF => return Err(one()),
+        Token::LParen => {}
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("SELECT") => {}
+        // 部分集合の外なので、中身を解析せずに断る。
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("VALUES") => {
+            return Err(unsupported(
+                "SELECT 以外の問い合わせ（VALUES など）は使えません",
+                loc(first.span.start),
+            ))
         }
-        _ => 1,
+        Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("WITH") => {
+            return Err(unsupported(
+                "WITH（CTE）は使えません",
+                loc(first.span.start),
+            ))
+        }
+        Token::Word(w)
+            if w.quote_style.is_none()
+                && OTHER_STATEMENTS
+                    .iter()
+                    .any(|k| w.value.eq_ignore_ascii_case(k)) =>
+        {
+            return Err(read_only(loc(first.span.start)));
+        }
+        _ => {
+            return Err(parser
+                .expected::<Box<Query>>("an SQL statement", first)
+                .map_or_else(read, |_| one()))
+        }
     }
+    let q = parser.parse_query().map_err(read)?;
+    let mut ended = false;
+    while parser.consume_token(&Token::SemiColon) {
+        ended = true;
+    }
+    let rest = parser.peek_token();
+    if rest.token == Token::EOF {
+        return Ok(q);
+    }
+    if ended {
+        return Err(one());
+    }
+    Err(parser
+        .expected::<Box<Query>>("end of statement", rest)
+        .map_or_else(read, |_| one()))
 }
 
 /// AST の写し（ノード数・リテラル数を数える）。
@@ -188,7 +254,7 @@ impl Conv<'_> {
     #[allow(clippy::too_many_lines)] // 句ごとの許可・拒否を 1 か所に並べて漏れを見つけやすくする。
     fn query(&mut self, q: &Query) -> R<Select> {
         if q.with.is_some() {
-            return Err(unsupported("WITH（CTE）は使えません", at(q)));
+            return Err(unsupported("WITH（CTE）は使えません", at_query(q)));
         }
         if q.fetch.is_some()
             || !q.locks.is_empty()
@@ -199,7 +265,7 @@ impl Conv<'_> {
         {
             return Err(unsupported(
                 "FETCH / FOR UPDATE / SETTINGS などは使えません",
-                at(q),
+                at_query(q),
             ));
         }
         let sel = match q.body.as_ref() {
@@ -207,21 +273,19 @@ impl Conv<'_> {
             SetExpr::SetOperation { .. } => {
                 return Err(unsupported(
                     "UNION / INTERSECT / EXCEPT は使えません",
-                    at(q.body.as_ref()),
+                    at_query(q),
                 ))
             }
-            SetExpr::Query(_) => {
-                return Err(unsupported("副問い合わせは使えません", at(q.body.as_ref())))
-            }
+            SetExpr::Query(_) => return Err(unsupported("副問い合わせは使えません", at_query(q))),
             _ => {
                 return Err(unsupported(
                     "SELECT 以外の問い合わせ（VALUES など）は使えません",
-                    at(q.body.as_ref()),
+                    at_query(q),
                 ))
             }
         };
         if sel.distinct.is_some() {
-            return Err(unsupported("DISTINCT は使えません", at(sel.as_ref()))
+            return Err(unsupported("DISTINCT は使えません", at_query(q))
                 .hint("重複を除くには GROUP BY を使ってください"));
         }
         if sel.top.is_some()
@@ -242,7 +306,7 @@ impl Conv<'_> {
         {
             return Err(unsupported(
                 "この SELECT の書き方（TOP / INTO / WINDOW / QUALIFY / 方言の拡張など）は使えません",
-                at(sel.as_ref()),
+                at_query(q),
             ));
         }
         let [from] = sel.from.as_slice() else {
@@ -252,7 +316,7 @@ impl Conv<'_> {
                 } else {
                     "FROM に並べられるテーブルは 1 つです（結合は JOIN … ON で書いてください）"
                 },
-                at(sel.as_ref()),
+                at_query(q),
             ));
         };
         let from_ref = self.table(&from.relation)?;
@@ -271,20 +335,20 @@ impl Conv<'_> {
                         RejectCode::InvalidJoin,
                         "JOIN には ON（宣言済みリンク列の等値 1 個）が要ります",
                     )
-                    .at(at(&j.relation))
+                    .at(at_table(&j.relation))
                     .hint("例: JOIN customers c ON o.customer = c._id"))
                 }
                 _ => {
                     return Err(unsupported(
                         "使える結合は INNER JOIN（JOIN）だけです（LEFT / RIGHT / FULL / CROSS / NATURAL / USING は使えません）",
-                        at(&j.relation),
+                        at_table(&j.relation),
                     ))
                 }
             };
             let table = self.table(&j.relation)?;
             let (left, right) = join_on(on)?;
             joins.push(JoinAst {
-                loc: at(&j.relation),
+                loc: at_table(&j.relation),
                 table,
                 left,
                 right,
@@ -297,13 +361,21 @@ impl Conv<'_> {
                 SelectItem::UnnamedExpr(e) => (e, None),
                 SelectItem::ExprWithAlias { expr, alias } => (expr, Some(ident_text(alias))),
                 SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => {
+                    let l = match it {
+                        SelectItem::Wildcard(w) => loc(w.wildcard_token.0.span.start),
+                        SelectItem::QualifiedWildcard(
+                            SelectItemQualifiedWildcardKind::ObjectName(n),
+                            _,
+                        ) => at_name(n),
+                        _ => None,
+                    };
                     return Err(unsupported(
                         "SELECT * は使えません（返す列を明示してください）",
-                        at(it),
-                    ))
+                        l,
+                    ));
                 }
-                SelectItem::ExprWithAliases { .. } => {
-                    return Err(unsupported("この射影は使えません", at(it)))
+                SelectItem::ExprWithAliases { expr, .. } => {
+                    return Err(unsupported("この射影は使えません", at(expr)))
                 }
             };
             items.push(match strip(e) {
@@ -322,7 +394,7 @@ impl Conv<'_> {
         }
         let filter = match &sel.selection {
             None => None,
-            Some(e) => Some(self.bexpr(e, false)?),
+            Some(e) => Some(self.bexpr(e, false, 1)?),
         };
         let group_by = match &sel.group_by {
             GroupByExpr::Expressions(v, mods) if mods.is_empty() => {
@@ -333,11 +405,17 @@ impl Conv<'_> {
                 }
                 out
             }
-            other => return Err(unsupported("この GROUP BY は使えません", at(other))),
+            GroupByExpr::Expressions(v, _) => {
+                return Err(unsupported(
+                    "この GROUP BY は使えません",
+                    v.first().and_then(at),
+                ))
+            }
+            GroupByExpr::All(_) => return Err(unsupported("この GROUP BY は使えません", None)),
         };
         let having = match &sel.having {
             None => None,
-            Some(e) => Some(self.bexpr(e, true)?),
+            Some(e) => Some(self.bexpr(e, true, 1)?),
         };
         let mut order_by = Vec::new();
         if let Some(ob) = &q.order_by {
@@ -387,12 +465,12 @@ impl Conv<'_> {
                 limit_by,
             }) => {
                 if offset.is_some() {
-                    return Err(unsupported("OFFSET は使えません", at(q)).hint(
+                    return Err(unsupported("OFFSET は使えません", at_query(q)).hint(
                         "続きは応答の next_cursor を使って読んでください（keyset ページング）",
                     ));
                 }
                 if !limit_by.is_empty() {
-                    return Err(unsupported("LIMIT BY は使えません", at(q)));
+                    return Err(unsupported("LIMIT BY は使えません", at_query(q)));
                 }
                 match limit {
                     None => None,
@@ -418,7 +496,7 @@ impl Conv<'_> {
                 }
             }
             Some(LimitClause::OffsetCommaLimit { .. }) => {
-                return Err(unsupported("OFFSET は使えません", at(q))
+                return Err(unsupported("OFFSET は使えません", at_query(q))
                     .hint("続きは応答の next_cursor を使って読んでください（keyset ページング）"))
             }
         };
@@ -451,7 +529,7 @@ impl Conv<'_> {
         else {
             return Err(unsupported(
                 "FROM / JOIN に書けるのはテーブル名だけです（副問い合わせ・関数・LATERAL は使えません）",
-                at(t),
+                at_table(t),
             ));
         };
         if args.is_some()
@@ -463,14 +541,17 @@ impl Conv<'_> {
             || sample.is_some()
             || !index_hints.is_empty()
         {
-            return Err(unsupported("このテーブル参照の書き方は使えません", at(t)));
+            return Err(unsupported(
+                "このテーブル参照の書き方は使えません",
+                at_table(t),
+            ));
         }
         let (n, quoted) = object_name(name)?;
         let alias = match alias {
             None => None,
             Some(a) => {
                 if !a.columns.is_empty() {
-                    return Err(unsupported("列の別名リストは使えません", at(t)));
+                    return Err(unsupported("列の別名リストは使えません", at_table(t)));
                 }
                 Some(ident_text(&a.name))
             }
@@ -479,7 +560,7 @@ impl Conv<'_> {
             name: n,
             quoted,
             alias,
-            loc: at(t),
+            loc: at_table(t),
         })
     }
 
@@ -622,8 +703,12 @@ impl Conv<'_> {
     }
 
     /// 条件式（`aggs` は HAVING＝集計関数を項に許す）。AND / OR の連鎖は平坦にする（再帰しない）。
+    /// `depth` はこの式の段（最上位が 1。同じ演算子の連鎖は 1 段・括弧は数えない）。
     #[allow(clippy::too_many_lines)] // 受け付ける式の種類を 1 か所に並べる（allowlist の見通し）。
-    fn bexpr(&mut self, e: &Expr, aggs: bool) -> R<BExpr> {
+    fn bexpr(&mut self, e: &Expr, aggs: bool, depth: usize) -> R<BExpr> {
+        if depth > self.l.max_ast_depth {
+            return Err(self.l.depth());
+        }
         self.node()?;
         let e = strip(e);
         Ok(match e {
@@ -640,7 +725,7 @@ impl Conv<'_> {
                             stack.push(right);
                             stack.push(left);
                         }
-                        other => kids.push(self.bexpr(other, aggs)?),
+                        other => kids.push(self.bexpr(other, aggs, depth + 1)?),
                     }
                 }
                 if *op == BinaryOperator::And {
@@ -674,12 +759,12 @@ impl Conv<'_> {
             Expr::UnaryOp {
                 op: UnaryOperator::Not,
                 expr,
-            } => BExpr::Not(Box::new(self.bexpr(expr, aggs)?)),
+            } => BExpr::Not(Box::new(self.bexpr(expr, aggs, depth + 1)?)),
             Expr::IsNull(x) | Expr::IsNotNull(x) => {
                 let negated = matches!(e, Expr::IsNotNull(_));
                 if is_predicate(x) {
                     BExpr::Unknown {
-                        inner: Box::new(self.bexpr(x, aggs)?),
+                        inner: Box::new(self.bexpr(x, aggs, depth + 1)?),
                         negated,
                     }
                 } else {
@@ -691,7 +776,7 @@ impl Conv<'_> {
             }
             Expr::IsTrue(x) | Expr::IsNotTrue(x) | Expr::IsFalse(x) | Expr::IsNotFalse(x) => {
                 BExpr::Truth {
-                    inner: Box::new(self.bexpr(x, aggs)?),
+                    inner: Box::new(self.bexpr(x, aggs, depth + 1)?),
                     value: matches!(e, Expr::IsTrue(_) | Expr::IsNotTrue(_)),
                     negated: matches!(e, Expr::IsNotTrue(_) | Expr::IsNotFalse(_)),
                 }

@@ -8,14 +8,27 @@
 //!    （`read_csv(` 等）を拒否する。実行系の最終防壁はランナーの `enable_external_access=false`
 //!    だが、そこへ届く前に拒否して多層化する。
 //!
+//! 構文解析の前に、SQL の長さ・語数・入れ子の深さが上限（[`MAX_SQL_BYTES`]・[`MAX_SQL_TOKENS`]・[`MAX_SQL_DEPTH`]）に
+//! 収まるかを確かめる。値は構造化データの SQL の上限（`data` クレートの `query::limits`・data-platform §16.1.1）と同じ。
+//!
 //! ランナー側テーブル名は常に `data`。ユーザーは `SELECT ... FROM data ...` を書く。
 //!
 //! 検証は api の側（`tabular::sql_guard::validate_read_only` が [`SqlRejected`] を `TabularError::SqlRejected` に
 //! 写す）で行い、ランナーは SQL が読む表の名前（[`table_names`]）だけを使う（GAP-95）。
 
-use sqlparser::ast::Statement;
+use std::ops::ControlFlow;
+
+use sqlparser::ast::{Query, Select, Statement, Visit, Visitor};
 use sqlparser::dialect::GenericDialect;
-use sqlparser::parser::Parser;
+use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+
+/// SQL の長さの上限（受け取った文字列のバイト数）。
+pub const MAX_SQL_BYTES: usize = 64 * 1024;
+/// SQL の語数の上限（空白と注釈は数えない）。
+pub const MAX_SQL_TOKENS: usize = 4_096;
+/// SQL の入れ子の深さの上限（括弧の入れ子）。
+pub const MAX_SQL_DEPTH: usize = 32;
 
 /// SQL が読み取り専用の決まりに合わない理由（利用者向けの文言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +41,39 @@ impl std::fmt::Display for SqlRejected {
 }
 
 impl std::error::Error for SqlRejected {}
+
+/// 入れ子を少なめに抑える構文の深さの上限（[`HEAVY_WORDS`]）。
+const MAX_HEAVY_DEPTH: usize = 10;
+
+/// 直後の括弧の入れ子を [`MAX_HEAVY_DEPTH`] までにする語（型の構築・型変換など。普通の SQL では深くならない）。
+const HEAVY_WORDS: &[&str] = &[
+    "ARRAY",
+    "CAST",
+    "CEIL",
+    "CONVERT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "EXTRACT",
+    "FLOOR",
+    "INTERVAL",
+    "LOCALTIME",
+    "LOCALTIMESTAMP",
+    "LOWCARDINALITY",
+    "MAP",
+    "NESTED",
+    "NOT",
+    "NULLABLE",
+    "OVERLAY",
+    "POSITION",
+    "SAFE_CAST",
+    "STRUCT",
+    "SUBSTR",
+    "SUBSTRING",
+    "TRY_CAST",
+    "TRY_CONVERT",
+    "TUPLE",
+];
 
 /// FS/ネットワークに到達し得る DuckDB 関数など（小文字・`(` を付けて呼び出し形のみ照合）。
 /// 列名 `load` 等の誤検知を避けるため、必ず開き括弧を伴う呼び出しパターンで判定する。
@@ -51,25 +97,233 @@ const DANGEROUS_FNS: &[&str] = &[
     "read_parquet_mr",
 ];
 
-/// 検証済み読み取り専用 SQL であることを確認する（違反は [`SqlRejected`]）。
-pub fn validate_read_only(sql: &str) -> Result<(), SqlRejected> {
+/// 更新の文を断るときの文言。
+const READ_ONLY: &str = "SELECT（読み取り）のみ実行できます";
+
+/// 解析した問い合わせのどこにも、更新の文・書き込み先（`INTO`）・行のロック（`FOR UPDATE` など）が無いこと。
+struct ReadOnly;
+
+impl Visitor for ReadOnly {
+    type Break = ();
+
+    fn pre_visit_statement(&mut self, _: &Statement) -> ControlFlow<()> {
+        ControlFlow::Break(())
+    }
+
+    fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+        if q.locks.is_empty() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    fn pre_visit_select(&mut self, s: &Select) -> ControlFlow<()> {
+        if s.into.is_none() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
+/// 上限を確かめてから、ちょうど 1 文の読み取り（`Query`）として構文解析する。
+fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
+    if sql.len() > MAX_SQL_BYTES {
+        return Err(SqlRejected(format!(
+            "SQL が長すぎます（{}KB まで）。条件や列を減らすか、問い合わせを分けてください",
+            MAX_SQL_BYTES / 1024
+        )));
+    }
     let trimmed = sql.trim();
     if trimmed.is_empty() {
         return Err(SqlRejected("空の SQL です".into()));
     }
-    // 1) 構文レベル: ちょうど 1 文の Query（SELECT/WITH/VALUES）のみ。
-    let statements = Parser::parse_sql(&GenericDialect {}, trimmed)
-        .map_err(|e| SqlRejected(format!("解析に失敗: {e}")))?;
-    if statements.len() != 1 {
+    let unreadable = |e: ParserError| SqlRejected(format!("解析に失敗: {e}"));
+    let dialect = GenericDialect {};
+    let tokens = Tokenizer::new(&dialect, trimmed)
+        .tokenize_with_location()
+        .map_err(|e| unreadable(e.into()))?;
+    check_tokens(&tokens)?;
+
+    // 読み取りの文だけを解析する（ほかの文は、始まりの語で断る）。
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
+    while parser.consume_token(&Token::SemiColon) {}
+    let reads = match &parser.peek_token_ref().token {
+        Token::LParen => true,
+        Token::Word(w) => ["SELECT", "WITH", "VALUES", "FROM"]
+            .iter()
+            .any(|k| w.quote_style.is_none() && w.value.eq_ignore_ascii_case(k)),
+        _ => false,
+    };
+    if !reads {
+        return Err(SqlRejected(READ_ONLY.into()));
+    }
+    let query = parser.parse_query().map_err(unreadable)?;
+    let mut ended = false;
+    while parser.consume_token(&Token::SemiColon) {
+        ended = true;
+    }
+    if parser.peek_token_ref().token == Token::EOF {
+        return match Visit::visit(&query, &mut ReadOnly) {
+            ControlFlow::Break(()) => Err(SqlRejected(READ_ONLY.into())),
+            ControlFlow::Continue(()) => Ok(query),
+        };
+    }
+    if ended {
         return Err(SqlRejected(
             "複数文は実行できません（単一の SELECT のみ）".into(),
         ));
     }
-    if !matches!(statements[0], Statement::Query(_)) {
-        return Err(SqlRejected("SELECT（読み取り）のみ実行できます".into()));
+    let rest = parser.peek_token();
+    Err(parser
+        .expected::<()>("end of statement", rest)
+        .map_or_else(unreadable, |()| SqlRejected("解析に失敗".into())))
+}
+
+/// 引用符の無い語が `words` のどれかか（大文字小文字は区別しない）。
+fn is_word(t: Option<&Token>, words: &[&str]) -> bool {
+    matches!(t, Some(Token::Word(w)) if w.quote_style.is_none()
+        && words.iter().any(|k| w.value.eq_ignore_ascii_case(k)))
+}
+
+/// `<` で書く型の入れ子の深さの上限。
+const MAX_TYPE_DEPTH: usize = 16;
+
+/// 型の入れ子（`ARRAY<…>` / `STRUCT<…>`）。`<` は比較にも使うので、型の続きになり得る所だけを数える。
+#[derive(Default)]
+struct TypeDepth {
+    /// 開いている `<` ごとに、項目を並べられる型（`STRUCT`）か。
+    open: Vec<bool>,
+    /// いちばん内側の括弧を開いたときの `open` の長さ。
+    base: usize,
+    /// 開いている括弧ごとの、括弧の外の `base`。
+    outer: Vec<usize>,
+}
+
+impl TypeDepth {
+    /// `i` 番目の語まで読んだときの深さ。
+    fn step(&mut self, words: &[&Token], i: usize) -> usize {
+        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+        let opens = |t: Option<&Token>| matches!(t, Some(Token::Lt | Token::LParen | Token::Comma));
+        match words[i] {
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                self.outer.push(self.base);
+                self.base = self.open.len();
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                self.open.truncate(self.base);
+                self.base = self.outer.pop().unwrap_or_default();
+            }
+            // `別名.array < 値` は列の比較。
+            Token::Lt
+                if is_word(back(1), &["ARRAY", "STRUCT"]) && back(2) != Some(&Token::Period) =>
+            {
+                // 直前が型の中（`<`・`(`・`,` か、その後の項目の名前）でなければ、新しい型の始まり。
+                let nested = opens(back(2))
+                    || back(2) == Some(&Token::Colon)
+                    || (matches!(back(2), Some(Token::Word(_))) && opens(back(3)));
+                if !nested {
+                    self.open.truncate(self.base);
+                }
+                self.open.push(is_word(back(1), &["STRUCT"]));
+            }
+            // 型を並べられるのは `STRUCT` の中だけ（`array < a, array < b` は比較の並び）。
+            Token::Comma => {
+                while self.open.len() > self.base && self.open.last() == Some(&false) {
+                    self.open.pop();
+                }
+            }
+            Token::Gt => self.close(1),
+            Token::ShiftRight => self.close(2),
+            // 値や演算子は型の中に来ない。
+            Token::Number(..)
+            | Token::SingleQuotedString(_)
+            | Token::Eq
+            | Token::Neq
+            | Token::Plus
+            | Token::Minus
+            | Token::Mul
+            | Token::Div => self.open.truncate(self.base),
+            _ => {}
+        }
+        self.open.len()
     }
+
+    fn close(&mut self, n: usize) {
+        let len = self.open.len().saturating_sub(n).max(self.base);
+        self.open.truncate(len);
+    }
+}
+
+/// 語数と入れ子の深さを、構文解析の前に確かめる。
+fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
+    let words: Vec<&Token> = tokens
+        .iter()
+        .map(|t| &t.token)
+        .filter(|t| !matches!(t, Token::Whitespace(_) | Token::EOF))
+        .collect();
+    if words.len() > MAX_SQL_TOKENS {
+        return Err(SqlRejected(format!(
+            "SQL の語数が多すぎます（{MAX_SQL_TOKENS} 語まで）。条件や列を減らすか、問い合わせを分けてください"
+        )));
+    }
+    // 開いている括弧ごとの、括弧の外の `heavy`・`base`・`dots`。
+    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    // `HEAVY_WORDS` の直後の括弧と、`INTERVAL` の値の入れ子の深さ。
+    let mut heavy = 0usize;
+    // いちばん内側の括弧を開いたときの `heavy`。
+    let mut base = 0usize;
+    // `.` でつないだ名前の長さ。
+    let mut dots = 0usize;
+    let mut types = TypeDepth::default();
+    for (i, &t) in words.iter().enumerate() {
+        let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+        let (prev, before) = (back(1), back(2));
+        // `INTERVAL` の値がさらに式のときと、`.` でつないだ名前も段に数える（`別名.interval` は列）。
+        let nests = matches!(t, Token::Plus | Token::Minus | Token::Tilde)
+            || is_word(Some(t), &["INTERVAL"]);
+        if nests && is_word(prev, &["INTERVAL"]) && before != Some(&Token::Period) {
+            heavy += 1;
+        }
+        dots = match (t, prev) {
+            (Token::Period, _) => dots + 1,
+            // `a[1].b` のように、括弧の後にも名前が続く。
+            (Token::LParen | Token::LBracket | Token::LBrace, _) | (_, Some(Token::Period)) => dots,
+            _ => 0,
+        };
+        match t {
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                open.push((heavy, base, dots));
+                heavy += usize::from(is_word(prev, HEAVY_WORDS));
+                base = heavy;
+                dots = 0;
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                (heavy, base, dots) = open.pop().unwrap_or_default();
+            }
+            // 式はカンマをまたがない。
+            Token::Comma => heavy = base,
+            _ => {}
+        }
+        if open.len() > MAX_SQL_DEPTH
+            || types.step(&words, i) > MAX_TYPE_DEPTH
+            || heavy.max(dots) > MAX_HEAVY_DEPTH
+        {
+            return Err(SqlRejected(format!(
+                "SQL の入れ子が深すぎます（括弧は {MAX_SQL_DEPTH} 段、`<` で書く型は {MAX_TYPE_DEPTH} 段、CAST などの入れ子は {MAX_HEAVY_DEPTH} 段まで）。括弧や副問い合わせの入れ子を減らしてください"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 検証済み読み取り専用 SQL であることを確認する（違反は [`SqlRejected`]）。
+pub fn validate_read_only(sql: &str) -> Result<(), SqlRejected> {
+    // 1) 上限と構文レベル: ちょうど 1 文の Query（SELECT/WITH/VALUES）のみ。
+    parse_select(sql)?;
     // 2) 生 SQL レベル: 危険関数の呼び出しを拒否（外部アクセス・実行系の多層防御）。
-    let lower = trimmed.to_lowercase();
+    let lower = sql.to_lowercase();
     for func in DANGEROUS_FNS {
         if contains_call(&lower, func) {
             return Err(SqlRejected(format!(
@@ -110,14 +364,14 @@ fn is_ident_byte(b: u8) -> bool {
 /// SQL が表として読む名前（`FROM`・`JOIN` の位置の名前の最後の部分・小文字）。`main."集計"` は `集計`。
 ///
 /// Excel のシートのうち、SQL が名前で指すものだけを表にするために使う（GAP-84）。`WITH` で付けた名前を指すところも
-/// 入る（同じ名前のシートを多めに読むだけで、足りなくはならない）。読めない SQL は `None`（呼ぶ側は
+/// 入る（同じ名前のシートを多めに読むだけで、足りなくはならない）。読めない SQL と上限を超える SQL は `None`（呼ぶ側は
 /// [`validate_read_only`] を通した SQL を渡す）。
 #[must_use]
 pub fn table_names(sql: &str) -> Option<std::collections::HashSet<String>> {
     use sqlparser::ast::{visit_relations, ObjectNamePart};
-    let statements = Parser::parse_sql(&GenericDialect {}, sql.trim()).ok()?;
+    let query = parse_select(sql).ok()?;
     let mut names = std::collections::HashSet::new();
-    let _ = visit_relations(&statements, |name| {
+    let _ = visit_relations(&query, |name| {
         if let Some(ident) = name.0.last().and_then(ObjectNamePart::as_ident) {
             names.insert(ident.value.to_lowercase());
         }
@@ -148,6 +402,34 @@ mod tests {
             "ALTER TABLE data ADD COLUMN b int",
         ] {
             assert!(validate_read_only(sql).is_err(), "should reject: {sql}");
+        }
+    }
+
+    #[test]
+    fn rejects_writes_inside_a_query() {
+        for sql in [
+            "WITH a AS (SELECT 1) INSERT INTO data SELECT * FROM a",
+            "WITH a AS (SELECT 1) UPDATE data SET x = 1",
+            "WITH a AS (SELECT 1) DELETE FROM data",
+            "WITH a AS (DELETE FROM data) SELECT * FROM a",
+            "WITH a AS (UPDATE data SET x = 1) SELECT * FROM a",
+            "(INSERT INTO data VALUES (1))",
+            "SELECT * FROM (UPDATE data SET x = 1) t",
+            "SELECT * INTO x FROM data",
+            "SELECT * FROM (SELECT * FROM data FOR UPDATE) t",
+        ] {
+            assert!(validate_read_only(sql).is_err(), "{sql}");
+            assert!(table_names(sql).is_none(), "{sql}");
+        }
+        for sql in [
+            "SELECT delete FROM data",
+            "SELECT a, (update AT TIME ZONE set) FROM data",
+            "SELECT sum(a) delete FROM data",
+            "SELECT trim(delete FROM b), (update), (update AND a) FROM data",
+            "WITH a AS (SELECT 1 AS x) SELECT sum(x) update, x set FROM a GROUP BY x",
+        ] {
+            let r = validate_read_only(sql);
+            assert!(r.is_ok(), "{sql}: {r:?}");
         }
     }
 
@@ -202,6 +484,201 @@ mod tests {
         );
         // 読めない SQL は None。
         assert!(table_names("SELECT \"閉じない").is_none());
+    }
+
+    /// 語数が `total` 以下で最大になるまで、`head` の後に `unit` を並べる。
+    fn chain(head: &str, unit: &str, total: usize) -> String {
+        let words = |s: &str| {
+            Tokenizer::new(&GenericDialect {}, s)
+                .tokenize()
+                .unwrap()
+                .iter()
+                .filter(|t| !matches!(t, Token::Whitespace(_)))
+                .count()
+        };
+        let one = words(&format!("{head}{unit}")) - words(head);
+        format!("{head}{}", unit.repeat((total - words(head)) / one))
+    }
+
+    #[test]
+    fn length_limit_is_inclusive() {
+        let fill = |n: usize| {
+            let (head, tail) = ("SELECT '", "'");
+            format!("{head}{}{tail}", "x".repeat(n - head.len() - tail.len()))
+        };
+        assert!(validate_read_only(&fill(MAX_SQL_BYTES)).is_ok());
+        // 前後の空白も数える（受け取った文字列をそのままランナーに渡すため）。
+        assert!(validate_read_only(&format!(" {}\n", fill(MAX_SQL_BYTES - 2))).is_ok());
+        assert!(validate_read_only(&format!(" {}\n", fill(MAX_SQL_BYTES - 1))).is_err());
+        let over = fill(MAX_SQL_BYTES + 1);
+        let e = validate_read_only(&over).unwrap_err();
+        assert!(e.0.starts_with("SQL が長すぎます（64KB まで）"), "{e}");
+        assert!(table_names(&over).is_none());
+    }
+
+    #[test]
+    fn word_limit_is_inclusive_and_precedes_parsing() {
+        let columns = |n: usize| format!("SELECT a{}", ",a".repeat((n - 2) / 2));
+        assert!(validate_read_only(&columns(MAX_SQL_TOKENS)).is_ok());
+        let over = columns(MAX_SQL_TOKENS + 2);
+        let e = validate_read_only(&over).unwrap_err();
+        assert!(
+            e.0.starts_with("SQL の語数が多すぎます（4096 語まで）"),
+            "{e}"
+        );
+        assert!(table_names(&over).is_none());
+        // SQL として読めない入力でも、構文の誤りより先に上限で断る。
+        let e = validate_read_only(&", ".repeat(MAX_SQL_TOKENS + 1)).unwrap_err();
+        assert!(e.0.starts_with("SQL の語数が多すぎます"), "{e}");
+    }
+
+    #[test]
+    fn depth_limit_is_inclusive() {
+        let too_deep = |sql: &str| {
+            validate_read_only(sql).is_err_and(|e| e.0.starts_with("SQL の入れ子が深すぎます"))
+        };
+        for (open, close) in [("(", ")"), ("[", "]"), ("f(", ")")] {
+            let nest = |n: usize| format!("SELECT {}1{}", open.repeat(n), close.repeat(n));
+            let r = validate_read_only(&nest(MAX_SQL_DEPTH));
+            assert!(r.is_ok(), "{open}: {r:?}");
+            assert!(too_deep(&nest(MAX_SQL_DEPTH + 1)), "{open}");
+        }
+        for word in ["CAST", "try_cast", "Array", "NULLABLE", "NOT "] {
+            let nest = |n: usize| {
+                format!(
+                    "SELECT {}1{}",
+                    format!("{word}(").repeat(n),
+                    " AS int)".repeat(n)
+                )
+            };
+            assert!(!too_deep(&nest(MAX_HEAVY_DEPTH)), "{word}");
+            assert!(too_deep(&nest(MAX_HEAVY_DEPTH + 1)), "{word}");
+        }
+        // `not` という列で終わる CASE も、並べただけなら通る。
+        for joint in [", ", " || ", " OR "] {
+            let sql = ["CASE WHEN a = 1 THEN 1 ELSE d.not END"; MAX_HEAVY_DEPTH + 1].join(joint);
+            let sql = format!("SELECT {sql} FROM data d");
+            assert!(validate_read_only(&sql).is_ok(), "{joint}");
+            assert!(table_names(&sql).is_some(), "{joint}");
+        }
+        // CASE は、並べても入れ子にしても段に数えない。
+        let nested = format!(
+            "SELECT {}0{} FROM data",
+            "CASE WHEN a = 1 THEN 'x' ELSE ".repeat(MAX_HEAVY_DEPTH + 1),
+            " END".repeat(MAX_HEAVY_DEPTH + 1)
+        );
+        assert!(validate_read_only(&nested).is_ok());
+        // 並べるだけなら入れ子に数えない。
+        let flat = vec!["CASE WHEN a = 1 THEN 1 ELSE 0 END"; MAX_SQL_DEPTH * 2].join(" + ");
+        let r = validate_read_only(&format!("SELECT {flat}, SUM({flat}) FROM data"));
+        assert!(r.is_ok(), "{r:?}");
+        for last in [
+            "E'x'",
+            "$$x$$",
+            "status IS DISTINCT FROM name",
+            "a IN (1)",
+            "d.end",
+            "a IS DISTINCT FROM between",
+            "like",
+            "b = xor",
+            "ilike",
+            "year",
+            "b = year",
+            "b >= name",
+            "b AND NOT year",
+            "d.name",
+            "b::INTEGER",
+            "\"x y\"",
+            "INTERVAL '1' DAY",
+        ] {
+            let case = format!("CASE WHEN a = 1 THEN 1 ELSE {last} END");
+            for joint in [", ", " || ", " OR "] {
+                let sql = format!(
+                    "SELECT {} FROM data d",
+                    vec![case.as_str(); MAX_SQL_DEPTH * 2].join(joint)
+                );
+                let r = validate_read_only(&sql);
+                assert!(r.is_ok(), "{last} {joint}: {r:?}");
+            }
+        }
+        let columns = vec!["CAST(a AS int)"; MAX_SQL_DEPTH * 2].join(", ");
+        assert!(validate_read_only(&format!("SELECT {columns} FROM data")).is_ok());
+        let types = |n: usize| {
+            format!(
+                "SELECT CAST(a AS {}int{}) FROM data",
+                "ARRAY<".repeat(n),
+                ">".repeat(n)
+            )
+        };
+        let compared =
+            vec!["d.array < 10 OR array < 10 OR (array < b) OR array > 1"; MAX_SQL_DEPTH * 2]
+                .join(" OR ");
+        let r = validate_read_only(&format!("SELECT a FROM data d WHERE {compared}"));
+        assert!(r.is_ok(), "{r:?}");
+        let r = validate_read_only(&format!(
+            "SELECT {} FROM data",
+            vec!["CAST(a AS STRUCT<x INT, y ARRAY<INT>>)"; MAX_SQL_DEPTH * 2].join(", ")
+        ));
+        assert!(r.is_ok(), "{r:?}");
+        assert!(!too_deep(&types(MAX_TYPE_DEPTH)));
+        assert!(too_deep(&types(MAX_TYPE_DEPTH + 1)));
+        // `array` という列の比較は、括弧の上限いっぱいでも、引数に並べても通る。
+        for sql in [
+            format!(
+                "SELECT {}array < 1{} FROM data",
+                "(".repeat(MAX_SQL_DEPTH),
+                ")".repeat(MAX_SQL_DEPTH)
+            ),
+            format!(
+                "SELECT list_value({}) FROM data",
+                vec!["array < b"; MAX_SQL_DEPTH * 2].join(", ")
+            ),
+        ] {
+            let r = validate_read_only(&sql);
+            assert!(r.is_ok(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn intervals_and_dotted_names_are_accepted() {
+        let days = vec!["a + INTERVAL '1' DAY"; MAX_SQL_DEPTH * 2].join(", ");
+        for sql in [
+            format!("SELECT {days} FROM data"),
+            "SELECT INTERVAL (a) DAY, d.a, main.data.a FROM main.data d".into(),
+        ] {
+            let r = validate_read_only(&sql);
+            assert!(r.is_ok(), "{r:?}");
+        }
+        let cols = vec!["d.interval, d.case, \"interval\", \"case\""; MAX_SQL_DEPTH * 2].join(", ");
+        assert!(validate_read_only(&format!("SELECT {cols} FROM data d")).is_ok());
+        for unit in ["INTERVAL ", "INTERVAL - ", "a.", "a[1]."] {
+            let sql = format!("SELECT {}a FROM data", unit.repeat(MAX_HEAVY_DEPTH + 2));
+            let e = validate_read_only(&sql).unwrap_err();
+            assert!(e.0.starts_with("SQL の入れ子が深すぎます"), "{unit}: {e}");
+        }
+    }
+
+    #[test]
+    fn expressions_at_the_word_limit_are_accepted() {
+        for unit in [
+            "+1",
+            "||a",
+            "::int",
+            " AND a",
+            " OR a",
+            " AND NOT a",
+            " IS NULL",
+            " IS NOT NULL",
+            " IS TRUE",
+            " IN (1)",
+            " BETWEEN 1 AND 2",
+            " LIKE 'x'",
+        ] {
+            let sql = chain("SELECT 1 FROM data WHERE a", unit, MAX_SQL_TOKENS);
+            let r = validate_read_only(&sql);
+            assert!(r.is_ok(), "{unit}: {r:?}");
+            assert!(table_names(&sql).unwrap().contains("data"), "{unit}");
+        }
     }
 
     #[test]
