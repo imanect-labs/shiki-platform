@@ -713,7 +713,8 @@ fn seq_scans_on(plan: &Value, prefix: &str) -> usize {
 /// O3（Task 15.12・query-optimizer.md §6.4・§9.1）の計画の形:
 /// - 交差駆動は等値 2 つの値索引を読んで `record_int` で突き合わせる（SetOp・ハッシュ結合なし）
 /// - バッチ駆動の一括検査（`record_int = ANY($ids)`）は、配列長 1 / 100 / 上限（1,000）×
-///   個別プラン・汎用プランのいずれでも索引の点検索（Seq Scan なし）で、1 パーティションに枝刈りされる
+///   個別プラン・汎用プランのいずれでも索引から読み（Seq Scan なし）、1 パーティションに枝刈りされる。
+///   `record_int` が `Index Cond` に入ること（点検索）は確かめていない（値の範囲を読んで後から絞る計画も通る）
 #[tokio::test]
 async fn o3_plan_shapes_are_point_lookups() {
     let Some(pool) = setup().await else { return };
@@ -810,7 +811,7 @@ async fn o3_plan_shapes_are_point_lookups() {
         assert_eq!(
             seq_scans_on(&plan, "data_index"),
             0,
-            "配列長 {len}: 一括検査は索引の点検索: {plan}"
+            "配列長 {len}: 一括検査は索引から読む: {plan}"
         );
         for plan in [&plan, &explain_bitmap(&pool, &st).await] {
             assert!(
