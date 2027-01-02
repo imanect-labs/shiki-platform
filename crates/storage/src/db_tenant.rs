@@ -98,6 +98,21 @@ pub async fn begin_tenant_tx(pool: &PgPool, tenant: &TenantId) -> Result<TenantT
     })
 }
 
+/// [`set_tenant`] の、トランザクションを開いた接続を受け取る版（他のクレートが開いたトランザクションに、
+/// テナントの表の操作を足すとき・トランザクション限り）。
+///
+/// # Errors
+///
+/// 問い合わせの失敗。
+pub async fn set_tenant_on(conn: &mut PgConnection, tenant: &TenantId) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_catalog.set_config($1, $2, true)")
+        .bind(TENANT_SETTING)
+        .bind(tenant.as_str())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// すでに開いているトランザクションにテナント文脈を設定する。
 ///
 /// 自前で `begin` した処理を移すとき用。トランザクションの外では効かないので、型で
@@ -193,3 +208,22 @@ pub async fn begin_cross_tenant_tx(
     tracing::debug!(purpose, "テナント横断のトランザクションを開いた");
     Ok(CrossTenantTx { tx, purpose })
 }
+
+/// テナント撤去と直列化する（撤去ガードの共有ロックをこのトランザクションの終わりまで持つ）。
+///
+/// 撤去が列挙してから消すまでの間に、ほかのクレートがテナントの行や OpenFGA のタプルを新しく作ると
+/// 取りこぼして孤児になる。作る側はトランザクションの最初にこれを呼び、撤去中・撤去済みなら作らない。
+/// 撤去の完了を待たずにすぐ返す（接続を握ったまま待たない）。
+///
+/// # Errors
+///
+/// 撤去中・撤去済みのテナントなら [`crate::StorageError::NotFound`]。DB の失敗はそのまま返す。
+pub async fn protect_tenant_lifecycle(
+    conn: &mut PgConnection,
+    tenant: &TenantId,
+) -> Result<(), crate::StorageError> {
+    crate::blob_storage::BlobStorage::protect_lifecycle_on(conn, tenant).await
+}
+
+// [`protect_tenant_lifecycle`] のセッション版は [`crate::session_lock::SessionLock::protect_tenant_lifecycle`]
+// （接続をガードに持たせ、外せない・中断された接続をプールへ戻さない）。

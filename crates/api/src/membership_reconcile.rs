@@ -126,6 +126,8 @@ pub struct ReconcileDeps {
     pub directory: Arc<DirectoryStore>,
     /// 部署を外したら構造化データの購読へ知らせる（ログインの同期と同じ）。
     pub data: Arc<data::DataStore>,
+    /// 組織の member を外したら、職員間メッセージの購読へ知らせる（構成されていれば）。
+    pub messaging: Option<Arc<messaging::MessagingService>>,
     /// Keycloak の管理 API（上限時間つきのクライアント）。
     pub http: reqwest::Client,
     pub auth: AuthConfig,
@@ -481,6 +483,12 @@ async fn reconcile_user(
     let user_org = org_of_groups(&groups, tenant_id, layout);
     let keep = org_member::orgs_kept_by_reconcile(&groups, tenant_id, layout);
     let revoked_orgs = org_member::revoke_stale(authz, &audit, &subject, &ns, &orgs, &keep).await;
+    // 組織を外れた人のメッセージの購読を、読み取り許可の TTL を待たずに閉じさせる。
+    if let Some(m) = &deps.messaging {
+        for org in &revoked_orgs {
+            m.notify_left_org(&tenant, org, &entry.user_id).await;
+        }
+    }
     let stale_roles = if stale_roles.is_empty() {
         Vec::new()
     } else {

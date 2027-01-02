@@ -157,6 +157,7 @@ async fn users_with_unusable_ids_are_counted_and_skipped_without_reading_anythin
         .connect_lazy("postgres://postgres@127.0.0.1:1/none")
         .unwrap();
     let deps = ReconcileDeps {
+        messaging: None,
         db: db.clone(),
         authz: Arc::clone(&authz),
         directory: Arc::new(DirectoryStore::new(db.clone())),

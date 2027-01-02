@@ -278,16 +278,22 @@ pub async fn count_tenant_rows(
     tables: &[String],
     tenant_id: &str,
 ) -> Result<Vec<(String, i64)>, StorageError> {
+    // 対象テナントの文脈（RLS）を設定したトランザクションで数える。実行ロール（NOBYPASSRLS）が文脈なしで数えると、
+    // 強制 RLS の表（メッセージなど）が 0 行に見え、移行の事前検査がそのテナントを通してしまう。
+    let tenant = authz::TenantId::parse(tenant_id.to_string())
+        .map_err(|_| StorageError::Invalid(format!("tenant_id が不正です: {tenant_id}")))?;
+    let mut tx = crate::db_tenant::begin_tenant_tx(pool, &tenant).await?;
     let mut counts = Vec::with_capacity(tables.len());
     for table in tables {
         let n: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*) FROM public.{table} WHERE tenant_id = $1"
         ))
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
         counts.push((table.clone(), n));
     }
+    tx.commit().await?;
     Ok(counts)
 }
 

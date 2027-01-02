@@ -81,9 +81,9 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "ammonia"
-version = "4.2.7"
+version = "4.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
+checksum = "31d30c5f6bff153d139047bcfc412b8e37a2d1430153f5bcf4d09994889bc143"
 dependencies = [
  "cssparser 0.38.0",
  "html5ever 0.40.1",
@@ -5286,6 +5286,7 @@ dependencies = [
  "shiki-gui",
  "shiki-http-trace",
  "shiki-llm-gateway",
+ "shiki-messaging",
  "shiki-office",
  "shiki-rag",
  "shiki-sandbox-client",
@@ -5742,6 +5743,32 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "shiki-messaging"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "redis",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "shiki-authz",
+ "shiki-chat",
+ "shiki-sandbox-client",
+ "shiki-storage",
+ "shiki-testenv",
+ "shiki-web-access",
+ "shiki-yui",
+ "sqlx",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "utoipa",
  "uuid",
 ]
 
