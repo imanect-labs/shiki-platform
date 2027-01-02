@@ -16,6 +16,7 @@
   timings        main の全量 run の結果から、shard の割り当てに使う所要時間の表（ci/test-timings.json）を作り直す。
 
 select は、E2E と coverage を shard に分ける matrix（e2e_matrix・coverage_matrix）も出す（scripts/ci_shards.py）。
+--light は、develop 宛ての PR の軽い検査（認可・テナント越境のほかの結合テスト・カバレッジ・E2E を回さない）。全量は main へまとめる PR で回す。
 
 依存は標準ライブラリのみ（changes ジョブに Rust ツールチェーンを入れない）。Cargo.toml は tomllib で読む。
 ロジックの検査は scripts/test_ci_select.py（quality ジョブで回す）。
@@ -318,7 +319,30 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
     # 脅威テストは 1 回の `cargo llvm-cov --workspace --test …` で回す（パッケージごとに起動すると
     # 依存のフィーチャ集合が変わって計装ビルドがやり直しになる）。テスト名は workspace 内で一意。
     out["always_run_tests"] = " ".join(f"--test {t}" for _, t in ALWAYS_RUN)
+    out["light_tests"] = " ".join(f"--test {t}" for _, t in LIGHT_IT)
     return out
+
+
+# 軽い検査（develop 宛ての PR と develop への push）で回さないジョブ。結合テストの環境・release ビルド・ブラウザが要る重いもので、
+# develop を main へまとめる PR（全量）で回す。ci.yml の各ジョブの if と同じ（scripts/test_ci_select.py が突き合わせる）。
+HEAVY_JOBS = ("build-server", "compose-smoke", "web-e2e", "tabular-runner", "sandbox-gvisor", "coverage", "mutants")
+
+# 軽い検査でも、Rust を変えた PR では実物の DB と OpenFGA で回す、認可とテナント越境のテスト（ci.yml の authz-it ジョブ）。
+# 常に回す脅威テストに、テナントの分離（RLS・越境の拒否）を持つ storage の結合テストを足したもの。
+LIGHT_IT = (*ALWAYS_RUN, ("shiki-storage", "storage_it"), ("shiki-storage", "rls_it"), ("shiki-storage", "version_storage_it"))
+
+
+def lighten(sel: dict) -> dict:
+    """選んだ結果を軽い検査にする。compose（build-server・smoke・E2E）は回さない。Rust の変更で回る重いジョブは、
+    ci.yml が light を見て外す（rust は fmt / clippy / 単体テストにも使うので、落とさない）。"""
+    return {**sel, "light": True, "compose": False, "e2e_all": False, "e2e": [], "e2e_args": "", "unmapped": [],
+            "e2e_reasons": ["軽い検査なので、E2E は main へまとめるときに回す"] if sel["compose"] else []}
+
+
+def rust_matrix(sel: dict) -> list[dict]:
+    """rust ジョブの分け方。軽い検査で選んだテストだけを回すときは 2 つ、ほかは 3 つ。"""
+    total = 2 if sel.get("light") and not sel["full"] else 3
+    return [{"partition": i, "total": total} for i in range(1, total + 1)]
 
 
 def select_e2e(members: dict[str, dict], files: list[str], sel: dict, lock_crates: set[str],
@@ -546,6 +570,10 @@ def cmd_select(args: argparse.Namespace) -> int:
     tracked = tracked_files(root)
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked)
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
+    sel["light"] = False
+    if args.light:
+        sel = lighten(sel)
+    sel["rust_matrix"] = rust_matrix(sel)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
     sel["desktop"] = desktop
@@ -554,12 +582,12 @@ def cmd_select(args: argparse.Namespace) -> int:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "desktop", "nextest_filter", "cargo_packages",
-                             "always_run_tests", "e2e_args")},
+        {k: sel[k] for k in ("full", "light", "rust", "web", "python", "compose", "deps", "desktop", "nextest_filter", "cargo_packages",
+                             "always_run_tests", "light_tests", "e2e_args")},
     )
     # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
     write_outputs(args.github_output, {k: json.dumps(sel[k], ensure_ascii=False, separators=(",", ":"))
-                                       for k in ("e2e_matrix", "coverage_matrix")})
+                                       for k in ("rust_matrix", "e2e_matrix", "coverage_matrix")})
     if args.json:
         Path(args.json).write_text(json.dumps(sel, ensure_ascii=False, indent=1), encoding="utf-8")
     if args.github_output:
@@ -571,13 +599,15 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
+            fh.write(f"- 軽い検査だけ（develop）: {sel['light']}\n")
             for key in ("rust", "web", "python", "compose", "deps", "desktop"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
             for reason in sel["reasons"][:20]:
                 fh.write(f"- {reason}\n")
-            fh.write(f"- coverage の shard: {len(sel['coverage_matrix'])}\n")
+            if not sel["light"]:
+                fh.write(f"- coverage の shard: {len(sel['coverage_matrix'])}\n")
             if sel["compose"]:
                 spec_list = "全部" if sel["e2e_all"] else f"{len(sel['e2e'])} 本: {', '.join(sel['e2e'])}"
                 fh.write(f"\n#### E2E（{ci_scenarios.TABLE}）\n\n- 回す spec: {spec_list}\n")
@@ -624,6 +654,9 @@ def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:
     for key in ALWAYS_RUN:
         if key not in tests:
             errors.append(f"ALWAYS_RUN のテストが無い: {key[0]} の tests/{key[1]}.rs（改名・削除したら ALWAYS_RUN も直す）")
+    for key in LIGHT_IT[len(ALWAYS_RUN):]:
+        if key not in tests:
+            errors.append(f"LIGHT_IT のテストが無い: {key[0]} の tests/{key[1]}.rs（改名・削除したら LIGHT_IT も直す）")
     for key in ALWAYS_RUN_EXEMPT:
         if key not in tests:
             errors.append(f"ALWAYS_RUN_EXEMPT のテストが無い: {key[0]} の tests/{key[1]}.rs")
@@ -1077,6 +1110,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
+    p.add_argument("--light", action="store_true",
+                   help="軽い検査だけにする（develop 宛ての PR・develop への push）。認可・テナント越境のほかの結合テスト・カバレッジ・E2E は回さない")
     p.add_argument("--root", default=".")
     p.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
     p.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"))
