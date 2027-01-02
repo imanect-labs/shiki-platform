@@ -73,8 +73,8 @@ fn to_api_error(err: tabular::TabularError) -> ApiError {
         TE::Forbidden | TE::Authz(_) => ApiError::Forbidden,
         TE::NotFound(_) => ApiError::NotFound,
         TE::Storage(e) => ApiError::from(e),
-        // SQL の誤りと、追加のテーブルの指定の誤り（JOIN・#1059）は、文言をそのまま返す 400。
-        TE::SqlRejected(m) | TE::InvalidTables(m) => ApiError::BadRequest(m),
+        // 追加のテーブルの指定の誤り（JOIN・#1059）。
+        TE::InvalidTables(m) => ApiError::BadRequest(m),
         // 編集の誤り（元の文字コードで書けない文字など）と、文字コードを決められない・文章でない CSV、読めない Excel、
         // CSV の編集・保存に渡した Excel は、文言つきの構造化 400（画面がそのまま出す・GAP-45・D-17）。
         TE::InvalidPatch(m) | TE::NotText(m) | TE::Unsupported(m) => ApiError::invalid_input(&m),
@@ -86,9 +86,9 @@ fn to_api_error(err: tabular::TabularError) -> ApiError {
             "current_rev": current,
         })),
         TE::Runner(m) => ApiError::Internal(format!("tabular runner: {m}")),
-        // ユーザー SQL の実行失敗は 400 で理由（DuckDB のエラー文）をそのまま返す。
+        // SQL の検査での拒否（上限の値と直し方を含む）と、実行の失敗（DuckDB のエラー文）は、400 で理由をそのまま返す。
         // `BadRequest` は body が {status,title} に潰れるため、詳細を保つ構造化 400 を使う。
-        TE::QueryFailed(m) => ApiError::UnprocessableJson(serde_json::json!({
+        TE::SqlRejected(m) | TE::QueryFailed(m) => ApiError::UnprocessableJson(serde_json::json!({
             "status": 400,
             "title": m,
         })),

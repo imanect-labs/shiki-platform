@@ -1,0 +1,6 @@
+# clip-japanese-base 用。配布元のコードが transformers 5 系で動かないので、環境を分ける。
+numpy==2.5.5
+pillow==13.0.0
+sentencepiece==0.2.3
+timm==1.0.32
+transformers==4.48.3

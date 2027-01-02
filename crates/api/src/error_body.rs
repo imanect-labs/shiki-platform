@@ -397,6 +397,65 @@ impl InvalidRunInputBody {
     }
 }
 
+/// 報告を断る理由のうち、画面が見分けるもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BugReportErrorCode {
+    /// 本文が要る種別だが、組織の設定で本文の共有が禁止されている（403）。
+    ContentSharingDisabled,
+    /// 本文が要る種別だが、本文の共有に本人が同意していない（400。未指定を含む）。
+    ConsentRequired,
+    /// 本文が要る種別だが、利用者が何も書いていない（400）。
+    ContentRequired,
+    /// その他の入力の誤り（400）。
+    InvalidInput,
+}
+
+/// 報告の作成・更新・提出の 400・403 の本文。`code` と `message` は理由を見せてよいときだけ入る
+/// （権限が無いだけの 403 などには無い）。`message` は利用者に見せてよい日本語。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BugReportErrorBody {
+    pub status: u16,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<BugReportErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl BugReportErrorBody {
+    pub fn new(code: BugReportErrorCode) -> Self {
+        let (status, title, message) = match code {
+            BugReportErrorCode::ContentSharingDisabled => (
+                403,
+                "Forbidden",
+                "組織の設定で、書いた内容を送れないため、「機能の要望」は受け付けられません。",
+            ),
+            BugReportErrorCode::ConsentRequired => (
+                400,
+                "Bad Request",
+                "「機能の要望」は、書いた内容の共有に同意しないと送れません。",
+            ),
+            BugReportErrorCode::ContentRequired => (
+                400,
+                "Bad Request",
+                "「機能の要望」は、欲しい機能を書かないと送れません。",
+            ),
+            BugReportErrorCode::InvalidInput => (
+                400,
+                "Bad Request",
+                "入力内容を確認してください。URL・HTML・添付は送れません",
+            ),
+        };
+        BugReportErrorBody {
+            status,
+            title: title.into(),
+            code: Some(code),
+            message: Some(message.into()),
+        }
+    }
+}
+
 /// 型を JSON 本文へ（直列化に失敗しない型だけを渡す）。
 pub(crate) fn to_body<T: Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or_else(|_| serde_json::json!({}))
