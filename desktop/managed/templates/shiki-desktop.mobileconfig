@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Shiki Desktop の構成プロファイルの見本。端末管理ツールから配る。
+  使うときは、値を組織の決まりに直し、指定しない項目は消し、2 つの PayloadUUID と PayloadIdentifier を作り直す。
+-->
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>com.example.shiki-desktop</string>
+  <key>PayloadUUID</key>
+  <string>00000000-0000-0000-0000-000000000001</string>
+  <key>PayloadDisplayName</key>
+  <string>Shiki Desktop</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>app.imanect.shiki.desktop</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.example.shiki-desktop.settings</string>
+      <key>PayloadUUID</key>
+      <string>00000000-0000-0000-0000-000000000002</string>
+      <key>ServerAddress</key>
+      <string>https://shiki.example.com</string>
+      <key>AllowConnect</key>
+      <true/>
+      <key>AllowSync</key>
+      <true/>
+      <key>AllowImport</key>
+      <true/>
+      <key>AllowOnDemand</key>
+      <true/>
+      <key>AllowExternalLaunchers</key>
+      <true/>
+      <key>AllowBrowserOperation</key>
+      <false/>
+      <key>AllowCodeExecution</key>
+      <false/>
+      <key>AutoUpdate</key>
+      <true/>
+      <key>ClosedNetwork</key>
+      <false/>
+    </dict>
+  </array>
+</dict>
+</plist>

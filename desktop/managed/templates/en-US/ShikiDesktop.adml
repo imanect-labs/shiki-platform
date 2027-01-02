@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <displayName>Shiki Desktop</displayName>
+  <description>Settings for Shiki Desktop</description>
+  <resources>
+    <stringTable>
+      <string id="ShikiDesktop">Shiki Desktop</string>
+      <string id="SUPPORTED_ShikiDesktop">Windows with Shiki Desktop</string>
+      <string id="ServerAddress">Server address</string>
+      <string id="ServerAddress_Explain">Address of the Shiki server (https://). Users cannot change it. If it is not a usable address, the app connects nowhere.</string>
+      <string id="AllowConnect">Allow Connect</string>
+      <string id="AllowConnect_Explain">Lets the AI and the user read and write files in a folder that stays on the PC. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowSync">Allow synchronisation</string>
+      <string id="AllowSync_Explain">Keeps the same content in a Drive folder and a folder on the PC. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowImport">Allow capture</string>
+      <string id="AllowImport_Explain">Passes a screen region or the selected text to a conversation when the user asks for it. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowOnDemand">Allow on-demand files</string>
+      <string id="AllowOnDemand_Explain">Shows the whole Drive as an ordinary folder in File Explorer. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowExternalLaunchers">Allow external launchers</string>
+      <string id="AllowExternalLaunchers_Explain">Lets other launchers and the context menu call Shiki. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowBrowserOperation">Allow browser operation</string>
+      <string id="AllowBrowserOperation_Explain">Lets the AI read and operate a browser tab that the user hands over. Enabled or not configured: each user chooses whether to use it. Disabled: it cannot be used.</string>
+      <string id="AllowCodeExecution">Allow code execution</string>
+      <string id="AllowCodeExecution_Explain">Runs commands in an isolated environment on the PC. Enabled: it runs only after the user turns it on. Not configured: it runs only if the server permits it and the user turns it on. Disabled: it cannot be used.</string>
+      <string id="AutoUpdate">Automatic updates</string>
+      <string id="AutoUpdate_Explain">Enabled: updates automatically and users cannot turn it off. Disabled: the app never checks for updates (the administrator distributes them). Not configured: each user chooses.</string>
+      <string id="ClosedNetwork">Closed network</string>
+      <string id="ClosedNetwork_Explain">Enabled: the app does not check for or download updates. Use it on a closed network.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="ServerAddress">
+        <textBox refId="ServerAddress">
+          <label>Address</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>
