@@ -55,7 +55,7 @@ const SWEEP_ACTOR: &str = "system:share-link-departed-sweep";
 /// テナントを横断するトランザクションの目的（`application_name` に載る）。
 const SWEEP_PURPOSE: &str = "share-link-departed";
 /// 監査の metadata の理由。
-pub(super) const REASON: &str = "left_organization";
+const REASON: &str = "left_organization";
 /// 1 人の片付けで同時に進めるノードの数（1 つにつき DB の接続を 1 本使う）。
 const NODE_CONCURRENCY: usize = 4;
 /// 続けて失敗したら、掃除ならその回を止め、1 人の片付けなら届くかを確かめる数（OpenFGA や DB に届かないときに 1 ページ分の失敗を重ねない）。
@@ -528,6 +528,17 @@ impl StorageService {
         sqlx::query(
             "DELETE FROM node_share_link_grant \
              WHERE tenant_id = $1 AND user_id = $2 AND link_id = ANY($3) AND revoked_at IS NULL",
+        )
+        .bind(ctx.tenant_id())
+        .bind(user_id)
+        .bind(&links)
+        .execute(&mut *tx)
+        .await?;
+        // owner が後から個別取消したときのために、消した行を控える（`share_link_grant::insert_denied_grant`）。
+        sqlx::query(
+            "INSERT INTO node_share_link_released (tenant_id, link_id, user_id) \
+             SELECT $1, link_id, $2 FROM unnest($3::uuid[]) AS link_id \
+             ON CONFLICT DO NOTHING",
         )
         .bind(ctx.tenant_id())
         .bind(user_id)

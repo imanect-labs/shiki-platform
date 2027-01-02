@@ -326,6 +326,18 @@ impl Env {
         .unwrap()
     }
 
+    /// 片付けが控えた行の数。
+    async fn released(&self, link: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM node_share_link_released WHERE tenant_id = $1 AND link_id = $2",
+        )
+        .bind(TENANT)
+        .bind(link)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn can_read(&self, c: &AuthContext, node: Uuid) -> bool {
         self.fga
             .check(
@@ -844,6 +856,16 @@ async fn owner_revocation_after_the_cleanup_is_durable() {
     assert_eq!(env.rows(&bob, doc).await, (0, 0));
     env.redeem(&carol, &link).await.unwrap();
 
+    // 片付けの監査の行が保持期間で消えた後でも、取消は効く。
+    let purged = sqlx::query(
+        "DELETE FROM audit_log WHERE tenant_id = $1 AND metadata->>'reason' = 'left_organization'",
+    )
+    .bind(TENANT)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(purged.rows_affected(), 1);
+
     for _ in 0..2 {
         env.service
             .revoke_share_link_grant(&owner, link.link_id, "bob", None)
@@ -857,6 +879,16 @@ async fn owner_revocation_after_the_cleanup_is_durable() {
         Err(StorageError::Forbidden)
     ));
     assert!(!env.can_read(&bob, doc).await);
+
+    // 控えは、リンクを失効すると消える（有効な付与が残っていないリンクでも）。
+    env.leave(&carol).await;
+    assert_eq!(env.clean(&carol).await.unwrap().revoked_nodes, 1);
+    assert_eq!(env.released(link.link_id).await, 2);
+    env.service
+        .revoke_share_link(&owner, link.link_id, None)
+        .await
+        .unwrap();
+    assert_eq!(env.released(link.link_id).await, 0);
 }
 
 /// 途中で失敗しても、外し終えた分の行は残さない。via_link になる前の版の解錠の行は、残して知らせる。

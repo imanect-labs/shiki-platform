@@ -35,3 +35,20 @@ alter table org_member_join force row level security;
 create policy shiki_tenant_isolation on org_member_join
     using ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()))
     with check ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()));
+
+-- 片付けが台帳の行を消した (リンク, 人)。owner が後からその人を個別取消したときに、取消済みの行を作るかを決める。
+--
+-- 片付けと同じトランザクションで書き、リンクの失効（期限を含む）・ノードの完全削除・テナントの撤去で消す。監査の行は
+-- 保持期間で消えるので、判定に使わない。
+create table node_share_link_released (
+    tenant_id text not null,
+    link_id   uuid not null,
+    user_id   text not null,
+    primary key (tenant_id, link_id, user_id)
+);
+
+alter table node_share_link_released enable row level security;
+alter table node_share_link_released force row level security;
+create policy shiki_tenant_isolation on node_share_link_released
+    using ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()))
+    with check ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()));

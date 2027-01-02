@@ -396,6 +396,16 @@ impl StorageService {
             .execute(&mut *conn)
             .await?;
         sqlx::query(
+            "DELETE FROM node_share_link_released WHERE tenant_id = $1 AND link_id IN \
+               (SELECT link_id FROM node_share_link \
+                WHERE tenant_id = $1 AND org = $2 AND node_id = ANY($3))",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(ids)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
             "DELETE FROM node_share_link WHERE tenant_id = $1 AND org = $2 AND node_id = ANY($3)",
         )
         .bind(ctx.tenant_id())

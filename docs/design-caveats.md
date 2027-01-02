@@ -869,7 +869,7 @@ skillex 境界（§4.1.1, PIT-26〜29。2026-09-29 に共有プレーン廃止�
   （`member_checked_at`）を、member を付ける側は入った時刻（`org_member_join`・member でないと確かめる直前の時刻）を残し、
   入った時刻より前に確かめた行を片付ける。**member のタプルを書く経路は、必ず
   `StorageService::prepare_joining` を先に通す** ⑤owner の個別取消は、
-  片付けが行を消した人（監査の記録で確かめる）にも、取消済みの行を作る（durable のまま）⑥明示共有（viewer/editor）には触れない ⑦監査は
+  片付けが行を消した人（`node_share_link_released` に控える・リンクの失効まで残す）にも、取消済みの行を作る（durable のまま）⑥明示共有（viewer/editor）には触れない ⑦監査は
   `node.share_link.grant.revoke` に、システムを主体として残す（`reason: left_organization`・`tuple_revoked`・外した後も読めるかの
   `still_viewer`）。
 - **中断**: タプルを外す前に「外し始めた」印（`release_started_at`）を、つないでいるストアの識別子（`release_store`）つきで

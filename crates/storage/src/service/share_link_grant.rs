@@ -183,6 +183,12 @@ impl StorageService {
         tenant_id: &str,
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
+        // 片付けが控えた行は、リンクが恒久失効したら要らない（live grant が無くても消す）。
+        sqlx::query("DELETE FROM node_share_link_released WHERE tenant_id = $1 AND link_id = $2")
+            .bind(tenant_id)
+            .bind(link_id)
+            .execute(&mut **tx)
+            .await?;
         // 剥奪候補: このリンクの live grant（既に個別取消済みの行はタプルを手放しているので対象外）。
         let targets: Vec<(String, String)> = sqlx::query_as(
             "SELECT user_id, role FROM node_share_link_grant \
@@ -317,7 +323,7 @@ impl StorageService {
 
 /// 片付け（`share_link_departed`）が行を消した人に、取消済みの台帳の行を作る（作ったら、その role）。
 ///
-/// 片付けが消したかは、同じトランザクションで残した監査の行で確かめる（解錠したことの無い人には作らない）。行が
+/// 片付けが消したかは、片付けが控えた行（`node_share_link_released`）で確かめる（解錠したことの無い人には作らない）。行が
 /// すでにあるか、リンクが有効でなければ `None`。
 async fn insert_denied_grant(
     conn: &mut sqlx::PgConnection,
@@ -334,13 +340,8 @@ async fn insert_denied_grant(
          WHERE link_id = $1 AND tenant_id = $3 AND org = $4 \
            AND password_hash IS NOT NULL \
            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) \
-           AND EXISTS (SELECT 1 FROM audit_log a \
-             WHERE a.tenant_id = $3 AND a.org = $4 \
-               AND a.object_type = node_share_link.kind \
-               AND a.object_id = node_share_link.node_id::text \
-               AND a.action = $5 AND a.metadata ->> 'reason' = $6 \
-               AND a.metadata ->> 'user_id' = $2 \
-               AND a.metadata -> 'link_ids' @> to_jsonb($1::text)) \
+           AND EXISTS (SELECT 1 FROM node_share_link_released r \
+             WHERE r.tenant_id = $3 AND r.link_id = $1 AND r.user_id = $2) \
          ON CONFLICT (link_id, user_id) DO NOTHING \
          RETURNING role",
     )
@@ -348,8 +349,6 @@ async fn insert_denied_grant(
     .bind(user_id)
     .bind(ctx.tenant_id())
     .bind(ctx.org())
-    .bind(AuditAction::NodeShareLinkGrantRevoke.as_str())
-    .bind(super::share_link_departed::REASON)
     .fetch_optional(conn)
     .await?)
 }

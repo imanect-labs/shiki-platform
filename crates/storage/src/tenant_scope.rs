@@ -79,6 +79,7 @@ pub const RETENANT_SIDECAR_COMPLETE: &[&str] = &[
     // 共有リンク台帳は node タプルに従属し、独自の FGA オブジェクトを持たない。
     "node_share_link",
     "node_share_link_grant",
+    "node_share_link_released",
     // 直接の共有の写しも node タプルに従属する。subject はテナント名を含まないので、行の付け替えだけで足りる。
     "node_direct_share",
     // 組織に入った時刻（共有リンクの付与の片付けが使う）。独自の FGA オブジェクトを持たない。
