@@ -5573,6 +5573,7 @@ dependencies = [
  "shiki-authz",
  "shiki-jobq",
  "shiki-storage",
+ "shiki-tabular-protocol",
  "shiki-testenv",
  "shiki-textenc",
  "sqlparser",

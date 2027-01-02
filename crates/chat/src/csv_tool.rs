@@ -620,6 +620,12 @@ mod tests {
             long.contains("64KB まで") && long.contains("問い合わせを分けてください"),
             "{long}"
         );
+        let steps = tabular::sql_guard::too_complex(tabular::sql_guard::Exceeded::Steps);
+        let steps = denied(&TE::SqlRejected(steps.0)).content;
+        assert!(
+            steps.contains("解析の手数は") && steps.contains("問い合わせを分けてください"),
+            "{steps}"
+        );
         let multi = denied(&TE::SqlRejected("複数文は実行できません".into())).content;
         assert!(
             multi.contains("複数文") && multi.contains("SELECT を 1 文だけ"),

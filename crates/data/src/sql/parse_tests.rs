@@ -75,6 +75,9 @@ fn rejects_outside_the_subset_with_structured_reasons() {
         "SELECT o.* FROM orders o",
         "SELECT title FROM orders LIMIT 10 OFFSET 10",
         "SELECT DISTINCT title FROM orders",
+        // 実行計画の指示の注釈
+        "SELECT /*+ x */ title FROM orders",
+        "SELECT  /* y */  /*+ x */ title FROM orders",
         // 外部結合・カンマ結合・USING
         "SELECT o.title FROM orders o LEFT JOIN customers c ON o.customer = c._id",
         "SELECT o.title FROM orders o, customers c",
@@ -157,6 +160,24 @@ fn each_resource_limit_rejects_with_its_name() {
         many.join(", ")
     );
     assert_eq!(limit(&lits, &l), "max_literals");
+    // MAX_PARSE_STEPS（上限ちょうどは通り、1 つ超えると断る）
+    let sql = format!("SELECT {} FROM orders", vec!["title"; 20].join(", "));
+    let steps = |n: usize| QueryLimits {
+        max_parse_steps: n,
+        ..QueryLimits::default()
+    };
+    let least = (0..=l.max_parse_steps)
+        .find(|n| parse(&sql, &steps(*n)).is_ok())
+        .unwrap();
+    assert!(least >= 20);
+    assert_eq!(limit(&sql, &steps(least - 1)), "max_parse_steps");
+    // 文の後ろが読めない SQL でも、上限の断りが先になる。
+    let broken = format!("{sql} )");
+    assert_eq!(limit(&broken, &steps(least - 1)), "max_parse_steps");
+    assert_eq!(
+        parse(&broken, &steps(least)).unwrap_err().code,
+        RejectCode::SyntaxError
+    );
     // MAX_COMPILE_WORK（予算 1 単位ではどの文も超える・決定的）
     let no_work = QueryLimits {
         max_compile_work: 1,

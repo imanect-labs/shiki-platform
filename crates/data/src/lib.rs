@@ -161,7 +161,7 @@ pub use query::ir::{
 };
 pub use query::limits::{
     QueryLimits, MAX_AST_DEPTH, MAX_AST_NODES, MAX_COMPILE_MS, MAX_COMPILE_WORK, MAX_JOIN_DEPTH,
-    MAX_LITERALS, MAX_SQL_BYTES,
+    MAX_LITERALS, MAX_PARSE_STEPS, MAX_SQL_BYTES,
 };
 #[doc(hidden)]
 pub use query::optimizer_ops::extract_table_shape;

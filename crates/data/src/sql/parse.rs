@@ -7,7 +7,8 @@
 //! 列挙していない構文・関数は通らない（IR 変換自体が唯一の壁なので）。
 //!
 //! 入口の資源上限（§16.1.1）: 長さ（パーサへ渡す前）→ トークン数・リテラル数（字句解析の後・AST を作る前）→
-//! 入れ子の深さ（字句の段階・パーサの再帰上限・条件木を写す途中）→ ノード数・リテラル数（写しながら）。
+//! 解析の手数（[`parse_within`]）・入れ子の深さ（字句の段階・パーサの再帰上限・条件木を写す途中）→
+//! ノード数・リテラル数（写しながら）。
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
@@ -17,6 +18,7 @@ use sqlparser::ast::{
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
+use tabular_protocol::sql_budget::{parse_within, Exceeded};
 
 use super::ast::{Agg, BExpr, Cmp, Item, JoinAst, Lit, Loc, Operand, OrdTarget, Select, TableRef};
 use super::names::{
@@ -77,12 +79,11 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     if sql.len() > l.max_sql_bytes {
         return Err(l.bytes());
     }
-    let dialect = PostgreSqlDialect {};
     // AST を作る前に字句の数で弾く（巨大な IN リスト・横に広い式のメモリを確保させない）。
-    let tokens = Tokenizer::new(&dialect, sql)
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql)
         .tokenize_with_location()
         .map_err(|e| syntax(&e.to_string()))?;
-    // 仕事量: 字句化と、入れ子を検査した後のパーサ（どちらも字句数に線形）。
+    // 仕事量: 字句化と、読み取った語（パーサの手数は `max_parse_steps` で別に抑える）。
     charge(tokens.len().saturating_mul(2));
     let mut n_tokens = 0usize;
     let mut n_literals = 0usize;
@@ -111,10 +112,18 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     super::lex::nesting(&tokens, l)?;
     // 入れ子は字句の段階で上限内に収めてあるので、パーサの再帰上限には余裕を持たせる（上限付近で
     // 投機的解析が再帰上限に当たって後戻りを繰り返すと指数時間になる）。
-    let mut parser = Parser::new(&dialect)
-        .with_recursion_limit(l.max_ast_depth * 8 + 64)
-        .with_tokens_with_locations(tokens);
-    let q = select_query(&mut parser, l)?;
+    let recursion = l.max_ast_depth * 8 + 64;
+    let q = parse_within(
+        PostgreSqlDialect {},
+        l.max_parse_steps,
+        l.max_compile,
+        tokens,
+        |parser| select_query(&mut parser.with_recursion_limit(recursion), l),
+    )
+    .map_err(|over| match over {
+        Exceeded::Steps => l.parse_steps(),
+        Exceeded::Time => l.compile(),
+    })??;
     let mut c = Conv {
         l,
         nodes: 0,

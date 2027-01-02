@@ -11,6 +11,8 @@
 //! 構文解析の前に、SQL の長さ・語数・入れ子の深さが上限（[`MAX_SQL_BYTES`]・[`MAX_SQL_TOKENS`]・[`MAX_SQL_DEPTH`]）に
 //! 収まるかを確かめる。値は構造化データの SQL の上限（`data` クレートの `query::limits`・data-platform §16.1.1）と同じ。
 //!
+//! 構文解析の手数と時間にも上限がある（[`MAX_PARSE_STEPS`]・[`MAX_PARSE_TIME`]・構造化データの SQL と同じ部品）。
+//!
 //! ランナー側テーブル名は常に `data`。ユーザーは `SELECT ... FROM data ...` を書く。
 //!
 //! 検証は api の側（`tabular::sql_guard::validate_read_only` が [`SqlRejected`] を `TabularError::SqlRejected` に
@@ -22,6 +24,8 @@ use sqlparser::ast::{Query, Select, Statement, Visit, Visitor};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+
+use crate::sql_budget::{self, Exceeded, MAX_PARSE_STEPS, MAX_PARSE_TIME};
 
 /// SQL の長さの上限（受け取った文字列のバイト数）。
 pub const MAX_SQL_BYTES: usize = 64 * 1024;
@@ -127,8 +131,30 @@ impl Visitor for ReadOnly {
     }
 }
 
+/// SQL として読めないときの断り。
+fn unreadable(e: &ParserError) -> SqlRejected {
+    SqlRejected(format!("解析に失敗: {e}"))
+}
+
+/// 解析の上限を超えた SQL の断り。
+#[must_use]
+pub fn too_complex(over: Exceeded) -> SqlRejected {
+    let limit = match over {
+        Exceeded::Steps => format!("解析の手数は {MAX_PARSE_STEPS} まで"),
+        Exceeded::Time => format!("解析の時間は {} ミリ秒まで", MAX_PARSE_TIME.as_millis()),
+    };
+    SqlRejected(format!(
+        "SQL が複雑すぎます（{limit}）。式や条件を減らすか、問い合わせを分けてください"
+    ))
+}
+
 /// 上限を確かめてから、ちょうど 1 文の読み取り（`Query`）として構文解析する。
 fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
+    parse_within(sql, MAX_PARSE_STEPS)
+}
+
+/// [`parse_select`] を、解析の手数の上限を指定して行う。
+fn parse_within(sql: &str, max_steps: usize) -> Result<Box<Query>, SqlRejected> {
     if sql.len() > MAX_SQL_BYTES {
         return Err(SqlRejected(format!(
             "SQL が長すぎます（{}KB まで）。条件や列を減らすか、問い合わせを分けてください",
@@ -139,15 +165,23 @@ fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
     if trimmed.is_empty() {
         return Err(SqlRejected("空の SQL です".into()));
     }
-    let unreadable = |e: ParserError| SqlRejected(format!("解析に失敗: {e}"));
-    let dialect = GenericDialect {};
-    let tokens = Tokenizer::new(&dialect, trimmed)
+    let tokens = Tokenizer::new(&GenericDialect {}, trimmed)
         .tokenize_with_location()
-        .map_err(|e| unreadable(e.into()))?;
+        .map_err(|e| unreadable(&e.into()))?;
     check_tokens(&tokens)?;
+    sql_budget::parse_within(
+        GenericDialect {},
+        max_steps,
+        MAX_PARSE_TIME,
+        tokens,
+        read_query,
+    )
+    .unwrap_or_else(|over| Err(too_complex(over)))
+}
 
+/// ちょうど 1 文の読み取りを解析する。
+fn read_query(mut parser: Parser<'_>) -> Result<Box<Query>, SqlRejected> {
     // 読み取りの文だけを解析する（ほかの文は、始まりの語で断る）。
-    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
     while parser.consume_token(&Token::SemiColon) {}
     let reads = match &parser.peek_token_ref().token {
         Token::LParen => true,
@@ -159,7 +193,7 @@ fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
     if !reads {
         return Err(SqlRejected(READ_ONLY.into()));
     }
-    let query = parser.parse_query().map_err(unreadable)?;
+    let query = parser.parse_query().map_err(|e| unreadable(&e))?;
     let mut ended = false;
     while parser.consume_token(&Token::SemiColon) {
         ended = true;
@@ -178,7 +212,7 @@ fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
     let rest = parser.peek_token();
     Err(parser
         .expected::<()>("end of statement", rest)
-        .map_or_else(unreadable, |()| SqlRejected("解析に失敗".into())))
+        .map_or_else(|e| unreadable(&e), |()| SqlRejected("解析に失敗".into())))
 }
 
 /// 引用符の無い語が `words` のどれかか（大文字小文字は区別しない）。
@@ -637,6 +671,32 @@ mod tests {
             let r = validate_read_only(&sql);
             assert!(r.is_ok(), "{r:?}");
         }
+    }
+
+    #[test]
+    fn step_limit_is_inclusive() {
+        let sql = format!("SELECT {} FROM data", vec!["a"; 20].join(", "));
+        let least = (0..=MAX_PARSE_STEPS)
+            .find(|n| parse_within(&sql, *n).is_ok())
+            .unwrap();
+        assert!(least >= 20);
+        assert_eq!(
+            parse_within(&sql, least - 1),
+            Err(too_complex(Exceeded::Steps))
+        );
+        // 文の後ろが読めない SQL でも、上限の断りが先になる。
+        let broken = format!("{sql} )");
+        assert_eq!(
+            parse_within(&broken, least - 1),
+            Err(too_complex(Exceeded::Steps))
+        );
+        let e = parse_within(&broken, least).unwrap_err();
+        assert!(e.0.starts_with("解析に失敗"), "{e}");
+        assert!(too_complex(Exceeded::Steps)
+            .0
+            .contains(&MAX_PARSE_STEPS.to_string()));
+        let time = MAX_PARSE_TIME.as_millis().to_string();
+        assert!(too_complex(Exceeded::Time).0.contains(&time));
     }
 
     #[test]
