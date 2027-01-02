@@ -1,0 +1,4 @@
+{"tag": "clip", "dim": 512, "params": 196682497, "load_s": 3.3, "img_med_s": 0.09, "img_per_s": 11.02, "q_med_ms": 15.8, "rss_gb": 1.27, "nan": false}
+{"tag": "eg2_70", "dim": 768, "params": 438760448, "load_s": 5.4, "img_med_s": 0.567, "img_per_s": 1.58, "q_med_ms": 53.3, "rss_gb": 3.1, "nan": false}
+{"tag": "eg2_140", "dim": 768, "params": 438760448, "load_s": 5.4, "img_med_s": 1.209, "img_per_s": 0.71, "q_med_ms": 44.2, "rss_gb": 3.1, "nan": false}
+{"tag": "eg2_280", "dim": 768, "params": 438760448, "load_s": 5.3, "img_med_s": 2.67, "img_per_s": 0.34, "q_med_ms": 46.2, "rss_gb": 3.1, "nan": false}

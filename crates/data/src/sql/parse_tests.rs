@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use super::super::lex::{MAX_RESERVED_DEPTH, MAX_TYPE_DEPTH};
 use super::*;
 use crate::query::reject::RejectCode;
 
@@ -197,6 +198,34 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         assert_eq!(e.code, RejectCode::Unsupported, "{d}");
         assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
     }
+    // 予約語の直後の括弧も、入れ子が浅いうちに拒否する。
+    for word in ["VALUES", "ANY", "IN", "NOT", "EXISTS", ", (SELECT 1 FROM"] {
+        let sql = format!(
+            "SELECT title FROM orders WHERE {}amount{} = 1",
+            format!("{word} (").repeat(l.max_ast_depth),
+            ")".repeat(l.max_ast_depth)
+        );
+        let t = Instant::now();
+        assert_eq!(limit(&sql, &l), "max_ast_depth", "{word}");
+        assert!(t.elapsed().as_millis() < 500, "{word}: {:?}", t.elapsed());
+    }
+    // 演算子の右の括弧は、深さの上限まで入れ子にできる。
+    for op in ["AND", "OR"] {
+        let nest = |n: usize| {
+            format!(
+                "SELECT title FROM orders WHERE {}amount = 1{}",
+                format!("title = 'x' {op} (").repeat(n),
+                ")".repeat(n)
+            )
+        };
+        let r = parse(&nest(l.max_ast_depth), &l);
+        assert!(r.is_ok(), "{op}: {:?}", r.err());
+        assert_eq!(
+            limit(&nest(l.max_ast_depth + 1), &l),
+            "max_ast_depth",
+            "{op}"
+        );
+    }
     // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
     for d in [20usize, 30, 31, 40, 200] {
         let sql = format!(
@@ -211,4 +240,214 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
             assert_eq!(r.unwrap_err().limit.unwrap().name, "max_ast_depth");
         }
     }
+}
+
+#[test]
+fn condition_depth_limit_is_inclusive_for_every_operator() {
+    let l = QueryLimits::default();
+    // 最も内側の条件で 1 段使う。
+    for (before, after) in [
+        ("NOT ", ""),
+        ("", " IS NULL"),
+        ("", " IS NOT NULL"),
+        ("", " IS TRUE"),
+        ("", " IS NOT TRUE"),
+        ("", " IS FALSE"),
+        ("", " IS NOT FALSE"),
+    ] {
+        let sql = |depth: usize, clause: &str, leaf: &str| {
+            let n = depth - 1;
+            // `IS TRUE` などは条件式の直後にだけ続けられるので、最も内側は括弧で囲む。
+            format!(
+                "SELECT title FROM orders {clause} {}({leaf}){}",
+                before.repeat(n),
+                after.repeat(n)
+            )
+        };
+        for (clause, leaf) in [
+            ("WHERE", "amount = 1"),
+            ("GROUP BY title HAVING", "SUM(amount) = 1"),
+        ] {
+            let r = parse(&sql(l.max_ast_depth, clause, leaf), &l);
+            assert!(r.is_ok(), "{before}{after} {clause}: {:?}", r.err());
+            assert_eq!(
+                limit(&sql(l.max_ast_depth + 1, clause, leaf), &l),
+                "max_ast_depth",
+                "{before}{after} {clause}"
+            );
+        }
+    }
+}
+
+#[test]
+fn expressions_at_the_node_limit_get_a_defined_result() {
+    let l = QueryLimits::default();
+    let filled = |unit: &str, words: usize| unit.repeat((l.max_ast_nodes - 16) / words);
+    // 同じ演算子の連鎖は 1 段（リテラル数の上限いっぱいまで通る）。
+    for op in ["AND", "OR"] {
+        let terms = vec!["amount = 1"; l.max_literals];
+        let sql = format!(
+            "SELECT title FROM orders WHERE {}",
+            terms[..l.max_ast_nodes / 4 - 2].join(&format!(" {op} "))
+        );
+        assert!(parse(&sql, &l).is_ok(), "{op}");
+    }
+    // 部分集合の外の式は、長さに依らず同じ理由で断る。
+    for (unit, words) in [
+        ("+title", 2),
+        ("||title", 2),
+        ("::int", 2),
+        (" AND title", 2),
+        (" OR title", 2),
+    ] {
+        let chain = filled(unit, words);
+        for sql in [
+            format!("SELECT title FROM orders WHERE title{chain}"),
+            format!("SELECT title{chain} FROM orders"),
+            format!("SELECT DISTINCT title FROM orders WHERE title{chain}"),
+            format!("SELECT title FROM orders GROUP BY title{chain}"),
+            format!("SELECT title FROM orders ORDER BY title{chain}"),
+            format!("SELECT title FROM (SELECT title{chain}) t"),
+        ] {
+            let e = parse(&sql, &l).unwrap_err();
+            assert_eq!(e.code, RejectCode::Unsupported, "{unit}: {e:?}");
+            assert!(e.location.is_some(), "{unit}: {e:?}");
+        }
+    }
+    // 条件の段数を使う式は、深さの上限で断る。
+    for (unit, words) in [(" IS NULL", 2), (" IS NOT NULL", 3), (" IS TRUE", 2)] {
+        let sql = format!(
+            "SELECT title FROM orders WHERE title{}",
+            filled(unit, words)
+        );
+        assert_eq!(limit(&sql, &l), "max_ast_depth", "{unit}");
+    }
+    let nots = format!(
+        "SELECT title FROM orders WHERE {}title = 'x'",
+        filled("NOT ", 1)
+    );
+    assert!(parse(&nots, &l).is_err());
+}
+
+#[test]
+fn type_and_name_nesting_is_limited_before_parsing() {
+    let l = QueryLimits::default();
+    let types = |n: usize| {
+        format!(
+            "SELECT title FROM orders WHERE title = CAST(1 AS {}int{})",
+            "ARRAY<".repeat(n),
+            "> ".repeat(n)
+        )
+    };
+    assert_eq!(code(&types(1)), RejectCode::Unsupported);
+    assert_eq!(code(&types(MAX_TYPE_DEPTH)), RejectCode::Unsupported);
+    assert_eq!(limit(&types(MAX_TYPE_DEPTH + 1), &l), "max_ast_depth");
+    for unit in ["INTERVAL ", "INTERVAL - ", "a.", "a[1]."] {
+        let sql = format!(
+            "SELECT title FROM orders WHERE title = {}a",
+            unit.repeat(l.max_ast_depth)
+        );
+        assert_eq!(limit(&sql, &l), "max_ast_depth", "{unit}");
+    }
+    // `array` という名前の列の比較と、予約語と同じ名前の列に続く括弧は、入れ子に数えない。
+    let compared = vec!["o.array < 10 OR array < 10"; l.max_ast_depth * 2].join(" OR ");
+    let r = parse(&format!("SELECT title FROM orders o WHERE {compared}"), &l);
+    assert!(r.is_ok(), "{:?}", r.err());
+    let nested = format!(
+        "SELECT title FROM orders WHERE {}array < 10{}",
+        "(".repeat(l.max_ast_depth),
+        ")".repeat(l.max_ast_depth)
+    );
+    assert!(parse(&nested, &l).is_ok());
+    for name in [
+        "title", "o.rows", "o.end", "o.values", "o.on", "o.by", "o.where", "o.having", "o.select",
+        "o.and", "o.or", "on", "by", "where", "having", "select", "and", "or",
+    ] {
+        let sql = format!(
+            "SELECT title FROM orders o WHERE {}amount = 1{}",
+            format!("1 == {name} AND (").repeat(MAX_RESERVED_DEPTH * 2),
+            ")".repeat(MAX_RESERVED_DEPTH * 2)
+        );
+        let r = parse(&sql, &l);
+        assert!(r.is_ok(), "{name}: {:?}", r.err());
+    }
+    // 予約語の後の括弧は、固定の上限ちょうどまで通る。
+    let nots = format!(
+        "SELECT title FROM orders WHERE {}amount = 1{}",
+        "NOT (".repeat(MAX_RESERVED_DEPTH),
+        ")".repeat(MAX_RESERVED_DEPTH)
+    );
+    assert!(parse(&nots, &l).is_ok());
+    // 固定の上限で断ったときは、その値を返す。
+    let e = parse(
+        &format!(
+            "SELECT title FROM orders WHERE {}amount = 1{}",
+            "NOT (".repeat(MAX_RESERVED_DEPTH + 1),
+            ")".repeat(MAX_RESERVED_DEPTH + 1)
+        ),
+        &l,
+    )
+    .unwrap_err();
+    assert_eq!(e.limit.unwrap().max, MAX_RESERVED_DEPTH as u64);
+    assert!(
+        e.message.contains(&format!("（{MAX_RESERVED_DEPTH}）")),
+        "{}",
+        e.message
+    );
+    // 列の名前としての `interval` と `case` は使える。
+    let cols = vec!["o.interval = 1 AND \"interval\" = 2 AND o.case = 3"; MAX_RESERVED_DEPTH * 2]
+        .join(" OR ");
+    let r = parse(&format!("SELECT o.interval FROM orders o WHERE {cols}"), &l);
+    assert!(r.is_ok(), "{:?}", r.err());
+}
+
+#[test]
+fn only_one_select_statement_is_read() {
+    for ok_sql in [
+        "SELECT title FROM orders;",
+        "; SELECT title FROM orders ;;",
+        "-- 注釈\n SELECT title FROM orders",
+        "(SELECT title FROM orders",
+    ] {
+        let r = parse(ok_sql, &QueryLimits::default());
+        assert_eq!(r.is_ok(), !ok_sql.starts_with('('), "{ok_sql}: {r:?}");
+    }
+    for (sql, want) in [
+        ("", RejectCode::Unsupported),
+        (
+            "SELECT title FROM orders; DROP TABLE orders",
+            RejectCode::Unsupported,
+        ),
+        ("EXPLAIN SELECT title FROM orders", RejectCode::Unsupported),
+        (
+            "SELECT title FROM orders WHERE CASE WHEN CASE",
+            RejectCode::Unsupported,
+        ),
+        (
+            "SELECT title FROM orders WHERE amount = 1 2",
+            RejectCode::SyntaxError,
+        ),
+        (
+            "WITH a AS (SELECT 1) DELETE FROM orders )",
+            RejectCode::Unsupported,
+        ),
+        ("(DELETE FROM orders)", RejectCode::Unsupported),
+        (
+            "SELECT title FROM orders WHERE EXISTS (UPDATE orders SET a = 1)",
+            RejectCode::Unsupported,
+        ),
+        (
+            "SELECT title FROM (UPDATE orders SET a = 1)",
+            RejectCode::Unsupported,
+        ),
+        ("VALUES (1", RejectCode::Unsupported),
+        ("SELEC title FROM orders", RejectCode::SyntaxError),
+        ("FROM orders SELECT title", RejectCode::SyntaxError),
+        ("\"SELECT\" title", RejectCode::SyntaxError),
+    ] {
+        assert_eq!(code(sql), want, "{sql}");
+    }
+    // ほかの文を断るときは、文の始まりの位置を返す。
+    let e = parse("DELETE FROM orders", &QueryLimits::default()).unwrap_err();
+    assert_eq!(e.location.unwrap().column, 1);
 }

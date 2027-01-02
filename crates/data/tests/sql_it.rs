@@ -554,6 +554,53 @@ async fn each_resource_limit_is_422_on_sql_and_ir_paths() {
     );
 }
 
+/// 変換の途中のノード数の予算は、変換を通らない IR 直投入の検査と一致する（厳しすぎも緩すぎもしない）。
+#[tokio::test]
+async fn node_budget_agrees_with_the_ir_check() {
+    let Some(fx) = fixture(2).await else { return };
+    // `<>` は語数より IR のノード数が多いので、語数の上限より先に IR の上限に当たる。
+    const TERMS: usize = data::MAX_AST_DEPTH / 2;
+    let ne = ["title <> 'x'"; TERMS].join(" AND ");
+    let over = |e: &DataError| {
+        matches!(e, DataError::Rejected(x)
+            if x.limit.as_ref().is_some_and(|l| l.name == "max_ast_nodes"))
+    };
+    for sql in [
+        format!(
+            "SELECT title, amount FROM orders WHERE {ne} AND amount IN (1, 2, 3) \
+             ORDER BY title, amount"
+        ),
+        format!(
+            "SELECT title, COUNT(*), SUM(amount) FROM orders WHERE {ne} GROUP BY title \
+             HAVING COUNT(*) > 1 AND NOT (SUM(amount) < 3 OR COUNT(*) = 9) ORDER BY title, 2"
+        ),
+    ] {
+        // 既定の上限で変換した IR を、変換を通さずに同じ上限で検査する。
+        let whole = fx.store.compile_sql(&fx.alice, &sql).await.unwrap();
+        let mut boundary = 0;
+        for max_ast_nodes in TERMS * 5..TERMS * 9 {
+            let store = fx.store.clone().with_query_limits(QueryLimits {
+                max_ast_nodes,
+                ..QueryLimits::default()
+            });
+            let compiled = store.compile_sql(&fx.alice, &sql).await;
+            let direct = store
+                .run_query(&fx.alice, whole.table_id, &whole.query, None)
+                .await;
+            match (&compiled, &direct) {
+                (Ok(_), Ok(_)) => {}
+                (Err(c), Err(d)) if over(c) && over(d) => {}
+                _ => panic!("{max_ast_nodes}: {:?} / {:?}", compiled.err(), direct.err()),
+            }
+            boundary += usize::from(compiled.is_err());
+        }
+        assert!(
+            boundary > 0 && boundary < TERMS * 4,
+            "境界が範囲に入っていない: {boundary}"
+        );
+    }
+}
+
 /// コンパイルの仕事量の予算（`MAX_COMPILE_WORK`）は決定的で、静的な上限内の最悪形（同じ列の `IN` を
 /// `OR` で束ねて約 1,000 値を重複除去する＝約 55 万単位）は通し、静的な上限を緩めた運用でも
 /// 正規化の二乗の費用を予算で打ち切る（早期に重複除去を省いて 422）。
