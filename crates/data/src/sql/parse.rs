@@ -18,7 +18,7 @@ use sqlparser::ast::{
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
-use tabular_protocol::sql_budget::{parse_within, Exceeded};
+use tabular_protocol::sql_budget::{parse_within, Exceeded, ParseLimits, MAX_PARSE_DEPTH};
 
 use super::ast::{Agg, BExpr, Cmp, Item, JoinAst, Lit, Loc, Operand, OrdTarget, Select, TableRef};
 use super::names::{
@@ -115,13 +115,18 @@ pub(crate) fn parse(sql: &str, l: &QueryLimits) -> R<Select> {
     let recursion = l.max_ast_depth * 8 + 64;
     let q = parse_within(
         PostgreSqlDialect {},
-        l.max_parse_steps,
-        l.max_compile,
+        ParseLimits {
+            steps: l.max_parse_steps,
+            depth: MAX_PARSE_DEPTH,
+            time: l.max_compile,
+        },
         tokens,
         |parser| select_query(&mut parser.with_recursion_limit(recursion), l),
     )
     .map_err(|over| match over {
         Exceeded::Steps => l.parse_steps(),
+        Exceeded::Depth => QueryRejection::limit("max_ast_depth", MAX_PARSE_DEPTH as u64)
+            .hint("式の入れ子を減らすか、問い合わせを分けてください"),
         Exceeded::Time => l.compile(),
     })??;
     let mut c = Conv {

@@ -178,6 +178,16 @@ fn each_resource_limit_rejects_with_its_name() {
         parse(&broken, &steps(least)).unwrap_err().code,
         RejectCode::SyntaxError
     );
+    // MAX_PARSE_DEPTH（符号 `n` 個と、その後の列で `n + 1` 段）
+    let signs = |n: usize| format!("SELECT {}title FROM orders", "- ".repeat(n));
+    let e = parse(&signs(MAX_PARSE_DEPTH), &l).unwrap_err();
+    let over = e.limit.unwrap();
+    assert_eq!(
+        (over.name.as_str(), over.max),
+        ("max_ast_depth", MAX_PARSE_DEPTH as u64)
+    );
+    let e = parse(&signs(MAX_PARSE_DEPTH - 1), &l).unwrap_err();
+    assert_eq!(e.code, RejectCode::Unsupported);
     // MAX_COMPILE_WORK（予算 1 単位ではどの文も超える・決定的）
     let no_work = QueryLimits {
         max_compile_work: 1,

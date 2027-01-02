@@ -1,7 +1,7 @@
-//! SQL の解析の手数の上限。
+//! SQL の解析の手数と深さの上限。
 //!
 //! 表ファイルの SQL（[`crate::sql_guard`]）と構造化データの SQL（`data` クレートの `sql::parse`）が同じものを使う。
-//! [`parse_within`] は元の方言のまま解析の手数を数え、上限を超えたところで解析を打ち切る。
+//! [`parse_within`] は元の方言のまま解析の手数と深さを数え、上限を超えたところで解析を打ち切る。
 
 use std::any::TypeId;
 use std::cell::Cell;
@@ -19,6 +19,9 @@ use sqlparser::tokenizer::{Token, TokenWithSpan, Whitespace};
 /// SQL の解析の手数の上限（解析が方言に問い合わせるごとに 1 手。普通の SQL では 1 語につき数手）。
 pub const MAX_PARSE_STEPS: usize = 200_000;
 
+/// SQL の解析の深さの上限（式の要素の中で、さらに式の要素を読む段数）。
+pub const MAX_PARSE_DEPTH: usize = 64;
+
 /// SQL の解析の時間の上限。
 ///
 /// 手数の数え漏れに備えた外側の安全網で、普通の SQL では届かない（構造化データのコンパイルの `MAX_COMPILE_MS` と同じ値）。
@@ -32,29 +35,45 @@ const TIME_CHECK_STEPS: usize = 16;
 pub enum Exceeded {
     /// 手数。
     Steps,
+    /// 深さ。
+    Depth,
     /// 時間。
     Time,
 }
 
-/// `inner` の方言で `tokens` を、`max_steps` 手・`max_time` まで解析する。
+/// 解析の上限。
+#[derive(Debug, Clone, Copy)]
+pub struct ParseLimits {
+    /// 手数。
+    pub steps: usize,
+    /// 深さ。
+    pub depth: usize,
+    /// 時間。
+    pub time: Duration,
+}
+
+impl Default for ParseLimits {
+    fn default() -> Self {
+        ParseLimits {
+            steps: MAX_PARSE_STEPS,
+            depth: MAX_PARSE_DEPTH,
+            time: MAX_PARSE_TIME,
+        }
+    }
+}
+
+/// `inner` の方言で `tokens` を、`limits` まで解析する。
 ///
 /// 上限を超えたら、解析の誤りとは区別して [`Exceeded`] を返す（巻き戻しで抜ける）。`tokens` は元の方言で
 /// 字句化したもの。
 pub fn parse_within<D: Dialect, T>(
     inner: D,
-    max_steps: usize,
-    max_time: Duration,
+    limits: ParseLimits,
     mut tokens: Vec<TokenWithSpan>,
     read: impl FnOnce(Parser<'_>) -> T,
 ) -> Result<T, Exceeded> {
     squeeze_whitespace(&mut tokens);
-    let dialect = Budgeted {
-        inner,
-        max_steps,
-        max_time,
-        start: Instant::now(),
-        used: Cell::new(0),
-    };
+    let dialect = Budgeted::new(inner, limits);
     // 途中の状態（方言・語・構文木）はすべてこの中で作って捨てるので、抜けた後に残らない。
     catch_unwind(AssertUnwindSafe(|| {
         read(Parser::new(&dialect).with_tokens_with_locations(tokens))
@@ -92,25 +111,38 @@ fn is_hint(w: &Whitespace) -> bool {
     }
 }
 
-/// 解析の手数を数える方言（ほかは `inner` と同じ）。
+/// 解析の手数と深さを数える方言（ほかは `inner` と同じ）。
 #[derive(Debug)]
 struct Budgeted<D> {
     inner: D,
-    max_steps: usize,
-    max_time: Duration,
+    limits: ParseLimits,
     start: Instant,
     used: Cell<usize>,
+    depth: Cell<usize>,
+    /// 深さを数え終えた `parse_prefix` の中からの呼び直しか。
+    counted: Cell<bool>,
 }
 
 impl<D> Budgeted<D> {
+    fn new(inner: D, limits: ParseLimits) -> Self {
+        Budgeted {
+            inner,
+            limits,
+            start: Instant::now(),
+            used: Cell::new(0),
+            depth: Cell::new(0),
+            counted: Cell::new(false),
+        }
+    }
+
     /// 1 手進める。上限を超えたら、解析を抜ける。
     fn step(&self) {
         let used = self.used.get() + 1;
         self.used.set(used);
-        if used > self.max_steps {
+        if used > self.limits.steps {
             resume_unwind(Box::new(Exceeded::Steps));
         }
-        if used.is_multiple_of(TIME_CHECK_STEPS) && self.start.elapsed() > self.max_time {
+        if used.is_multiple_of(TIME_CHECK_STEPS) && self.start.elapsed() > self.limits.time {
             resume_unwind(Box::new(Exceeded::Time));
         }
     }
@@ -129,8 +161,20 @@ impl<D: Dialect> Dialect for Budgeted<D> {
     }
 
     fn parse_prefix(&self, parser: &mut Parser<'_>) -> Option<Result<Expr, ParserError>> {
+        if self.counted.replace(false) {
+            return self.inner.parse_prefix(parser);
+        }
         self.step();
-        self.inner.parse_prefix(parser)
+        let depth = self.depth.get() + 1;
+        if depth > self.limits.depth {
+            resume_unwind(Box::new(Exceeded::Depth));
+        }
+        // 読み始めと読み終わりの両方を見るため、ここから呼び直す。
+        self.depth.set(depth);
+        self.counted.set(true);
+        let read = parser.parse_prefix();
+        self.depth.set(depth - 1);
+        Some(read)
     }
 
     fn is_delimited_identifier_start(&self, ch: char) -> bool {
@@ -391,11 +435,9 @@ mod tests {
     }
 
     /// 上限付きの解析の結果。
-    fn within<D: Dialect>(d: D, max: usize, sql: &str) -> Result<String, Exceeded> {
+    fn within<D: Dialect>(d: D, limits: ParseLimits, sql: &str) -> Result<String, Exceeded> {
         let tokens = words(&d, sql);
-        parse_within(d, max, MAX_PARSE_TIME, tokens, |mut p| {
-            format!("{:?}", p.parse_query())
-        })
+        parse_within(d, limits, tokens, |mut p| format!("{:?}", p.parse_query()))
     }
 
     /// 元の方言のままの解析の結果。
@@ -405,27 +447,27 @@ mod tests {
         format!("{:?}", p.parse_query())
     }
 
+    fn steps(steps: usize) -> ParseLimits {
+        ParseLimits {
+            steps,
+            ..ParseLimits::default()
+        }
+    }
+
     #[test]
     fn reads_the_same_as_the_inner_dialect() {
         for sql in SQLS {
-            let generic = within(GenericDialect {}, MAX_PARSE_STEPS, sql);
+            let generic = within(GenericDialect {}, ParseLimits::default(), sql);
             assert_eq!(generic, Ok(plain(&GenericDialect {}, sql)), "{sql}");
-            let postgres = within(PostgreSqlDialect {}, MAX_PARSE_STEPS, sql);
+            let postgres = within(PostgreSqlDialect {}, ParseLimits::default(), sql);
             assert_eq!(postgres, Ok(plain(&PostgreSqlDialect {}, sql)), "{sql}");
         }
     }
 
     #[test]
     fn the_limit_is_inclusive_and_stops_at_once() {
-        let budgeted = |max| Budgeted {
-            inner: GenericDialect {},
-            max_steps: max,
-            max_time: MAX_PARSE_TIME,
-            start: Instant::now(),
-            used: Cell::new(0),
-        };
         let max = 20;
-        let dialect = budgeted(max);
+        let dialect = Budgeted::new(GenericDialect {}, steps(max));
         for _ in 0..max {
             assert!(dialect.supports_limit_by());
         }
@@ -438,8 +480,36 @@ mod tests {
             format!("SELECT {} FROM data", vec!["a"; max].join(", ")),
             format!("SELECT 1 FROM {}", vec!["a"; max].join(", ")),
         ] {
-            assert_eq!(within(GenericDialect {}, max, &sql), Err(Exceeded::Steps));
-            assert!(within(GenericDialect {}, MAX_PARSE_STEPS, &sql).is_ok());
+            assert_eq!(
+                within(GenericDialect {}, steps(max), &sql),
+                Err(Exceeded::Steps)
+            );
+            assert!(within(GenericDialect {}, ParseLimits::default(), &sql).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_depth_limit_is_inclusive_and_counts_nesting_only() {
+        let depth = |depth: usize| ParseLimits {
+            depth,
+            ..ParseLimits::default()
+        };
+        // 括弧 `n` 段と、その中の列で `n + 1` 段。
+        let nest = |n: usize| format!("SELECT {}a{} FROM data", "(".repeat(n), ")".repeat(n));
+        let max = 20;
+        for dialect_is_generic in [true, false] {
+            let read = |limits, sql: &str| {
+                if dialect_is_generic {
+                    within(GenericDialect {}, limits, sql)
+                } else {
+                    within(PostgreSqlDialect {}, limits, sql)
+                }
+            };
+            assert!(read(depth(max), &nest(max - 1)).is_ok_and(|r| r.starts_with("Ok(")));
+            assert_eq!(read(depth(max), &nest(max)), Err(Exceeded::Depth));
+            // 並べるだけなら深くならない。
+            let flat = format!("SELECT {} FROM data", vec!["(a + 1)"; max * 2].join(", "));
+            assert!(read(depth(2), &flat).is_ok_and(|r| r.starts_with("Ok(")));
         }
     }
 
@@ -451,26 +521,20 @@ mod tests {
         );
         let tokens = words(&GenericDialect {}, &sql);
         let read = |mut p: Parser<'_>| p.parse_query().is_ok();
-        let over = parse_within(
-            GenericDialect {},
-            MAX_PARSE_STEPS,
-            Duration::ZERO,
-            tokens,
-            read,
-        );
+        let limits = ParseLimits {
+            time: Duration::ZERO,
+            ..ParseLimits::default()
+        };
+        let over = parse_within(GenericDialect {}, limits, tokens, read);
         assert_eq!(over, Err(Exceeded::Time));
     }
 
     #[test]
     fn other_panics_pass_through() {
         let caught = catch_unwind(|| {
-            parse_within(
-                GenericDialect {},
-                1,
-                MAX_PARSE_TIME,
-                Vec::new(),
-                |_| -> () { resume_unwind(Box::new("別の理由")) },
-            )
+            parse_within(GenericDialect {}, steps(1), Vec::new(), |_| -> () {
+                resume_unwind(Box::new("別の理由"))
+            })
         });
         assert!(caught.unwrap_err().is::<&str>());
     }

@@ -11,7 +11,7 @@
 //! 構文解析の前に、SQL の長さ・語数・入れ子の深さが上限（[`MAX_SQL_BYTES`]・[`MAX_SQL_TOKENS`]・[`MAX_SQL_DEPTH`]）に
 //! 収まるかを確かめる。値は構造化データの SQL の上限（`data` クレートの `query::limits`・data-platform §16.1.1）と同じ。
 //!
-//! 構文解析の手数と時間にも上限がある（[`MAX_PARSE_STEPS`]・[`MAX_PARSE_TIME`]・構造化データの SQL と同じ部品）。
+//! 構文解析の手数・深さ・時間にも上限がある（[`MAX_PARSE_STEPS`]・[`MAX_PARSE_DEPTH`]・[`MAX_PARSE_TIME`]・構造化データの SQL と同じ部品）。
 //!
 //! ランナー側テーブル名は常に `data`。ユーザーは `SELECT ... FROM data ...` を書く。
 //!
@@ -25,7 +25,9 @@ use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 
-use crate::sql_budget::{self, Exceeded, MAX_PARSE_STEPS, MAX_PARSE_TIME};
+use crate::sql_budget::{
+    self, Exceeded, ParseLimits, MAX_PARSE_DEPTH, MAX_PARSE_STEPS, MAX_PARSE_TIME,
+};
 
 /// SQL の長さの上限（受け取った文字列のバイト数）。
 pub const MAX_SQL_BYTES: usize = 64 * 1024;
@@ -141,6 +143,7 @@ fn unreadable(e: &ParserError) -> SqlRejected {
 pub fn too_complex(over: Exceeded) -> SqlRejected {
     let limit = match over {
         Exceeded::Steps => format!("解析の手数は {MAX_PARSE_STEPS} まで"),
+        Exceeded::Depth => format!("解析の深さは {MAX_PARSE_DEPTH} 段まで"),
         Exceeded::Time => format!("解析の時間は {} ミリ秒まで", MAX_PARSE_TIME.as_millis()),
     };
     SqlRejected(format!(
@@ -150,11 +153,11 @@ pub fn too_complex(over: Exceeded) -> SqlRejected {
 
 /// 上限を確かめてから、ちょうど 1 文の読み取り（`Query`）として構文解析する。
 fn parse_select(sql: &str) -> Result<Box<Query>, SqlRejected> {
-    parse_within(sql, MAX_PARSE_STEPS)
+    parse_within(sql, ParseLimits::default())
 }
 
-/// [`parse_select`] を、解析の手数の上限を指定して行う。
-fn parse_within(sql: &str, max_steps: usize) -> Result<Box<Query>, SqlRejected> {
+/// [`parse_select`] を、解析の上限を指定して行う。
+fn parse_within(sql: &str, limits: ParseLimits) -> Result<Box<Query>, SqlRejected> {
     if sql.len() > MAX_SQL_BYTES {
         return Err(SqlRejected(format!(
             "SQL が長すぎます（{}KB まで）。条件や列を減らすか、問い合わせを分けてください",
@@ -169,14 +172,8 @@ fn parse_within(sql: &str, max_steps: usize) -> Result<Box<Query>, SqlRejected> 
         .tokenize_with_location()
         .map_err(|e| unreadable(&e.into()))?;
     check_tokens(&tokens)?;
-    sql_budget::parse_within(
-        GenericDialect {},
-        max_steps,
-        MAX_PARSE_TIME,
-        tokens,
-        read_query,
-    )
-    .unwrap_or_else(|over| Err(too_complex(over)))
+    sql_budget::parse_within(GenericDialect {}, limits, tokens, read_query)
+        .unwrap_or_else(|over| Err(too_complex(over)))
 }
 
 /// ちょうど 1 文の読み取りを解析する。
@@ -674,32 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn step_limit_is_inclusive() {
-        let sql = format!("SELECT {} FROM data", vec!["a"; 20].join(", "));
-        let least = (0..=MAX_PARSE_STEPS)
-            .find(|n| parse_within(&sql, *n).is_ok())
-            .unwrap();
-        assert!(least >= 20);
-        assert_eq!(
-            parse_within(&sql, least - 1),
-            Err(too_complex(Exceeded::Steps))
-        );
-        // 文の後ろが読めない SQL でも、上限の断りが先になる。
-        let broken = format!("{sql} )");
-        assert_eq!(
-            parse_within(&broken, least - 1),
-            Err(too_complex(Exceeded::Steps))
-        );
-        let e = parse_within(&broken, least).unwrap_err();
-        assert!(e.0.starts_with("解析に失敗"), "{e}");
-        assert!(too_complex(Exceeded::Steps)
-            .0
-            .contains(&MAX_PARSE_STEPS.to_string()));
-        let time = MAX_PARSE_TIME.as_millis().to_string();
-        assert!(too_complex(Exceeded::Time).0.contains(&time));
-    }
-
-    #[test]
     fn intervals_and_dotted_names_are_accepted() {
         let days = vec!["a + INTERVAL '1' DAY"; MAX_SQL_DEPTH * 2].join(", ");
         for sql in [
@@ -746,5 +717,52 @@ mod tests {
         // 列/別名に紛らわしい名前があっても、呼び出し形でなければ通す。
         assert!(validate_read_only("SELECT glob_count FROM data").is_ok());
         assert!(validate_read_only("SELECT my_read_csv FROM data").is_ok());
+    }
+
+    #[test]
+    fn step_limit_is_inclusive() {
+        let steps = |steps: usize| ParseLimits {
+            steps,
+            ..ParseLimits::default()
+        };
+        let sql = format!("SELECT {} FROM data", vec!["a"; 20].join(", "));
+        let least = (0..=MAX_PARSE_STEPS)
+            .find(|n| parse_within(&sql, steps(*n)).is_ok())
+            .unwrap();
+        assert!(least >= 20);
+        let over = Err(too_complex(Exceeded::Steps));
+        assert_eq!(parse_within(&sql, steps(least - 1)), over);
+        // 文の後ろが読めない SQL でも、上限の断りが先になる。
+        let broken = format!("{sql} )");
+        assert_eq!(parse_within(&broken, steps(least - 1)), over);
+        let e = parse_within(&broken, steps(least)).unwrap_err();
+        assert!(e.0.starts_with("解析に失敗"), "{e}");
+    }
+
+    #[test]
+    fn parse_depth_limit_is_inclusive() {
+        let limits = ParseLimits {
+            depth: MAX_SQL_DEPTH,
+            ..ParseLimits::default()
+        };
+        // 括弧の中の列も 1 段。
+        let nest = |n: usize| format!("SELECT {}a{} FROM data", "(".repeat(n), ")".repeat(n));
+        assert!(parse_within(&nest(MAX_SQL_DEPTH - 1), limits).is_ok());
+        assert_eq!(
+            parse_within(&nest(MAX_SQL_DEPTH), limits),
+            Err(too_complex(Exceeded::Depth))
+        );
+        assert!(validate_read_only(&nest(MAX_SQL_DEPTH)).is_ok());
+    }
+
+    #[test]
+    fn parse_limit_reasons_name_the_limit() {
+        for (over, max) in [
+            (Exceeded::Steps, MAX_PARSE_STEPS.to_string()),
+            (Exceeded::Depth, MAX_PARSE_DEPTH.to_string()),
+            (Exceeded::Time, MAX_PARSE_TIME.as_millis().to_string()),
+        ] {
+            assert!(too_complex(over).0.contains(&max), "{over:?}");
+        }
     }
 }
