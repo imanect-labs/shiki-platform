@@ -1,0 +1,269 @@
+/* 色・角丸・文字と、どの画面でも使う部品。色は Web（web/src/app/globals.css）に合わせる。
+   古い macOS の WebKit でも読めるよう、light-dark() と color-mix() は使わない。 */
+:root {
+  color-scheme: light dark;
+  --background: oklch(0.99 0 0);
+  --card: oklch(1 0 0);
+  --surface: oklch(0.965 0.002 286);
+  --selected: oklch(0.965 0.009 264);
+  --warn: oklch(0.955 0.03 65);
+  --warn-strong: oklch(0.91 0.055 65);
+  /* 文字は 3 段: 名前、説明、種類。どれも背景と 4.5:1 以上。 */
+  --text-name: oklch(0.21 0.006 285.9);
+  --text-body: oklch(0.42 0.014 285.9);
+  --text-kind: oklch(0.5 0.016 285.9);
+  --line: oklch(0.9 0.004 286.3);
+  /* 入力欄と押せる所の縁は、背景と 3:1 以上。 */
+  --edge: oklch(0.65 0.012 286);
+  --primary: oklch(0.28 0.055 264);
+  --primary-text: oklch(0.98 0.005 264);
+  --danger: oklch(0.5 0.2 27);
+  --ring: oklch(0.45 0.09 264);
+  --art: oklch(0.972 0.003 286.4);
+  --ink: oklch(0.5 0.05 264);
+
+  --spring: oklch(0.7 0.1 10);
+  --summer: oklch(0.64 0.1 160);
+  --autumn: oklch(0.67 0.12 52);
+  --winter: oklch(0.62 0.07 235);
+  --spring-off: oklch(0.91 0.03 10);
+  --summer-off: oklch(0.9 0.03 160);
+  --autumn-off: oklch(0.91 0.035 52);
+  --winter-off: oklch(0.9 0.022 235);
+  --spring-mark: oklch(0.95 0.025 10);
+  --summer-mark: oklch(0.95 0.028 160);
+  --autumn-mark: oklch(0.95 0.032 60);
+  --winter-mark: oklch(0.95 0.018 235);
+
+  /* 角丸はここだけで決める。入れ子は、外の丸みから余白を引く。 */
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-chip: 7px;
+  --radius-segment: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.16 0.004 285.8);
+    --card: oklch(0.2 0.006 285.9);
+    --surface: oklch(0.22 0.006 285.9);
+    --selected: oklch(0.26 0.025 264);
+    --warn: oklch(0.255 0.03 60);
+    --warn-strong: oklch(0.34 0.05 60);
+    --text-name: oklch(0.96 0.001 286.4);
+    --text-body: oklch(0.81 0.008 286);
+    --text-kind: oklch(0.72 0.012 286);
+    --line: oklch(0.32 0.007 286);
+    --edge: oklch(0.55 0.012 286);
+    --primary: oklch(0.7 0.14 262);
+    --primary-text: oklch(0.18 0.03 264);
+    --danger: oklch(0.76 0.15 22);
+    --ring: oklch(0.72 0.1 262);
+    --art: oklch(0.19 0.005 285.9);
+    --ink: oklch(0.76 0.06 264);
+
+    --spring: oklch(0.72 0.09 12);
+    --summer: oklch(0.68 0.09 162);
+    --autumn: oklch(0.71 0.1 56);
+    --winter: oklch(0.68 0.07 238);
+    --spring-off: oklch(0.31 0.035 12);
+    --summer-off: oklch(0.31 0.035 162);
+    --autumn-off: oklch(0.31 0.04 56);
+    --winter-off: oklch(0.31 0.028 238);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text-name);
+  font: 14px/1.75 system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif;
+  line-break: strict;
+  /* 切れ目を書いていない文（アプリから届く文など）は、対応するエンジン（Windows の WebView2）では文節で折る。 */
+  word-break: auto-phrase;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+h1,
+h2,
+p,
+ol,
+ul,
+dl,
+dd,
+figure,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+fieldset {
+  border: 0;
+}
+
+/* 切れ目を書いた文は、そこと句読点でだけ折る。入り切らない長い語は、途中でも折る。 */
+.phrased {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  font-size: 22px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+  outline: none;
+}
+
+h2 {
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+.lead {
+  margin-top: 8px;
+  color: var(--text-body);
+}
+
+.kind {
+  color: var(--text-kind);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.note {
+  margin-top: 16px;
+  color: var(--text-body);
+  font-size: 13px;
+}
+
+.caution {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-control);
+  background: var(--warn);
+  font-size: 13px;
+}
+
+.notice {
+  margin-top: 20px;
+  padding: 14px 16px;
+  border-radius: var(--radius-panel);
+  background: var(--warn);
+}
+
+.notice-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.notice-body {
+  margin-top: 4px;
+  color: var(--text-body);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 28px;
+}
+
+/* 何もしないで戻る操作は、左に離して置く。 */
+.actions .quiet:first-child {
+  margin-right: auto;
+}
+
+.button {
+  min-height: 36px;
+  padding: 5px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-name);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.button.primary {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+.button.secondary {
+  border-color: var(--edge);
+  background: var(--card);
+}
+
+.button.quiet {
+  padding-inline: 12px;
+}
+
+.button.quiet:hover {
+  background: var(--surface);
+}
+
+.button.text {
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--text-body);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.button.primary:hover,
+.button.secondary:hover {
+  filter: brightness(0.94);
+}
+
+.button.big {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  min-height: 48px;
+  margin-top: 28px;
+  font-size: 16px;
+}
+
+:is(button, input, h2):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .button {
+    border-color: ButtonText;
+  }
+
+  .button.text {
+    border-color: transparent;
+  }
+}
