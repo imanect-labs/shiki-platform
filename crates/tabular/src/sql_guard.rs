@@ -4,7 +4,7 @@
 //! [`TabularError::SqlRejected`] に写すだけ（GAP-95）。SQL が表として読む名前（[`table_names`]）も同じクレートの
 //! ものを再エクスポートする。
 
-pub use tabular_protocol::sql_guard::table_names;
+pub use tabular_protocol::sql_guard::{table_names, MAX_SQL_BYTES};
 
 use crate::error::TabularError;
 
