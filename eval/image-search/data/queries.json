@@ -1,0 +1,919 @@
+[
+ {
+  "id": "q01",
+  "query": "段ボール箱がたくさん積んである様子",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_5a9ebded5b.jpg",
+   "ph_e9ef9d9185.jpg",
+   "ph_f29a84019d.jpg"
+  ]
+ },
+ {
+  "id": "q02",
+  "query": "フォークリフト",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_bf9a6787b2.jpg",
+   "ph_96bd1d04de.jpg"
+  ]
+ },
+ {
+  "id": "q03",
+  "query": "赤い二階建てバス",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_c5c4c6e583.jpg",
+   "ph_f4e1c722e5.jpg"
+  ]
+ },
+ {
+  "id": "q04",
+  "query": "本棚が並んでいる図書館",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_7845c173ed.jpg",
+   "ph_c5d0636656.jpg",
+   "ph_0405a816a1.jpg"
+  ]
+ },
+ {
+  "id": "q05",
+  "query": "ラーメン",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_858bc18eca.jpg"
+  ]
+ },
+ {
+  "id": "q06",
+  "query": "木になっているオレンジ",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_637c6d5cd8.jpg",
+   "ph_dd959d6acf.jpg"
+  ]
+ },
+ {
+  "id": "q07",
+  "query": "牛が放牧されている牧場",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_bb1a149d10.jpg"
+  ]
+ },
+ {
+  "id": "q08",
+  "query": "夜空に上がる花火",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_b1e4f6941f.jpg",
+   "ph_6c981980f7.jpg",
+   "c9a03cb716af.png",
+   "054628b36381.png"
+  ]
+ },
+ {
+  "id": "q09",
+  "query": "桜が咲いている神社",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_d8ae334192.jpg"
+  ]
+ },
+ {
+  "id": "q10",
+  "query": "ホテルの部屋のベッド",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_129a95b989.jpg"
+  ]
+ },
+ {
+  "id": "q11",
+  "query": "救急車",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_2d75cf5800.jpg",
+   "ph_1070412723.jpg"
+  ]
+ },
+ {
+  "id": "q12",
+  "query": "マラソン大会で走っている人たち",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_7ff136cd2d.jpg",
+   "ph_886074d7c6.jpg"
+  ]
+ },
+ {
+  "id": "q13",
+  "query": "夕焼けの中の灯台",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_e2d0f5d138.jpg"
+  ]
+ },
+ {
+  "id": "q14",
+  "query": "コンテナを積んだ貨物船",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_9b3482a008.jpg"
+  ]
+ },
+ {
+  "id": "q15",
+  "query": "工事現場のクレーン",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_f4ff323bf2.jpg",
+   "ph_45090b8154.jpg"
+  ]
+ },
+ {
+  "id": "q16",
+  "query": "火花を散らして溶接しているところ",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_81d419b18d.jpg"
+  ]
+ },
+ {
+  "id": "q17",
+  "query": "ピザ",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_f265035a22.jpg",
+   "ph_6462fce684.jpg"
+  ]
+ },
+ {
+  "id": "q18",
+  "query": "パンや焼き菓子を売っている店",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_b2d63f5561.jpg",
+   "ph_dd3f3dfbbd.jpg",
+   "644552062a85.png"
+  ]
+ },
+ {
+  "id": "q19",
+  "query": "椅子が並んだ研修会場",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_54a4619860.jpg",
+   "ph_d346e288cc.jpg"
+  ]
+ },
+ {
+  "id": "q20",
+  "query": "何も置いていない空っぽの倉庫",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_fac2cce5c1.jpg"
+  ]
+ },
+ {
+  "id": "q21",
+  "query": "手術をしている医師",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_e3f3ee79c4.jpg"
+  ]
+ },
+ {
+  "id": "q22",
+  "query": "雪をかぶった山",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_f47f07bcbb.jpg",
+   "ph_3c74958894.jpg",
+   "ph_69a75c07f4.jpg"
+  ]
+ },
+ {
+  "id": "q23",
+  "query": "すべり台のある公園",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_e4afc1a96f.jpg",
+   "ph_e8a24c2643.jpg"
+  ]
+ },
+ {
+  "id": "q24",
+  "query": "市場に並んだ野菜",
+  "target": "photo",
+  "category": "場面",
+  "relevant": [
+   "ph_b2c22a172f.jpg",
+   "ph_6a915295b2.jpg",
+   "ph_aaee5b28dc.jpg"
+  ]
+ },
+ {
+  "id": "q25",
+  "query": "消防車",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_f7b9d2a111.jpg",
+   "ph_c8bb186618.jpg"
+  ]
+ },
+ {
+  "id": "q26",
+  "query": "顕微鏡",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_3e1c8537fa.jpg",
+   "ph_63e4e45198.jpg"
+  ]
+ },
+ {
+  "id": "q27",
+  "query": "エスカレーター",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_11b8ce4277.jpg"
+  ]
+ },
+ {
+  "id": "q28",
+  "query": "滑走路にいる飛行機",
+  "target": "photo",
+  "category": "物",
+  "relevant": [
+   "ph_5cfa32aa74.jpg"
+  ]
+ },
+ {
+  "id": "q29",
+  "query": "落ち着いた雰囲気の喫茶店",
+  "target": "photo",
+  "category": "雰囲気",
+  "relevant": [
+   "ph_c2ae455c86.jpg"
+  ]
+ },
+ {
+  "id": "q30",
+  "query": "寒そうな冬の街並み",
+  "target": "photo",
+  "category": "雰囲気",
+  "relevant": [
+   "ph_414f3dafe4.jpg",
+   "ph_8e939ffc52.jpg",
+   "ph_75230abb57.jpg",
+   "ph_9d22e59038.jpg"
+  ]
+ },
+ {
+  "id": "q31",
+  "query": "人けのない静かな夜の道",
+  "target": "photo",
+  "category": "雰囲気",
+  "relevant": [
+   "ph_42e0ddaa0d.jpg",
+   "ph_414f3dafe4.jpg"
+  ]
+ },
+ {
+  "id": "q32",
+  "query": "春らしさを感じる写真",
+  "target": "photo",
+  "category": "雰囲気",
+  "relevant": [
+   "ph_d8ae334192.jpg",
+   "ph_f2ce753c54.jpg",
+   "ph_2b83870444.jpg",
+   "ph_3746602a74.jpg"
+  ]
+ },
+ {
+  "id": "q33",
+  "query": "安全教育の資料に使える、ヘルメットをかぶった作業員の写真",
+  "target": "photo",
+  "category": "用途",
+  "relevant": [
+   "ph_19af66172c.jpg",
+   "ph_b1c1b268cf.jpg"
+  ]
+ },
+ {
+  "id": "q34",
+  "query": "野菜の直売会のチラシに使える写真",
+  "target": "photo",
+  "category": "用途",
+  "relevant": [
+   "ph_b2c22a172f.jpg",
+   "ph_6a915295b2.jpg",
+   "ph_aaee5b28dc.jpg"
+  ]
+ },
+ {
+  "id": "q35",
+  "query": "傘をさした雪だるま",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "13f767280e48.png"
+  ]
+ },
+ {
+  "id": "q36",
+  "query": "ハロウィンの案内に使えるかぼちゃの絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "ae6faa44555a.png",
+   "ab78c49b552e.png",
+   "70332d897619.png"
+  ]
+ },
+ {
+  "id": "q37",
+  "query": "誕生日会のお知らせに合う絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "640bde86ca45.png",
+   "89048e5f89f2.png",
+   "40b2f050ac56.png",
+   "9d754132443e.png"
+  ]
+ },
+ {
+  "id": "q38",
+  "query": "クリスマスの飾りに使える絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "87f531d86275.png",
+   "cbdb63f472fe.png",
+   "9d3ef5e52217.png"
+  ]
+ },
+ {
+  "id": "q39",
+  "query": "黄色い安全帽の絵",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "758b4b35c534.png"
+  ]
+ },
+ {
+  "id": "q40",
+  "query": "ひらめきやアイデアを表す絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "fc233ba9185e.png",
+   "0f02672d8a7b.png"
+  ]
+ },
+ {
+  "id": "q41",
+  "query": "豚の貯金箱",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "2021a966f4ad.png",
+   "42e78053dca5.png"
+  ]
+ },
+ {
+  "id": "q42",
+  "query": "虫めがね",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "a107051c0c6a.png",
+   "4a3768fdcad2.png"
+  ]
+ },
+ {
+  "id": "q43",
+  "query": "優勝カップ",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "a380742c89e3.png",
+   "265d262b9038.png"
+  ]
+ },
+ {
+  "id": "q44",
+  "query": "防犯カメラ",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "65f805ccf3e6.png"
+  ]
+ },
+ {
+  "id": "q45",
+  "query": "バス停で待っている子どもたちの絵",
+  "target": "illustration",
+  "category": "場面",
+  "relevant": [
+   "4e8e18ed818c.png"
+  ]
+ },
+ {
+  "id": "q46",
+  "query": "消火器",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "cf22357ecc46.png",
+   "00e133c78fd4.png",
+   "ph_feb927c514.jpg"
+  ]
+ },
+ {
+  "id": "q47",
+  "query": "歯車",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "2a7c59a2400f.png",
+   "66ee3d43ad3c.png"
+  ]
+ },
+ {
+  "id": "q48",
+  "query": "手紙の入った封筒",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "bf773ceec6ef.png",
+   "bb7efb56f90f.png"
+  ]
+ },
+ {
+  "id": "q49",
+  "query": "雨の中で傘をさしている絵",
+  "target": "illustration",
+  "category": "場面",
+  "relevant": [
+   "3cc19ef01009.png",
+   "3c225b2032c2.png"
+  ]
+ },
+ {
+  "id": "q50",
+  "query": "フライパンで料理するコックの絵",
+  "target": "illustration",
+  "category": "場面",
+  "relevant": [
+   "030828f2a433.png"
+  ]
+ },
+ {
+  "id": "q51",
+  "query": "買い物用のカート",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "616f5a7aae6f.png",
+   "1c12a2b99796.png"
+  ]
+ },
+ {
+  "id": "q52",
+  "query": "円グラフを指して説明している女性",
+  "target": "illustration",
+  "category": "場面",
+  "relevant": [
+   "2db41740356f.png"
+  ]
+ },
+ {
+  "id": "q53",
+  "query": "夏のセールの案内に使える海の絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "dc2710f695c7.png"
+  ]
+ },
+ {
+  "id": "q54",
+  "query": "リボンのかかった贈り物の箱",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "55f1e12d1231.png",
+   "c63a6665e44c.png"
+  ]
+ },
+ {
+  "id": "q55",
+  "query": "猫のイラスト",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "f9b90b5f5790.png",
+   "964550b0506d.png"
+  ]
+ },
+ {
+  "id": "q56",
+  "query": "クラウドの安全対策を説明する資料に使う絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "1e94f334b876.png"
+  ]
+ },
+ {
+  "id": "q57",
+  "query": "走っている人のマーク",
+  "target": "illustration",
+  "category": "物",
+  "relevant": [
+   "d3451bfd9cf5.png",
+   "abd0f69777c3.png"
+  ]
+ },
+ {
+  "id": "q58",
+  "query": "店の催しの案内に合う、にぎやかな絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "a2bb1aa4939b.png",
+   "c9a03cb716af.png",
+   "054628b36381.png",
+   "640bde86ca45.png",
+   "89048e5f89f2.png",
+   "40b2f050ac56.png",
+   "9d754132443e.png",
+   "7328a1bb4269.png",
+   "ph_6c981980f7.jpg"
+  ]
+ },
+ {
+  "id": "q59",
+  "query": "音楽会のお知らせに添える絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "7f677abe1d13.png",
+   "66cbd17f931b.png",
+   "c7bbea76a6f3.png",
+   "9c238cad2fcc.png"
+  ]
+ },
+ {
+  "id": "q60",
+  "query": "かわいらしい、にこにこした絵",
+  "target": "illustration",
+  "category": "雰囲気",
+  "relevant": [
+   "814f38b91c94.png",
+   "030828f2a433.png",
+   "6f019f203940.png",
+   "4e8e18ed818c.png"
+  ]
+ },
+ {
+  "id": "q61",
+  "query": "怒っている顔の絵",
+  "target": "illustration",
+  "category": "雰囲気",
+  "relevant": [
+   "e4a0a45e226b.png"
+  ]
+ },
+ {
+  "id": "q62",
+  "query": "禁煙を知らせる貼り紙の絵",
+  "target": "illustration",
+  "category": "用途",
+  "relevant": [
+   "3d3a2d6a120c.png",
+   "2523a1ef2940.png"
+  ]
+ },
+ {
+  "id": "q63",
+  "query": "月ごとの売上の棒グラフ",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_bar1.png"
+  ]
+ },
+ {
+  "id": "q64",
+  "query": "会社の組織図",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_org1.png"
+  ]
+ },
+ {
+  "id": "q65",
+  "query": "災害のときの役割分担",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_org2.png"
+  ]
+ },
+ {
+  "id": "q66",
+  "query": "非常口までの避難経路",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_evac.png"
+  ]
+ },
+ {
+  "id": "q67",
+  "query": "作業の工程表",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_gantt1.png",
+   "dg_gantt2.png"
+  ]
+ },
+ {
+  "id": "q68",
+  "query": "円グラフ",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_pie1.png",
+   "dg_pie2.png",
+   "2db41740356f.png"
+  ]
+ },
+ {
+  "id": "q69",
+  "query": "ログイン画面",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_scr_login.png"
+  ]
+ },
+ {
+  "id": "q70",
+  "query": "腰を痛めない荷物の持ち上げ方",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_tr_lift.png"
+  ]
+ },
+ {
+  "id": "q71",
+  "query": "社内のネットワークの構成",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_net1.png"
+  ]
+ },
+ {
+  "id": "q72",
+  "query": "エラーが出ている画面",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_scr_err.png"
+  ]
+ },
+ {
+  "id": "q73",
+  "query": "事務所の間取り",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_plan1.png"
+  ]
+ },
+ {
+  "id": "q74",
+  "query": "オンライン会議の画面",
+  "target": "diagram",
+  "category": "場面",
+  "relevant": [
+   "dg_scr_vc.png"
+  ]
+ },
+ {
+  "id": "q75",
+  "query": "手の洗い方の説明",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_tr_wash.png"
+  ]
+ },
+ {
+  "id": "q76",
+  "query": "お辞儀のしかたを教える図",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_tr_bow.png"
+  ]
+ },
+ {
+  "id": "q77",
+  "query": "予定が入ったカレンダーの画面",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_scr_cal.png"
+  ]
+ },
+ {
+  "id": "q78",
+  "query": "プログラムのソースコード",
+  "target": "diagram",
+  "category": "物",
+  "relevant": [
+   "dg_scr_code.png"
+  ]
+ },
+ {
+  "id": "q79",
+  "query": "ごみの分別の案内",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_tr_trash.png",
+   "11502c8af7a5.png",
+   "08fc39f1a994.png"
+  ]
+ },
+ {
+  "id": "q80",
+  "query": "会社の沿革を説明する年表",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_history.png"
+  ]
+ },
+ {
+  "id": "q81",
+  "query": "経費を申請する手順",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_flow1.png"
+  ]
+ },
+ {
+  "id": "q82",
+  "query": "作業の進み具合を管理する画面",
+  "target": "diagram",
+  "category": "用途",
+  "relevant": [
+   "dg_scr_kanban.png"
+  ]
+ },
+ {
+  "id": "q83",
+  "query": "ペンギン",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q84",
+  "query": "自動販売機",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q85",
+  "query": "露天風呂",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q86",
+  "query": "芝生を走っている犬",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q87",
+  "query": "洗濯機",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q88",
+  "query": "恐竜",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q89",
+  "query": "新幹線",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q90",
+  "query": "歯ブラシ",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q91",
+  "query": "スキーをしている人",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q92",
+  "query": "ひな人形",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q93",
+  "query": "招き猫",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q94",
+  "query": "ドローン",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q95",
+  "query": "相撲の取組",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q96",
+  "query": "電子レンジ",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ },
+ {
+  "id": "q97",
+  "query": "名刺を交換しているところ",
+  "target": null,
+  "category": "無し",
+  "relevant": []
+ }
+]
