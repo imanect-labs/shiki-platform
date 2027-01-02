@@ -1,0 +1,3606 @@
+[
+ {
+  "file": "ph_5a9ebded5b.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "9677cc52c9df5b0aa35915be3583147c4527966bd9d3c0cd316d316addb64a4e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/44f37f3d-e800-5c1d-9aad-349d612dd764.jpeg",
+  "sha256_original": "0f99b9cd472e100ee90d773189ecf4bac6919636ca947404dbbfb0090bfdebd8",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e9ef9d9185.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "8640b84b4ee5b4f4a96baab89b9e07229519d5ead14f5810b1356411528a1c2d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/83faa2b6-2cf0-53cc-bb5c-df1785c22313.jpeg",
+  "sha256_original": "f34150a68ff33719fd9c1edc8e4dd263ff8e98458ecdc5c5ee4f732c2028b428",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_bf9a6787b2.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "52ddcf194b4f21ee1bb0bf246b5ab9db3880f405f8eff3a793570544992a7623",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f48aeb46-6392-5b1d-87f7-24e1b4d371d0.jpeg",
+  "sha256_original": "076a52fdf5f64477a54aa32f4648a62678001daef1ddbeec72cdef89bc55a2ae",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_96bd1d04de.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "833c65450f93356a18acb5b097a498d410593a063ece600f5bc1dc6d5f6aed2c",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/9a900d84-8b83-5cd1-a70d-c1a4e9c5b47e.jpeg",
+  "sha256_original": "bad0c95cfc59f53b1aeb7f3c5856a9f3d3675b1c61b7da1b77cd85d080e80dad",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_de8dde6560.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9971935ea54e7cbb5f19a2632f516b4325d82d39cfb641b713e406e02af2326c",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/20a853ae-af54-5de4-a462-18dc054caddf.jpeg",
+  "sha256_original": "890277b8ebef1ba4a7b3a862131d0308da40184c59c3f347130cc7c712457563",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_bf88e584c7.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "89612780fcab92873913b562bbeff615d1ac3c4fc943853882c607b47fd25b78",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a9f591aa-4d80-5c76-8cbc-528b6f402c3d.jpeg",
+  "sha256_original": "2b77e1ac3a4a9ccd95aee46a5ece099d16fe46e5b3933d13093981d2fa833330",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_ded760e07d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "4a0a94309159260bc17197080a50441ea3c470a072864e203110425f91714000",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/c696f1b1-c6ea-53f9-a692-5f52319b43df.jpeg",
+  "sha256_original": "f56a8261944a6df243a05a682e72dfa1b1d46cade182303542093d4ee43bbf45",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_ea995b0b67.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c7de24d1df60b3fbaa2cbb70eb54ff6f208a3e55c58ef1605f53de0c1f3f0f34",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/2dea9bd2-434d-57c6-9849-9108e5e9e1b6.jpeg",
+  "sha256_original": "5af1af40af8235efc782a43c2b91cb33cf554b0c063d30eda78bbcc30bfcad3f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e7f3032156.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "82e9cc4d07f3e6877485340ca2608421f398c15862284017d371e6ab5bcc4762",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4d49cbe9-cd0a-5100-8f4b-b5ec2cb44ef4.jpeg",
+  "sha256_original": "0d0adf266656a671231509366f5e93e698b34a293b8320672566ec6079557a48",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_a5fc98545f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "80c8570bf94df5bcddbf73616d38935191ec4ea784e39f27b96299bfed01e7ee",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/fd6fa26c-2713-5fa5-9fbf-6add00e5f33c.jpeg",
+  "sha256_original": "5174756b0c6bd62b139a8636c887f38f675a512566e1ec089c7e47bf81154370",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_9ff8282490.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8bd1d462cab15320d36df14869134debbea97ca978c43937e24654f298efa59a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ba728064-e03a-5113-ad0e-582dc6601c71.jpeg",
+  "sha256_original": "a59a92b2f0453258328b44dbbdea4977b3a3a8a6691ab5582d4bdee9d717c2fa",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_7e4a34bde3.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9b8f9c06f68543c01b6ff9425f6282c8b5358aa9da44efdf0eab4b40f6c96886",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/8505f68c-6268-5994-b42c-44248542a908.jpeg",
+  "sha256_original": "72223d0abe55a810549e19a586931fb68ddda968f491bbe70c55228686cac13e",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b2c22a172f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "270cf321cf7d2d7bb1bd9eba36f007a3aba2eea3a56dd4392a739f0d5735e3e1",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/410bf333-44e0-57a2-8ac9-0da5b6ef2e50.jpeg",
+  "sha256_original": "77fb64ab23f80e4ff6659f88e8e3a7c049f02e1dae5c36176e52a54f4bdfba9e",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6a915295b2.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "297c6ee2b03e58aad0c6ec8b908eb433c54ebb3faa62028c7e84364a95cd967a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/302f46ee-0284-5b71-8b9e-dc74700f6c1c.jpeg",
+  "sha256_original": "a1186072df31da89ac851246ed7dcbc90e677491e1b2522e2955087775cd7dbf",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_2ff2352fa9.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ea1b0d24d8e66d553bf3a12f3bb25a2142f5297414ec0e610172633762c379ac",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a241609e-a8bf-5333-8992-ba0dc95a0b8a.jpeg",
+  "sha256_original": "87acf5784783780548935e6243e8e5efb919d9ddcebccbb6613bf1d173b0a38b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e893cc4bd7.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c4f67b90d77ab0093394017358c0d4eb00f8e9de858d88e4f99aed05a53e08a7",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/262b5f51-b98a-5fe4-9065-66f180e07f9f.jpeg",
+  "sha256_original": "3323cf85e3b0f684d0698f8767d8919861e3ff7a78f4e6950350acdd39e8e85a",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_858bc18eca.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ad32533a22951a61dc1e48114a256289cbdedafe4dc2b50f7df28afebb5efdbc",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/66e7d7e3-3249-50fc-914a-a45c718771ce.jpeg",
+  "sha256_original": "6a1430d4fcec240536ec1ca23bf031e27c0a4d702e7d16709c48685006ba530c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_2f940d4998.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c42b27036207c392a4b9f22f96cf0418efdb1b0b8c63a535f525d50cada85ea9",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/bd374590-9bb9-5f46-83a4-8d814b217a82.jpeg",
+  "sha256_original": "660ce1b889f7528e14daa4d94ba7bebfe0a4b3ccadfcec6c345e737e7c4ccb11",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d2066d2599.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "48cd18fbdbaa12b95bd1212f77fe884894924bbf3a1581f1cc76f3f4675ee688",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7d4b09aa-0d58-5298-bed1-6a2284ec0714.jpeg",
+  "sha256_original": "4426d415135fc73a039404b0a73f57eaaf7b7ace34b31b38b59ca5600a149807",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_0b48c1136e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "0761eb2534aed77bb7cd63d2699751c740e0fe3e90342226938e7eb6940924cc",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4383cd36-f22f-576c-88ab-ba99fba821f1.jpeg",
+  "sha256_original": "b93ec00f6662d0ec28cbc57964265f813c91db8b0894374c78b874d25f9065fe",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d0f1bbe21d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "52618aee84cd9d1a791ffbf12a32b2e3ebe40820231b3bca7af1191ebc5c322a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/c404e78b-c8fb-5ce2-a210-55b9f64409f2.jpeg",
+  "sha256_original": "95a5ec68b9787b9df41f2461c9a9392ffbdf31495a8b2398a953ef5d992f6c43",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6c7e23f703.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "288d8a2e3552ea7cdad83fa9be7088b03a98d3713757fe11c26118a88bba0bd3",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4f256ae8-33ec-5262-941a-937a1bf564d5.jpeg",
+  "sha256_original": "f21ee62a2aeed4a9b160b5e4c882d179a7131a6edb36600bdf602e64e0652e0b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_050f6f202e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c616521afc58ba9f46c0e11ffd5c2563cb2f100aab838038172f5035be851862",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/271f7d50-98cd-5d92-8395-3a1e10c13f7f.jpeg",
+  "sha256_original": "24e0e9d351ef9cd87a2f91f5ab0000de1b2956f7fb7b3cd3d18f806608abc753",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c5c4c6e583.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ba67b0a4f2d7f3d10d2ba0ce02e1b6fe3d181854724e9970f22fabf7ef5a5d46",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/b6300805-ed21-5dd2-9242-2d1ab0b49b6b.jpeg",
+  "sha256_original": "c161c91617240b400b84f38cac363d000b4b733b04e0f780ed463c0d83ee84b4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f4e1c722e5.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "329ad05bc0f84b8c0c39d21b7dee59ea0a9e9667879fe407c762ac900faefb5b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e10952c2-a93a-5012-bf66-9684f3abe3ff.jpeg",
+  "sha256_original": "88ed1a2d42cf5db139c3e7dffe4b21d8bc1daa215de321910883d1fbd85b9b8c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_5cfa32aa74.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8aa5f2a58e7789c25a0ab899a6713c379429057b3fe8c2c845d5d512d8bbf577",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/29a92b23-4373-59f2-a119-27397fc2f83d.jpeg",
+  "sha256_original": "b46887b79629d75bf22c11650d9b8a62e4cecc51a81295b48441422dec803997",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f47f07bcbb.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "e0dd2a8bedb59845810da9d1b68496a22b8395970fd3bef439c7e85b4f636bae",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/be276729-9b56-5f91-9273-05e3e1d34027.jpeg",
+  "sha256_original": "1b89ed9678fce72bf776803675f8ba2f1d72fffeb50098c738803c6fc9eaffc7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_42cfdc03de.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "7661e0f04ee8d41fbd6efde18f949592987387d6b5e98f649d20257ba748bcd4",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a9fb3517-5c49-551f-a0fc-c439e3d38e8e.jpeg",
+  "sha256_original": "abf43d2dd8c1b7e3205fbbb3af8b0650c8fa9d2e56b134b374a69eb0a1c2ee47",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d4630bc6cf.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b8f4fe9940d4d902157ca9abe7c54e1670b403a8ee5e78b777bb7ab0b599570f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/52c33bdb-2dc3-501d-a956-5c5db442b14a.jpeg",
+  "sha256_original": "4ab4cbd49eb2c2b39611a528d04330355cc560b4a176c9b405722a2f66cae670",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_0c498e51e9.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "946e396f037cb33d099753f5ce15bcd96d69ceef9462bfea3611ccdf6c7ac39e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d561e7f5-78df-5cff-baac-4711b291c632.jpeg",
+  "sha256_original": "0563a3a56a844a447462fb9c2e541911b5729e139a7f73374b6a313c1c98afed",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_894d5b8c86.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8fb2fa642e3d7ca6a3cf45fdf19a439ce05895963f3be9eda9445aca1f2b04a7",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/04210db3-8b77-543d-b6c4-e0a9412fabd8.jpeg",
+  "sha256_original": "7f78d6a235843728dacd83bcc5dad45803e8bd3ae8f736a73ac1f5756eec4312",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_3c74958894.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c4dfbcee6fd2dde726cece9def9d5d1f70dc576372aff53eba163555bb8b5af8",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ad96696c-41ff-5e60-9919-279f990934f9.jpeg",
+  "sha256_original": "e493918e0cb8a6f590134fd5112f5c25ae44dd5db1f4ac0cee50082d0adf7890",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_69a75c07f4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "cb509db16c7484fc1d43429f253bcdd279d6b36d5a08589d31da434b452e6f8b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/fcbc7ea9-c545-5081-a0e9-1d04f87234a4.jpeg",
+  "sha256_original": "adb10517bb4c30d1068d7bea605123cc8732e958b09242c4c41ee28b82640bda",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_13c621c0f6.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "13bd5c98d949965f5577746fed8c84f37c588abcd412c9da2b4053bb42052174",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/0ebf0503-16f8-50e3-8e93-52ca64f15b2b.jpeg",
+  "sha256_original": "dcb8a67d687172c7413cd0b8fe5217652cea6aca433e17305d750817d291f615",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_add52f61d5.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "e24ec2c00acb3581ba3a8aff1adfbdaed1412a3020a4e78ec8c0397e69e8b659",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/66cc01c2-b66a-5f37-b326-1f26a89d2c5d.jpeg",
+  "sha256_original": "bb31301f450a65c18c9ebc428263c98c62bfa552669976655e164f6b40b8b3fb",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_8537b3d50f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "1c7d7baefd440d2eebc3cfc996c3c1393b6ccefc7e751e06d4a21d39c034364c",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e5b58b82-d340-54e2-9433-00fc38458665.jpeg",
+  "sha256_original": "327d5b53fa6275218d6765ca0adc27a44555381986930c69a13b629f931d40f7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_a5c50f4d8c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "049fa8fa867e80222c2bc2e7f625d726639b22d43b801011f8e8ee5e1d5d6098",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/138641ae-f323-591f-9520-27fcc64f4c75.jpeg",
+  "sha256_original": "9ef892218f2e3b8022b5c173fd9d0491cf2bb52fe043f6ed580c5c9e997b33ad",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d8ae334192.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b95e8905cc2288e9d8e76e9a77c70ebc546876128f95c60003565a4af09b2794",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/815eecfa-a629-5dd7-8faa-f4acde6af01a.jpeg",
+  "sha256_original": "b642b3bdf88d912169839400c5acf218ac5d9be0eca0affbd51c4d5e35e37960",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f2ce753c54.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b47cbb64bad844db801e93c08674729ac638b7747326c43594fb5150630a8e30",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/0de079d6-3348-5bef-9099-4f6ab73059f0.jpeg",
+  "sha256_original": "b43b95f199f89d025f57dcfa0ff8cc00f4ba1b2df60fff71b25b5dba3af495ee",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_9c1ec56db4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c16e69489da8e784b652e423d11794ab8ea5241591148cc64a91ac6f6e696ab5",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/85173f71-b18a-554e-ac1b-8292faa216bc.jpeg",
+  "sha256_original": "7b1466208bff4e8f0c92017c4da0e0ae215c89944475feecc901d00dae3ca062",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c13009e5dd.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "6097233641471dca1d818ac1ae4fafa4e1fa8598513caa5790ca47904fd4843b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/c9fbf6a5-94ec-516c-a559-faa189c57805.jpeg",
+  "sha256_original": "b297977e6070888a02da715e5355145ec9272e8b851b7162b66e3c8c62e12a32",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f400a3c25e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "55da4306cc57ea8faaf6c49bc607e9083169449b617df6c97e18de27962e8a8e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/736e5935-c661-57a2-a956-aa7f44d91c7d.jpeg",
+  "sha256_original": "6f17523efc4ac99e8c880c178ff7b11e5e973e5dad1d704163551eb66f3dc07e",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b1e4f6941f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "cecc433165b192ba4793edd9ff963586da78018ab6e6f25fdbc0ae806990dbe4",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/faaccef1-d022-544e-8993-53f366e48737.jpeg",
+  "sha256_original": "4517a646611bc4522267cff2becc547b517e3695bdbacc1540ba92f16ca3e426",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6c981980f7.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "65007cf0978e3e505c67b540883ff102f6dab8fedb7c244d097a12934d1e75fa",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7bb482ed-f484-5a7f-ad64-180c4a02ea58.jpeg",
+  "sha256_original": "c0e7caf735c4283b1fd064658adc9a127fa8276ff7170421ef078a35bfd60f85",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_42e0ddaa0d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "548b7e00526fe4700a22e18514dcc2876a9b577e753481f8eb9a11dd5e12ae88",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d87045ac-ac2b-548e-9f99-8fa72b2d4d58.jpeg",
+  "sha256_original": "5eb26a5157b0de0a89e3ae326299dc1d8ffbfe4bca017c049ae2ecd65ca1b9c6",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_414f3dafe4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "81f30e83483d6f6de99dcde2aae8d0df37ce462817920b4ea0af1f51dc002861",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/dc138238-8bd3-573d-b928-a2807812cea6.jpeg",
+  "sha256_original": "079913689a28efbaca92d17606e7cd53522ba9b4af1e61330f1243c7fefd2ff9",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_375d8ec03f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "0f3db1456827be2722d9eca8bd6d8c5f33e126c061750c85ce5aa193b0a826fa",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e4c5922d-3ec8-5cbc-bc55-1328afd8819b.jpeg",
+  "sha256_original": "8157e4281c69591f72cfa9a29b5a7a4aab777bdf231a0e2f01f7bb3c59262a98",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_7845c173ed.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ec68960076c210d96e83ec78fe01c2260b1cc7976370948f12419d4b705c9c90",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/2dc5690b-7cb1-5e05-b853-c9acb0ac2a25.jpeg",
+  "sha256_original": "f93ed1dfe5e3748d2f32247420be5ae91fb2fef3cfc9df856a608fb6fc1cb902",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c5d0636656.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "561e23a5fd356b9aa987f103961e5499154a6615deb358db247c354b2377d72e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7863a2de-714a-5303-bb11-53233e8558d4.jpeg",
+  "sha256_original": "7fcc453a2cedc53e3f90b253fce18d45463c3ff56bee5b2614f4c556cd959dda",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_0eccc6be25.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "217d69169d8a3f2849626a11956e3b427190d017f969154982f1f399ebdd4cd8",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/8649ea24-e1c7-5e66-8867-5b6461391eba.jpeg",
+  "sha256_original": "00deb87f31658f0adfc80ecc4c6f37e9df25beca149667c060ccfa7dd3f745bd",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_aab357205c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "a05045a25e776a8558a4d7269a307ae72253267299975600bb548466ed97b571",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/20933784-37c1-578b-bb49-c80e7651e95c.jpeg",
+  "sha256_original": "33e2f684be8b7757643f17dc6bf30b2751355bf543a14624d3ae28bed68a7229",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e4afc1a96f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5d530731249224431544f123b5621c4a307cc0bb5a0a0fce96fc03ccbd221982",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/bf71cb43-7a67-538a-836a-71941e098f31.jpeg",
+  "sha256_original": "48f45e889d31cc2325d156a0f4fc709ed5b0482a5b0f69f48a49361a3dd8b64a",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e8a24c2643.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "4135eef5426b0c7317e75a05205d82927a69cf57ee0b8e4f50a76e46a050bec1",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/634a461e-5e07-523e-8b9d-e811ebfb860e.jpeg",
+  "sha256_original": "30079b844cc616d9f5cb08d701afc04fde804c1748a51590ac2f726a7d8d62af",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_36bf91e6b6.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "309f95041268afd079e0e25c228de9e6f098b04389ba4619c182908380dbe781",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/98459d9d-3ec1-51ae-ad98-795128ed430f.jpeg",
+  "sha256_original": "1ae81a73ee603bcda35f55a19a327e0a3c08193cac8d9a394811e4abe0d886b0",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6815727a35.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "4a8bc0b051bfd082ee73712788046a7bec403d77f17898e4d9ffce3ab5a6ca3d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/85735721-aeea-5848-9a28-427ccd955aff.jpeg",
+  "sha256_original": "349b0bf0367b577e76c3553e2fcbfc8854a809bd2500e012d445521f5647e24d",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_91c26b4b47.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "4c89a67ac6499de2da5278a1fff61f87100888e3b7a1c5ae2808809573c0c919",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/847f0ae5-5c14-5b42-abf8-68aaee741b53.jpeg",
+  "sha256_original": "18841213321a5b033c564ba60d7c7e14a5356c73bf44f91f00c16676966e5bd2",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_926faedf0c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "aab1d51ce098a7fdd8bf507b7c7d0fe7c7d9c91fd4dcb0e641f892d9a3e6e711",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7c26f73d-38c4-5348-901b-a365580b461b.jpeg",
+  "sha256_original": "9c8303ee7cd92bb426923c36861eff08848390992d89b4c1bf85fe860e44c54f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_ba3b2e03fa.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "aa915910ced106bfdb60bdafb34cd9ef238b4a2e63cf62af9495acda8928cdba",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/6895d976-4b21-5078-9155-8b47aa0245de.jpeg",
+  "sha256_original": "f112d06ee8a1b46d16007f1a268ec7dbfc35475045396f4c46964030459828ac",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_3746602a74.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8a4878c729122af606f4422bee5879dbf17e2b294a73e99af6aa2a873deac365",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/cf903d0a-61a1-5739-883d-bf31aa269925.jpeg",
+  "sha256_original": "18df7572659137fb9167cf328c7bc09f6dcfac87fbd514400c3c2a755ff8e0ae",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_bb1a149d10.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "54c0e9b0f21124f50622404eda0ba41f79adcc0d78810de1772efb65fa9d0ec5",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/29940be9-c950-5ca6-bbca-8ac512b1ccd7.jpeg",
+  "sha256_original": "182476ec13574a5d0a6545f52db8741ef21facd4375f6df18a52dcd795b0bfbd",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_90d458aaa8.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "89d8ecdab8ee439a58d80fa90c4f1d500ca49dfe982d63c165ed007fede1b48d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/1a5966f7-845d-5636-b1d0-ee6c82872381.jpeg",
+  "sha256_original": "2ec600d4b652134feb3ee5f9982db4b2c908131ab46ae6ec8dd52550de066ac8",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c7ccb6de28.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "1fa1881c169b0bc3d656498dc2288756bcc8ab079f7115d64c0334212029996a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f62c4755-007c-5fa7-bb4e-3c3335fbb191.jpeg",
+  "sha256_original": "192ce5f2ef59f7a8597ef747b096452862d7076caf80aa0e6e2be4f2d162acec",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c39ffc8217.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ff2c4f0ff9fe10e637c1062e12d65c4a9cce8e31e25cc4809c9b4da0e20b8126",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/57bae8da-2673-5cd9-8358-bf0e623bb451.jpeg",
+  "sha256_original": "82dea2d13846c460f30be581438e641c64282f5c9c91541c6e30ddd6c0945ffd",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_03c3312b85.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "2dd5240e0ee4f86478338701c1dc3b5cac2559617d36c4e818c00a5ce5e1e7e2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e9037403-12ed-5ebe-b68b-8be6dd7b15de.jpeg",
+  "sha256_original": "2a09e8680021735c7d330570674359a208632268325afabea092b76365cf5cf7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f4ff323bf2.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ea2edc50d8b449557a32175d35f8cf7f51c5b61846f748105cbc491d476199ca",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/9b3f0fb6-9b97-5a08-b51c-cac2021c2db5.jpeg",
+  "sha256_original": "8eccc3992e09094aaa26fbd14204dcf1ee392a4f2093132ac73a023a6e57f4a7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_45090b8154.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "742cadc05644c3089444c3dc3b42cae010d31ce6b792df1c3e1d13d1eae39195",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/25044c45-be3e-5894-9223-c0d5e2706792.jpeg",
+  "sha256_original": "dcc707d7a7eff30244e6978eff4cfbef91060de0c5fa52bada9da52cd4bc0b98",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_19af66172c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "0512038722779578e15db1b542f8ce72137e1b0695a9257dc9f2506a9621af1f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/5f56b3fa-7e3a-55d4-a3b4-94ba9a8c415f.jpeg",
+  "sha256_original": "cdca24980417b5501ae9ffbfec69254b76b530b9ec1d87d09aeae3238b92b6d7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b1c1b268cf.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "ed30402f9ff9f3e69fb3cf4ddbd9ead5426970f097038e76c0692dc16db84feb",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/687ba917-15d0-57e1-ac4f-d0debeba952f.jpeg",
+  "sha256_original": "ae2f79030c189993d3c0af9b503dd700080330d0cad1f59eb0a2450b6129f87e",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_81d419b18d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "bf60d8795aca0045213ac7e1b74c55106df62db818a7b75f0052867cc71c3116",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/6a396ad3-ebf1-5be3-bb14-48f4b4c9d3bf.jpeg",
+  "sha256_original": "5d90a527809fc45b626069ab29056b28a48841b9d8f02aceb7fbd5e5724f52ee",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6f33b2a0b0.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "cdefc890c1043d975b616d7d8cf0cdc7881fcc8cc460e195171cfc2b00fa01b6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/1519a221-e98b-553d-9de9-88c896d3e7e7.jpeg",
+  "sha256_original": "b553339735181ecc1ca9b83d938ab188f38633be4d489774c367891257909b55",
+  "resize": true,
+  "source": "Swedish National Heritage Board"
+ },
+ {
+  "file": "ph_c1c882680e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "3137330e4fb439d5cedcc814134ae9cccb62f7cbecb8214ebf9ebf46c664d0f6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/444ce9ae-3510-5832-881a-e001e28f13f5.png",
+  "sha256_original": "c8d98226baa16fd26c3b92aad2c202eb34801835b90d8ebc968f9ffe92e9ec42",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b0ad3d38b3.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "7e53955a2853a585243e81c23670805bfeb763dbfd2ba067a34645b487e6e57f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7ec98751-9135-52eb-b20b-63404c165ff2.jpeg",
+  "sha256_original": "64e110dc98f6b076d8102b47e82d290a82f7d3b49bae160f2a89c3c15747261d",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c294b1ffac.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "fc1a57712d2cb3341401a9fa8be5435c2ca16be1118667590bdff1f80dc5a104",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/106f008f-592b-5bb0-baf9-72e63cc1b22b.jpeg",
+  "sha256_original": "decedbf95178b899f20752fa472c308d8ade33af76d5ab1883b7fd7c7ec019c2",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_73b5fe6428.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "3f56200645a9f4969006bac3968f4e1cc66901b8b7761206246ee8e0f8b180b7",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f47b897f-9065-57e6-8501-6829a86c4f57.jpeg",
+  "sha256_original": "e8a8b8d6d8574976ff87401bab96471613face6517e110e9eee06c6cffdd4465",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f6959f6810.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ca1ebcbc65f108f247db4bca46dde73ed01f57144885a1cc5b7e872fa255aeaa",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d05977df-85f0-5a0d-bf03-d9e441409319.jpeg",
+  "sha256_original": "f147a734e247c938c3f204154acce0d50e807455e5f2bb46ed6d6ece72b1d27f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_9b3482a008.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c7e12adeb641965cf5e4a17d1382e05d4dbace1b9511357c11645205583589a0",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/04acb7e7-bb3e-53f7-9486-fe81c19cd671.jpeg",
+  "sha256_original": "07f8644fbe73bd8f2a097a24b2e2dab86fd4a29d9ab59d2d9b95797a9b073b2d",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_feb927c514.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ad3bcd83c9a7de656cf13943c9e68873868f05adf29c2e6e46ed573825d9834a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/58d10e05-2c1b-5ac8-a2dc-fc4fc13fa298.jpeg",
+  "sha256_original": "193a802cc5d5059e4f1d1069417ec15938dea0f066e1c3c2ff519028f35eec0a",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_0405a816a1.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8a8e12ab01f65a6b407e8ab525e182f44a757d904acf94d0d097aee7d0612feb",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/bb23ac49-bf6d-543f-b767-6d40179fa5b2.jpeg",
+  "sha256_original": "773b18a636699fc290abd84ec2769161ac9eda86db3a15331abdf3532283249c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c3048d5e1a.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "90f58b422411d9ab3429c494dbe74fe1249775c30f327ddf257cba942e11d9ce",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4e80c2dd-78e6-54cb-bcf6-b29317ae432e.jpeg",
+  "sha256_original": "8d4d41340b0c9dbcba913836baa751d3f18e61107c50602da300e662d9465b3b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_5e72c1e59a.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8f932f4258488453dcdb1cc87a04470ee5ad21cd6ef754a31c226a66ace43627",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4a34cad3-61a4-5057-a5d9-4d8b58e1b45e.jpeg",
+  "sha256_original": "46a1d61fb6bfce7551d2bf3143e0cbfa47b5a1804f782988ace3815980f8b2b7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_95ce917d5d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5e67a52f4fb5ccf671dd109aedd50c73375f0c5e5c1265969e7939f2bfce957d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/712fa001-07d7-572a-ae34-1094709b4c67.jpeg",
+  "sha256_original": "70c4ca545b25f28d295e45cfd880064300f50ffec5d38b429c881380bd30303b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_5c2e65498e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "3791e7c2d3c402c0530aca48d03432f28cd08acd5f840b6f06c9e119e77cf0fd",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/63dd7f84-feff-52dc-a0da-4b6012ed8e6b.jpeg",
+  "sha256_original": "95334d51d3d9f431900049aeda1787cc78bded40e2b1a3cf434748077cb0e7d2",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_19a7d4b257.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "6609f189eb28116eccb277ce38df53adfb194ca97d192de96ae2886aff6dae2d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/30c842ce-f069-5c64-8bc2-e7c76cabf45c.jpeg",
+  "sha256_original": "a1f7b5a5c0ee1fdf360156e5c8c2bf27d9c1eccbd19969dc3fdb1d6c880fb170",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_472082593c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "94c49d3da0dd1ecc59056722e56e8ab8974ae32bb8abc75ea4e914900a94072e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/df4fc842-8b4c-5c45-98fe-cd5c91d022b9.jpeg",
+  "sha256_original": "2e3f372ce0a1486c094390f427b4f4dcb4ea1e0c8080f5c24c9fd28757f9c2e0",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_1273e6c2bc.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "9c1980d7bee39040bd20be5908ad140a5953108445ba5b4498b1208871c34435",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/db22dd62-2b01-57a6-8439-7347bca7127a.jpeg",
+  "sha256_original": "b5c59094942a846ec2e5ca8e2c68b2f3111c307921cc5494eb9bae40a7f1f5b1",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d0fd3ab29f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "0c78ef76a126072e43049373b10ca0dbccef2c4dd475920dc522852a9818e0d4",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/39c26aa6-6f2d-5320-8943-2a72cf2e9364.jpeg",
+  "sha256_original": "35b88d3b0855194a313e0873b4b4023ffa1739d2220b52c85e346f196dcbebc2",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_5ab5374e35.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "286f236bc20f2fb41f68c4ac1e70ea9e4141f2342c48790e15aaaedf31540891",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/6eee1a88-0b65-5f5c-9319-269437e4feb3.jpeg",
+  "sha256_original": "3b2a5ee2344b386507a39ea22a3c67cba565aeb82b835e95cb5ac92d716badc7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c0ccd17929.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "63cece0b982a20c26323ed77a9bf14b1c808cc8aaaf00a2ca6531cf169f3996e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/0d9dfc8b-2055-505c-91b4-669b3b322936.jpeg",
+  "sha256_original": "793c0fb3a7af338c6948625b5fb6976651bb363002e2115a8edfd02b3d667364",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_129a95b989.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "766d53531a17d566ea696c52cd32a22f802c1971f9502458442547f7ae7ec3bf",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e734c7f0-a9cc-58ce-9cf7-94618ba13bf4.jpeg",
+  "sha256_original": "d6a87d826c9db81f3cd7ada9bf3557c73d9b063d02543c508b7a7724661bfbe0",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_3405ca7140.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "2671871c9dc60b42fbf69a6d2d63a95040ad3c875ff765db2d99205a91c53ab7",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/57045df6-959b-51de-a475-c447c8ac63c9.jpeg",
+  "sha256_original": "4ad1d826d381a5b404b114059184b4efcc7aa63b7e2614a1db2a22e5417e5df8",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_929176bf73.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "e3d04505cdbc8b88171dce83fcfee2481cd0d3f649ed4c3cbc1678bb9d464cdf",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4117779e-e5ff-5017-8a7b-62929479be25.jpeg",
+  "sha256_original": "e094d7d62f6b2f405a28f5be69429bfb436f11942efc77c4f734e592745ca605",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_8275d1a3bd.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b372fd579d38abdcf2359519f16e3fa0932fd77d1e876b32eeefbc75f05ddfda",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/75807252-5ad4-5cc9-b9bf-f693011ea464.jpeg",
+  "sha256_original": "1122a278fc89ea225e2b81556c13e060dbc229595bcb1875820839684942e082",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_70b77b25e2.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "f0fb265fd834628d7919cf38cb07912cdafd65f24b54fd69dc21f4f7149ddcc4",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/38b02c75-1008-5d89-a962-68857214cab7.jpeg",
+  "sha256_original": "0a9fe92307ee4139d528e73d4dd0757908da9367a1087dc33bb0aabef250fa0f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_7ff136cd2d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "ba799dbb1a1ad5e145d45ba501b30c9f1b4a883c7da40ea544bc8977e7981cbf",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/c744db23-9b16-543d-b5d1-9efc7bb429b8.jpeg",
+  "sha256_original": "4f562a9f7e8546d28edf16d40a9a92b13efb0ad6273f8d0c21a55d85dc5ae3dc",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_886074d7c6.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "fd608f4b087c8aaeaaae0173324b53efc93cead955e2729e96efd589e5aca014",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/02e393cc-ca9a-5ef5-b30e-d0a8a7167736.jpeg",
+  "sha256_original": "8e79433ab829e92c7dc8d10647187cafcc83ffb9a73e113ee48d9ecd0a4bbb5c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_596c799c4a.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "eeaa16284e58e8eb76e3c197693f95cdf9e47c6c5f7d63f4bd55c3bb4fac072c",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/2815ef67-5d4e-5e1a-84fb-1a4f82676ab2.jpeg",
+  "sha256_original": "73698dba8e91cd586bb2a7a42040dc0c15617cb0f1cca74a5b569468ed200ec8",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e96f4da24e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "cffa5e8b66f23fdabdfea8fb617721b21371cc0eef9f9e073331c25bb5dcdf97",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/79be159c-43e9-5a4f-9581-9e0d4cd6960f.jpeg",
+  "sha256_original": "f93241451b590314710be95d1d0a8c035273b23447f876450d9546045d72ee82",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_bfba2d3a8a.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "1c459c9d10f2eba6e8b65559714740956be48078182db9530ddbad25160311f9",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a51c89fb-c545-527e-92ed-201894591d5c.jpeg",
+  "sha256_original": "7a9cf42cf049488c6486304e1d1442751c9a3fa4f23fae05c170a4e959cc4db7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_feedfc7bab.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "6fd6fdb11ff3847f84715113b5e7b58b3be968420fd14ce1102584d485482b93",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/8b5c608a-e7ef-5aff-96d5-e8026dc81fd6.jpeg",
+  "sha256_original": "927406c942710336df886e17a3b0b9917f5c25ea5da811ea9e8f689a41f75688",
+  "resize": true,
+  "source": "Swedish National Heritage Board"
+ },
+ {
+  "file": "ph_8e939ffc52.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "0a90e60e302567b4166448e9b7fe8d603cfcf8eb79a6897b52f9d86ac8308225",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/80ea5466-9c25-5e69-b106-049a6e2edd2a.jpeg",
+  "sha256_original": "8434d1ba810c0221b338cc34066f011af6af482d4501532a8042cb9c14a95aa1",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b3d1a1d035.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "f197b7237b3fe7f5b4a3f87f325fa528424ac883a1aba7cb993e4c2c10ae7aea",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ced31722-92c5-5f3d-9b0d-38bb5212a30f.jpeg",
+  "sha256_original": "c883491f31c38a3e65eb1044069c3d8ec650c0cfe8b046acddfb55be36c466c9",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_1b4a88e7c6.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9a555f90ff72f8e394195d5a5ef0171333de98ba9c6505d2f18f2e28b6248cd6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/792bbfaa-a710-5626-bbe9-a0066de6b9b6.jpeg",
+  "sha256_original": "23231859a6abb9646a839c7adc0231f5f7c3597d1732fe2acb529cfda7ff83c5",
+  "resize": true,
+  "source": "National Museum of American History"
+ },
+ {
+  "file": "ph_0bf9a3854d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b40a94441d9d566968b3edec3043020f6340dd63020dec17daea8433b0fde4ea",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/72bf5b4a-129f-51cd-82de-47cefc688dee.jpeg",
+  "sha256_original": "fac7df01fd21f6429fa7bc151cc3bf9f2635a14694d0bc7bdf830a6d10fdea4b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f3933eeff7.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "aa71667ce7f3ca7bcc9ed76bc3fdf706d6d88d7d8702c9f9378a1e1725dfe51d",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/3d5fd37c-dafd-5063-b949-503c1428fa64.jpeg",
+  "sha256_original": "b6db73c3d3e035b7ec8400add2c3a1bcb51adca68fe6a0d07b568ea83571de3c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_11b8ce4277.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "df137570da55efc68b9c2f96c7d7b79d844e0446f0ce94fe55a82850f77398b0",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/26b42fd2-3708-57ae-8f3d-cc62cfcfd0a7.jpeg",
+  "sha256_original": "2ee3ecd42608864db96ccdbde73c62a07861269026c38a3f7c5a20aeeeaa2843",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_fb650c12f1.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "65b17ae4b90d2f73cf137e39c6445042bcda2d08e0dc98d79f681d99992938d4",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/938c8e05-2e62-5d14-aa78-bbd150258ad0.jpeg",
+  "sha256_original": "4e559b369a40a7eeb78dce8c5b5ab03397464dace2c233061eb528894920e943",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6e92e72329.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "17aca9499c2ba93e6ab5798555b353025794a4a2b22458c2d5311e7f733a70f2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/51ab32f6-40f4-50b5-bec3-e233fca103ec.jpeg",
+  "sha256_original": "f018e2c28bb4787784d091200958a8425503cbc8c803660e6fb785740aaf288f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_02e5b07c2d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "90ffeda434426a48108426b0c4b3f63963f1a4366ea00eace672e852d974d911",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a29bfc64-8f23-5784-97c6-6e45c975e876.jpeg",
+  "sha256_original": "bbcfcb1411649adc6884eedad10ad1d6a17c4eea98ea73367ffbf5df689e38a9",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_ea91b150d2.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "6559a11adef7722c71e61dd02f0cd3cf3a5d8646a579e06b9b5e9e0ad47060c6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/46cb1aa1-6256-5cb9-8269-25503e77ab5a.jpeg",
+  "sha256_original": "4399d270e31582252645765d72b89c0eb7a8b74eaba5357c8fb192aa7e076d06",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_eed03ce2b9.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "498d69f92a2d5ff1eb4cd25ee950dbff169ab2cb98b0e3eec715d71ae15bf2e8",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/3b39501c-08a6-51e0-a16f-133a00e1c071.jpeg",
+  "sha256_original": "8394a066cba46cbaa9ba80c87bf61c86e1de10bc60dfc738c789ef4da3cd0dd9",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f29a84019d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "bccefc70d41c38a25153a342ae6b3208fedb66b1c88421157417fb44331855b6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/09dd48a0-daf1-5bb1-b2ae-5c7fdf76793c.jpeg",
+  "sha256_original": "e194d342bb9d727431df22cdc337aef5f24dbf59ec4e816d5dd2989ea4361567",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_fac2cce5c1.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "87a2755e49dc92107cfd338c76eb583d7381e0914767ac6f1876679490ab8c8e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/85aea278-5834-526a-b842-d08389c10c64.jpeg",
+  "sha256_original": "cc951e300c5a6fa47ddd5d6294641bd46f9445c28a9d4ef8e319475907c190e2",
+  "resize": true,
+  "source": "Netherlands Institute for Military History"
+ },
+ {
+  "file": "ph_f7b9d2a111.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "8c0d03feb82bb58ca1ff4e894713454c38a0d473ef5ea687c7875d802c6541c9",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/3f8ec758-de89-5eb1-bbc8-a852215c6249.jpeg",
+  "sha256_original": "78ebac319fb5847fd4f68ac7942ad9e885feef82b7d69395a4ec867d323e06e3",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c8bb186618.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "56df9f0e78529e4c968557e0046c350107c256d77d77efa3761840699574bdcf",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ffd11ebd-e51e-56de-97c4-fe8a3a391cd9.jpeg",
+  "sha256_original": "2ce17520586fc596bb8e329c0686090f8c761f94d8d66a6243779e2e578fa845",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_2d75cf5800.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b04b1465fd3554dabcaae710d17369c096c2b52657790c8d19ddc39fe1e8205a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ff64a1df-eb8a-5642-9a42-410498492fce.jpeg",
+  "sha256_original": "96de54f4fce38545ef848549eb7222925929644cdc07edc6878c0133cf924320",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_1070412723.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "a592a86a3f44232f550bed6561fee4760f6748299f44ebe6e00a60f0464322f5",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/2597cb92-ac07-5984-8fda-ade4e43c9b89.jpeg",
+  "sha256_original": "b93c53e3cd3445f62e26b2628a85ed08ec21c8ff5c0df66f6e92ba3e969f50cb",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_3e1c8537fa.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "1edecd119444b03af79fa95c034e2481356b7a9fc191d9840940cbc1e5c33dc0",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/79afbf85-548e-5a14-8fb7-9a068c67af87.jpeg",
+  "sha256_original": "bba6302574ddb77ff1cfce62ff89545e706eb6a5e35f7cd0ef965d0d1d458678",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_63e4e45198.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "52acf42f87b44229bdb2f3a126326c4ba6ea267a42383e85474c5953bffefe2a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/5006e6ac-b666-5342-9a87-4669a0fdc21f.jpeg",
+  "sha256_original": "ad2426e9bc3b238407e6b2ad08b3b41a097615ed5b943eb222c14c78ee90edf4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e3f3ee79c4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "803904c808c5486e73587a88a5ce52ed056ce77fa754b0a6ac2710c1377afd42",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/798e915f-f5a1-536d-b2be-0ab8d9617042.jpeg",
+  "sha256_original": "acd9084eb572261fd3d27eae7ee73bf51840aac56d15b2ed2f9c2c45b65391ae",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_10416af96d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "7f4a9dc81e1e127db9f437a9d642174982fc2017d7f0f6ce0025eae1a135d863",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d707dbe3-6a9b-51bf-8d31-a22c1bb3749d.jpeg",
+  "sha256_original": "fc0aee9bab4408971a9bd9c1e8afaa319b5a30ebba9a0140de09826afaad85a7",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e5d80aae6c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "83c4a35f4641ae8d59f51c5ff590cbfb4653605a6b917d2564c7fe4d1e551340",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f49daf6c-6d8f-5431-9602-52fce0572bc5.jpeg",
+  "sha256_original": "e42cb167973c8d80da156fef5f567d788a12a818520b0db23a64e77387e77b6b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f265035a22.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "7f90780e1948c4deef11659b79be08cd01d93a00a53a2a3ee3b99019ef20c5ba",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/66d4a5c8-e46c-5034-84e6-a7f644290d55.jpeg",
+  "sha256_original": "2da9e997726589f36dd642721d3a88a3185706df20c551c8a5bb102b18d2cb47",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6462fce684.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "cf8ef0c9f732fc2871b706eb502e9044a9dcbf0588538157d10892cc295875a0",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/b4e905ac-b64a-5d49-a7fb-d05c48f8124d.jpeg",
+  "sha256_original": "6361e5f3c12defdce0f75a9d06e95b36b5e2dd369094127f7bfc5b6824fee71c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d9df3db5a4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "f8531fd4230a572865cf4a8c86a010171758cdfa5732da1badf34f4f7bf9031c",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f9038ccc-e9db-5149-8ed1-14c609132b1b.jpeg",
+  "sha256_original": "503b535a28f660f825932d6bcb8e28315fa4599947adc09f19fa6f1595a22d2a",
+  "resize": true,
+  "source": "Rijksmuseum"
+ },
+ {
+  "file": "ph_ff94c8e05a.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "45acdea179be21476f242c7e9b1ecf595f20e9a0959b1e7183a3207a523da7d1",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/48c58c69-aad8-56d4-b1f8-2d1ece892514.jpeg",
+  "sha256_original": "8914f9807c1dea9e7fc6243e41fbf49aeda35ee5f054a7cba5fff0d078aec7d4",
+  "resize": true,
+  "source": "Cleveland Museum of Art"
+ },
+ {
+  "file": "ph_6860864fc0.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "0da5b8d3be58905e0fb1c366f32d1777911f5b20b9dd6affc6d3c78b881ad035",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ea0d5969-2c91-5e2f-a662-dbf6646de58d.jpeg",
+  "sha256_original": "d48b0317b53e2255fa1481c263bc39918ac3bc145974781cf27ad020fcc84244",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d6ace3366b.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "94c4e326555077e008730e4aa3a6e486f6067aa7a62ada479c91a23a4fcdef69",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/bbc24da6-77b5-5654-87b6-1eba58e2bcc0.jpeg",
+  "sha256_original": "255a617f7b1d3d98d1474ab467805c4a7dfa86e8304a38e0b1577b6fcb0f5d1f",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_cdbe405dec.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "07028a3e6c3af4d26df0e0de702c1c20735d73ae1952b17d445ed4aca4e90440",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/baf7cec0-8904-5915-928a-f1fae6c1a16a.jpeg",
+  "sha256_original": "21783c8f25b3d6737dd48918df55ef99872ea030153ad834accdc56183e72d94",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_52b204b876.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "73ee68e96c8f39df4fd36b5ac4dbd008f76c8410a0470a7ec12e1afb0c0b1469",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/5604cb5a-8b6f-5b4e-84ab-d821551b51fb.jpeg",
+  "sha256_original": "2cee53412057f21e1e60a09d056e16fb137e9acd52196cdab3310b6aa118c024",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_7b016b9617.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "7c13613bf5c3d7debf446d28a4081075ae0387c4ed6d7ad568ea3a9d3a3a9251",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/5051f3e9-6ba1-5290-8da1-a54a536be656.jpeg",
+  "sha256_original": "6dd8c1f18b9a0f7fc3c3974dab69ce1307d597334511f40138311c7f650df48e",
+  "resize": true,
+  "source": "Metropolitan Museum of Art"
+ },
+ {
+  "file": "ph_1f791de4d8.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "46d8e63855dc4a535877681d36a81f4e45f60c32458cd30edc48cd0af68a2952",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/735774c7-8944-5940-a628-7b5800330756.jpeg",
+  "sha256_original": "56c57cccd22af3eed652f9e1c470313c707422f97dd8f68de6a7b6a30012e97f",
+  "resize": true,
+  "source": "Yale University Art Gallery"
+ },
+ {
+  "file": "ph_aaee5b28dc.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "eb7a61aef03d5cf249f1823ef8cf51fead1e2889925d66e4a55dbfa075cdd0e5",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/53045980-7c75-57b5-b718-85649e5b30ad.jpeg",
+  "sha256_original": "aae9397753bda0ce5223e020983938fc7988b3f86503c80b3599d663749feb62",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_b2d63f5561.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "830ab58fe58f2b996cbf301f463ea0e256860d7a9016b40a79d7855e782100f5",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/4c2fef18-e715-546a-8698-ad6caa1a8b2f.jpeg",
+  "sha256_original": "f8841a434c977a1a6535ff7862c2ab24959fda7dc387821ed60ffd29101d2d34",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_dd3f3dfbbd.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "78370c49c4ac04305ead077129c711660adfddc403451f4276deac2a36d27f5f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/56cc06b6-0cfd-5ae1-be70-b06136b6b671.jpeg",
+  "sha256_original": "4a3485df9c3ba2d32583029f1be1a01c677d302887e04067722e441e423b4bcb",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_d346e288cc.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "97410e45bf00f2efb169118a20f9f5aef37bd9a255fc6fab933da105a460a6b6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/28604da8-c6fa-5518-bda4-1384d1cb03cb.jpeg",
+  "sha256_original": "84441f81587343a6a068f23f23b549a8c3ce2270e7af2352070288215387362b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_54a4619860.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "b2c04450ef3f1cc483b2adf66e689d8a47d5c42763de93673b1daa7f002c7a50",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/bb118316-2fa0-5e4b-b3db-922d6f033256.jpeg",
+  "sha256_original": "59b2b9ae74e71a1405ba96aa1def7759c175f38424c0b2b9a3fb66f5fe04aca2",
+  "resize": true,
+  "source": "European Heritage Awards Archive"
+ },
+ {
+  "file": "ph_e2d0f5d138.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "722555ad6a90c8c31c95b0d3a33276fc5bdf378f3e0261b6e04df00f0ac8c8e6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f0653078-0f72-585b-bef2-451c709f4efb.jpeg",
+  "sha256_original": "51aa32dfd294fb468ba1d9573d325717170ae523ff5aa9980605177b971d64ca",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_308ed2bd98.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "93286d78ee14f592232cffd5ca203b74a6b4691d681e98aa1498ba8a14033206",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/eb91d817-669d-5ec4-a4b1-80516bfa320c.jpeg",
+  "sha256_original": "5f44e0811ceda43b899bd18df1db357f7fb2042ee6e168e9440f586d8853ce1d",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6320116b81.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/mark/1.0/",
+  "sha256": "8d693a7c110b03895e748aa4676bac6cadf7867eab9fef7bf563acb63d4bd1d8",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/622c1ab6-b988-5848-b126-a50803733b81.jpeg",
+  "sha256_original": "a1e08a1cb802d83136b52c08887ac78faaaf21dcd5395bfd8cef0c38c010382f",
+  "resize": true,
+  "source": "Deutsche Fotothek"
+ },
+ {
+  "file": "ph_eb77f50463.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c002dc3036d1659ab675e0da047bd12202b3b0c8dcaddd93c855d7ee8d3da3fa",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/74c35c10-8fa1-57db-948b-08d1408859a4.jpeg",
+  "sha256_original": "efc38d738bbcc80610f750319c759e0f6850994b7a7c123aa3ff64fba0ee06ef",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_500d0dcd38.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "05cc6f6e87932858b4847d94310d42b3b48c3721164a447b35164e614a63ac2e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e162144c-9aea-5d21-b8f7-8884692d5cb9.jpeg",
+  "sha256_original": "6c73dfa8390f0f1408eb75658af00e116b646771edec62a4ed635310fa694a41",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_163ca78978.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5bba1c23509fd499df2b7f6faf41dfff0006de8b2d07a1b605af448a7db1efd2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/e0711dcf-91f4-5def-beb7-7b01af159206.jpeg",
+  "sha256_original": "fb43e7d5be5a80988639b5058e6d99a1c54be65313643583829033aca51acac3",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_ea4ad1a01c.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "49e54cb34de2a6c6b6f3d4fc69e8362b1bf8ea63957d4ac3864f40c96ab353b7",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7e3ccffa-1cf1-5090-a02b-27272e95a922.jpeg",
+  "sha256_original": "424817b45875e9c0a7511e9a11cc8036e2253b6c233399ddaaa5a23d2680153b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_822cf3ac70.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "2ffa363678c83a5a52c405b5f95533a7deeb5e43f05255fbd91b8298d49eacf3",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/02c21243-8708-5e04-85dc-ceae07a84e5e.jpeg",
+  "sha256_original": "39037161d6e17640e52904fdaf6489f0b23bdf6aac46f2b398c130b688c1abc5",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_4ccdeff36f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "980c19d1675142fe0e3bf107e173e7901d21cbadc33e595bb8f212332a5a8dd2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/3eecae98-4353-5f5b-81c3-74578250f63b.jpeg",
+  "sha256_original": "7bcb609370c103f5fd803b46e812117db64cde8da225ddfb7d0fd5acf91d9b99",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_75230abb57.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5139466ade94a19acbe72ccff9ad6e7153b1ba3ce977db423ce036d1957bac98",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/827b356a-18b5-5653-9956-fc2151b0e139.jpeg",
+  "sha256_original": "6cebb14322f9f31b3ea52979dadea1fb5876875bcd70283346af1f05723e8c53",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_9d22e59038.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "da99a82b9daf13a4db43cad604c4064dee2da1d55907743d9c88fd95bdf621ec",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/7a18d43e-ca6a-5b03-be33-e9ba6bf8e2b3.jpeg",
+  "sha256_original": "84bc23e1befb7a27a671610f72c79def72549b3e552994be047eb06a5ca71958",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_52d4ffe50d.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "561ca96450fa7e0aecb216b298b5a9929d5f02ff12e5f2dca6f4e4bf6fdc8b54",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f97401b3-2a6c-5ef6-ac0a-15c6aac28de9.jpeg",
+  "sha256_original": "0d414bb9b3cb37a70d7927ffdb0d6c615fb0d8fb539b11545aacd1abb63354f4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6844cc417f.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "94d1c3eba8f82dd56cd9c8fba46d16c708ba7d2bf82bd221147d5af5c368440b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/60ff2cf3-71a9-502c-899e-23671df84b1c.jpeg",
+  "sha256_original": "b12744ae704aded721d7ebdfa96ebcb8ab1f95d22eefd13803dfd6818835921a",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_61d10b1c33.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "e9179f3b39566ab0d300661dbe96286dc75ae357994dd7a9d5c0f83f0448329b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/a956ca2e-06aa-59cc-b0c3-176b123f5a13.jpeg",
+  "sha256_original": "214de09a03b712a9272c6b23566e86af6017efa5d9856d110904cfa219f71dd4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e9dae19ae4.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "bec4223040c5d651d16298d2c0e0f936664b7a702a7839cb935f1fc28bff2ebf",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/23b414ed-b4b4-573a-b599-1a359ad9472d.jpeg",
+  "sha256_original": "7c38adf5e287b23ed9546810e24c173fc523cecc5909b1d5a92131e782c01f50",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_92f7426428.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9824f3f771d0fca4f548005b5140e337c7bbdf2a76e7011d4c5a229da3e6890b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/20b1b2cb-7048-5752-9866-64d2915d3029.jpeg",
+  "sha256_original": "9637ba9c4309d5018b2e1add71ce3362cdd449493e44a461a87da44be363e9a4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_9e85288ce9.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "4b0f9c6f2c590bb9558d0314990cc10adef1a1d6792e8197ffd67e7be6ead33e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/cac6abac-37e5-5f96-83d4-c1bf0eaf37e7.jpeg",
+  "sha256_original": "24baac64ede765305f54349b2c3afcaa3017429965170b3cdced9ca81903e441",
+  "resize": true,
+  "source": "NMNH - Entomology Dept."
+ },
+ {
+  "file": "ph_16b3918143.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9929729ed1cb070dcc9d77538a4313f03ddcfeaad9a8e4abba9e884bbf9710a6",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d89b93ff-ac70-554f-ba82-25ac23faa49a.jpeg",
+  "sha256_original": "1a0807476623d359ab06a65a170574e215050d6906e6a3a66eedab8f466716e4",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e3248a8a4b.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "3e8dd7f333b04e61459cc22951f4873d3bc938c48123746a56a6dc291f7da93f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/13294fcc-e486-5b2f-b289-b4c5e145bcd7.jpeg",
+  "sha256_original": "5c96cb968ab1b9c23a900a27c179677faff081e9cd59beac449a7399085fe316",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_cb8f97415b.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "1da6cf16c14c60f7d5fdd7b006f927ab16c0cc5e3f05d6cd238891a985c3a78a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/8466bf8a-329f-55ec-8b21-9c8bffadbd6e.jpeg",
+  "sha256_original": "13cface4346c34ee53c078b299b4bc628c4571d2a295ceee56c6ee4bc14f098c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_0accd9c040.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "c6d548233e224965488c946e26d2259165c17235001c111dcc8320ee3aa1db3f",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/5b8850cb-98ee-59f7-90ac-ebec32089d45.jpeg",
+  "sha256_original": "34c031b3430317cd746e54e41d1bd623756d62fda8f342ab5d14704ccf79cb8b",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_3985861b81.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "075267f0b96850f09ab139597168a883ccccdd30854dbdc11c1a842e39389158",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/cac57bec-6dd7-5486-8258-8371a7da3118.jpeg",
+  "sha256_original": "c8e7566a468c1f3d93693a4181f52ec49f409ef359941e51520122e0268a744c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_c2ae455c86.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "f10097d026bd88cb3eda07b08424a7c2e3c001816a466d522681b4753f7ed929",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/c3c4449b-1ce3-5e70-903b-8cc40f95c1dd.jpeg",
+  "sha256_original": "3a16faaf8aee8fd3a016564d4ba03aff51914a7b0aef41741cfe428790cd13a8",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_25b6b517d1.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "18d5266ca27d944f5f6c9dbeeff0a0b773b7b7600dec408334b3e083bead9c5e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/9422ae2d-16a9-5da6-a8bb-d98b472b42bc.jpeg",
+  "sha256_original": "67ad84d787faf3c307e5b7eed9814186b11c8dccd22de36dfaebc5bade0b6aa3",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e935ab6b33.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5ca20fbe733e2ede9b006acd0ef30b754dd1180322a962eaf14596c1dba00367",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/ced919dd-2ab5-5a05-aecf-a9edd7fb78db.jpeg",
+  "sha256_original": "727edff34500168a1c412cca4f6b51891a29da64f4d8ecfc5c47120728bc98e1",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e0cd7bfa37.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5c15f3867bb11696aea2d9c9473244fa1b3862d6ac4793dd5d6a99129f4f18f9",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/37c6147d-d22e-56b0-81e1-f791f473ed51.jpeg",
+  "sha256_original": "684b4b6ef73e78f36a16db08662fd6f89defdf8318a62281296a7f6064a62ea3",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_637c6d5cd8.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "9ad9140dd28d041d08d33e629a3062e330003baa4fecd295c4e23922d5710ff2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/d5e39d5f-42a4-5140-83f3-aff55f6ee657.jpeg",
+  "sha256_original": "770c06266127a6533eac576950fd75cacb54495a70640038dcf2d22ed8791c5c",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_dd959d6acf.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "bc6be8b7668aa9814599edd9c5592817ea2dba1482552c1ab548512872f4af9e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/953b340c-5fe6-5752-bc9d-1c410b18cc19.jpeg",
+  "sha256_original": "811b677eb8b57ba554b1334e77edca6c45163555eeedd4a2ba342472ad92258a",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_2b83870444.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "38d0e3dfad9c602aba87ac205fe749a70f0ee61eaede2fcffde6aa632879a5ad",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/8026bdf8-b555-5d81-851e-193bc1bebb95.jpeg",
+  "sha256_original": "0c6208c6147357855b3fcd4668bdefa60950d3e7573a2c5f07177cb66c17d887",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_37dd8b7e77.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "1e4fe0f3b47288c26d56df06e22e977ff12273ae207ac0fd1d1555b10044eaea",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/f024a726-9c86-5048-af09-c87c62495c9f.jpeg",
+  "sha256_original": "e2a98beba99940dd57d99130cd2d1d178048dbf220f68f8b4ac7a56b03d8bdd9",
+  "resize": true,
+  "source": "The Danish Agency for Culture"
+ },
+ {
+  "file": "ph_55d8623609.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "84ce4c55f38335036c6a5da3f302dc03f24214434a1a9f53a3936a3065e9ddf1",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/38b1402a-845d-5b10-b802-253b08383249.jpeg",
+  "sha256_original": "766a696a3ce6f112da0296c8ef3d0a23421b1463e73e5edae19c6b1c67ccdf1d",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e1ff7d8c2e.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "b05ddf016cbd15a977a29d03fa6da7a1e2087a1dc8d50f02224496e9b9c387f2",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/2cded0f1-c91a-5726-b656-28aeca982962.jpeg",
+  "sha256_original": "2b80b4c96806555e3dd4a35d173b9cb1ae8d5ff1de34242d166dfb504173b307",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_48528da081.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "06225c1af8d4265b78fc8b0429b80245eab32f8cc7314d8d622af0ddd9f8dab9",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/fa36b57d-c191-5d4c-a322-f1ee59925b59.jpeg",
+  "sha256_original": "c392be5b9d52ceb776b48f0d0f8e588ab0a936f6323bc7d2ae0c274a933babf5",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_f708ffcb35.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "79118ab3152021541ba0183caf4caf20c05a56a33613f7078a1775005904b65e",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/fb0c9498-5cb6-5da3-b9c0-3ab3e04e9bd1.jpeg",
+  "sha256_original": "c0240d6967fca2ab8cede59ada90e067175536cbd02629223938a429b1841b26",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_6ce033c0f5.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "a6c41b23894d817bff2a250abcfe97ea211bc0fe9458b7b2e33027173397202a",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/0a3660ba-34d4-5dfc-851a-9537c05131be.jpeg",
+  "sha256_original": "45d7ec841262b1e4a74ee0ed80566f12f8cbcc4ab607d9f9daf4df435a223888",
+  "resize": true,
+  "source": "Wikimedia Commons"
+ },
+ {
+  "file": "ph_e4720207e3.jpg",
+  "kind": "photo",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "f279fa19e8f8d4c244d62d1b3d5e8bf40665b0c9116a0465afe604c1da58183b",
+  "url": "https://pd12m.s3.us-west-2.amazonaws.com/images/0c7b2feb-5a3a-54ef-84cf-764590d1aeb7.jpeg",
+  "sha256_original": "6898cc1671a805ecf3ad232a04b298ced39179d71d19c4832e7ce2702eab79cb",
+  "resize": true,
+  "source": "Tallinn City Museum"
+ },
+ {
+  "file": "6ed3bbb354b3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6ed3bbb354b38814c8b1ba0d2878c2616da8837f23ae709197c452aaf6fb9deb",
+  "url": "https://openclipart.org/image/800px/164569",
+  "sha256_original": "6ed3bbb354b38814c8b1ba0d2878c2616da8837f23ae709197c452aaf6fb9deb",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/164569"
+ },
+ {
+  "file": "9ece157ad431.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9ece157ad4310572906ed71defecffa0ed21d44bfa7e86d65b1e5ae598a73b19",
+  "url": "https://openclipart.org/image/800px/164791",
+  "sha256_original": "9ece157ad4310572906ed71defecffa0ed21d44bfa7e86d65b1e5ae598a73b19",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/164791"
+ },
+ {
+  "file": "a2bb1aa4939b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a2bb1aa4939b71d13b5695805b6671cdc3d34da4540e6616dae9b112f4db216a",
+  "url": "https://openclipart.org/image/800px/214681",
+  "sha256_original": "a2bb1aa4939b71d13b5695805b6671cdc3d34da4540e6616dae9b112f4db216a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/214681"
+ },
+ {
+  "file": "ae6faa44555a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "ae6faa44555ab240709e51d50495d989d94cbde5154787f64f45585bc55222b9",
+  "url": "https://openclipart.org/image/800px/87247",
+  "sha256_original": "ae6faa44555ab240709e51d50495d989d94cbde5154787f64f45585bc55222b9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/87247"
+ },
+ {
+  "file": "87f531d86275.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "87f531d862754eadf6da8a085c11e0d0e48f0dbbf9f3487464658fc193ff6fd1",
+  "url": "https://openclipart.org/image/800px/188789",
+  "sha256_original": "87f531d862754eadf6da8a085c11e0d0e48f0dbbf9f3487464658fc193ff6fd1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/188789"
+ },
+ {
+  "file": "cbdb63f472fe.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "cbdb63f472fe7350c91791243eb5a276992475d3916b0ab01683f534b4d1ffc3",
+  "url": "https://openclipart.org/image/800px/288778",
+  "sha256_original": "cbdb63f472fe7350c91791243eb5a276992475d3916b0ab01683f534b4d1ffc3",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/288778"
+ },
+ {
+  "file": "814f38b91c94.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "814f38b91c94cdcf7b77c05cdbc7f3ad0b23b3ffeb685bb99c824b53d8bfcafb",
+  "url": "https://openclipart.org/image/800px/301212",
+  "sha256_original": "814f38b91c94cdcf7b77c05cdbc7f3ad0b23b3ffeb685bb99c824b53d8bfcafb",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/301212"
+ },
+ {
+  "file": "13f767280e48.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "13f767280e4818eccb9e580649ddabded7f6cb78d93b92519fcab6af1636f497",
+  "url": "https://openclipart.org/image/800px/188731",
+  "sha256_original": "13f767280e4818eccb9e580649ddabded7f6cb78d93b92519fcab6af1636f497",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/188731"
+ },
+ {
+  "file": "ab78c49b552e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "ab78c49b552e281679616922c5d7899c0e16f27b05e07e88a3ec2f00071dac4e",
+  "url": "https://openclipart.org/image/800px/182381",
+  "sha256_original": "ab78c49b552e281679616922c5d7899c0e16f27b05e07e88a3ec2f00071dac4e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/182381"
+ },
+ {
+  "file": "70332d897619.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "70332d89761925508423979549324ea7a414ae5d98c1a8dbf0bf9f99310c181f",
+  "url": "https://openclipart.org/image/800px/85585",
+  "sha256_original": "70332d89761925508423979549324ea7a414ae5d98c1a8dbf0bf9f99310c181f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/85585"
+ },
+ {
+  "file": "bdc7773f08b9.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "bdc7773f08b982a28f786c9db13c104fa9469face8ce52ee91268d6cdc31c9c0",
+  "url": "https://openclipart.org/image/800px/216154",
+  "sha256_original": "bdc7773f08b982a28f786c9db13c104fa9469face8ce52ee91268d6cdc31c9c0",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/216154"
+ },
+ {
+  "file": "914092eca62a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "914092eca62a86a4dfc7f1159825c7e355912f05219dc94a33482b86e5ff9270",
+  "url": "https://openclipart.org/image/800px/231263",
+  "sha256_original": "914092eca62a86a4dfc7f1159825c7e355912f05219dc94a33482b86e5ff9270",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/231263"
+ },
+ {
+  "file": "dc2710f695c7.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "dc2710f695c7d6709c5f0144bd35ce10a98dc9d27202c2caf974e881dcc4e085",
+  "url": "https://openclipart.org/image/800px/297532",
+  "sha256_original": "dc2710f695c7d6709c5f0144bd35ce10a98dc9d27202c2caf974e881dcc4e085",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/297532"
+ },
+ {
+  "file": "3cc19ef01009.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3cc19ef01009e4d61faeaab43705f8aae1275b5c82a6d7ca8e3390f2388d0a2e",
+  "url": "https://openclipart.org/image/800px/341953",
+  "sha256_original": "3cc19ef01009e4d61faeaab43705f8aae1275b5c82a6d7ca8e3390f2388d0a2e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/341953"
+ },
+ {
+  "file": "3c225b2032c2.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3c225b2032c295e77fad6bd7820e75b43110f05f6da67e53b415d167cd329a55",
+  "url": "https://openclipart.org/image/800px/268181",
+  "sha256_original": "3c225b2032c295e77fad6bd7820e75b43110f05f6da67e53b415d167cd329a55",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/268181"
+ },
+ {
+  "file": "c9a03cb716af.png",
+  "kind": "photo",
+  "license": "CC0",
+  "sha256": "c9a03cb716af696fa49b29ef9b5c4367df73707dbf76b0b391e8cbefd4906244",
+  "url": "https://openclipart.org/image/800px/219505",
+  "sha256_original": "c9a03cb716af696fa49b29ef9b5c4367df73707dbf76b0b391e8cbefd4906244",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/219505"
+ },
+ {
+  "file": "054628b36381.png",
+  "kind": "photo",
+  "license": "CC0",
+  "sha256": "054628b36381d6aab9d61053b60085dd9620ace6219f6f8f2bed4c7d1bcd5958",
+  "url": "https://openclipart.org/image/800px/219509",
+  "sha256_original": "054628b36381d6aab9d61053b60085dd9620ace6219f6f8f2bed4c7d1bcd5958",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/219509"
+ },
+ {
+  "file": "640bde86ca45.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "640bde86ca4524c3a90ffa128c1444601b1208de0b73254b4aeebb19dc661f85",
+  "url": "https://openclipart.org/image/800px/166559",
+  "sha256_original": "640bde86ca4524c3a90ffa128c1444601b1208de0b73254b4aeebb19dc661f85",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/166559"
+ },
+ {
+  "file": "89048e5f89f2.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "89048e5f89f24803d9d67db2717d78532adfe83d66a76377366d44f39e1e82f4",
+  "url": "https://openclipart.org/image/800px/166569",
+  "sha256_original": "89048e5f89f24803d9d67db2717d78532adfe83d66a76377366d44f39e1e82f4",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/166569"
+ },
+ {
+  "file": "40b2f050ac56.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "40b2f050ac56bc25d9e4f39eabbed5a2d4913791d98b0e77e7dbefa10a157525",
+  "url": "https://openclipart.org/image/800px/296924",
+  "sha256_original": "40b2f050ac56bc25d9e4f39eabbed5a2d4913791d98b0e77e7dbefa10a157525",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/296924"
+ },
+ {
+  "file": "9d754132443e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9d754132443e711c952e2872b5b60e747732e116563d4b3a39d66951942e012a",
+  "url": "https://openclipart.org/image/800px/263723",
+  "sha256_original": "9d754132443e711c952e2872b5b60e747732e116563d4b3a39d66951942e012a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/263723"
+ },
+ {
+  "file": "55f1e12d1231.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "55f1e12d12315b2a7769da98550af60ed2ef2fa2ffbd27b66940f3660a12699d",
+  "url": "https://openclipart.org/image/800px/190681",
+  "sha256_original": "55f1e12d12315b2a7769da98550af60ed2ef2fa2ffbd27b66940f3660a12699d",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/190681"
+ },
+ {
+  "file": "c63a6665e44c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c63a6665e44cef208aae90b60fa918f06de8dcc89538562d05dcd0b09abdfabc",
+  "url": "https://openclipart.org/image/800px/31159",
+  "sha256_original": "c63a6665e44cef208aae90b60fa918f06de8dcc89538562d05dcd0b09abdfabc",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/31159"
+ },
+ {
+  "file": "7328a1bb4269.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "7328a1bb4269ad2d66b34153e784e011a7e67e897bde86091043c7f906e5ee63",
+  "url": "https://openclipart.org/image/800px/84607",
+  "sha256_original": "7328a1bb4269ad2d66b34153e784e011a7e67e897bde86091043c7f906e5ee63",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/84607"
+ },
+ {
+  "file": "c989eb6e0cdc.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c989eb6e0cdc3a34f8a4b4d939e6ca6d824fb15d6f0ead26bc20ab9cfd399348",
+  "url": "https://openclipart.org/image/800px/188919",
+  "sha256_original": "c989eb6e0cdc3a34f8a4b4d939e6ca6d824fb15d6f0ead26bc20ab9cfd399348",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/188919"
+ },
+ {
+  "file": "616f5a7aae6f.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "616f5a7aae6f838472659bcf344a7627f4e81d48546f0d2e9c66bd9e6872e1ef",
+  "url": "https://openclipart.org/image/800px/26719",
+  "sha256_original": "616f5a7aae6f838472659bcf344a7627f4e81d48546f0d2e9c66bd9e6872e1ef",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/26719"
+ },
+ {
+  "file": "1c12a2b99796.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "1c12a2b99796122005691a09fcc8a3653df2e057a00e1eeec5cd4c1e69f59566",
+  "url": "https://openclipart.org/image/800px/257727",
+  "sha256_original": "1c12a2b99796122005691a09fcc8a3653df2e057a00e1eeec5cd4c1e69f59566",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/257727"
+ },
+ {
+  "file": "95bca70f20d4.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "95bca70f20d4c10b9064a30dbb76be0d48bdca43601c60641ddc4bc951635643",
+  "url": "https://openclipart.org/image/800px/174124",
+  "sha256_original": "95bca70f20d4c10b9064a30dbb76be0d48bdca43601c60641ddc4bc951635643",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/174124"
+ },
+ {
+  "file": "644552062a85.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "644552062a853e84fa15131a8a54cdd55fd91a9d76e24d2f9ffe4ac9a35de088",
+  "url": "https://openclipart.org/image/800px/324352",
+  "sha256_original": "644552062a853e84fa15131a8a54cdd55fd91a9d76e24d2f9ffe4ac9a35de088",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/324352"
+ },
+ {
+  "file": "030828f2a433.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "030828f2a4331ba298fc0a23006feead7b85a5d8639e2ff849d5dd44fc714879",
+  "url": "https://openclipart.org/image/800px/349738",
+  "sha256_original": "030828f2a4331ba298fc0a23006feead7b85a5d8639e2ff849d5dd44fc714879",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/349738"
+ },
+ {
+  "file": "2d09a483aea2.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2d09a483aea20ef4829628bbdfc09d9bf8b7e72c47f3a41b597250d26daefba8",
+  "url": "https://openclipart.org/image/800px/165013",
+  "sha256_original": "2d09a483aea20ef4829628bbdfc09d9bf8b7e72c47f3a41b597250d26daefba8",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/165013"
+ },
+ {
+  "file": "3649da883dd3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3649da883dd333f306d4016b56f35ec6ac4bf561ba5b3035c93ca6e192021ccc",
+  "url": "https://openclipart.org/image/800px/293571",
+  "sha256_original": "3649da883dd333f306d4016b56f35ec6ac4bf561ba5b3035c93ca6e192021ccc",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/293571"
+ },
+ {
+  "file": "55186f9709ed.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "55186f9709ed726e27268490e5c81abae6fa9de002755d48592a99f81faa2b70",
+  "url": "https://openclipart.org/image/800px/202220",
+  "sha256_original": "55186f9709ed726e27268490e5c81abae6fa9de002755d48592a99f81faa2b70",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/202220"
+ },
+ {
+  "file": "3e3ecf5a065e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3e3ecf5a065e9026629c2a053712b0e6211122e998e86d119563cf4de4c56337",
+  "url": "https://openclipart.org/image/800px/181977",
+  "sha256_original": "3e3ecf5a065e9026629c2a053712b0e6211122e998e86d119563cf4de4c56337",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/181977"
+ },
+ {
+  "file": "dab394d93bfe.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "dab394d93bfe55f9e024d4a86a855b979535990faf4433cee864a4c5882e92a9",
+  "url": "https://openclipart.org/image/800px/181736",
+  "sha256_original": "dab394d93bfe55f9e024d4a86a855b979535990faf4433cee864a4c5882e92a9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/181736"
+ },
+ {
+  "file": "5e14f863ad4b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "5e14f863ad4b73996f48b1880b3ee279a7be68f064774c5cc4e4b140552650e9",
+  "url": "https://openclipart.org/image/800px/73675",
+  "sha256_original": "5e14f863ad4b73996f48b1880b3ee279a7be68f064774c5cc4e4b140552650e9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/73675"
+ },
+ {
+  "file": "c1033ea210e4.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c1033ea210e4b201e8c9863c2d916df6ade6befa0cec74b6ed6a0c69b63b1408",
+  "url": "https://openclipart.org/image/800px/181960",
+  "sha256_original": "c1033ea210e4b201e8c9863c2d916df6ade6befa0cec74b6ed6a0c69b63b1408",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/181960"
+ },
+ {
+  "file": "0decbcb39f06.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "0decbcb39f06e2d59b57a9de3b197051e40fa9c13916e48855080cfe5d014cf1",
+  "url": "https://openclipart.org/image/800px/135577",
+  "sha256_original": "0decbcb39f06e2d59b57a9de3b197051e40fa9c13916e48855080cfe5d014cf1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/135577"
+ },
+ {
+  "file": "48f8a2b1f677.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "48f8a2b1f6775a900e00729cf14af3fbedd03fbc17d32be16b4ee2cc94a1dd7c",
+  "url": "https://openclipart.org/image/800px/275284",
+  "sha256_original": "48f8a2b1f6775a900e00729cf14af3fbedd03fbc17d32be16b4ee2cc94a1dd7c",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/275284"
+ },
+ {
+  "file": "e04928a4c4fa.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "e04928a4c4fac766563393c17401be50bb1534922070a56dd70d6c3b104a2f04",
+  "url": "https://openclipart.org/image/800px/94561",
+  "sha256_original": "e04928a4c4fac766563393c17401be50bb1534922070a56dd70d6c3b104a2f04",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/94561"
+ },
+ {
+  "file": "17a203dc2a94.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "17a203dc2a94a48c291f43ab901b1675d71c3b96381930be2c42e4fd4b809810",
+  "url": "https://openclipart.org/image/800px/291099",
+  "sha256_original": "17a203dc2a94a48c291f43ab901b1675d71c3b96381930be2c42e4fd4b809810",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/291099"
+ },
+ {
+  "file": "90a0f77501d2.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "90a0f77501d225b051deefa09f6c9dead533f93e188fa15210c952a837777781",
+  "url": "https://openclipart.org/image/800px/191906",
+  "sha256_original": "90a0f77501d225b051deefa09f6c9dead533f93e188fa15210c952a837777781",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/191906"
+ },
+ {
+  "file": "f9b90b5f5790.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "f9b90b5f57904e5cc63098c028de29c2a2f1dd7fbbe3df24399d2af6ca64129b",
+  "url": "https://openclipart.org/image/800px/178395",
+  "sha256_original": "f9b90b5f57904e5cc63098c028de29c2a2f1dd7fbbe3df24399d2af6ca64129b",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/178395"
+ },
+ {
+  "file": "964550b0506d.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "964550b0506df0c9cdd51cb70fc9264c73b12e1439531cd3575484c4a5d70093",
+  "url": "https://openclipart.org/image/800px/308557",
+  "sha256_original": "964550b0506df0c9cdd51cb70fc9264c73b12e1439531cd3575484c4a5d70093",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/308557"
+ },
+ {
+  "file": "5cec74633edf.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "5cec74633edf541835d5547c0c0f99bc70fc3a9e33c67bbfabada8feb21baa27",
+  "url": "https://openclipart.org/image/800px/170488",
+  "sha256_original": "5cec74633edf541835d5547c0c0f99bc70fc3a9e33c67bbfabada8feb21baa27",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/170488"
+ },
+ {
+  "file": "510a71f1b91c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "510a71f1b91cbee6a96cbdd3c6ce240c4a1b2987e8e50a7ef8187c42c6e52223",
+  "url": "https://openclipart.org/image/800px/116623",
+  "sha256_original": "510a71f1b91cbee6a96cbdd3c6ce240c4a1b2987e8e50a7ef8187c42c6e52223",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/116623"
+ },
+ {
+  "file": "f91c175ca8eb.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "f91c175ca8ebff93852f332474b44b1b78edea9219755d4067ab18a7099625d5",
+  "url": "https://openclipart.org/image/800px/218667",
+  "sha256_original": "f91c175ca8ebff93852f332474b44b1b78edea9219755d4067ab18a7099625d5",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/218667"
+ },
+ {
+  "file": "f8d84d2cae23.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "f8d84d2cae2377ef6f0c3dfe2c88020412f4a1ec0bd687457be77602bee3920b",
+  "url": "https://openclipart.org/image/800px/332268",
+  "sha256_original": "f8d84d2cae2377ef6f0c3dfe2c88020412f4a1ec0bd687457be77602bee3920b",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/332268"
+ },
+ {
+  "file": "6a62b6f734aa.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6a62b6f734aa92ab504e0b2ec61f44543a97f85ee461a1334607b659bd27a461",
+  "url": "https://openclipart.org/image/800px/151249",
+  "sha256_original": "6a62b6f734aa92ab504e0b2ec61f44543a97f85ee461a1334607b659bd27a461",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/151249"
+ },
+ {
+  "file": "9d3ef5e52217.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9d3ef5e522176f12cdcd2a39dcc06933423f5c2264e27082a474ab867e22b3d9",
+  "url": "https://openclipart.org/image/800px/206335",
+  "sha256_original": "9d3ef5e522176f12cdcd2a39dcc06933423f5c2264e27082a474ab867e22b3d9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/206335"
+ },
+ {
+  "file": "6a12ccb3131d.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6a12ccb3131d01f09d5faf26e560a361eaa562e5bc7ed9122d14be77e0d3af19",
+  "url": "https://openclipart.org/image/800px/187787",
+  "sha256_original": "6a12ccb3131d01f09d5faf26e560a361eaa562e5bc7ed9122d14be77e0d3af19",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/187787"
+ },
+ {
+  "file": "a988eee7c681.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a988eee7c681289b79dd74fc2681b5cc51b13a755030a66121a9cf52d6cd8c4e",
+  "url": "https://openclipart.org/image/800px/187785",
+  "sha256_original": "a988eee7c681289b79dd74fc2681b5cc51b13a755030a66121a9cf52d6cd8c4e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/187785"
+ },
+ {
+  "file": "fb024984219b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "fb024984219bc9a6a4b8b4cf1b6e6a3b9b1642ecabdb3f186509a6c8b93a2bef",
+  "url": "https://openclipart.org/image/800px/298410",
+  "sha256_original": "fb024984219bc9a6a4b8b4cf1b6e6a3b9b1642ecabdb3f186509a6c8b93a2bef",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/298410"
+ },
+ {
+  "file": "e4a0a45e226b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "e4a0a45e226b53b77aae76f3f920899fa141cfe7610d88c9efbde96d6cbe95c3",
+  "url": "https://openclipart.org/image/800px/336498",
+  "sha256_original": "e4a0a45e226b53b77aae76f3f920899fa141cfe7610d88c9efbde96d6cbe95c3",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/336498"
+ },
+ {
+  "file": "b846738ebc81.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "b846738ebc811b6546abc28b2f6aaaa0fff382fed33cb63c1995159d2d7c038f",
+  "url": "https://openclipart.org/image/800px/302303",
+  "sha256_original": "b846738ebc811b6546abc28b2f6aaaa0fff382fed33cb63c1995159d2d7c038f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/302303"
+ },
+ {
+  "file": "c9dca6d9da58.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c9dca6d9da588bba8599571313070ddd19244095c4730a78c0ee25834a4657d5",
+  "url": "https://openclipart.org/image/800px/302304",
+  "sha256_original": "c9dca6d9da588bba8599571313070ddd19244095c4730a78c0ee25834a4657d5",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/302304"
+ },
+ {
+  "file": "1e94f334b876.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "1e94f334b87650f4ee5d13c228a2f5fd9c158e073b4078b132d77c678ce6ad98",
+  "url": "https://openclipart.org/image/800px/227427",
+  "sha256_original": "1e94f334b87650f4ee5d13c228a2f5fd9c158e073b4078b132d77c678ce6ad98",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/227427"
+ },
+ {
+  "file": "6f019f203940.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6f019f20394017d5dfea19f72ab5e81eda843634ad32c190967d006c47a07041",
+  "url": "https://openclipart.org/image/800px/281571",
+  "sha256_original": "6f019f20394017d5dfea19f72ab5e81eda843634ad32c190967d006c47a07041",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/281571"
+ },
+ {
+  "file": "975e56c291b3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "975e56c291b3c54b9e765f44edd2089bf085e6907c32c7eb5348e26601f2c0b1",
+  "url": "https://openclipart.org/image/800px/220965",
+  "sha256_original": "975e56c291b3c54b9e765f44edd2089bf085e6907c32c7eb5348e26601f2c0b1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/220965"
+ },
+ {
+  "file": "4fee00d9e384.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4fee00d9e384e1dcfe9886db481de3e612d46f8934825762565f4f8d14d5bc45",
+  "url": "https://openclipart.org/image/800px/167581",
+  "sha256_original": "4fee00d9e384e1dcfe9886db481de3e612d46f8934825762565f4f8d14d5bc45",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/167581"
+ },
+ {
+  "file": "6820132c08fa.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6820132c08fa1c496035c03006403558619df0d7cf1347efb4544f23a7dbfe6f",
+  "url": "https://openclipart.org/image/800px/120427",
+  "sha256_original": "6820132c08fa1c496035c03006403558619df0d7cf1347efb4544f23a7dbfe6f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/120427"
+ },
+ {
+  "file": "9cad8b48ee4e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9cad8b48ee4ee63af4c9ef97c13b710f6139d3cdfd6e66db440579e24c11cd1f",
+  "url": "https://openclipart.org/image/800px/129283",
+  "sha256_original": "9cad8b48ee4ee63af4c9ef97c13b710f6139d3cdfd6e66db440579e24c11cd1f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/129283"
+ },
+ {
+  "file": "23c5ff09eb24.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "23c5ff09eb24b6a752c32038340548085417042a7f4d70d95b13d81c592d0e20",
+  "url": "https://openclipart.org/image/800px/237307",
+  "sha256_original": "23c5ff09eb24b6a752c32038340548085417042a7f4d70d95b13d81c592d0e20",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/237307"
+ },
+ {
+  "file": "d5b7100b4dff.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "d5b7100b4dff8f192c0738d17382b767f0143c8b4f0bc79b957ed3dbf9753437",
+  "url": "https://openclipart.org/image/800px/216743",
+  "sha256_original": "d5b7100b4dff8f192c0738d17382b767f0143c8b4f0bc79b957ed3dbf9753437",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/216743"
+ },
+ {
+  "file": "3e761e309631.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3e761e3096311bc11b05bbfcc2d3163d872902248ea0b75f36a8000ec6d95095",
+  "url": "https://openclipart.org/image/800px/227055",
+  "sha256_original": "3e761e3096311bc11b05bbfcc2d3163d872902248ea0b75f36a8000ec6d95095",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/227055"
+ },
+ {
+  "file": "907ca7be4e9a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "907ca7be4e9ab243ed69cff6105de01a1602064a13434a9a0b14539fcd727d5b",
+  "url": "https://openclipart.org/image/800px/104425",
+  "sha256_original": "907ca7be4e9ab243ed69cff6105de01a1602064a13434a9a0b14539fcd727d5b",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/104425"
+ },
+ {
+  "file": "a9f591d9b20b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a9f591d9b20b6a37545ed07c454b8b3393ecee3bc2a394032490605b5b123af9",
+  "url": "https://openclipart.org/image/800px/177822",
+  "sha256_original": "a9f591d9b20b6a37545ed07c454b8b3393ecee3bc2a394032490605b5b123af9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/177822"
+ },
+ {
+  "file": "7d844902623b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "7d844902623bc04346cfe6243a9cadf6d4744bc9eacaa5f7c9634a72d0ec7e1e",
+  "url": "https://openclipart.org/image/800px/182117",
+  "sha256_original": "7d844902623bc04346cfe6243a9cadf6d4744bc9eacaa5f7c9634a72d0ec7e1e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/182117"
+ },
+ {
+  "file": "ce5b9793f116.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "ce5b9793f116113fbebb80df28d1194e559bd870c2e7f0b528590e0a6f9c94fe",
+  "url": "https://openclipart.org/image/800px/201606",
+  "sha256_original": "ce5b9793f116113fbebb80df28d1194e559bd870c2e7f0b528590e0a6f9c94fe",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/201606"
+ },
+ {
+  "file": "4e8e18ed818c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4e8e18ed818c3a2056b918e9ecd032eae3efe24db3ee789767b3df0e2c393a76",
+  "url": "https://openclipart.org/image/800px/212702",
+  "sha256_original": "4e8e18ed818c3a2056b918e9ecd032eae3efe24db3ee789767b3df0e2c393a76",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/212702"
+ },
+ {
+  "file": "c015947a4823.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c015947a4823e6d1a1c9a6cd76b67e33f27443e5dfae400af3d351d345f4d41e",
+  "url": "https://openclipart.org/image/800px/193868",
+  "sha256_original": "c015947a4823e6d1a1c9a6cd76b67e33f27443e5dfae400af3d351d345f4d41e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/193868"
+ },
+ {
+  "file": "6518f60e6495.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6518f60e64957dc183063abd198f3aa638bbb1e946b9194c2f78f16e68123234",
+  "url": "https://openclipart.org/image/800px/65077",
+  "sha256_original": "6518f60e64957dc183063abd198f3aa638bbb1e946b9194c2f78f16e68123234",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/65077"
+ },
+ {
+  "file": "56acd3663fad.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "56acd3663fad594a03770ca1aeb06025a08e82d75fce0647aeafa70a4b1473ff",
+  "url": "https://openclipart.org/image/800px/18479",
+  "sha256_original": "56acd3663fad594a03770ca1aeb06025a08e82d75fce0647aeafa70a4b1473ff",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/18479"
+ },
+ {
+  "file": "375b17d5a9a4.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "375b17d5a9a47421aaf2b0c7b7a421b0e15c060630bc6d8f857a6a98581c98f0",
+  "url": "https://openclipart.org/image/800px/18922",
+  "sha256_original": "375b17d5a9a47421aaf2b0c7b7a421b0e15c060630bc6d8f857a6a98581c98f0",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/18922"
+ },
+ {
+  "file": "cc289077be82.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "cc289077be82101b84aff7854628f6d1777e246237b633260573ccd34c662199",
+  "url": "https://openclipart.org/image/800px/1128",
+  "sha256_original": "cc289077be82101b84aff7854628f6d1777e246237b633260573ccd34c662199",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/1128"
+ },
+ {
+  "file": "a509c6dcbf09.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a509c6dcbf0986f9e2303186c9fdc491669ab23d30279ae81111467249df5b69",
+  "url": "https://openclipart.org/image/800px/263954",
+  "sha256_original": "a509c6dcbf0986f9e2303186c9fdc491669ab23d30279ae81111467249df5b69",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/263954"
+ },
+ {
+  "file": "41773c6b9edf.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "41773c6b9edf20eb2d1644e60755589164f853a149ce4edffca6deb6cc8e480b",
+  "url": "https://openclipart.org/image/800px/203747",
+  "sha256_original": "41773c6b9edf20eb2d1644e60755589164f853a149ce4edffca6deb6cc8e480b",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/203747"
+ },
+ {
+  "file": "2866e116e731.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2866e116e7312804c093bf218776d8461ab870e32912575fa92f5e3ac7156870",
+  "url": "https://openclipart.org/image/800px/139759",
+  "sha256_original": "2866e116e7312804c093bf218776d8461ab870e32912575fa92f5e3ac7156870",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/139759"
+ },
+ {
+  "file": "003dda88e047.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "003dda88e047ffff033b34e467297276c7c2f5f91086c780f0989b499acc6ab7",
+  "url": "https://openclipart.org/image/800px/218675",
+  "sha256_original": "003dda88e047ffff033b34e467297276c7c2f5f91086c780f0989b499acc6ab7",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/218675"
+ },
+ {
+  "file": "b588e25718d5.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "b588e25718d5a85f1a130c70a8e10761c5526d5b55c75a8ebfe9188ad9230864",
+  "url": "https://openclipart.org/image/800px/284227",
+  "sha256_original": "b588e25718d5a85f1a130c70a8e10761c5526d5b55c75a8ebfe9188ad9230864",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/284227"
+ },
+ {
+  "file": "704299873f64.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "704299873f6415f2b19094840bed3d095eea7e2d790da0cef1832d986a2eaf38",
+  "url": "https://openclipart.org/image/800px/50299",
+  "sha256_original": "704299873f6415f2b19094840bed3d095eea7e2d790da0cef1832d986a2eaf38",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/50299"
+ },
+ {
+  "file": "e32e8d2cc015.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "e32e8d2cc015d06ca3331333791937aea84ebf062373434e9060afb9d2caf120",
+  "url": "https://openclipart.org/image/800px/337315",
+  "sha256_original": "e32e8d2cc015d06ca3331333791937aea84ebf062373434e9060afb9d2caf120",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/337315"
+ },
+ {
+  "file": "9c2aab0de2dd.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9c2aab0de2ddd254ac318fc0fe44f7dc22d7b49483b3c4e08b3a00f8d57a11ec",
+  "url": "https://openclipart.org/image/800px/355257",
+  "sha256_original": "9c2aab0de2ddd254ac318fc0fe44f7dc22d7b49483b3c4e08b3a00f8d57a11ec",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/355257"
+ },
+ {
+  "file": "61eeed224e21.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "61eeed224e210ed45db734c822322064f6a4af89c8122a8a48e5c4563d30266a",
+  "url": "https://openclipart.org/image/800px/355258",
+  "sha256_original": "61eeed224e210ed45db734c822322064f6a4af89c8122a8a48e5c4563d30266a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/355258"
+ },
+ {
+  "file": "30d802132460.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "30d802132460498c29548e7d263497732d071519d3aa2f74b340c4643a48d57a",
+  "url": "https://openclipart.org/image/800px/809",
+  "sha256_original": "30d802132460498c29548e7d263497732d071519d3aa2f74b340c4643a48d57a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/809"
+ },
+ {
+  "file": "758a5d21cb54.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "758a5d21cb540529bbd4ca4a3b02a1c55a7de784495d1a0d4ea21ece366fe312",
+  "url": "https://openclipart.org/image/800px/280526",
+  "sha256_original": "758a5d21cb540529bbd4ca4a3b02a1c55a7de784495d1a0d4ea21ece366fe312",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/280526"
+ },
+ {
+  "file": "688dad613df8.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "688dad613df86258da282c9e51b70712aafeae7141de04cdfad5c2c781348b5f",
+  "url": "https://openclipart.org/image/800px/247115",
+  "sha256_original": "688dad613df86258da282c9e51b70712aafeae7141de04cdfad5c2c781348b5f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/247115"
+ },
+ {
+  "file": "68aaf6598726.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "68aaf659872687f686f29aeaf9c166902adc2002a05dd8ff35fba7fd3f016427",
+  "url": "https://openclipart.org/image/800px/275373",
+  "sha256_original": "68aaf659872687f686f29aeaf9c166902adc2002a05dd8ff35fba7fd3f016427",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/275373"
+ },
+ {
+  "file": "bf773ceec6ef.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "bf773ceec6ef6b7f6de2f0d06d948e2a671054f2f41c9d65a6000a547d61c0c4",
+  "url": "https://openclipart.org/image/800px/193055",
+  "sha256_original": "bf773ceec6ef6b7f6de2f0d06d948e2a671054f2f41c9d65a6000a547d61c0c4",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/193055"
+ },
+ {
+  "file": "bb7efb56f90f.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "bb7efb56f90f76e098957503d2e24edf6e77a6d0a11b3d41a9bdaab4e4472032",
+  "url": "https://openclipart.org/image/800px/3300",
+  "sha256_original": "bb7efb56f90f76e098957503d2e24edf6e77a6d0a11b3d41a9bdaab4e4472032",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/3300"
+ },
+ {
+  "file": "a0a4bd349ccd.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a0a4bd349ccdcf8d2d8da4879c9ac229696cddf56c2bf80e24af40dde8e68b68",
+  "url": "https://openclipart.org/image/800px/270543",
+  "sha256_original": "a0a4bd349ccdcf8d2d8da4879c9ac229696cddf56c2bf80e24af40dde8e68b68",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/270543"
+ },
+ {
+  "file": "844a37b14dd0.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "844a37b14dd0e3335068c16ef276149730f2b31f08d2c9d3dada629184d917fc",
+  "url": "https://openclipart.org/image/800px/267644",
+  "sha256_original": "844a37b14dd0e3335068c16ef276149730f2b31f08d2c9d3dada629184d917fc",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/267644"
+ },
+ {
+  "file": "ca5278c58c04.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "ca5278c58c0429f22825ddc25d958a661f4799a8e2cab82e45b18a786ba9533e",
+  "url": "https://openclipart.org/image/800px/330281",
+  "sha256_original": "ca5278c58c0429f22825ddc25d958a661f4799a8e2cab82e45b18a786ba9533e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/330281"
+ },
+ {
+  "file": "4a06ddeae3da.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4a06ddeae3da4e9aba32029e7246349bc52938e15063a7f176044a263a0567d1",
+  "url": "https://openclipart.org/image/800px/191014",
+  "sha256_original": "4a06ddeae3da4e9aba32029e7246349bc52938e15063a7f176044a263a0567d1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/191014"
+ },
+ {
+  "file": "fc233ba9185e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "fc233ba9185e2c51b040cfaafe66658932ed02b8c80f67ea3e208e2dcafa7dcd",
+  "url": "https://openclipart.org/image/800px/244454",
+  "sha256_original": "fc233ba9185e2c51b040cfaafe66658932ed02b8c80f67ea3e208e2dcafa7dcd",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/244454"
+ },
+ {
+  "file": "0f02672d8a7b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "0f02672d8a7ba9a34c006e7e0fea91b46b7c827d33b066521c2db317e7e37e8f",
+  "url": "https://openclipart.org/image/800px/313198",
+  "sha256_original": "0f02672d8a7ba9a34c006e7e0fea91b46b7c827d33b066521c2db317e7e37e8f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/313198"
+ },
+ {
+  "file": "2a7c59a2400f.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2a7c59a2400fd280959f66ee0fc84dc645eb3d76bdbdb621828f5cec01ebd1e0",
+  "url": "https://openclipart.org/image/800px/230261",
+  "sha256_original": "2a7c59a2400fd280959f66ee0fc84dc645eb3d76bdbdb621828f5cec01ebd1e0",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/230261"
+ },
+ {
+  "file": "66ee3d43ad3c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "66ee3d43ad3c40a894f4e5c9397f970cdc8d0a5dbe4c0b3daffef760f0ec3342",
+  "url": "https://openclipart.org/image/800px/230238",
+  "sha256_original": "66ee3d43ad3c40a894f4e5c9397f970cdc8d0a5dbe4c0b3daffef760f0ec3342",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/230238"
+ },
+ {
+  "file": "5b56396fd64b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "5b56396fd64bbb67b616f25ae1d3fb5530f626c3517c2106db55809f293a06f9",
+  "url": "https://openclipart.org/image/800px/151825",
+  "sha256_original": "5b56396fd64bbb67b616f25ae1d3fb5530f626c3517c2106db55809f293a06f9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/151825"
+ },
+ {
+  "file": "5c7a07fe0678.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "5c7a07fe06788e1e0b272b344baa0816f05d7fd95b3dfb10446b8439b204897c",
+  "url": "https://openclipart.org/image/800px/265449",
+  "sha256_original": "5c7a07fe06788e1e0b272b344baa0816f05d7fd95b3dfb10446b8439b204897c",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/265449"
+ },
+ {
+  "file": "6c4d3ed0b989.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "6c4d3ed0b989c17b0e04c742d9a79acb22e18ebae6fa9c961f240bc028f64f1c",
+  "url": "https://openclipart.org/image/800px/16121",
+  "sha256_original": "6c4d3ed0b989c17b0e04c742d9a79acb22e18ebae6fa9c961f240bc028f64f1c",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/16121"
+ },
+ {
+  "file": "758b4b35c534.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "758b4b35c534bc207a43ebcd5efa37b31cd4c88d8afa6f592265a5cfdc91cb04",
+  "url": "https://openclipart.org/image/800px/168575",
+  "sha256_original": "758b4b35c534bc207a43ebcd5efa37b31cd4c88d8afa6f592265a5cfdc91cb04",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/168575"
+ },
+ {
+  "file": "cf22357ecc46.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "cf22357ecc46f83f119f7208203b5654f49a00cc94440a75132a4021c662e1fe",
+  "url": "https://openclipart.org/image/800px/321191",
+  "sha256_original": "cf22357ecc46f83f119f7208203b5654f49a00cc94440a75132a4021c662e1fe",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/321191"
+ },
+ {
+  "file": "00e133c78fd4.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "00e133c78fd41181b7c678c9985ab5dfacb81875eb4df289de621aab16753f02",
+  "url": "https://openclipart.org/image/800px/167422",
+  "sha256_original": "00e133c78fd41181b7c678c9985ab5dfacb81875eb4df289de621aab16753f02",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/167422"
+ },
+ {
+  "file": "4ad276c0e07a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4ad276c0e07a56ab9c74fb1288e274cd9905c93533790b0a08eff2be4941e9c0",
+  "url": "https://openclipart.org/image/800px/242424",
+  "sha256_original": "4ad276c0e07a56ab9c74fb1288e274cd9905c93533790b0a08eff2be4941e9c0",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/242424"
+ },
+ {
+  "file": "58a1a77bd6b6.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "58a1a77bd6b696194c2ed69442d3a8e535e385cc902da50fab7f17175e27f3b8",
+  "url": "https://openclipart.org/image/800px/22706",
+  "sha256_original": "58a1a77bd6b696194c2ed69442d3a8e535e385cc902da50fab7f17175e27f3b8",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/22706"
+ },
+ {
+  "file": "4322695c11a7.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4322695c11a7492feabb3f0a633168580b883e78d61ae36fa5b01076cb15eb96",
+  "url": "https://openclipart.org/image/800px/265320",
+  "sha256_original": "4322695c11a7492feabb3f0a633168580b883e78d61ae36fa5b01076cb15eb96",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/265320"
+ },
+ {
+  "file": "9549aef34166.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9549aef34166140858b70f910a0ece8a09a0824146a4536fa3dcd2f6202a3030",
+  "url": "https://openclipart.org/image/800px/222027",
+  "sha256_original": "9549aef34166140858b70f910a0ece8a09a0824146a4536fa3dcd2f6202a3030",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/222027"
+ },
+ {
+  "file": "ef94b5cb484c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "ef94b5cb484cb0b5c15c66da844d6536447dc131427190df0fec819940c7a4a9",
+  "url": "https://openclipart.org/image/800px/192884",
+  "sha256_original": "ef94b5cb484cb0b5c15c66da844d6536447dc131427190df0fec819940c7a4a9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/192884"
+ },
+ {
+  "file": "3aa4fb9a2967.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3aa4fb9a2967b597498b371ff0d3116ada2469c4f02a7810bfeb9a94aa8cab9b",
+  "url": "https://openclipart.org/image/800px/319950",
+  "sha256_original": "3aa4fb9a2967b597498b371ff0d3116ada2469c4f02a7810bfeb9a94aa8cab9b",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/319950"
+ },
+ {
+  "file": "f660416029a4.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "f660416029a4f4294cb551c8a214746340406f876204a6a26d42bc0911ef25ba",
+  "url": "https://openclipart.org/image/800px/203349",
+  "sha256_original": "f660416029a4f4294cb551c8a214746340406f876204a6a26d42bc0911ef25ba",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/203349"
+ },
+ {
+  "file": "b113e3f4d1a6.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "b113e3f4d1a65c900a8256c16c858c8a743de0f048f7f4e402980d8bc78e086f",
+  "url": "https://openclipart.org/image/800px/191530",
+  "sha256_original": "b113e3f4d1a65c900a8256c16c858c8a743de0f048f7f4e402980d8bc78e086f",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/191530"
+ },
+ {
+  "file": "2db41740356f.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2db41740356f35903cf50071269c7e456750a73b6dc1cac0c3cd2f8bfcbb1dbb",
+  "url": "https://openclipart.org/image/800px/9630",
+  "sha256_original": "2db41740356f35903cf50071269c7e456750a73b6dc1cac0c3cd2f8bfcbb1dbb",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/9630"
+ },
+ {
+  "file": "d5d013bd9743.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "d5d013bd9743be213ff7b7d7b667d5ed8359b11ac17b66d90532afd6b70a4127",
+  "url": "https://openclipart.org/image/800px/3925",
+  "sha256_original": "d5d013bd9743be213ff7b7d7b667d5ed8359b11ac17b66d90532afd6b70a4127",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/3925"
+ },
+ {
+  "file": "cc46dfd0a491.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "cc46dfd0a4917de8953794581b499bfb9ba85f44a30fe4c3a4c844621bbf1d95",
+  "url": "https://openclipart.org/image/800px/308605",
+  "sha256_original": "cc46dfd0a4917de8953794581b499bfb9ba85f44a30fe4c3a4c844621bbf1d95",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/308605"
+ },
+ {
+  "file": "a380742c89e3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a380742c89e365539d640ea900069f2e460b5780057821a369fa02a84309849e",
+  "url": "https://openclipart.org/image/800px/202115",
+  "sha256_original": "a380742c89e365539d640ea900069f2e460b5780057821a369fa02a84309849e",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/202115"
+ },
+ {
+  "file": "265d262b9038.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "265d262b9038480b1d964873c897087601c40f3d969bbadb171546e8e8a1e464",
+  "url": "https://openclipart.org/image/800px/240944",
+  "sha256_original": "265d262b9038480b1d964873c897087601c40f3d969bbadb171546e8e8a1e464",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/240944"
+ },
+ {
+  "file": "3ad5b9b0124d.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3ad5b9b0124d2c0efba74c5886f793643f034fdbb5212a707fc2381722e154a1",
+  "url": "https://openclipart.org/image/800px/236054",
+  "sha256_original": "3ad5b9b0124d2c0efba74c5886f793643f034fdbb5212a707fc2381722e154a1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/236054"
+ },
+ {
+  "file": "7f677abe1d13.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "7f677abe1d1387b0bbac3328f4380fe45102fb9da5e878ce55ffe4faed8ec583",
+  "url": "https://openclipart.org/image/800px/328319",
+  "sha256_original": "7f677abe1d1387b0bbac3328f4380fe45102fb9da5e878ce55ffe4faed8ec583",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/328319"
+ },
+ {
+  "file": "66cbd17f931b.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "66cbd17f931bb750d4f5ea27ecfd62d7e52e5508f32bc0b868698bec94fb56e8",
+  "url": "https://openclipart.org/image/800px/130039",
+  "sha256_original": "66cbd17f931bb750d4f5ea27ecfd62d7e52e5508f32bc0b868698bec94fb56e8",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/130039"
+ },
+ {
+  "file": "c7bbea76a6f3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c7bbea76a6f31d7c8183809200b3c8ae996dfd7c5441611f073c2e12beb48246",
+  "url": "https://openclipart.org/image/800px/9512",
+  "sha256_original": "c7bbea76a6f31d7c8183809200b3c8ae996dfd7c5441611f073c2e12beb48246",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/9512"
+ },
+ {
+  "file": "9c238cad2fcc.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "9c238cad2fcc3009938b4e74647e19de090ff0a3a7a6c2905b536d90317212e3",
+  "url": "https://openclipart.org/image/800px/10115",
+  "sha256_original": "9c238cad2fcc3009938b4e74647e19de090ff0a3a7a6c2905b536d90317212e3",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/10115"
+ },
+ {
+  "file": "309d9e027da8.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "309d9e027da8cbbfe3a451980ccc4181990389887080f2ff2172495f87d8d466",
+  "url": "https://openclipart.org/image/800px/183579",
+  "sha256_original": "309d9e027da8cbbfe3a451980ccc4181990389887080f2ff2172495f87d8d466",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/183579"
+ },
+ {
+  "file": "65f805ccf3e6.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "65f805ccf3e693e7a8b67399db4dad4138e361f59cfe6657e90ed65387fb894a",
+  "url": "https://openclipart.org/image/800px/323509",
+  "sha256_original": "65f805ccf3e693e7a8b67399db4dad4138e361f59cfe6657e90ed65387fb894a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/323509"
+ },
+ {
+  "file": "a45ddf57b144.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a45ddf57b14418168520481abe468b839782d60c212a922e7690cebbc307fcc9",
+  "url": "https://openclipart.org/image/800px/75967",
+  "sha256_original": "a45ddf57b14418168520481abe468b839782d60c212a922e7690cebbc307fcc9",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/75967"
+ },
+ {
+  "file": "2a421fdf6c01.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2a421fdf6c01e112b338c79f99b80d69e0941fffa847f245f605ac1865f4a6b8",
+  "url": "https://openclipart.org/image/800px/160009",
+  "sha256_original": "2a421fdf6c01e112b338c79f99b80d69e0941fffa847f245f605ac1865f4a6b8",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/160009"
+ },
+ {
+  "file": "d3451bfd9cf5.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "d3451bfd9cf542da8a8d47046be71ed768f10dc54e21ec496bd492ceaaffd2b1",
+  "url": "https://openclipart.org/image/800px/254287",
+  "sha256_original": "d3451bfd9cf542da8a8d47046be71ed768f10dc54e21ec496bd492ceaaffd2b1",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/254287"
+ },
+ {
+  "file": "abd0f69777c3.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "abd0f69777c3fe9d77b91fab184e2ed51a6485fe03deadafb527655b98506ffd",
+  "url": "https://openclipart.org/image/800px/74137",
+  "sha256_original": "abd0f69777c3fe9d77b91fab184e2ed51a6485fe03deadafb527655b98506ffd",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/74137"
+ },
+ {
+  "file": "c520b9a64c4d.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c520b9a64c4dc56c33726099867e11103c387432ccca2e4d6c481f325656ff4a",
+  "url": "https://openclipart.org/image/800px/66979",
+  "sha256_original": "c520b9a64c4dc56c33726099867e11103c387432ccca2e4d6c481f325656ff4a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/66979"
+ },
+ {
+  "file": "68439c3e0ec7.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "68439c3e0ec7fc6be11cb48ba7458f87a3646331a419c18315d25f1ff665bd4c",
+  "url": "https://openclipart.org/image/800px/66985",
+  "sha256_original": "68439c3e0ec7fc6be11cb48ba7458f87a3646331a419c18315d25f1ff665bd4c",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/66985"
+ },
+ {
+  "file": "11502c8af7a5.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "11502c8af7a57cfb16199f571a2e7b2a858dc6990c73cd4a65f506759697eb6a",
+  "url": "https://openclipart.org/image/800px/281186",
+  "sha256_original": "11502c8af7a57cfb16199f571a2e7b2a858dc6990c73cd4a65f506759697eb6a",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/281186"
+ },
+ {
+  "file": "08fc39f1a994.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "08fc39f1a9947ecf7026f4aa4f7c743ff7df95ab1e9960b45ae9d4e636222f34",
+  "url": "https://openclipart.org/image/800px/333982",
+  "sha256_original": "08fc39f1a9947ecf7026f4aa4f7c743ff7df95ab1e9960b45ae9d4e636222f34",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/333982"
+ },
+ {
+  "file": "4487205b83e1.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4487205b83e1cf393b1e4c68756317bd2e67b65c93d0b41338de1d8186713df5",
+  "url": "https://openclipart.org/image/800px/354632",
+  "sha256_original": "4487205b83e1cf393b1e4c68756317bd2e67b65c93d0b41338de1d8186713df5",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/354632"
+ },
+ {
+  "file": "c041b9ee665a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c041b9ee665a992d6bfc444f6c7b6bf944e318645e33d826061ac49f85a6d9a0",
+  "url": "https://openclipart.org/image/800px/272495",
+  "sha256_original": "c041b9ee665a992d6bfc444f6c7b6bf944e318645e33d826061ac49f85a6d9a0",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/272495"
+ },
+ {
+  "file": "2021a966f4ad.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2021a966f4ad83de7530debb51df3b111d646d58cc98aab7e9a4e70302bb5509",
+  "url": "https://openclipart.org/image/800px/323641",
+  "sha256_original": "2021a966f4ad83de7530debb51df3b111d646d58cc98aab7e9a4e70302bb5509",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/323641"
+ },
+ {
+  "file": "42e78053dca5.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "42e78053dca505fdf2562ad8ad64ca8340b4359699b96c4e5ecd04a5aa7cc096",
+  "url": "https://openclipart.org/image/800px/170058",
+  "sha256_original": "42e78053dca505fdf2562ad8ad64ca8340b4359699b96c4e5ecd04a5aa7cc096",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/170058"
+ },
+ {
+  "file": "7af1f0d91f1e.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "7af1f0d91f1e3856b6970550a73688f0816c008f3a92e5b1110b4e928cfc03bf",
+  "url": "https://openclipart.org/image/800px/172417",
+  "sha256_original": "7af1f0d91f1e3856b6970550a73688f0816c008f3a92e5b1110b4e928cfc03bf",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/172417"
+ },
+ {
+  "file": "66039b6e47f9.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "66039b6e47f9783f59d1fe2c275a30448c66371fae376ec81ae5313ea8552c19",
+  "url": "https://openclipart.org/image/800px/212615",
+  "sha256_original": "66039b6e47f9783f59d1fe2c275a30448c66371fae376ec81ae5313ea8552c19",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/212615"
+ },
+ {
+  "file": "a107051c0c6a.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "a107051c0c6afabc5379b97657aa23afcc40a109e9f7b181ea9f886fbad5ef52",
+  "url": "https://openclipart.org/image/800px/253004",
+  "sha256_original": "a107051c0c6afabc5379b97657aa23afcc40a109e9f7b181ea9f886fbad5ef52",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/253004"
+ },
+ {
+  "file": "4a3768fdcad2.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "4a3768fdcad28ce8c0402c296a461b3eae4fbcf6551afbb0715d166a9970d59d",
+  "url": "https://openclipart.org/image/800px/1750",
+  "sha256_original": "4a3768fdcad28ce8c0402c296a461b3eae4fbcf6551afbb0715d166a9970d59d",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/1750"
+ },
+ {
+  "file": "c323f7259ac8.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "c323f7259ac84c5712b6f8c7eebd4408ff6413991decdb251b3ae515aaaba626",
+  "url": "https://openclipart.org/image/800px/289696",
+  "sha256_original": "c323f7259ac84c5712b6f8c7eebd4408ff6413991decdb251b3ae515aaaba626",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/289696"
+ },
+ {
+  "file": "1fb7e6fcfcaa.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "1fb7e6fcfcaa6c1d249c2f3e5ea33bb1c74cb9717cfed6e722435f2911e5ad1d",
+  "url": "https://openclipart.org/image/800px/208720",
+  "sha256_original": "1fb7e6fcfcaa6c1d249c2f3e5ea33bb1c74cb9717cfed6e722435f2911e5ad1d",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/208720"
+ },
+ {
+  "file": "3d3a2d6a120c.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "3d3a2d6a120cc461a7c76e43809e44a906088373ed3bafff152ac5472c4b1916",
+  "url": "https://openclipart.org/image/800px/343293",
+  "sha256_original": "3d3a2d6a120cc461a7c76e43809e44a906088373ed3bafff152ac5472c4b1916",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/343293"
+ },
+ {
+  "file": "2523a1ef2940.png",
+  "kind": "illustration",
+  "license": "CC0",
+  "sha256": "2523a1ef2940373ac2ec26c287fa92f2769c19d9f72df26310ccb4f9a03d12c3",
+  "url": "https://openclipart.org/image/800px/353006",
+  "sha256_original": "2523a1ef2940373ac2ec26c287fa92f2769c19d9f72df26310ccb4f9a03d12c3",
+  "resize": false,
+  "source": "Openclipart",
+  "page": "https://openclipart.org/detail/353006"
+ },
+ {
+  "file": "dg_bar1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "31138e76b69e770c8bc658329d6b97184c9ba37ffa695802a62fa9ce8a080732"
+ },
+ {
+  "file": "dg_bar2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "e7173e7973c989fc38a965feee47d264a11e26befb753acf4856e6e5262cdf09"
+ },
+ {
+  "file": "dg_evac.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "d35e3431e47c182f28b6e7c1bf255aecd7b170e90dc829274c4b6300ea76f217"
+ },
+ {
+  "file": "dg_flow1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "51e72a129c42ffa6cf6729bdec7b8193a3988d8016cf9f05617c07b8b15f7ea3"
+ },
+ {
+  "file": "dg_flow2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "c416a063d8ba916025dee068899d6dbaaad89520df860a23d74e2f9189c4944a"
+ },
+ {
+  "file": "dg_flow3.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "4f149fe0c323468f1ee26c0810c0f14abe5aaa658e540baf0e8e6f3ad156688b"
+ },
+ {
+  "file": "dg_funnel.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "2f8efd27fe61d8cc9113e2cb015b0da7c6e32805e3bf71c9ba88b7d541142b0e"
+ },
+ {
+  "file": "dg_gantt1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "4123b09b09b3a957ab24cceedeecc51418dbb85d61c6fadcb04395e16369c85c"
+ },
+ {
+  "file": "dg_gantt2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "7071bc849857da83d754100748f004ca95be74f67b4acf4e686bdb7b29923445"
+ },
+ {
+  "file": "dg_hbar.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "45ef4c6f5f78ae1067cbf623d2b5f680fe8cdc2d9f4e3d6aeaf61135ab0b8e03"
+ },
+ {
+  "file": "dg_heat.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "e7bd22be611fcc70d1db29e54357188254ba366233016749e22a02fb22f14a87"
+ },
+ {
+  "file": "dg_history.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "9953789a9a0e2f39a8267548f6c3aae46ca2ca81b115fbd844cfde8e3b8fcc7b"
+ },
+ {
+  "file": "dg_line1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "e6ab876d092343e20b0ad9a6993a12beb0f46c5da991783a318b9d88394b4903"
+ },
+ {
+  "file": "dg_line2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "778636a740053085e9f7d98c73a68cb4158504dd89eafca3c396308ee5fb32a9"
+ },
+ {
+  "file": "dg_matrix.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "0ad0c2a28e49b8182418f9670aa584af420d13107c50748b7a5b50c70cf3ef35"
+ },
+ {
+  "file": "dg_net1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "d91505f16135f09a50b80db7a9799f316ca78a88b24f58479733a64c6138d326"
+ },
+ {
+  "file": "dg_net2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "654fa3892117d5a1276eb3bed5aadbf8d4eaacaee8d2dbf10eb73d3a0f4c4980"
+ },
+ {
+  "file": "dg_org1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "454a4e99271755f4e73261b0bb03366eda5ef3d3978515c48c801fb5d11e08ea"
+ },
+ {
+  "file": "dg_org2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "27e2d6267d8b9808ca44e259ac965e8a927557fbe41bf8c4cb3b4dd0cc130713"
+ },
+ {
+  "file": "dg_parts.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "060a7855cec772f1d2dcd80d6e41d0fd91df92c031495ae8d3cc69b57869f15d"
+ },
+ {
+  "file": "dg_pie1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "bf3358e5d3bdd76e713a2fa126ce3356c05b0f09af3dd76f0343cb30e0dfd61d"
+ },
+ {
+  "file": "dg_pie2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "d5c94227d8a3e04c8a32eb9dfea88279d11dd17d2909a66c03577724aa183256"
+ },
+ {
+  "file": "dg_plan1.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "0906fbcea1beecc45306b391ba6ff6e31db5b653c4fb3037232c4ca22cefbd0c"
+ },
+ {
+  "file": "dg_plan2.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "5c9510011b5a191adfead6155a7bf6668f3ae6df95f8ad33f2f5700655a8760d"
+ },
+ {
+  "file": "dg_pyramid.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "71dc2264ef83dc90af54db113ec1bc79d21b98c206166ea14aa4bfa7ab3260ce"
+ },
+ {
+  "file": "dg_radar.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "4b20f2558c17d75bb202d95e1859a7e4c990f36b2d98f9f118f56ec5ba2e3a37"
+ },
+ {
+  "file": "dg_scatter.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "4673599d83fc6487e12061b8a06516ef73d1cf29b348c3f15e880855ef1f83c3"
+ },
+ {
+  "file": "dg_scr_cal.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "947b688e9980493102b3bc79ef240bcc2f3418c80d1fdd46f9512964280ab00f"
+ },
+ {
+  "file": "dg_scr_chat.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "ea0df4782256b737d01ff2038926ddd94539cfda3d52df238d32681457bffbea"
+ },
+ {
+  "file": "dg_scr_code.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "d4a9bd08d7db8e0220855d495d20cd7de2a4ba65f7b5c6037562f6de3a9f06a1"
+ },
+ {
+  "file": "dg_scr_dash.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "8f4158fbc32f47146d2c0fb817491e6ada530992c7b39c5d0c2925d682a6ab96"
+ },
+ {
+  "file": "dg_scr_err.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "29008c17ff6142607ca98b5468198aebe705c01ee5715f1891f818d2c83b5ad5"
+ },
+ {
+  "file": "dg_scr_files.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "425193ce1ae043d47f5398ea2221df985b984503ae27359c7cd3d93c964ed98e"
+ },
+ {
+  "file": "dg_scr_form.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "5835b8f2dead63a2763111be6f7b1d8833d9ac26dea3d764f4dc9e7e852bdead"
+ },
+ {
+  "file": "dg_scr_kanban.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "683ea4253f1daf6646dc989cd22ae14d56a1f54249e2a935b23119ca6c229675"
+ },
+ {
+  "file": "dg_scr_login.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "1c24b1a140ab0b3f1c73729ad7a5659638a5dbc369ac36ed19299752b2418fde"
+ },
+ {
+  "file": "dg_scr_mail.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "067e47ed24be5551bb974e19965dacb967eca8e990046e3a850e9c98e4e88b2e"
+ },
+ {
+  "file": "dg_scr_map.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "e704b26603ad6906a1eb82a8f6cc3d89da255b85d94b07fbf016e4f7b503a38b"
+ },
+ {
+  "file": "dg_scr_sheet.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "609efc6769cbb6cfa297f2ffe5937adcf7a13f1a8da8e62e959646084b692e57"
+ },
+ {
+  "file": "dg_scr_table.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "30b0902317383c903501236a25293a485ddcfeaf79e332baef46633b6ee4f74d"
+ },
+ {
+  "file": "dg_scr_vc.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "9c3ac7aafe8856401cd7aadbd140fa732ebf472e70153ab383d1e580b9e6b129"
+ },
+ {
+  "file": "dg_seat.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "04c33c7f695df16c3a77175424f0326d7be7cb6a18e6e8bdb31ea7ad790b2442"
+ },
+ {
+  "file": "dg_tr_bow.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "fa493eda2196af44af6d801760229eaa7ebf5b021154297d5b71b1718e7c5933"
+ },
+ {
+  "file": "dg_tr_fire.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "631333a37a92b7ad511462a394118767c527a5abe8fbcb1612f046575f5d0d04"
+ },
+ {
+  "file": "dg_tr_lift.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "ef0b1e9afe5ccdd792383c47ff43a95158bfb519c62d6b2b8babf659068f5df2"
+ },
+ {
+  "file": "dg_tr_pdca.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "c67f6f01a3588295a9c752a2510bd44605e61d5315bedf4271101d8c4aaf1cb6"
+ },
+ {
+  "file": "dg_tr_trash.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "30ae963ba756b39dd1fabed975c9a08fa50c50aaf9d5a8f3744584a0f7e1e25e"
+ },
+ {
+  "file": "dg_tr_wash.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "66481875c43d069e7516d7b88c490bae867444d04917170a1a889a8a37f4e8d2"
+ },
+ {
+  "file": "dg_tr_water.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "3b21d00bf706dd4f1037b110b8f5ee4ec1a5b1ac0409180351ee0838a19abc2d"
+ },
+ {
+  "file": "dg_venn.png",
+  "kind": "diagram",
+  "license": "self-made",
+  "sha256": "d7fa7a83fec2893925ad1c10683d4ba1d720346b7f9c6e81ed76a7155921baf5"
+ }
+]
