@@ -11,6 +11,7 @@ use sqlx::PgPool;
 ///
 /// DB に書けないとき。
 pub async fn add_user(pool: &PgPool, tenant: &str, org: &str, user: &str) {
+    // querylint: allow(scope/column-write, scope/conflict-target) 名簿は 1 テナント 1 人（1 部署）1 組織で、本番の同期と同じく今の組織へ移す。テスト専用。
     let result = sqlx::query(
         "INSERT INTO directory_user (user_id, tenant_id, org, email, display_name) \
          VALUES ($1, $2, $3, $1, $1) \
@@ -32,6 +33,7 @@ pub async fn add_user(pool: &PgPool, tenant: &str, org: &str, user: &str) {
 ///
 /// DB に書けないとき。
 pub async fn add_role(pool: &PgPool, tenant: &str, org: &str, role: &str) {
+    // querylint: allow(scope/column-write, scope/conflict-target) 名簿は 1 テナント 1 人（1 部署）1 組織で、本番の同期と同じく今の組織へ移す。テスト専用。
     let result = sqlx::query(
         "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
          VALUES ($1, $2, $3, $1) \
