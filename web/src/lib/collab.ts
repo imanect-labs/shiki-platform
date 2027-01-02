@@ -142,12 +142,22 @@ export class CollabProvider {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.forgetRemotePresence();
       this.emitStatus("disconnected");
       this.scheduleReconnect();
     };
     ws.onerror = () => {
       // onclose が続いて呼ばれる（再接続はそちらで手配）。
     };
+  }
+
+  /// 切断したら、ほかの参加者の在席を手元から消す。切れている間の離席は届かないことがあり、
+  /// 残すと期限切れまで表示され続ける。今いる人は再接続時の初期配信で戻る（同じ clock でも
+  /// 取り込めるよう、記録ごと消す）。
+  private forgetRemotePresence(): void {
+    const others = [...this.awareness.meta.keys()].filter((id) => id !== this.doc.clientID);
+    removeAwarenessStates(this.awareness, others, this);
+    for (const id of others) this.awareness.meta.delete(id);
   }
 
   private scheduleReconnect(): void {

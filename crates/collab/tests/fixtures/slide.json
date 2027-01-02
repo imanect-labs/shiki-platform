@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "meta": {
+    "tags": [
+      "a",
+      "b"
+    ],
+    "title": "提案"
+  },
+  "slides": [
+    {
+      "id": "s1",
+      "html": "<section><h1>表紙🙂</h1></section>",
+      "notes": "メモ",
+      "bg": "#ffffff"
+    },
+    {
+      "id": "s2",
+      "html": "<section><p>本文</p></section>",
+      "hidden": true
+    }
+  ]
+}
