@@ -26,6 +26,8 @@ pub struct QueryLimits {
     pub max_ast_nodes: usize,
     /// リテラル数（`IN (...)` の要素を含む）。
     pub max_literals: usize,
+    /// SQL の解析の手数（SQL 面だけ。IR は解析しない）。
+    pub max_parse_steps: usize,
     /// パース・検証・束縛・IR 変換・正規化のコンパイル全体の仕事量（単位。I/O を除く・決定的）。
     pub max_compile_work: u64,
     /// 同じ段の経過時間の外側の安全網（壁時計。仕事量の数え漏れに備える）。
@@ -42,6 +44,8 @@ pub const MAX_AST_DEPTH: usize = 32;
 pub const MAX_AST_NODES: usize = 4_096;
 /// `MAX_LITERALS`。
 pub const MAX_LITERALS: usize = 1_024;
+/// `MAX_PARSE_STEPS`（表ファイルの SQL と同じ値）。
+pub use tabular_protocol::sql_budget::MAX_PARSE_STEPS;
 /// `MAX_COMPILE_WORK`（コンパイルの仕事量の上限・単位）。
 ///
 /// 1 単位は「ノード 1 個の訪問」「値・式の比較 1 回」「スキーマのフィールド 1 個の走査」程度の
@@ -62,6 +66,7 @@ impl Default for QueryLimits {
             max_ast_depth: MAX_AST_DEPTH,
             max_ast_nodes: MAX_AST_NODES,
             max_literals: MAX_LITERALS,
+            max_parse_steps: MAX_PARSE_STEPS,
             max_compile_work: MAX_COMPILE_WORK,
             max_compile: Duration::from_millis(MAX_COMPILE_MS),
             max_join_depth: MAX_JOIN_DEPTH,
@@ -81,6 +86,10 @@ impl QueryLimits {
     }
     pub(crate) fn literals(&self) -> QueryRejection {
         QueryRejection::limit("max_literals", self.max_literals as u64)
+    }
+    pub(crate) fn parse_steps(&self) -> QueryRejection {
+        QueryRejection::limit("max_parse_steps", self.max_parse_steps as u64)
+            .hint("式や条件を減らすか、問い合わせを分けてください")
     }
     pub(crate) fn work(&self) -> QueryRejection {
         QueryRejection::limit("max_compile_work", self.max_compile_work)
