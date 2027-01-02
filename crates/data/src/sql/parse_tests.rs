@@ -209,6 +209,51 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{word}");
         assert!(t.elapsed().as_millis() < 500, "{word}: {:?}", t.elapsed());
     }
+    // AND / OR も、項が来る所では関数の名前なので、関数の入れ子として拒否する。
+    for head in [
+        "",
+        "NOT ",
+        "- ",
+        "1 = ",
+        "title LIKE ",
+        "title = 'x' AND ",
+        "title IS NOT NULL OR ",
+        "1 = and AND ",
+        "o.or OR ",
+        "title BETWEEN 1 AND ",
+        "1 * ",
+    ] {
+        for op in ["AND", "OR", "and"] {
+            for (inner, close) in [("amount", ")"), ("amount amount", ")"), ("amount", "")] {
+                let sql = format!(
+                    "SELECT title FROM orders o WHERE {}{inner}{}",
+                    format!("{head}{op} (").repeat(l.max_ast_depth),
+                    close.repeat(l.max_ast_depth)
+                );
+                let t = Instant::now();
+                let e = parse(&sql, &l).unwrap_err();
+                assert_eq!(e.code, RejectCode::Unsupported, "{head}{op}: {e:?}");
+                assert!(e.message.contains("関数の入れ子"), "{head}{op}: {e:?}");
+                assert!(
+                    t.elapsed().as_millis() < 500,
+                    "{head}{op}: {:?}",
+                    t.elapsed()
+                );
+            }
+        }
+    }
+    for clause in [
+        "SELECT AND (OR (1)) FROM orders",
+        "SELECT DISTINCT AND (OR (1)) FROM orders",
+        "SELECT title, AND (OR (1)) FROM orders",
+        "SELECT title FROM orders GROUP BY AND (OR (1))",
+        "SELECT title FROM orders GROUP BY title HAVING AND (OR (1))",
+        "SELECT title FROM orders ORDER BY AND (OR (1))",
+        "SELECT title FROM orders o JOIN customers c ON AND (OR (1))",
+    ] {
+        let e = parse(clause, &l).unwrap_err();
+        assert!(e.message.contains("関数の入れ子"), "{clause}: {e:?}");
+    }
     // 演算子の右の括弧は、深さの上限まで入れ子にできる。
     for op in ["AND", "OR"] {
         let nest = |n: usize| {
@@ -225,6 +270,32 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
             "max_ast_depth",
             "{op}"
         );
+    }
+    for left in [
+        "title = 'x'",
+        "title IS NULL",
+        "title IS NOT NULL",
+        "title IN ('x')",
+        "title NOT IN ('x')",
+        "title LIKE 'x'",
+        "amount BETWEEN 1 AND 2",
+        "amount = -1",
+        "due = DATE '2026-01-01'",
+        "(title = 'x')",
+        "(title = 'x') IS TRUE",
+        "amount = and",
+        "amount = o.or",
+        "\"and\" = 1",
+    ] {
+        for op in ["AND", "OR"] {
+            let sql = format!(
+                "SELECT title FROM orders o WHERE {}amount = 1{}",
+                format!("{left} {op} (").repeat(l.max_ast_depth - 1),
+                ")".repeat(l.max_ast_depth - 1)
+            );
+            let r = parse(&sql, &l);
+            assert!(r.is_ok(), "{left} {op}: {:?}", r.err());
+        }
     }
     // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
     for d in [20usize, 30, 31, 40, 200] {

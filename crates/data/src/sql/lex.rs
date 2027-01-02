@@ -66,6 +66,14 @@ const STRUCTURAL: &[&str] = &[
     "NATURAL",
 ];
 
+/// 項の後にあるとき、次に項が来る語（演算子と、句の始まり）。
+const OPERAND_FOLLOWS: &[&str] = &[
+    "AND", "OR", "XOR", "NOT", "IN", "IS", "LIKE", "ILIKE", "RLIKE", "REGEXP", "SIMILAR", "TO",
+    "ESCAPE", "BETWEEN", "OVERLAPS", "DIV", "COLLATE", "ANY", "ALL", "SOME", "CASE", "WHEN",
+    "THEN", "ELSE", "SELECT", "DISTINCT", "FROM", "JOIN", "ON", "USING", "WHERE", "BY", "HAVING",
+    "QUALIFY", "LIMIT", "OFFSET", "VALUES", "AS",
+];
+
 /// 括弧の種類。
 #[derive(PartialEq)]
 enum Open {
@@ -154,6 +162,45 @@ impl TypeDepth {
     }
 }
 
+/// `t` の次に項（列・リテラルなど）が来るか。`want` は `t` が項の来る所にあるか、`prev` は 1 つ前の語。
+///
+/// sqlparser は `AND`・`OR` も、項が来る所にあれば列や関数の名前として読む。演算子かどうかは、先頭から順に読んだ
+/// ときの位置で決まる（`1 = and AND (` の 1 つ目の `and` は列、2 つ目は演算子）。
+fn operand_follows(want: bool, prev: Option<&Token>, t: &Token) -> bool {
+    match t {
+        Token::Word(w) if w.quote_style.is_some() || prev == Some(&Token::Period) => false,
+        // 項の前に付く語と、問い合わせの始まり。ほかは、予約語と同じ名前でも列。
+        Token::Word(_) if want => {
+            is_word(
+                Some(t),
+                &["NOT", "CASE", "INTERVAL", "DISTINCT", "ALL", "EXISTS"],
+            ) || (is_word(Some(t), &["SELECT"])
+                && matches!(prev, None | Some(Token::LParen | Token::SemiColon)))
+        }
+        Token::Word(_) => is_word(Some(t), OPERAND_FOLLOWS),
+        // `*`（全部の列）か、掛け算。
+        Token::Mul => !want,
+        Token::RParen
+        | Token::RBracket
+        | Token::RBrace
+        | Token::Number(..)
+        | Token::Char(_)
+        | Token::Placeholder(_)
+        | Token::SingleQuotedString(_)
+        | Token::DoubleQuotedString(_)
+        | Token::TripleSingleQuotedString(_)
+        | Token::TripleDoubleQuotedString(_)
+        | Token::DollarQuotedString(_)
+        | Token::NationalStringLiteral(_)
+        | Token::EscapedStringLiteral(_)
+        | Token::UnicodeStringLiteral(_)
+        | Token::HexStringLiteral(_)
+        | Token::SingleQuotedByteStringLiteral(_)
+        | Token::DoubleQuotedByteStringLiteral(_) => false,
+        _ => true,
+    }
+}
+
 /// 括弧の入れ子と関数呼び出しの入れ子を字句の段階で数える（パーサへ渡す前・§16.1.1）。
 ///
 /// sqlparser は関数呼び出しの入れ子や再帰上限付近の入れ子で投機的解析の後戻りが指数的に増える
@@ -172,6 +219,10 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let mut intervals = 0usize;
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
+    // この語が、項の来る所にあるか。
+    let mut want = true;
+    // 1 つ前の語が、項の来る所にあったか。
+    let mut prev_wanted = true;
     let mut types = TypeDepth::default();
     let word = is_word;
     let tokens: Vec<&TokenWithSpan> = tokens
@@ -211,8 +262,14 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             Token::LParen | Token::LBracket | Token::LBrace => {
                 let kind = match prev {
                     Some(Token::Word(_)) if !word(prev, STRUCTURAL) => Open::Function,
-                    // AND / OR の後は式の括弧。
-                    Some(Token::Word(_)) if word(prev, &["AND", "OR"]) => Open::Plain,
+                    // 演算子の AND / OR の後は式の括弧。項が来る所の AND / OR は、関数の名前。
+                    Some(Token::Word(_)) if word(prev, &["AND", "OR"]) => {
+                        if prev_wanted {
+                            Open::Function
+                        } else {
+                            Open::Plain
+                        }
+                    }
                     Some(Token::Word(_)) => Open::Reserved,
                     _ => Open::Plain,
                 };
@@ -263,6 +320,8 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             Token::Comma => intervals = 0,
             _ => {}
         }
+        prev_wanted = want;
+        want = operand_follows(want, prev, &t.token);
     }
     Ok(())
 }
