@@ -71,6 +71,7 @@ struct Candidate {
     tenant_id: String,
     org: String,
     id: Uuid,
+    kind: String,
 }
 
 /// この回ではもう選ばないもの。
@@ -83,15 +84,17 @@ struct Skip {
 }
 
 impl Skip {
-    fn defer(&mut self, row: Candidate) {
-        let known = self.tenants.iter().zip(&self.orgs);
-        if !known
-            .clone()
+    fn is_deferred(&self, row: &Candidate) -> bool {
+        self.tenants
+            .iter()
+            .zip(&self.orgs)
             .any(|(t, o)| *t == row.tenant_id && *o == row.org)
-        {
-            self.tenants.push(row.tenant_id);
-            self.orgs.push(row.org);
-        }
+    }
+
+    /// 片付けを残した行の組織を、この回の残りから外す（残した組織の行は試さないので、重ねて入らない）。
+    fn defer(&mut self, row: Candidate) {
+        self.tenants.push(row.tenant_id);
+        self.orgs.push(row.org);
     }
 }
 
@@ -110,6 +113,10 @@ impl StorageService {
                 break;
             }
             for row in candidates {
+                // 同じ候補の中で先に残した組織の `object` は、試さずに飛ばす（上限を使わない）。
+                if row.kind == "object" && skip.is_deferred(&row) {
+                    continue;
+                }
                 skip.ids.push(row.id);
                 if tried >= MAX_ROWS_PER_CYCLE {
                     break;
@@ -136,7 +143,7 @@ impl StorageService {
         // querylint: allow(scope/missing-predicate) テナントを横断する保守の掃除・begin_cross_tenant_tx で RLS を迂回する
         // tenant-sql: allow(テナントを横断する保守の掃除・begin_cross_tenant_tx で RLS を迂回する)
         let rows = sqlx::query_as(
-            "SELECT p.tenant_id, p.org, p.id FROM storage_purge_pending p \
+            "SELECT p.tenant_id, p.org, p.id, p.kind FROM storage_purge_pending p \
              WHERE NOT (p.id = ANY($1)) \
                AND NOT (p.kind = 'object' AND (\
                  EXISTS (SELECT 1 FROM blob_storage_hold h \

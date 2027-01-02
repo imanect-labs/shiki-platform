@@ -246,6 +246,8 @@ shiki-admin retenant --from default --to acme --execute
   （`storage::tenant_scope`・#420）。テーブル名を手で列挙していた頃は 51 中 11 しか移行せず、
   チャット履歴・RAG 本文・構造化データ・ワークフロー履歴・利用量が旧テナントに取り残されていた。
   dry-run は**行のある全テーブルの件数**を出すので、実行前に対象範囲を必ず確認すること。
+- 完全削除の片付け待ち（`storage_purge_pending`）が残っていると `--from` は拒否される。データプレーンを止める前に
+  空になったことを確かめる（確かめ方は [version-storage.md](../storage/version-storage.md)「完全削除の片付けとhold」）。
 - `--legacy` は、タプルを移した後に、ドライブの一覧に「共有」と出すための写し（`node_direct_share`）を全テナントぶん
   埋め戻す（ノードごとに OpenFGA を 1 回読む）。失敗しても移行は続き、警告が出る。そのときは
   同じコマンドをもう一度実行する（冪等）。

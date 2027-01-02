@@ -55,12 +55,21 @@ rawは1回に有効フラグのある候補64件、欠落フラグの監査16件
 
 ### 完全削除の片付けとhold
 
-完全削除（利用者の操作・保持期間による自動削除）は、holdがあってもDBの行とOpenFGAのタプルをすぐに消す。rawだけを `storage_purge_pending` に残し、holdの解除・期限切れの後に来る掃除（中断アップロードの回収タイマ・既定1時間ごと）が消す。
+完全削除（利用者の操作・保持期間による自動削除）は、DBの行をその場で消し、OpenFGAのタプルとrawを消す仕事を `storage_purge_pending` に積む。commitの後に1回の呼び出しで300行まで（タプルが先）をその場で片付け、残りと失敗した分は掃除がやり直す。この決まりはholdの有無で変わらない。holdがあるときはrawの行だけを残し、holdの解除・期限切れの後に来る掃除が消す。
+
+掃除は中断アップロードの回収タイマ（既定1時間ごと）に相乗りする。`storage.upload_gc.enabled=false` の環境では回らないので、holdを解除しても残したrawは自動では消えない。
 
 - **判定と削除を分けない**: rawを消す処理は `BlobStorage::reclaim_unreferenced_raw` に集める。`hold_backup` が排他で取る組織のロックを共有で取り、holdが無いことを見てから消し、トランザクションの終わりまでロックを持つ。削除中に始まった `hold_backup` は削除の完了を待つので、戻り値を受け取った後にrawが消えることはない。
 - **待たない**: 組織のロックが取れない（`hold_backup` の途中・GC中）ときも行を残して次の回に回す。完全削除の応答は遅れない。どちらの場合も失敗（`attempts`）には数えない。
 - **ほかの組織を止めない**: 掃除はholdのある組織の `object` 行を候補から外す。組織のロックが取れなかった組織も、その回の残りでは選ばない。
 - **対象外**: 中断アップロードの回収とfinalizeの後始末はholdを見ない。消すのは `staging/` と `incoming/` だけで、版は指さない。
+- **tenant移行**: 片付け待ちの行があるテナントの `shiki-admin retenant --from` は拒否される。holdを解除した後、掃除が回って下の件数が0になってからデータプレーンを止める。
+
+holdで止まっている行は掃除のログの件数に出ない。残りは次で確かめる（holdの解除し忘れに気づくため、古さも見る）。
+
+```sql
+SELECT tenant_id, org, kind, count(*), min(created_at) FROM storage_purge_pending GROUP BY 1, 2, 3;
+```
 
 ObjectStoreの削除を呼ぶ場所は `crates/storage/tests/object_delete_callers.rs` が一覧と突き合わせる。呼び出しを足すときは、holdとの関係を確かめて一覧に理由を書く。
 

@@ -276,6 +276,49 @@ impl Env {
         self.store.exists(key).await.unwrap()
     }
 
+    /// この DB で advisory lock を待つ接続が現れるまで待つ（DB はこのテストだけが使う）。
+    async fn someone_waits_for_an_advisory_lock(&self) {
+        for _ in 0..1200 {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                   AND wait_event = 'advisory' AND cardinality(pg_blocking_pids(pid)) > 0)",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("advisory lock を待つ接続が現れませんでした");
+    }
+
+    /// blob の行が無い本体を置き、片付け待ちに入れる。本体のキーを返す。
+    async fn orphan(&self, org: &str, created_at: &str) -> String {
+        let bytes = format!("orphan {}", Uuid::new_v4()).into_bytes();
+        let sha = sha256_hex(&bytes);
+        let key = blob_object_key(self.ctx.tenant_id(), org, &sha);
+        self.store
+            .put_object(&key, bytes, "text/plain")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO storage_purge_pending (tenant_id, org, kind, sha256, object_key, created_at) \
+             VALUES ($1, $2, 'object', $3, $4, $5::timestamptz)",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(org)
+        .bind(&sha)
+        .bind(&key)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        key
+    }
+
     /// 本体の片付け待ちの（行数, 失敗の回数の合計）。
     async fn pending(&self) -> (i64, i64) {
         sqlx::query_as(
@@ -381,12 +424,10 @@ async fn hold_waits_for_a_delete_in_flight() {
     let hold = async {
         env.store.entered.acquire().await.unwrap().forget();
         let mut hold = Box::pin(env.hold());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), &mut hold)
-                .await
-                .is_err(),
-            "削除の途中で hold が取れた"
-        );
+        tokio::select! {
+            _ = &mut hold => panic!("削除の途中で hold が取れた"),
+            () = env.someone_waits_for_an_advisory_lock() => {}
+        }
         assert!(env.body(&key).await, "まだ消えていない");
         env.store.gate.add_permits(1);
         hold.await;
@@ -417,7 +458,36 @@ async fn purge_does_not_wait_for_the_org_lock() {
     env.finish().await;
 }
 
+/// 掃除が候補を選んだ後に取られた hold も、本体を守る。
+///
+/// 別の組織の行を先に置いてその削除を止め、候補に自分の組織の行が入った状態で hold を確定させてから進める。
+#[tokio::test]
+async fn hold_taken_after_the_sweep_chose_candidates_keeps_the_body() {
+    let Some(env) = setup().await else { return };
+    let first = env.orphan("other-org", "2000-01-01").await;
+    let kept = env.orphan(env.ctx.org(), "2000-01-02").await;
+    env.store.armed.store(true, Ordering::SeqCst);
+    let backup = async {
+        env.store.entered.acquire().await.unwrap().forget();
+        env.hold().await;
+        env.store.armed.store(false, Ordering::SeqCst);
+        env.store.gate.add_permits(1);
+    };
+    let (report, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(env.service.sweep_purge_pending(), backup)
+    })
+    .await
+    .expect("互いに待って止まらない");
+    let report = report.unwrap();
+    assert_eq!((report.done, report.failed, report.deferred), (1, 0, 1));
+    assert!(!env.body(&first).await);
+    assert!(env.body(&kept).await, "hold の後に本体が消えた");
+    assert_eq!(env.pending().await, (1, 0));
+    env.finish().await;
+}
+
 /// 完全削除・掃除・hold の取得を同時に走らせ、hold を取れた時点で在った本体が hold の間に 1 つも消えないことを見る。
+/// 最初の回は、全部の本体を見届けてから完全削除を始める（見る本体が無いまま通らない）。
 #[tokio::test]
 async fn bodies_seen_under_a_hold_never_disappear() {
     let Some(env) = setup().await else { return };
@@ -426,7 +496,11 @@ async fn bodies_seen_under_a_hold_never_disappear() {
         for i in 0..8 {
             files.push(env.trashed(&format!("race-{round}-{i}.txt")).await);
         }
-        let purges = futures::future::join_all(files.iter().map(|(id, _)| env.purge(*id)));
+        let start = Semaphore::new(usize::from(round > 0));
+        let purges = async {
+            start.acquire().await.unwrap().forget();
+            futures::future::join_all(files.iter().map(|(id, _)| env.purge(*id))).await
+        };
         let backup = async {
             tokio::time::sleep(Duration::from_millis(round * 8)).await;
             let lease = env.hold().await;
@@ -436,11 +510,15 @@ async fn bodies_seen_under_a_hold_never_disappear() {
                     seen.push(key);
                 }
             }
+            start.add_permits(1);
             (lease, seen)
         };
         let (_, sweep, (lease, seen)) =
             tokio::join!(purges, env.service.sweep_purge_pending(), backup);
         sweep.unwrap();
+        if round == 0 {
+            assert_eq!(seen.len(), files.len());
+        }
         env.service.sweep_purge_pending().await.unwrap();
         for key in seen {
             assert!(env.body(key).await, "hold の間に本体が消えた");
@@ -459,7 +537,7 @@ async fn held_rows_do_not_starve_other_orgs() {
         .hold_backup(env.ctx.tenant(), "held-org", Uuid::new_v4(), TTL)
         .await
         .unwrap();
-    other_org_progresses(&env).await;
+    assert_eq!(other_org_progresses(&env).await, 0, "候補に入らない");
     env.finish().await;
 }
 
@@ -469,7 +547,11 @@ async fn locked_org_rows_do_not_starve_other_orgs() {
     let Some(env) = setup().await else { return };
     let mut tx = env.pool.begin().await.unwrap();
     lock_org(&mut tx, env.ctx.tenant_id(), "held-org").await;
-    other_org_progresses(&env).await;
+    assert_eq!(
+        other_org_progresses(&env).await,
+        1,
+        "1 行試したら残りは飛ばす"
+    );
     tx.rollback().await.unwrap();
     env.finish().await;
 }
@@ -484,7 +566,7 @@ async fn lock_org(conn: &mut sqlx::PgConnection, tenant: &str, org: &str) {
 }
 
 /// `held-org` の行を先に並べ、自分の組織の本体が 1 回の掃除で消えることを見る。
-async fn other_org_progresses(env: &Env) {
+async fn other_org_progresses(env: &Env) -> usize {
     sqlx::query(
         "INSERT INTO storage_purge_pending (tenant_id, org, kind, sha256, object_key, created_at) \
          SELECT $1, 'held-org', 'object', s, $1 || '/held-org/' || s, '2000-01-01' \
@@ -495,26 +577,9 @@ async fn other_org_progresses(env: &Env) {
     .execute(&env.pool)
     .await
     .unwrap();
-    let bytes = format!("fair {}", Uuid::new_v4()).into_bytes();
-    let sha = sha256_hex(&bytes);
-    let key = blob_object_key(env.ctx.tenant_id(), env.ctx.org(), &sha);
-    env.store
-        .put_object(&key, bytes, "text/plain")
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO storage_purge_pending (tenant_id, org, kind, sha256, object_key) \
-         VALUES ($1, $2, 'object', $3, $4)",
-    )
-    .bind(env.ctx.tenant_id())
-    .bind(env.ctx.org())
-    .bind(&sha)
-    .bind(&key)
-    .execute(&env.pool)
-    .await
-    .unwrap();
+    let key = env.orphan(env.ctx.org(), "2000-01-02").await;
 
-    env.service.sweep_purge_pending().await.unwrap();
+    let report = env.service.sweep_purge_pending().await.unwrap();
     assert!(!env.body(&key).await);
     let held: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM storage_purge_pending WHERE tenant_id = $1 AND org = 'held-org'",
@@ -524,4 +589,5 @@ async fn other_org_progresses(env: &Env) {
     .await
     .unwrap();
     assert_eq!(held, MORE_THAN_A_CYCLE, "hold のある組織の行は残る");
+    report.deferred
 }
