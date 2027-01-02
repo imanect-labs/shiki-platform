@@ -11,6 +11,8 @@ use super::*;
 
 /// ツールの結果に入れる目印。
 const RESULT: &str = "RESULT-MARK-77";
+/// 要約を作った後の回答に足すツールの結果の目印（要約には写らないので、作業記録に載ったかが分かる）。
+const LATER: &str = "LATER-MARK-88";
 /// 相手がいる会話の作業記録で、結果の本文の代わりに置かれる文（の一部）。
 const WITHHELD: &str = "共有の相手がいる会話では渡しません";
 /// 要約の依頼を見分ける文（要約係の system の先頭）。
@@ -264,12 +266,12 @@ impl Env {
             thread,
         };
         env.say(&env.alice, "FIRST-ASK").await;
-        env.add_result().await;
+        env.add_result(RESULT).await;
         Some(env)
     }
 
-    /// 最後の回答に、ツールの結果（目印入り）を足す。
-    async fn add_result(&self) {
+    /// 最後の回答に、ツールの結果 `content` を足す。
+    async fn add_result(&self, content: &str) {
         let updated = sqlx::query(
             "UPDATE message SET content = $3 || content \
              WHERE tenant_id = $2 AND id = (SELECT id FROM message \
@@ -280,7 +282,7 @@ impl Env {
         .bind(self.alice.tenant_id())
         .bind(serde_json::json!([
             { "type": "tool_call", "id": "c1", "name": "data_query", "input": {} },
-            { "type": "tool_result", "tool_call_id": "c1", "ok": true, "content": RESULT },
+            { "type": "tool_result", "tool_call_id": "c1", "ok": true, "content": content },
         ]))
         .execute(&self.pool)
         .await
@@ -456,24 +458,32 @@ async fn one_input_uses_one_audience_decision() {
     };
     env.compact(&env.alice).await;
     env.say(&env.alice, "SECOND-ASK").await;
-    env.add_result().await;
+    env.add_result(LATER).await;
 
     // 最初の判定の直後に共有される: 回答の入力は、どちらも最初の判定に従う。
     env.authz.share_after_reads.store(1, Ordering::SeqCst);
     let sent = env.say(&env.alice, "THIRD-ASK").await;
     assert!(env.authz.partner.load(Ordering::SeqCst), "途中で共有された");
-    assert_sent(&sent, &["SUMMARY-1", RESULT], &[WITHHELD]);
+    assert_sent(&sent, &["SUMMARY-1", RESULT, LATER], &[WITHHELD]);
     // 次の入力では判定し直し、どちらも絞る。
     let sent = env.say(&env.alice, "FOURTH-ASK").await;
-    assert_sent(&sent, &["FIRST-ASK", WITHHELD], &["SUMMARY-1", RESULT]);
+    assert_sent(
+        &sent,
+        &["FIRST-ASK", WITHHELD],
+        &["SUMMARY-1", RESULT, LATER],
+    );
 
     // 再圧縮も同じ。
     env.authz.share(false);
     env.authz.share_after_reads.store(1, Ordering::SeqCst);
     let sent = env.compact(&env.alice).await;
     assert!(env.authz.partner.load(Ordering::SeqCst), "途中で共有された");
-    assert_sent(&sent, &["SUMMARY-1", RESULT], &[WITHHELD]);
+    assert_sent(&sent, &["SUMMARY-1", RESULT, LATER], &[WITHHELD]);
     assert_eq!(env.marks().await, [Some(true), Some(true)]);
     let sent = env.say(&env.bob, "BOB-ASKS").await;
-    assert_sent(&sent, &["FIRST-ASK"], &["SUMMARY-1", "SUMMARY-2", RESULT]);
+    assert_sent(
+        &sent,
+        &["FIRST-ASK"],
+        &["SUMMARY-1", "SUMMARY-2", RESULT, LATER],
+    );
 }

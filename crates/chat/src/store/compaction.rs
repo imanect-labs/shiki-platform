@@ -35,7 +35,7 @@ pub struct NewCompaction<'a> {
     pub through_message_id: Uuid,
     pub summary: &'a str,
     pub model: &'a str,
-    /// ツールの結果を含めて作ったか（[`AppliedCompaction::includes_results`] と同じ）。
+    /// ツールの結果を含みうるか（[`AppliedCompaction::includes_results`] と同じ）。
     pub includes_results: Option<bool>,
 }
 
@@ -44,11 +44,13 @@ pub struct NewCompaction<'a> {
 pub struct AppliedCompaction {
     pub through_message_id: Uuid,
     pub summary: String,
-    /// ツールの結果を含めて作ったか（`None` は不明・印を足す前の行）。
+    /// ツールの結果を含みうるか。結果の本文を載せてよい状態で作ったか、そうした要約を引き継いだら
+    /// `Some(true)`（実際に結果があったかは問わない）。`None` は不明（印を足す前の行か、それを引き継いだもの）。
     pub includes_results: Option<bool>,
 }
 
-/// 新しい要約の印を決める。`with_results` は今回の材料に結果の本文を載せたか、`previous` は引き継ぐ要約。
+/// 新しい要約の印を決める。`with_results` は今回の材料に結果の本文を載せてよい状態か
+/// （実際に結果があったかは問わない）、`previous` は引き継ぐ要約。
 ///
 /// 前の要約の中身は新しい要約に引き継がれるので、前が「含む」か「不明」なら同じ印にする。
 pub(crate) fn includes_results(
@@ -403,10 +405,10 @@ mod tests {
             summary: "要約".into(),
             includes_results: mark,
         };
-        // 今回の材料に結果を載せたら、前によらず「含む」。
+        // 結果を載せてよい状態で作ったら、前によらず「含む」。
         assert_eq!(includes_results(true, None), Some(true));
         assert_eq!(includes_results(true, Some(&prev(None))), Some(true));
-        // 載せていなければ、引き継いだ要約の印に従う。
+        // 載せない状態なら、引き継いだ要約の印に従う。
         assert_eq!(includes_results(false, None), Some(false));
         for mark in [Some(false), Some(true), None] {
             assert_eq!(includes_results(false, Some(&prev(mark))), mark);
