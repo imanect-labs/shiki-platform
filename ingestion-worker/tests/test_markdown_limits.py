@@ -4,9 +4,11 @@ import base64
 import sys
 import tarfile
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -125,10 +127,9 @@ def test_check_stops_a_running_child(
 def test_child_exit_codes(
     monkeypatch: pytest.MonkeyPatch, error: type[Exception] | None, code: int
 ) -> None:
-    from types import SimpleNamespace
-
-    def ensure(_text: str) -> None:
-        if error is not None:
+    def ensure(text: str) -> None:
+        # 空の文字列は、文書を見る前の初期化の呼び出し。
+        if error is not None and text:
             raise error
 
     monkeypatch.setattr(markdown_limits, "ensure_nesting_within_limit", ensure)
@@ -138,6 +139,43 @@ def test_child_exit_codes(
     monkeypatch.setattr(markdown_limits.resource, "setrlimit", lambda *args: limits.append(args))
     assert markdown_limits._main(5) == code
     assert limits == [(markdown_limits.resource.RLIMIT_CPU, (5, 6))]
+
+
+@pytest.mark.parametrize("error", [MemoryError, OSError, ImportError])
+def test_child_does_not_blame_the_document_for_environment_errors(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """文書を見ている間の環境の失敗は、決めた終了コードにしない（呼び出し側が 503 にする）。"""
+
+    def ensure(text: str) -> None:
+        if text:
+            raise error
+
+    _run_main_expecting(monkeypatch, ensure, error)
+
+
+@pytest.mark.parametrize("error", [MemoryError, ValueError])
+def test_child_does_not_blame_the_document_for_initialization_errors(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """部品の初期化の失敗は、例外の種類によらず文書の結果にしない。"""
+
+    def ensure(_text: str) -> None:
+        raise error
+
+    _run_main_expecting(monkeypatch, ensure, error)
+
+
+def _run_main_expecting(
+    monkeypatch: pytest.MonkeyPatch, ensure: Callable[[str], None], error: type[Exception]
+) -> None:
+    monkeypatch.setattr(markdown_limits, "ensure_nesting_within_limit", ensure)
+    monkeypatch.setattr(
+        markdown_limits.sys, "stdin", SimpleNamespace(buffer=BytesIO(BODY.encode()))
+    )
+    monkeypatch.setattr(markdown_limits.resource, "setrlimit", lambda *_args: None)
+    with pytest.raises(error):
+        markdown_limits._main(5)
 
 
 def _docling_format(source: Any) -> Any:
@@ -154,8 +192,6 @@ class _FakeConverter:
         self.formats: list[Any] = []
 
     def convert(self, source: Any, raises_on_error: bool) -> Any:
-        from types import SimpleNamespace
-
         self.calls += 1
         self.formats.append(_docling_format(source))
         return SimpleNamespace(status=ConversionStatus.FAILURE, errors=["fake"])
@@ -163,8 +199,6 @@ class _FakeConverter:
 
 @pytest.fixture
 def converter(monkeypatch: pytest.MonkeyPatch) -> _FakeConverter:
-    from types import SimpleNamespace
-
     fake = _FakeConverter()
     monkeypatch.setattr(
         parse_mod, "get_converter_holder", lambda: SimpleNamespace(get=lambda: fake)
@@ -296,6 +330,8 @@ def _write_child(path: Path, command: str) -> str:
         None,  # 起動できない
         "exit 1",  # 起動の直後に失敗する
         "kill -KILL $$",  # 外から終わらされる
+        # 準備の途中でメモリが足りなくなる
+        f"exec '{sys.executable}' -c 'raise MemoryError'",
         f'ulimit -t 1; exec "{sys.executable}" "$@"',  # CPU 時間の上限を設定できない
     ],
 )

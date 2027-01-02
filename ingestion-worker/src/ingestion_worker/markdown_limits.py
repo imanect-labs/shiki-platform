@@ -12,7 +12,6 @@ Docling と同じ Markdown の部品（marko）に一度通し、上限に収ま
 
 from __future__ import annotations
 
-import importlib
 import math
 import re
 import resource
@@ -127,8 +126,9 @@ def ensure_nesting_within_limit(text: str) -> None:
 def _main(cpu_secs: int) -> int:
     # 超えると SIGXCPU でこのプロセスが終わる。
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs + 1))
-    # 読み込めないのは環境の失敗なので、文書の失敗（_EXIT_UNREADABLE）に混ぜない。
-    importlib.import_module("marko")
+    # 部品の読み込みと初期化（最初の解析で行われる）を、文書を見る前に済ませる。ここでの失敗は
+    # 環境の失敗なので、文書の失敗（_EXIT_UNREADABLE）に混ぜず、そのまま終わらせる。
+    ensure_nesting_within_limit("")
     try:
         text = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError:
@@ -137,6 +137,9 @@ def _main(cpu_secs: int) -> int:
         ensure_nesting_within_limit(text)
     except NestingTooDeepError:
         return _EXIT_TOO_DEEP
+    except (MemoryError, OSError, ImportError):
+        # 資源の不足などは文書のせいと言えない。決めた終了コードを使わず、再試行に回す。
+        raise
     except Exception:
         return _EXIT_UNREADABLE
     return _EXIT_OK
