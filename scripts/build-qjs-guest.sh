@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shiki script ゲスト wasm（QuickJS/javy）を再現ビルドする。
+# shiki script ゲスト wasm（QuickJS/rquickjs）を再現ビルドする。
 #
 # wasi-sdk（clang+sysroot）と libclang（bindgen）を要するため CI では実行しない。
 # pinned な Docker イメージ内でビルドし、成果物を crates/script-runtime/assets/ へ出力する。
