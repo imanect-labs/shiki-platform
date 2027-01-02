@@ -21,6 +21,8 @@ use crate::{DataError, InvalidCode};
 pub enum ListPositionKind {
     /// ドライブの「共有されたもの」（`GET /shares/shared-with-me`）。
     DriveShared,
+    /// 自分に共有された会話（`GET /threads/shared-with-me`）。
+    ThreadsShared,
     /// アーティファクトの一覧の共有分（`GET /artifacts`・`GET /workflows` の `shared_cursor`）。`kind` は絞った
     /// 種類（`workflow`・`skill` など。絞らない一覧は `None`）で、別の種類の一覧の位置を読ませない（読み飛ばしを防ぐ）。
     ArtifactsShared { kind: Option<&'static str> },
@@ -32,6 +34,7 @@ impl ListPositionKind {
     fn label(self) -> Vec<u8> {
         match self {
             ListPositionKind::DriveShared => b"drive-shared".to_vec(),
+            ListPositionKind::ThreadsShared => b"threads-shared".to_vec(),
             ListPositionKind::ArtifactsShared { kind: None } => b"artifacts-shared".to_vec(),
             ListPositionKind::ArtifactsShared { kind: Some(k) } => {
                 let mut b = b"artifacts-shared".to_vec();

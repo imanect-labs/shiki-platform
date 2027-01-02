@@ -120,19 +120,26 @@ impl IndexerStorage {
     /// フォルダ配下の**子孫ファイル** (id, 現行 version) 一覧（自身は含まない・深さ不問）。
     ///
     /// フォルダの move/delete/restore イベントを子孫ファイルへ展開する材料
-    /// （storage はフォルダ 1 件のイベントしか発行しないため）。
+    /// （storage はフォルダ 1 件のイベントしか発行しないため）。`only_deleted` なら、ゴミ箱に入っているものだけ
+    /// （delete の展開用。遅れて届いた delete が、復元した後のフォルダの生きているファイルを索引から消さない）。
     pub async fn descendant_files(
         &self,
         tenant_id: &str,
+        org: &str,
         folder_id: Uuid,
+        only_deleted: bool,
     ) -> Result<Vec<(Uuid, i64)>, StorageError> {
         let files: Vec<(Uuid, i64)> = sqlx::query_as(
             "select c.descendant, n.version from node_closure c \
              join node n on n.id = c.descendant \
-             where c.ancestor = $1 and c.depth > 0 and n.tenant_id = $2 and n.kind = 'file'",
+             where c.ancestor = $1 and c.depth > 0 and n.kind = 'file' \
+               and c.tenant_id = $2 and c.org = $4 and n.tenant_id = $2 and n.org = $4 \
+               and (not $3 or n.deleted_at is not null)",
         )
         .bind(folder_id)
         .bind(tenant_id)
+        .bind(only_deleted)
+        .bind(org)
         .fetch_all(&self.pool)
         .await?;
         Ok(files)

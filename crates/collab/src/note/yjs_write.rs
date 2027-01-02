@@ -52,32 +52,6 @@ pub fn insert_blocks_at(
     }
 }
 
-/// 以前の書き込みが BigInt で残した数値の属性（見出しの level・番号付きリストの start）を
-/// Number に直す（#886）。直した要素の数を返す（0 なら何も書かない）。
-pub fn repair_number_attrs<F: XmlFragment>(txn: &mut TransactionMut<'_>, parent: &F) -> usize {
-    let children: Vec<XmlOut> = parent.children(txn).collect();
-    let mut fixed = 0;
-    for child in children {
-        let XmlOut::Element(el) = child else {
-            continue;
-        };
-        let key = match &**el.tag() {
-            "heading" => Some("level"),
-            "orderedList" => Some("start"),
-            _ => None,
-        };
-        if let Some(key) = key {
-            if let Some(yrs::Out::Any(Any::BigInt(n))) = el.get_attribute(txn, key) {
-                #[allow(clippy::cast_precision_loss)] // 見出しの段・リストの開始番号は小さい。
-                el.insert_attribute(txn, key, Any::Number(n as f64));
-                fixed += 1;
-            }
-        }
-        fixed += repair_number_attrs(txn, &el);
-    }
-    fixed
-}
-
 /// 要素配下の全テキストに `aiSuggestion` フォーマット属性を付ける（提案マーク）。
 fn mark_suggestion(txn: &mut TransactionMut<'_>, el: &XmlElementRef) {
     mark_all(txn, el, "aiSuggestion");
@@ -186,7 +160,7 @@ fn append_block<F: XmlFragment>(
             let el = parent.insert(txn, index, XmlElementPrelim::empty("heading"));
             // 数値の属性は JS の number で読まれる形（Number）で書く。BigInt だとエディタの
             // 見出しが `levels.includes(2n)` に外れて全部 H1 で描かれる（#886）。
-            el.insert_attribute(txn, "level", Any::Number(f64::from(*level)));
+            el.insert_attribute(txn, "level", Any::from(u32::from(*level)));
             write_inlines(txn, &el, content);
         }
         Block::CodeBlock { language, code } => {
@@ -214,7 +188,7 @@ fn append_block<F: XmlFragment>(
             let el = parent.insert(txn, index, XmlElementPrelim::empty("orderedList"));
             if *start != 1 {
                 #[allow(clippy::cast_precision_loss)] // リストの開始番号は 2^52 より十分小さい。
-                el.insert_attribute(txn, "start", Any::Number(*start as f64));
+                el.insert_attribute(txn, "start", Any::from(*start as f64));
             }
             write_list_items(txn, &el, items, "listItem");
         }

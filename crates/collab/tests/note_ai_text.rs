@@ -7,7 +7,7 @@
 //! - リストの途中への追加・項目の置き換え（チェック）
 //! - 節を見出しごと消す・移す
 //! - 提案モードは消す側に削除の提案を付け、元の本文を消さない
-//! - 見出しの段は数値（Number）で書かれ、以前の BigInt は直せる
+//! - 見出しの段は数値（Number）で書かれる
 
 #![allow(
     clippy::unwrap_used,
@@ -21,10 +21,7 @@ use collab::{LiveDoc, PersistedDoc};
 use uuid::Uuid;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
-use yrs::{
-    Any, Doc, GetString, Out, ReadTxn, Text, Transact, Update, Xml, XmlElementPrelim, XmlFragment,
-    XmlOut, XmlTextPrelim,
-};
+use yrs::{Any, Doc, Out, ReadTxn, Text, Transact, Update, Xml, XmlFragment, XmlOut};
 
 const BASE: &str = "# 第3四半期 営業会議
 
@@ -480,7 +477,7 @@ fn suggest_mode_marks_deletions_instead_of_removing() {
 }
 
 #[test]
-fn headings_are_written_as_numbers_and_old_bigints_are_repaired() {
+fn headings_are_written_as_numbers() {
     let live = live("## 見出し\n\n3. 三\n4. 四\n");
     let doc = client_of(&live);
     let fragment = doc.get_or_insert_xml_fragment("default");
@@ -491,37 +488,16 @@ fn headings_are_written_as_numbers_and_old_bigints_are_repaired() {
         };
         assert_eq!(
             h.get_attribute(&txn, "level"),
-            Some(Out::Any(Any::Number(2.0)))
+            Some(Out::Any(Any::from(2.0)))
         );
         let Some(XmlOut::Element(ol)) = fragment.get(&txn, 1) else {
             panic!("リスト");
         };
         assert_eq!(
             ol.get_attribute(&txn, "start"),
-            Some(Out::Any(Any::Number(3.0)))
+            Some(Out::Any(Any::from(3.0)))
         );
     }
-
-    // 以前の書き込み（BigInt）を直す。
-    let old = Doc::new();
-    let fragment = old.get_or_insert_xml_fragment("default");
-    {
-        let mut txn = old.transact_mut();
-        let h = fragment.insert(&mut txn, 0, XmlElementPrelim::empty("heading"));
-        h.insert_attribute(&mut txn, "level", Any::BigInt(3));
-        h.insert(&mut txn, 0, XmlTextPrelim::new("古い見出し"));
-        let fixed = collab::note::yjs_write::repair_number_attrs(&mut txn, &fragment);
-        assert_eq!(fixed, 1);
-        assert_eq!(
-            h.get_attribute(&txn, "level"),
-            Some(Out::Any(Any::Number(3.0)))
-        );
-        assert_eq!(
-            collab::note::yjs_write::repair_number_attrs(&mut txn, &fragment),
-            0
-        );
-    }
-    assert!(fragment.get_string(&old.transact()).contains("古い見出し"));
 }
 
 #[test]

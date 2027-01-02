@@ -613,6 +613,11 @@ run_to_end(async move {                                                  // 別�
   生きている、自分が作っていないノードを新しい順に 200 件ずつ引いて BatchCheck で絞る（`list_objects` が返した分は問い直さない・
   1 回の頼みで問うのは 1,000 問まで）。届いたら見つけた分と続きの位置を返す（**ページが空でも `next_cursor` があれば続きがある**）。
   続きの位置は見えないノードを指しうるので、API がテナントに束縛して暗号化する（読めない位置は `cursor_invalid`・BUG-162）。
+- 自分に共有された会話の一覧（`GET /threads/shared-with-me`・`crates/chat/src/store/shared_with_me.rs`・#649）も同じ形で絞る。
+  部署・ロールへの共有も含み、自分が持ち主の会話を除く。返す直前にページの会話の viewer・commenter・editor を
+  `batch_check`（強整合）の呼び出し 1 回で問い（OpenFGA へは 50 問ずつに分けて送る。1 件につき 3 問なので、既定の 30 件で最大
+  2 リクエスト、上限の 100 件で最大 6 リクエスト）、見られない会話を落として、残りに自分の権限（`my_role`）を付ける。続きの位置はテナントと一覧の種類に
+  束縛して暗号化する。
 - アーティファクトの一覧（`GET /artifacts`）とワークフローの一覧（`GET /workflows`）の共有分も同じ形で絞る
   （`crates/artifact/src/shared.rs`）。どちらも同じ入口（`crates/api/src/routes/artifact_list.rs`）で、先頭のページは所有分と
   共有分を合わせて返し、続きの位置はそれぞれ別に返す。共有分に続きがあれば `shared_next_cursor` を返し、`shared_cursor` に
@@ -635,7 +640,7 @@ flowchart LR
 
 ### 9.4 move/rename — 自ノードの parent だけ張り替える
 
-`update_node`（`service/move_rename.rs:23`）。過剰権限を生まない順序で行う:
+`update_node`（`service/move_rename.rs`）。過剰権限を生まない順序で行う:
 
 ```mermaid
 sequenceDiagram
@@ -645,17 +650,36 @@ sequenceDiagram
   Note over S: 認可: 対象に Editor、移動先に Editor（or org Member）
   S->>A: ① delete_tuple(旧親, parent, self)  ※commit 前
   S->>DB: closure 張り替え → commit
-  alt commit 失敗
-    S->>A: 旧親 parent を復元（補償・冪等）
-    S-->>S: エラー返却（移動なし＝整合）
+  alt commit がエラー（確定していないか、確定したが応答だけ失われた）
+    S->>DB: 行を FOR SHARE で押さえ、今の親を読む
+    S->>A: 今の親（確定していなければ旧親、確定していれば新親）の parent を付け直す（補償・冪等）
+    S-->>S: エラー返却（移動が確定しているかは、取得し直して parent_id で確かめる）
   else commit 成功
-    S->>A: ② write_tuple(新親, parent, self)  ※commit 後・冪等
+    S->>DB: 行を FOR SHARE で押さえ、今の親を読む
+    S->>A: ② write_tuple(今の親, parent, self)  ※押さえている間に・冪等
   end
 ```
 
+- 認可は行を押さえる前に済ませ、**押さえた後に、対象・移動先とその祖先の並びが認可した時のままかを確かめる**
+  （`service/placement.rs`。論理削除も同じ）。動いていれば何も変えず、版なども返さずに、強い整合で認可からやり直す。
+  祖先の行は押さえないので、確かめた後に祖先が動く短い競合は残る。内容の更新・復元はまだこの確かめをしない。
 - 旧親剥奪は commit 前（失敗しても tx drop で移動が無かったことになる）。
-- 新親付与は commit 後（冪等なので再試行で修復可能）。
-- **移動するのは自ノードの parent タプルのみ**。子は OpenFGA の `from parent` 継承で自動追従する（`move_rename.rs:290`）。
+- commit に失敗したときの付け直しも、DB の今の親を読めたときだけ行う。commit の応答だけが失われて移動が確定していることが
+  あり、読まずに旧親を付けると余分な権限が残るため。DB に届かないままなら、移動していないのに旧親からの継承が抜けた状態
+  （足りない側）で終わる。今いるフォルダへの移動か改名を送れば付け直る。
+- 新親付与は commit 後。付けるのは自分の移動先ではなく、行を押さえて読んだ **DB の今の親**（付与までの間に別の移動が
+  確定しても、もう親でないフォルダのタプルを残さない）。
+- 旧親の剥奪と付与の間は DB の接続と行のロックを持つので、移動の並行数を接続プールの半分に絞る。OpenFGA が遅くても、
+  移動だけで接続を使い切らないようにするため。移動が押さえている行や監査のチェーンのロックを待つほかの書き込み（改名・
+  内容の保存・削除・復元）は、接続を持って待ち、その数は絞っていない。
+- 付けるときは、今の親でない親のタプルも外す（付けている途中で DB の接続が切れると行のロックも外れ、次の移動の後で先の
+  付与が成立していることがある）。親が変わらない改名でも同じことをする。
+- 付与に失敗したら、サーバが間を空けて 3 回までやり直す。それでも失敗したら移動は確定したままエラーを返し、付け残しは
+  次に誰かが移動・改名するまで直らない。多くは継承した権限が足りない側で残る。最後の付与の途中で接続が切れて次の移動が
+  確定したときや、期限切れにした付与が後から成立したときは、もう親でないフォルダの権限が残ることもありうる。どちらも、
+  同じ移動先への移動を送り直せば直る（冪等）。送れるのは**対象と移動先のフォルダの両方に Editor を持つ人**だけ。対象の
+  Editor を旧親からの継承だけで持っていた人は、対象の認可で止まる。
+- **移動するのは自ノードの parent タプルのみ**。子は OpenFGA の `from parent` 継承で自動追従する。
 - RAG の `authz_tags`（file＋祖先 folder）は move 時のみ再評価される（§10）。
 
 ### 9.5 削除・テナント撤去 — delete_object_tuples
@@ -1019,7 +1043,8 @@ flowchart LR
   s2 --> s3["③ authorization-model.json<br/>同じ内容を JSON でも"]
   s3 --> s4["④ object.rs<br/>Namespace/FgaObject に<br/>コンストラクタ追加"]
   s4 --> s5["⑤ 利用側で write_tuple/check"]
-  s5 --> s6["⑥ cargo test<br/>drift テストが .fga↔.json 一致を検証"]
+  s5 --> s6["⑥ cargo test -p shiki-authz<br/>drift テストが .fga↔.json 一致を検証"]
+  s6 --> s7["⑦ authorization-model.fga.yaml に期待値<br/>check-fga-model.sh"]
 ```
 
 1. **`vocab.rs`**: `ObjectType` / `Relation` に variant を追加。`as_str` と（読み戻すなら）`parse` も更新。
@@ -1028,8 +1053,12 @@ flowchart LR
 3. **`authorization-model.json`**: OpenFGA へ投入する正本。**②と意味的に一致させる**。
 4. **`object.rs`**: `Namespace` と `FgaObject` に新型のコンストラクタ（`pub(crate)` + `Namespace` 公開メソッド）を追加。
 5. 利用側で `ctx.ns().新型(id)` を作り `write_tuple` / `check`。
-6. `cargo test -p authz`。**drift テスト**（`model.rs:121` の `fga_and_json_declare_same_types`）が
-   `.fga` と `.json` の type 名集合の一致を検証し、片方だけ足す漏れを検出する。
+6. `cargo test -p shiki-authz`（不変条件だけなら `--test model_invariants`）。**drift テスト**（`model.rs:121` の `fga_and_json_declare_same_types`）が
+   `.fga` と `.json` の type 名集合の一致を検証し、片方だけ足す漏れを検出する。付与できる型・含意・継承まで含めた一致は
+   `fga_and_json_are_structurally_equivalent`（`fga_dsl/tests.rs`）が比較する。
+7. `authorization-model.fga.yaml` に期待値（届く側と届かない側）を足し、`bash scripts/check-fga-model.sh` を流す。
+   付与できる型や継承の追加で `tests/model_invariants.rs` が落ちたら、期待値の変更はポリシ決定の変更なので
+   human のレビューを通す。
 
 > なぜ二重管理（.fga と .json）なのか: `.fga` は可読性のためのレビュー用、`.json` が実際に投入する形式。
 > DSL コンパイラを実行時依存にせず、人のレビューと機械投入を両立するための割り切り。drift は CI で担保する（`model.rs:1-8`）。

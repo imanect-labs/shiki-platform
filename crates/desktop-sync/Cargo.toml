@@ -1,0 +1,22 @@
+[package]
+name = "shiki-desktop-sync"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# PC と Drive の同期の判断（docs/shiki-desktop.md §5.3〜§5.5）。ファイル・通信・時計・乱数・DB を使わない純粋な計算だけを
+# 置く。OS・画面・通信のライブラリを依存に足さない（Linux の上で大量の場面を試せることが、ここを分ける理由）。
+[lib]
+name = "desktop_sync"
+
+[dependencies]
+# 大文字と小文字だけが違う名前・合成と分解だけが違う名前を見つける。
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

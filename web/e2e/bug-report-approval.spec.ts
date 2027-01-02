@@ -94,6 +94,153 @@ test("管理者の受信箱、競合409、再取得と失権", async ({ page }) 
   await other.close();
 });
 
+test("管理者は受信箱と詳細で、機能の要望を不具合と見分けられる", async ({ page }) => {
+  await loginReport(page);
+  const wish = {
+    category: "feature_request",
+    title: "一覧をまとめて書き出したい",
+    symptom: "月末に一覧の件数を集計したいです",
+    steps_tried: "",
+    expected_behavior: "表計算のファイルに一度に書き出せるとうれしいです",
+  };
+  const own = { ...report, status: "pending_approval", content: wish };
+  await page.route(/\/api\/org-admin\/bug-reports(?:\/.*)?(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).pathname.endsWith(report.id)
+        ? {
+            report: own,
+            submission: {
+              content: wish,
+              content_consent: true,
+              sink_profile_id: "github",
+              sink_config_version: 1,
+              notice_version: "bug-report-v1",
+              approved_by: null,
+              rejection_reason: null,
+            },
+          }
+        : {
+            items: [
+              { ...own, title: wish.title, category: wish.category },
+              { ...own, id: "report-bug", title: content.title, category: "bug" },
+            ],
+            next_cursor: null,
+          },
+    }),
+  );
+  await page.goto("/admin/bug-reports");
+  await expect(
+    page.getByRole("link", { name: content.title, exact: false }),
+  ).toContainText("うまく動かない");
+  const link = page.getByRole("link", { name: wish.title, exact: false });
+  await expect(link).toContainText("機能の要望");
+  await shot(page, "request-admin-inbox");
+  await link.click();
+  await expect(page.getByRole("term")).toHaveText([
+    "種別",
+    "欲しい機能をひとことで",
+    "やりたかったこと",
+    "どうなるとうれしいか",
+    "今はどうしているか",
+  ]);
+  await expect(page.getByRole("button", { name: "承認する" })).toBeVisible();
+  await shot(page, "request-admin-detail");
+});
+
+test("遅れて届いた自動更新は、409 の案内と読み直した表示を上書きしない", async ({
+  page,
+}) => {
+  // 止めておいた応答だけを見分け、読み込みの処理がそれを画面に使ったかを記録する。
+  // 使うときは必ず本文の report を読むので、読まれなければ捨てられている。
+  await page.addInitScript(() => {
+    const late = { settled: false, used: false };
+    (window as unknown as { late: typeof late }).late = late;
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await json.call(this);
+      if (!this.headers.has("x-e2e-late")) return body;
+      const { report } = body;
+      Object.defineProperty(body, "report", {
+        get() {
+          late.used = true;
+          return report;
+        },
+      });
+      // 読み込みの続き（使うか捨てるか）はこの戻り値の直後に、使ったときの描画はその次に走る。
+      setTimeout(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () =>
+          requestAnimationFrame(() => setTimeout(() => (late.settled = true)));
+        port2.postMessage(null);
+      });
+      return body;
+    };
+  });
+  const late = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { late: { settled: boolean; used: boolean } })
+          .late,
+    );
+  await loginReport(page);
+  let status = "pending_approval";
+  let hold = false;
+  let held = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/api\/org-admin\/bug-reports\/.+$/, async (route) => {
+    if (route.request().method() === "POST") {
+      status = "queued";
+      return route.fulfill({ status: 409, json: {} });
+    }
+    const json = {
+      report: { ...report, status },
+      submission: {
+        content,
+        content_consent: true,
+        sink_profile_id: "github",
+        sink_config_version: 1,
+        notice_version: "bug-report-v1",
+        approved_by: null,
+        rejection_reason: null,
+      },
+    };
+    if (hold) {
+      hold = false;
+      held++;
+      await gate;
+      return route.fulfill({ json, headers: { "x-e2e-late": "1" } });
+    }
+    return route.fulfill({ json });
+  });
+  await page.goto(`/admin/bug-reports/${report.id}`);
+  const approve = page.getByRole("button", { name: "承認する" });
+  await expect(approve).toBeVisible();
+  // 承認前の状態を読んだ自動更新の応答を止めておく。
+  hold = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => held).toBe(1);
+  await approve.click();
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: "別の画面で内容が更新されました" });
+  await expect(page.getByText("送信待ち", { exact: true })).toBeVisible();
+  await expect(notice).toBeVisible();
+  // 止めていた応答を放し、読み込みの処理がそれを使うか捨てるかを終えるまで待つ。
+  release();
+  await expect.poll(async () => (await late()).settled).toBe(true);
+  expect((await late()).used).toBe(false);
+  await expect(approve).toHaveCount(0);
+  await expect(notice).toBeVisible();
+  // 次の自動更新には別の状態を返す。その表示が出た後も、操作の案内は残る。
+  status = "sending";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText("送信中", { exact: true })).toBeVisible();
+  await expect(notice).toBeVisible();
+});
+
 test("承認必須のON/OFFと設定の409を表示する", async ({ page }) => {
   await loginReport(page);
   let current = { ...policy };

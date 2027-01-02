@@ -7,7 +7,9 @@
 //! 最上位のブロックは 1 回の走査で読む（`get(i)` は先頭から数え直すので、繰り返すと O(n²)）。
 
 use yrs::types::text::YChange;
-use yrs::{Any, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut};
+use yrs::{
+    Any, Number, Out, ReadTxn, Text, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
+};
 
 use super::ai_text::DELETION;
 use super::yjs_map::is_on;
@@ -41,8 +43,8 @@ fn headings<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> (Vec<Heading>, u3
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // level は 1..=6 に有界。
 fn level_of<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> u8 {
     match el.get_attribute(txn, "level") {
-        Some(Out::Any(Any::BigInt(n))) => n.clamp(1, 6) as u8,
-        Some(Out::Any(Any::Number(n))) => n.clamp(1.0, 6.0) as u8,
+        Some(Out::Any(Any::Number(Number::Int(n)))) => n.clamp(1, 6) as u8,
+        Some(Out::Any(Any::Number(Number::Float(n)))) => n.clamp(1.0, 6.0) as u8,
         _ => 1,
     }
 }

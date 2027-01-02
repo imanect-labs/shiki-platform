@@ -99,6 +99,15 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS node_name_scan_desc_idx
     ON node (tenant_id, org, (kind = 'folder'), (name COLLATE node_name_natural), id) WHERE deleted_at IS NULL;
 ```
 
+**会話の `thread` の索引（migration 0182 `thread_shared_scan_idx`・#649）** も同じ手順で事前に作れる。構築の間は `thread` への
+書込（会話の作成・投稿・名前の変更・削除）が待たされるので、`thread` が大きな環境では事前に作るか、停止時間を取って当てる。
+
+```sql
+-- #649 / migration 0182: 自分に共有された会話を更新の順に引く
+CREATE INDEX CONCURRENTLY IF NOT EXISTS thread_shared_scan_idx
+    ON thread (tenant_id, org, updated_at, id) WHERE deleted_at IS NULL;
+```
+
 `node_name_scan_idx` と `node_name_scan_desc_idx` は ICU の照合（`node_name_natural`・migration 0110）で並べる。
 Postgres の ICU の版が上がり、照合の版の違いを警告したら、この 2 本を作り直してから版を記録し直す（並びが比較と
 ずれたままだと、名前の検索の続きで欠けることがある。見えないものが出ることはない）。

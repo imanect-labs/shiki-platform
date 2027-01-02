@@ -437,3 +437,73 @@ async fn purge_delete_does_not_collide_with_soft_delete_job() {
         "論理削除と完全削除の delete が別のジョブとして処理される"
     );
 }
+
+/// 遅れて処理されたフォルダの delete が、復元した後に中へ移したファイルの索引を消さない（空のフォルダだけの削除・
+/// 中身ごとの削除のどちらも）。中身ごとの削除で消えて戻したファイルも、また検索に出る。
+#[tokio::test]
+async fn late_folder_delete_keeps_index_of_live_files() {
+    let Some(env) = setup().await else { return };
+    for with_child in [false, true] {
+        let dir = env
+            .service
+            .create_folder(&env.alice, None, &format!("案件-{with_child}"), None)
+            .await
+            .unwrap();
+        wait_check(
+            &env.authz,
+            &env.alice,
+            Relation::Editor,
+            &env.alice.ns().folder(&dir.id.to_string()),
+        )
+        .await;
+        let mut live = Vec::new();
+        if with_child {
+            live.push(write(&env, Some(dir.id), "child.txt", "契約書の別紙です。").await);
+        }
+        let name = format!("moved-{with_child}.txt");
+        let moved = write(&env, None, &name, "契約書の本文です。").await;
+        live.push(moved.clone());
+        drain(&env).await;
+
+        // 削除 → 復元 → 移動まで済ませてから、溜まったイベントを処理する。
+        env.service
+            .soft_delete_folder_if(
+                &env.alice,
+                dir.id,
+                storage::service::FolderDeleteCondition {
+                    base_version: None,
+                    only_if_empty: !with_child,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        env.service
+            .restore_folder(&env.alice, dir.id, None)
+            .await
+            .unwrap();
+        env.service
+            .move_file(&env.alice, moved.id, Some(dir.id), None)
+            .await
+            .unwrap();
+        drain(&env).await;
+        for f in &live {
+            let (chunks, _, points, hits) = index_left(&env, f.id, "契約書").await;
+            assert!(
+                chunks > 0 && points > 0 && hits > 0,
+                "with_child={with_child} {}: {chunks} {points} {hits}",
+                f.name
+            );
+            let deletes: i64 = sqlx::query_scalar(
+                "select count(*) from rag_ingest_job \
+                 where tenant_id = $1 and node_id = $2 and op = 'delete'",
+            )
+            .bind(env.alice.tenant_id())
+            .bind(f.id)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+            assert_eq!(deletes, 0, "生きているファイルへ delete を展開しない");
+        }
+    }
+}

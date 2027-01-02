@@ -498,6 +498,9 @@ pub fn route_table() -> Vec<RouteDecl> {
             patch(routes::secrets::update_binding)
         }),
         // --- チャット（Phase 3）。生成は接続非依存ジョブ（Task 3.11）で SSE は別ポリシ。 ---
+        r("/threads/shared-with-me", &["GET"], Session, || {
+            get(routes::chat_sharing::list_shared_threads)
+        }),
         r("/threads", &["GET", "POST"], Session, || {
             get(routes::chat::list_threads).post(routes::chat::create_thread)
         }),

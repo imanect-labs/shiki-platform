@@ -18,6 +18,8 @@ import { EASE_STANDARD, DURATION_NORMAL } from "./motion-primitives";
 export interface SegmentedOption {
   value: string;
   label: string;
+  /// 読み上げの名前（短い `label` では何の選択肢か伝わらないとき。`label` の語を含めること）。
+  ariaLabel?: string;
   icon?: LucideIcon;
   /// E2E 等のための data-testid（任意）。
   testId?: string;
@@ -62,10 +64,11 @@ export function SegmentedControl({
             type="button"
             role="tab"
             aria-selected={active}
+            aria-label={o.ariaLabel}
             data-testid={o.testId}
             onClick={() => onValueChange(o.value)}
             className={cn(
-              "relative z-10 inline-flex items-center justify-center gap-1.5 rounded-md font-medium outline-none",
+              "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium outline-none",
               "transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
               "focus-visible:ring-2 focus-visible:ring-ring",
               size === "sm"

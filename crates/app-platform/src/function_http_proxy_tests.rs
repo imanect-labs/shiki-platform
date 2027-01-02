@@ -125,9 +125,7 @@ async fn proxy_failures_say_nothing_was_sent() {
          管理者に、中継の設定を確かめるよう頼んでください。"
     );
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gone = closed.local_addr().unwrap();
-    drop(closed);
+    let (_reserved, gone) = refusing_addr();
     let out = open_tunnel(Some(&proxy_at(gone)), &[public], "api.example.test")
         .await
         .unwrap_err();
