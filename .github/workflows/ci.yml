@@ -297,6 +297,13 @@ jobs:
       # 穴が戻るので、shiki_testenv::var 経由に限る（crates/testenv）。
       - name: it-env gate (結合テストの接続先は shiki_testenv::var で読む)
         run: bash scripts/check-it-env.sh
+      # mutants は PR を止めないので、coverage にだけ接続先を足すと、最初の素のテスト実行で止まり
+      # 何も測れないまま気づけない。2 つのジョブの接続先と起動するサービスが同じかを見る。
+      # ci.yml を読むのに PyYAML を使う（下の scripts の単体テストも）。ランナーの Python に無ければ入れる。
+      - name: PyYAML を用意する
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+      - name: it-job-parity gate (coverage と mutants の接続先を揃える)
+        run: python3 scripts/check-it-job-parity.py
       # 同じく CI で拾えない構造的バグ（#453）。CI は全サービスをまとめて起動せず必要な
       # ものだけ名指しで起動するため、ホストポートの二重 publish が衝突する組み合わせは
       # 一度も同時に立ち上がらない。ローカルの `docker compose up` だけが壊れる。
@@ -664,28 +671,11 @@ jobs:
       # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
       - name: Docker Hub をミラー経由にする（429 対策）
         run: bash scripts/ci-docker-hub-mirror.sh
-      - name: compose up (postgres + rustfs + openfga + redis + qdrant + keycloak → healthy 待ち)
+      # サービスの一覧・compose ファイル・healthy 待ちは mutants ジョブと共通のスクリプトに置く。
+      - name: compose up (結合テストの依存サービス → healthy 待ち)
         id: compose-up
         background: true
-        working-directory: deploy/compose
-        env:
-          # keycloak の guid-mapper を Maven Central のミラーから取ってビルドする（429 対策・docker-compose.ci.yml）。
-          # shiki-server の差し替えも入るが、このジョブは shiki-server を起こさないので影響しない。
-          # postgres は fsync 無効・tmpfs・auto_explain 無しで起動する（テスト専用。理由は docker-compose.ci-test.yml の頭）。
-          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml:docker-compose.ci-test.yml
-        run: |
-          cp .env.example .env
-          docker compose up -d postgres rustfs openfga redis qdrant keycloak
-          for svc in postgres rustfs openfga redis qdrant keycloak; do
-            ok=""
-            for i in $(seq 1 60); do
-              s=$(docker compose ps "$svc" --format '{{.Health}}' || true)
-              echo "[$svc] attempt $i: health=$s"
-              [ "$s" = "healthy" ] && { ok=1; break; }
-              sleep 5
-            done
-            [ -n "$ok" ] || { echo "$svc が healthy になりませんでした"; exit 1; }
-          done
+        run: bash scripts/ci-it-services.sh --fast-postgres
       # --no-report は llvm-cov 標準のクリーンアップを抑止するため、rust-cache が復元した
       # 過去の profraw/profdata が混入し得る。計測前に明示的に掃除して当該 run のみを反映させる。
       - name: clean stale coverage artifacts
@@ -1084,22 +1074,21 @@ jobs:
         run: bash scripts/ci-docker-hub-mirror.sh
       # ミラーの設定に失敗した（dockerd を元の設定に戻せなかった）ときは compose を起こさない。
       - id: services
-        name: compose up (postgres + rustfs + openfga + redis + qdrant → healthy 待ち)
+        name: compose up (結合テストの依存サービス → healthy 待ち)
         if: steps.docker-mirror.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 10
+        run: bash scripts/ci-it-services.sh
+      # どのサービスがなぜ healthy にならなかったかを残す（compose ファイルの組は起動のスクリプトが .env に書いたものを使う）。
+      - name: dump compose status and logs (起動に失敗したとき)
+        if: steps.services.outcome == 'failure'
+        continue-on-error: true
+        # docker が応答しないときに、ここでジョブの時間を使い切って結果の報告（mutants-report）を止めない。
+        timeout-minutes: 3
         working-directory: deploy/compose
         run: |
-          cp .env.example .env
-          docker compose up -d postgres rustfs openfga redis qdrant
-          for svc in postgres rustfs openfga redis qdrant; do
-            ok=""
-            for i in $(seq 1 60); do
-              [ "$(docker compose ps "$svc" --format '{{.Health}}' || true)" = "healthy" ] && { ok=1; break; }
-              sleep 5
-            done
-            [ -n "$ok" ] || { echo "$svc が healthy になりませんでした"; exit 1; }
-          done
+          docker compose ps -a
+          docker compose logs --no-color --tail 100
       # 準備が揃ったときだけ計測する（欠けたまま流すと、結合テストが失敗して baseline_failed になったり、
       # 変異を捕まえるはずのテストが走らなかったりする）。計測はスクリプトの中で 40 分の予算で打ち切り、
       # それまでに試した分で結果を出す。ステップの上限はその外側の安全網。
@@ -1117,6 +1106,7 @@ jobs:
           FULL: ${{ needs.changes.outputs.full }}
           CARGO_PACKAGES: ${{ needs.changes.outputs.cargo_packages }}
           MUTANTS_BUDGET: "2400"
+          # 接続先は coverage ジョブと揃える（quality ジョブの it-job-parity gate が比べる）。
           SHIKI_REQUIRE_IT: "1"
           OPENFGA_TEST_URL: http://localhost:8082
           REDIS_TEST_URL: redis://localhost:6379
@@ -1124,6 +1114,7 @@ jobs:
           STORAGE_TEST_S3_ENDPOINT: http://localhost:9000
           RAG_TEST_QDRANT_URL: http://localhost:6333
           RAG_TEST_QDRANT_API_KEY: shiki-qdrant-dev-key
+          KEYCLOAK_TEST_URL: http://localhost:8081
           SHIKI_TABULAR_RUNNER: ${{ runner.temp }}/tabular-runner/shiki-tabular-runner
         run: |
           if [ "$FULL" = "true" ]; then

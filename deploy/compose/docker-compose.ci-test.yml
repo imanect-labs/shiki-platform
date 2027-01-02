@@ -2,7 +2,7 @@
 #
 # 使い方（ci.yml の Coverage・Data ジョブの compose 起動だけ。COMPOSE_FILE で本ファイルを重ねる）:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.ci-test.yml（Data）
-#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml:docker-compose.ci-test.yml（Coverage。keycloak のビルドに ci.yml も要る）
+#   scripts/ci-it-services.sh --fast-postgres（Coverage。docker-compose.ci.yml の後に重ねる）
 #
 # 結合テストは使い捨ての DB で 1 回走るだけなので、クラッシュ時の耐久性も観測機能も要らない。
 # - fsync / synchronous_commit / full_page_writes を off にする（WAL の書き出し待ちを無くす）。
