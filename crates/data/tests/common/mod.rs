@@ -258,23 +258,34 @@ pub fn rich_schema() -> TableSchema {
 ///
 /// `plan_cache_mode` は読取経路と同じ `force_custom_plan`（`generic = true` なら `force_generic_plan`）。
 pub async fn explain(pool: &PgPool, st: &data::DebugStatement, analyze: bool) -> Value {
-    explain_with(pool, st, analyze, false).await
+    explain_with(pool, st, analyze, &[]).await
 }
 
 /// 小さいデータ用（統計が少なく seq scan が選ばれ得るので無効化して索引の使い方だけを見る）。
 pub async fn explain_small(pool: &PgPool, st: &data::DebugStatement) -> Value {
-    explain_with(pool, st, false, true).await
+    explain_with(pool, st, false, &["enable_seqscan"]).await
 }
+
+/// 索引の読み方を Bitmap に固定した計画（実行して実測する）。
+///
+/// 同じ索引を Index Scan と Bitmap Index Scan のどちらで読むかは、同じパーティションに居合わせた他のテーブルの
+/// 行の並び（統計の `correlation`）で変わる。アサートがどちらの形でも成り立つことを、統計の偶然に頼らず確かめる。
+pub async fn explain_bitmap(pool: &PgPool, st: &data::DebugStatement) -> Value {
+    explain_with(pool, st, true, &BITMAP_ONLY).await
+}
+
+/// 切ると索引の読み方が Bitmap だけになる設定。
+pub const BITMAP_ONLY: [&str; 3] = ["enable_indexscan", "enable_indexonlyscan", "enable_seqscan"];
 
 async fn explain_with(
     pool: &PgPool,
     st: &data::DebugStatement,
     analyze: bool,
-    no_seqscan: bool,
+    off: &[&str],
 ) -> Value {
     let mut tx = pool.begin().await.unwrap();
-    if no_seqscan {
-        sqlx::query("SET LOCAL enable_seqscan = off")
+    for name in off {
+        sqlx::query(&format!("SET LOCAL {name} = off"))
             .execute(&mut *tx)
             .await
             .unwrap();
