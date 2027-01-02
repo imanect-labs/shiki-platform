@@ -229,6 +229,7 @@ docker compose exec shiki-server shiki-admin resync-direct-shares
 ## テナント名前空間の移行（shiki-admin retenant）
 
 **メンテナンスウィンドウ中**（対象テナントの書込停止）に実行する。既定は dry-run。
+`--legacy` はバックアップの hold を見ない。対象のバックアップを終えてから実行し、移行が終わるまで新しく始めない。
 
 ```bash
 # SAAS.1 以前の旧無印識別子 → 名前空間形式（P1 フォロー）

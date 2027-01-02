@@ -9,6 +9,7 @@
 //! 書き込みと掃除の順は、行ロックを握った別の接続で書き込みを止めて作る（時間に頼らない）。
 
 #![allow(
+    clippy::disallowed_methods, // テスト用のストアの包みと後始末
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,

@@ -1,5 +1,6 @@
 //! 版の物理表現: 実 Postgres・OpenFGA・RustFS で読取/復元/GC の競合も検証する。
 #![allow(
+    clippy::disallowed_methods, // テスト用のストアの包みと後始末
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,

@@ -151,6 +151,10 @@ impl NamespaceMove {
                 .iter()
                 .map(|(org, sha)| BlobStorage::object_key(&self.from, org, sha))
                 .collect::<Result<Vec<_>, _>>()?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "hold があると始まらず、終わるまで hold を取れない"
+            )]
             self.storage.store.delete_batch(&keys).await?;
             removed += keys.len();
             after = rows.last().cloned();

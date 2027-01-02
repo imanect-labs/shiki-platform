@@ -253,6 +253,7 @@ impl StorageService {
                             .await?;
                         if !keys.is_empty() {
                             objects_deleted += keys.len() as u64;
+#[expect(clippy::disallowed_methods, reason = "テナント撤去は hold があると始まらず、終わるまで hold を取れない")]
                             self.store.delete_batch(&keys).await?;
                         }
                         match next {

@@ -63,6 +63,7 @@ rawは1回に有効フラグのある候補64件、欠落フラグの監査16件
 - **待たない**: 組織のロックが取れない（`hold_backup` の途中・GC中）ときも行を残して次の回に回す。完全削除の応答は遅れない。どちらの場合も失敗（`attempts`）には数えない。
 - **ほかの組織を止めない**: 掃除はholdのある組織の `object` 行を候補から外す。組織のロックが取れなかった組織も、その回の残りでは選ばない。
 - **対象外**: 中断アップロードの回収とfinalizeの後始末はholdを見ない。消すのは `staging/` と `incoming/` だけで、版は指さない。
+- **発行済みのURL**: 完全削除の後は新しい署名付きURLを発行しないが、発行済みのURLは、rawが消えるか期限が切れるまで使える（期限は `storage.s3.presign_get_ttl_secs`）。holdの間はrawが残るので、期限まで使えることがある。
 - **tenant移行**: 片付け待ちの行があるテナントの `shiki-admin retenant --from` は拒否される。holdを解除した後、掃除が回って下の件数が0になってからデータプレーンを止める。
 
 holdで止まっている行は掃除のログの件数に出ない。残りは次で確かめる（holdの解除し忘れに気づくため、古さも見る）。
@@ -71,7 +72,7 @@ holdで止まっている行は掃除のログの件数に出ない。残りは�
 SELECT tenant_id, org, kind, count(*), min(created_at) FROM storage_purge_pending GROUP BY 1, 2, 3;
 ```
 
-ObjectStoreの削除を呼ぶ場所は `crates/storage/tests/object_delete_callers.rs` が一覧と突き合わせる。呼び出しを足すときは、holdとの関係を確かめて一覧に理由を書く。
+ObjectStoreの削除は clippy の `disallowed-methods`（`clippy.toml`）で止める。型で判定するので、変数名や書き方に依らない。呼び出しを足すときは、holdとの関係を確かめ、その場の `#[expect(clippy::disallowed_methods, reason = "…")]` に理由を書く。
 
 ## 設定と導入
 
@@ -109,7 +110,7 @@ leaseを失ったバックアップは成功扱いにせず、新しい整合点
 
 テナント撤去は保守書込と排他する。API入口でバックアップholdを確認し、状態変更・セッション失効・IdP操作・構造化データ・storage・RAGの全撤去とtombstone更新が終わるまで同じTenantPurgeGuardを保持する。バックアップhold中は外部副作用より前に撤去を拒否する。deleting/deletedのテナントへの新たな最適化・全文再生成・バックアップ開始も拒否する。新テーブルは既存のテナント撤去の導出対象となる。
 
-`shiki-admin retenant` はデータプレーンを停止した保守時間中に実行する。旧/新tenantの保守ロックを旧キー削除まで保持し、バックアップhold中は外部副作用より前に拒否する。manifestが必要とする実体をコピー・ハッシュ検証し、DBのtenant_id変更をcommitした後に旧キーを削除する。圧縮実体の台帳と参照も移行する。コピーや削除の再実行は冪等。
+`shiki-admin retenant` はデータプレーンを停止した保守時間中に実行する。`--from` は旧/新tenantの保守ロックを旧キー削除まで保持し、バックアップhold中は外部副作用より前に拒否する。`--legacy` は保守ロックもholdも見ずに旧キーを消すので、実行中のバックアップを終えてから始め、移行が終わるまで新しいバックアップを始めない。manifestが必要とする実体をコピー・ハッシュ検証し、DBのtenant_id変更をcommitした後に旧キーを削除する。圧縮実体の台帳と参照も移行する。コピーや削除の再実行は冪等。
 
 ## 検証
 

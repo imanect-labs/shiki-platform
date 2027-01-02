@@ -5,6 +5,7 @@
 //! （ほかのテストの掃除が先に行を取ると、別の OpenFGA のストアやゲートの無いストアで片付けてしまう）。
 
 #![allow(
+    clippy::disallowed_methods, // テスト用のストアの包みと後始末
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,

@@ -9,6 +9,9 @@ use std::time::Duration;
 
 pub mod s3;
 
+#[cfg(test)]
+mod delete_lint_tests;
+
 pub use s3::{S3Config, S3ObjectStore};
 
 #[derive(Debug, thiserror::Error)]

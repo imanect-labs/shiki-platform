@@ -11,6 +11,15 @@ use crate::tuple_commit::{commit_tx_with_tuples, node_creation_tuples};
 use super::upload::{lock_file_for_content, lock_parent_for_create, BlobBody};
 
 impl StorageService {
+    /// アップロードの途中のオブジェクト（staging / incoming）を片付ける。失敗しても孤児の掃除が回収する。
+    async fn discard_upload_object(&self, key: &str) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "staging / incoming だけを消す（版は指さない）"
+        )]
+        let _ = self.store.delete(key).await;
+    }
+
     /// finalize: staging を読み戻して内容ハッシュを検証し、content-addressed に昇格してノード化する。
     // staging 読み戻し → ハッシュ検証 → content-addressed 昇格 → ノード化 ＋ FGA タプルを
     // 単一 txn で原子的に行うため長め。段階の不変条件を一望できるよう一体に保つ。
@@ -106,8 +115,8 @@ impl StorageService {
         // 不変スナップショットを再ハッシュし、宣言値と照合（client バイトを信頼しない）。
         let (actual_sha, actual_size) = self.store.read_and_hash(&incoming_key).await?;
         if actual_sha != pending.declared_sha256 || actual_size as i64 != pending.declared_size {
-            let _ = self.store.delete(&incoming_key).await;
-            let _ = self.store.delete(&pending.staging_key).await;
+            self.discard_upload_object(&incoming_key).await;
+            self.discard_upload_object(&pending.staging_key).await;
             let _ =
                 sqlx::query("DELETE FROM pending_upload WHERE upload_id = $1 AND tenant_id = $2")
                     .bind(upload_id)
@@ -134,7 +143,7 @@ impl StorageService {
             // incoming は不変なので、final へのコピーは宣言ハッシュと必ず一致する。
             // 既存 blob があるなら上書きしない（並行 finalize が参照する共有本体を壊さない）。
             if let Err(e) = self.store.copy(&incoming_key, &final_key).await {
-                let _ = self.store.delete(&incoming_key).await;
+                self.discard_upload_object(&incoming_key).await;
                 return Err(e.into());
             }
         }
@@ -273,8 +282,8 @@ impl StorageService {
                 // （新規 hash の finalize が DB 失敗した稀ケースのみ）は **オブジェクトストアの
                 // 孤児スイープ GC**（blob 行を持たないキーを掃除・後続）で回収する（refcount GC は
                 // blob 行が無いと検知できないため）。upload 固有の incoming/staging だけ掃除する。
-                let _ = self.store.delete(&incoming_key).await;
-                let _ = self.store.delete(&pending.staging_key).await;
+                self.discard_upload_object(&incoming_key).await;
+                self.discard_upload_object(&pending.staging_key).await;
                 let _ = sqlx::query(
                     "DELETE FROM pending_upload WHERE upload_id = $1 AND tenant_id = $2",
                 )
@@ -286,8 +295,8 @@ impl StorageService {
             }
         };
 
-        let _ = self.store.delete(&incoming_key).await; // best-effort 後始末（final は残す）
-        let _ = self.store.delete(&pending.staging_key).await;
+        self.discard_upload_object(&incoming_key).await; // best-effort 後始末（final は残す）
+        self.discard_upload_object(&pending.staging_key).await;
         Ok(node)
     }
         .await)

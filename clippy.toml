@@ -9,3 +9,10 @@ type-complexity-threshold = 200
 # test 内の unwrap/expect は許容（本番経路のみ厳格化する）。
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# オブジェクトストアの削除は、バックアップの hold（`BlobStorage::hold_backup`）との関係を確かめた場所だけで呼ぶ。
+# 型で判定するので、変数名・トレイト経由・関数ポインタでも見つかる。呼ぶ場所を足すときは、hold を破らない理由を
+# `#[expect(clippy::disallowed_methods, reason = "…")]` に書く（docs/storage/version-storage.md「完全削除の片付けとhold」）。
+disallowed-methods = [
+    { path = "storage::object_store::ObjectStore::delete", reason = "バックアップの hold を確かめずに本体を消さない" },
+    { path = "storage::object_store::ObjectStore::delete_batch", reason = "バックアップの hold を確かめずに本体を消さない" },
+]

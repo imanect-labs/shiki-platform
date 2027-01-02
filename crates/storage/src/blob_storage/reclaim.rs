@@ -1,5 +1,5 @@
 //! 参照の無くなった blob の本体（raw）の回収。完全削除の片付けは、その場の分も掃除の分もここを通す。
-//! [`ObjectStore`](crate::ObjectStore) の削除を呼ぶ場所は `tests/object_delete_callers.rs` が見張る。
+//! [`ObjectStore`](crate::ObjectStore) の削除を呼ぶ場所は clippy の `disallowed-methods`（`clippy.toml`）が見張る。
 use authz::TenantId;
 use sqlx::PgConnection;
 
@@ -58,6 +58,10 @@ impl BlobStorage {
         {
             return Ok(RawReclaim::Deferred);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "組織のロックの中で hold が無いことを見た"
+        )]
         self.store
             .delete(&blob_object_key(tenant.as_str(), org, sha))
             .await?;

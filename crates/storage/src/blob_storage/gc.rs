@@ -37,6 +37,10 @@ impl BlobStorage {
             .filter(|sha| !current.contains(sha))
             .map(|sha| blob_object_key(tenant.as_str(), org, sha))
             .collect();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "組織のロックの中で hold が無いことを見た"
+        )]
         self.store.delete_batch(&keys).await?;
         let mut removed = keys.len();
         // falseも再点検。materialize後の親Tx rollbackによるrawを取り残さない。
@@ -58,6 +62,10 @@ impl BlobStorage {
             .iter()
             .map(|sha| Self::object_key(tenant, org, sha))
             .collect::<Result<Vec<_>, _>>()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "組織のロックの中で hold が無いことを見た"
+        )]
         self.store.delete_batch(&keys).await?;
         removed += keys.len();
         // tombstoneを残し、期限を超えた遅延PUTも次周で回収する。

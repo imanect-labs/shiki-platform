@@ -434,6 +434,10 @@ async fn retenant(args: &[String]) -> anyhow::Result<()> {
                     continue; // 新形式でない行（想定外）は触らない。
                 };
                 if store.exists(&old_key).await? {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "移行の旧キー。--from は hold があると始まらない。--legacy は hold を見ないので、バックアップと同時に実行しない"
+                    )]
                     store.delete(&old_key).await?;
                     objects_deleted += 1;
                 }

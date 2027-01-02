@@ -229,7 +229,12 @@ impl StorageService {
                 .push(row.upload_id);
         }
 
-        if let Err(e) = self.store.delete_batch(&keys).await {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "staging / incoming だけを消す（版は指さない）"
+        )]
+        let deleted = self.store.delete_batch(&keys).await;
+        if let Err(e) = deleted {
             // 行は既に回収済み。オブジェクトは孤児 sweep が拾うので、ここでは失敗を握らず記録に留める。
             tracing::warn!(
                 error = %e,
@@ -396,6 +401,10 @@ impl StorageService {
                     let allowed = budget.take_deletes(orphans.len());
                     orphans.truncate(allowed);
                     if !orphans.is_empty() {
+                        #[expect(
+                            clippy::disallowed_methods,
+                            reason = "staging / incoming だけを消す（版は指さない）"
+                        )]
                         self.store.delete_batch(&orphans).await?;
                         *deleted += orphans.len();
                     }
