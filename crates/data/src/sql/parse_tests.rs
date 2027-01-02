@@ -15,6 +15,14 @@ fn code(sql: &str) -> RejectCode {
         .code
 }
 
+/// 構文解析の前の入れ子の検査だけを通す。
+fn nesting(sql: &str, l: &QueryLimits) -> R<()> {
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql)
+        .tokenize_with_location()
+        .unwrap();
+    super::super::lex::nesting(&tokens, l)
+}
+
 fn limit(sql: &str, l: &QueryLimits) -> String {
     let e = parse(sql, l).unwrap_err();
     assert_eq!(e.code, RejectCode::LimitExceeded, "{sql}: {e:?}");
@@ -209,6 +217,83 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
         assert_eq!(limit(&sql, &l), "max_ast_depth", "{word}");
         assert!(t.elapsed().as_millis() < 500, "{word}: {:?}", t.elapsed());
     }
+    // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
+    for d in [20usize, 30, 31, 40, 200] {
+        let sql = format!(
+            "SELECT title FROM orders WHERE {}amount = 1{}",
+            "NOT (".repeat(d),
+            ")".repeat(d)
+        );
+        let t = Instant::now();
+        let r = parse(&sql, &l);
+        assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
+        if d > 32 {
+            assert_eq!(r.unwrap_err().limit.unwrap().name, "max_ast_depth");
+        }
+    }
+}
+
+#[test]
+fn and_or_read_as_function_names_are_limited_before_parsing() {
+    let l = QueryLimits::default();
+    // AND / OR も、項が来る所では関数の名前なので、関数の入れ子として拒否する。
+    for head in [
+        "",
+        "NOT ",
+        "- ",
+        "1 = ",
+        "title LIKE ",
+        "title = 'x' AND ",
+        "title IS NOT NULL OR ",
+        "1 = and AND ",
+        "o.or OR ",
+        "title BETWEEN 1 AND ",
+        "1 * ",
+        "1 AT TIME ZONE ",
+        "title LIKE ANY ",
+        "title NOT ILIKE ANY ",
+        "1 OPERATOR(pg_catalog.+) ",
+        "1 IS DISTINCT FROM ",
+        "1 IS NOT DISTINCT FROM ",
+        "title SIMILAR TO ",
+        "title NOT SIMILAR TO ",
+        "title NOT LIKE ",
+        "title NOT BETWEEN 1 AND ",
+        "1 ! LIKE ",
+        "'a' COLLATE \"C\" || ",
+    ] {
+        for op in ["AND", "OR", "and"] {
+            for (inner, close) in [("amount", ")"), ("amount amount", ")"), ("amount", "")] {
+                let sql = format!(
+                    "SELECT title FROM orders o WHERE {}{inner}{}",
+                    format!("{head}{op} (").repeat(l.max_ast_depth),
+                    close.repeat(l.max_ast_depth)
+                );
+                let e = nesting(&sql, &l).unwrap_err();
+                assert_eq!(e.code, RejectCode::Unsupported, "{head}{op}: {e:?}");
+                assert!(e.message.contains("関数の入れ子"), "{head}{op}: {e:?}");
+            }
+        }
+    }
+    for clause in [
+        "SELECT AND (OR (1)) FROM orders",
+        "SELECT DISTINCT AND (OR (1)) FROM orders",
+        "SELECT COUNT(DISTINCT AND (1)) FROM orders",
+        "SELECT title FROM orders UNION ALL SELECT AND (OR (1)) FROM orders",
+        "SELECT title, AND (OR (1)) FROM orders",
+        "SELECT title FROM orders GROUP BY AND (OR (1))",
+        "SELECT title FROM orders GROUP BY title HAVING AND (OR (1))",
+        "SELECT title FROM orders ORDER BY AND (OR (1))",
+        "SELECT title FROM orders o JOIN customers c ON AND (OR (1))",
+    ] {
+        let e = nesting(clause, &l).unwrap_err();
+        assert!(e.message.contains("関数の入れ子"), "{clause}: {e:?}");
+    }
+}
+
+#[test]
+fn and_or_operators_nest_up_to_the_depth_limit() {
+    let l = QueryLimits::default();
     // 演算子の右の括弧は、深さの上限まで入れ子にできる。
     for op in ["AND", "OR"] {
         let nest = |n: usize| {
@@ -226,18 +311,128 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
             "{op}"
         );
     }
-    // 上限付近の入れ子（NOT ( の連鎖）も線形時間で受理・拒否する。
-    for d in [20usize, 30, 31, 40, 200] {
-        let sql = format!(
-            "SELECT title FROM orders WHERE {}amount = 1{}",
-            "NOT (".repeat(d),
-            ")".repeat(d)
-        );
-        let t = Instant::now();
-        let r = parse(&sql, &l);
-        assert!(t.elapsed().as_millis() < 500, "{d}: {:?}", t.elapsed());
-        if d > 32 {
-            assert_eq!(r.unwrap_err().limit.unwrap().name, "max_ast_depth");
+    for left in [
+        "title = 'x'",
+        "title IS NULL",
+        "title IS NOT NULL",
+        "title IN ('x')",
+        "title NOT IN ('x')",
+        "title LIKE 'x'",
+        "amount BETWEEN 1 AND 2",
+        "amount = -1",
+        "due = DATE '2026-01-01'",
+        // 複数の語で書く型のリテラル。
+        "due = TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+00'",
+        "due = TIMESTAMP(3) WITHOUT TIME ZONE '2026-01-01 09:00:00'",
+        "due <> TIME WITH TIME ZONE '09:00:00+00'",
+        "DOUBLE PRECISION '1' = amount",
+        "title = CHARACTER VARYING 'x'",
+        "title = CHARACTER VARYING(10) 'x'",
+        "title = CHARACTER LARGE OBJECT 'x'",
+        "amount = INT UNSIGNED '1'",
+        "amount = UNSIGNED INTEGER '1'",
+        "title = TEXT[] 'x'",
+        "title = TEXT[3] 'x'",
+        "(title = 'x')",
+        "(title = 'x') IS TRUE",
+        "amount = and",
+        "amount = o.or",
+        // 予約語などと同じ名前の、引用符の無い列。
+        "1 = distinct",
+        "distinct = 1",
+        "(distinct = 1)",
+        "1 = zone",
+        "1 = o.zone",
+        "1 = operator",
+        "1 = time",
+        "1 = similar",
+        "1 = not AND div IS NULL",
+        "1 = not AND in NOT IN (-1, 2)",
+        "NOT and IS NULL",
+        "NOT like = 1",
+        "title NOT LIKE 'x'",
+        "NOT like IS NOT NULL",
+        "NOT like IN ('x')",
+        "NOT like NOT IN ('x')",
+        "NOT like LIKE 'x'",
+        "NOT like BETWEEN 'a' AND 'z'",
+        "NOT like IS NULL AND amount = 1",
+        "NOT like IN ('x') AND amount = 1",
+        "NOT like BETWEEN 'a' AND 'z' AND amount = 1",
+        "NOT like BETWEEN 'a' AND 'z' AND amount BETWEEN 1 AND 2",
+        "\"and\" = 1",
+    ] {
+        for op in ["AND", "OR"] {
+            let sql = format!(
+                "SELECT title FROM orders o WHERE {}amount = 1{}",
+                format!("{left} {op} (").repeat(l.max_ast_depth - 1),
+                ")".repeat(l.max_ast_depth - 1)
+            );
+            let r = parse(&sql, &l);
+            assert!(r.is_ok(), "{left} {op}: {:?}", r.err());
+        }
+    }
+    // 知らない構文の後と、`NOT AND(…)` とも読める列の後は、少なめの段数で拒否する。
+    for (left, max) in [
+        ("amount ! = 1", MAX_RESERVED_DEPTH),
+        ("title COLLATE \"C\" = 'x'", MAX_RESERVED_DEPTH),
+        ("title RLIKE NULL", MAX_RESERVED_DEPTH),
+        ("o.case NOT IN (1)", MAX_RESERVED_DEPTH),
+        ("o.case IN (1) AND o.interval = 1", MAX_RESERVED_DEPTH),
+        ("NOT like BETWEEN amount AND 2", MAX_RESERVED_DEPTH),
+        ("NOT like IN = 1", MAX_RESERVED_DEPTH),
+        ("interval = 1", MAX_RESERVED_DEPTH),
+        (
+            "amount = 1 AND title RLIKE NULL BETWEEN 1 AND 2",
+            MAX_RESERVED_DEPTH,
+        ),
+        ("1 = o.not", MAX_RESERVED_DEPTH / 2),
+        ("1 = o.case", MAX_RESERVED_DEPTH / 2),
+        ("1 = o.interval", MAX_RESERVED_DEPTH / 2),
+    ] {
+        let nest = |n: usize| {
+            format!(
+                "SELECT title FROM orders o WHERE {}amount = 1{}",
+                format!("{left} AND (").repeat(n),
+                ")".repeat(n)
+            )
+        };
+        let r = nesting(&nest(max), &l);
+        assert!(r.is_ok(), "{left}: {r:?}");
+        let e = nesting(&nest(max + 1), &l).unwrap_err().limit.unwrap();
+        assert_eq!(e.name, "max_ast_depth", "{left}");
+        assert_eq!(e.max, MAX_RESERVED_DEPTH as u64, "{left}");
+    }
+}
+
+#[test]
+fn negated_columns_named_like_operators_nest_up_to_the_depth_limit() {
+    let l = QueryLimits::default();
+    // `NOT` の後の、演算子と同じ名前の列。リテラルは、部分集合が受け付けるどの書き方でもよい。
+    for name in [
+        "like", "ilike", "rlike", "regexp", "in", "between", "similar", "is", "notnull", "isnull",
+        "and", "or", "xor", "collate", "div", "overlaps",
+    ] {
+        for tail in [
+            "BETWEEN -1 AND 2",
+            "NOT BETWEEN (-1) AND -(2)",
+            "BETWEEN DATE '2026-01-01' AND TIMESTAMP(3) WITH TIME ZONE '2026-12-31'",
+            "BETWEEN ('a') AND (TEXT[3] 'z')",
+            "LIKE ('x%')",
+            "NOT LIKE CHARACTER VARYING(10) 'x%'",
+            "IN (-1, NULL)",
+            "IS NOT NULL",
+            "<> -1",
+        ] {
+            for op in ["AND", "OR"] {
+                let sql = format!(
+                    "SELECT title FROM orders WHERE {}amount = 1{}",
+                    format!("NOT {name} {tail} {op} (").repeat(l.max_ast_depth - 1),
+                    ")".repeat(l.max_ast_depth - 1)
+                );
+                let r = nesting(&sql, &l);
+                assert!(r.is_ok(), "{name} {tail} {op}: {r:?}");
+            }
         }
     }
 }

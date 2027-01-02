@@ -27,7 +27,7 @@ use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 pub const MAX_SQL_BYTES: usize = 64 * 1024;
 /// SQL の語数の上限（空白と注釈は数えない）。
 pub const MAX_SQL_TOKENS: usize = 4_096;
-/// SQL の入れ子の深さの上限（括弧の入れ子）。
+/// SQL の入れ子の深さの上限（括弧の入れ子と、`CASE` の入れ子のそれぞれ）。
 pub const MAX_SQL_DEPTH: usize = 32;
 
 /// SQL が読み取り専用の決まりに合わない理由（利用者向けの文言）。
@@ -256,6 +256,92 @@ impl TypeDepth {
     }
 }
 
+/// 2 つの項の間に書く語。列の名前にもなる。
+const INFIX_WORDS: &[&str] = &[
+    "XOR", "IN", "IS", "LIKE", "ILIKE", "RLIKE", "REGEXP", "SIMILAR", "BETWEEN", "OVERLAPS",
+    "OPERATOR", "COLLATE", "DIV", "MATCH", "MEMBER", "ESCAPE",
+];
+
+/// `words[i]` で項（列・リテラルなど）が終わるか。`ended` と `prev_ended` は、1 つ前とその前の語で終わっていたか。
+///
+/// `END` が `CASE` を閉じるのは、項の後にあるときだけ（`= end` は列）。実行する DuckDB では `END`・`CASE`・`AND` などは
+/// 予約語で、引用符の無い列の名前になるのは `別名.end` だけ（`AS end` は別名）。一方 `like`・`year` などは列の名前にも
+/// なるので、項の後にある（`a LIKE end`）ときだけ演算子とみなす。
+fn ends_term(words: &[&Token], i: usize, ended: bool, prev_ended: bool) -> bool {
+    const RESERVED: &[&str] = &[
+        "CASE", "WHEN", "THEN", "ELSE", "AND", "OR", "NOT", "AS", "FROM", "SELECT", "WHERE", "ON",
+        "HAVING",
+    ];
+    let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
+    let t = Some(words[i]);
+    match words[i] {
+        Token::Word(w) if w.quote_style.is_some() || back(1) == Some(&Token::Period) => true,
+        Token::Word(_) if is_word(t, RESERVED) => false,
+        // `a NOT LIKE` の NOT は演算子の一部。
+        Token::Word(_) if is_word(t, INFIX_WORDS) => {
+            !(ended || prev_ended && is_word(back(1), &["NOT"]))
+        }
+        // `SIMILAR TO` と `AT TIME ZONE`。
+        Token::Word(_) if is_word(t, &["TO"]) => !is_word(back(1), &["SIMILAR"]),
+        Token::Word(_) if is_word(t, &["ZONE"]) => {
+            !(is_word(back(1), &["TIME"]) && is_word(back(2), &["AT"]))
+        }
+        Token::Word(_) => true,
+        _ => is_value(t),
+    }
+}
+
+/// 語のほかに、項の終わりになる字句か。
+fn is_value(t: Option<&Token>) -> bool {
+    matches!(
+        t,
+        Some(
+            Token::RParen
+                | Token::RBracket
+                | Token::RBrace
+                | Token::ExclamationMark
+                | Token::Number(..)
+                | Token::Placeholder(_)
+                | Token::SingleQuotedString(_)
+                | Token::DoubleQuotedString(_)
+                | Token::TripleSingleQuotedString(_)
+                | Token::TripleDoubleQuotedString(_)
+                | Token::DollarQuotedString(_)
+                | Token::NationalStringLiteral(_)
+                | Token::EscapedStringLiteral(_)
+                | Token::UnicodeStringLiteral(_)
+                | Token::HexStringLiteral(_)
+                | Token::SingleQuotedByteStringLiteral(_)
+                | Token::DoubleQuotedByteStringLiteral(_)
+                | Token::SingleQuotedRawStringLiteral(_)
+                | Token::DoubleQuotedRawStringLiteral(_)
+        )
+    )
+}
+
+/// `next` の前の `CASE` を、パーサが 2 通りに読むか。
+///
+/// sqlparser は `CASE` を式の始まりとして読み、失敗すると列の名前として読み直す。`CASE + …`・`CASE (…`・
+/// `CASE LIKE …` のように、名前として読んでも後ろへ続く形は、入れ子 1 段ごとに解析の時間が倍になる。
+/// `CASE WHEN …`・`CASE 列 WHEN …` は、名前として読むとそこで止まるので倍にならない。
+///
+/// ただし、外の `CASE` の値の所（`CASE CASE WHEN …`）と `THEN` の後（`THEN CASE WHEN …`）では倍になる
+/// （`before_when`）。名前として読んだ後の `WHEN` を、外の `CASE` のものとしても読めるため。
+fn rereads_case(next: Option<&Token>, before_when: bool) -> bool {
+    match next {
+        _ if before_when => true,
+        Some(Token::Word(_)) => {
+            is_word(next, INFIX_WORDS)
+                || is_word(
+                    next,
+                    &["AND", "OR", "NOT", "AT", "NOTNULL", "THEN", "ELSE", "END"],
+                )
+        }
+        Some(Token::Number(..) | Token::SingleQuotedString(_)) => false,
+        _ => true,
+    }
+}
+
 /// 語数と入れ子の深さを、構文解析の前に確かめる。
 fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
     let words: Vec<&Token> = tokens
@@ -268,14 +354,20 @@ fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
             "SQL の語数が多すぎます（{MAX_SQL_TOKENS} 語まで）。条件や列を減らすか、問い合わせを分けてください"
         )));
     }
-    // 開いている括弧ごとの、括弧の外の `heavy`・`base`・`dots`。
-    let mut open: Vec<(usize, usize, usize)> = Vec::new();
-    // `HEAVY_WORDS` の直後の括弧と、`INTERVAL` の値の入れ子の深さ。
+    // 開いている括弧ごとの、括弧の外の `heavy`・`base`・`dots`・`case_base`。
+    let mut open: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // 閉じていない `CASE` ごとに、パーサが 2 通りに読むかと、次に `WHEN` が来てもよい所（値か `THEN` の後）か。
+    let mut cases: Vec<(bool, bool)> = Vec::new();
+    // いちばん内側の括弧を開いたときの `cases` の長さ。
+    let mut case_base = 0usize;
+    // `HEAVY_WORDS` の直後の括弧、2 通りに読む `CASE`、`INTERVAL` の値の入れ子の深さ。
     let mut heavy = 0usize;
     // いちばん内側の括弧を開いたときの `heavy`。
     let mut base = 0usize;
     // `.` でつないだ名前の長さ。
     let mut dots = 0usize;
+    // 1 つ前の語と、その前の語で、項が終わっているか。
+    let (mut ended, mut prev_ended) = (false, false);
     let mut types = TypeDepth::default();
     for (i, &t) in words.iter().enumerate() {
         let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
@@ -294,24 +386,60 @@ fn check_tokens(tokens: &[TokenWithSpan]) -> Result<(), SqlRejected> {
         };
         match t {
             Token::LParen | Token::LBracket | Token::LBrace => {
-                open.push((heavy, base, dots));
+                open.push((heavy, base, dots, case_base));
+                case_base = cases.len();
                 heavy += usize::from(is_word(prev, HEAVY_WORDS));
                 base = heavy;
                 dots = 0;
             }
             Token::RParen | Token::RBracket | Token::RBrace => {
-                (heavy, base, dots) = open.pop().unwrap_or_default();
+                cases.truncate(case_base);
+                (heavy, base, dots, case_base) = open.pop().unwrap_or_default();
             }
             // 式はカンマをまたがない。
-            Token::Comma => heavy = base,
+            Token::Comma => {
+                heavy = base;
+                cases.truncate(case_base);
+            }
+            // `別名.case` は列、`AS case` は別名（`別名.as case` は違う）。
+            t if is_word(Some(t), &["CASE"])
+                && prev != Some(&Token::Period)
+                && (before == Some(&Token::Period) || !is_word(prev, &["AS"])) =>
+            {
+                let before_when =
+                    cases.len() > case_base && cases.last().is_some_and(|&(_, when)| when);
+                let rereads = rereads_case(words.get(i + 1).copied(), before_when);
+                heavy += usize::from(rereads);
+                cases.push((rereads, true));
+            }
+            t if is_word(Some(t), &["THEN"]) && prev != Some(&Token::Period) => {
+                if let Some((_, when)) = cases.last_mut() {
+                    *when = true;
+                }
+            }
+            t if is_word(Some(t), &["WHEN", "ELSE"]) && (ended || is_word(prev, &["CASE"])) => {
+                if let Some((_, when)) = cases.last_mut() {
+                    *when = false;
+                }
+            }
+            t if is_word(Some(t), &["END"]) && ended && cases.len() > case_base => {
+                let rereads = cases.pop().is_some_and(|(rereads, _)| rereads);
+                heavy = heavy.saturating_sub(usize::from(rereads)).max(base);
+            }
             _ => {}
+        }
+        (prev_ended, ended) = (ended, ends_term(&words, i, ended, prev_ended));
+        if cases.len() > MAX_SQL_DEPTH {
+            return Err(SqlRejected(format!(
+                "SQL の入れ子が深すぎます（CASE は {MAX_SQL_DEPTH} 段まで）。CASE は入れ子にせず、1 つの CASE に WHEN を並べてください"
+            )));
         }
         if open.len() > MAX_SQL_DEPTH
             || types.step(&words, i) > MAX_TYPE_DEPTH
             || heavy.max(dots) > MAX_HEAVY_DEPTH
         {
             return Err(SqlRejected(format!(
-                "SQL の入れ子が深すぎます（括弧は {MAX_SQL_DEPTH} 段、`<` で書く型は {MAX_TYPE_DEPTH} 段、CAST などの入れ子は {MAX_HEAVY_DEPTH} 段まで）。括弧や副問い合わせの入れ子を減らしてください"
+                "SQL の入れ子が深すぎます（括弧は {MAX_SQL_DEPTH} 段、`<` で書く型は {MAX_TYPE_DEPTH} 段、CAST や `CASE (` などの入れ子は合わせて {MAX_HEAVY_DEPTH} 段まで）。括弧や副問い合わせの入れ子を減らし、CASE は入れ子にせず WHEN を並べてください"
             )));
         }
     }
@@ -561,13 +689,6 @@ mod tests {
             assert!(validate_read_only(&sql).is_ok(), "{joint}");
             assert!(table_names(&sql).is_some(), "{joint}");
         }
-        // CASE は、並べても入れ子にしても段に数えない。
-        let nested = format!(
-            "SELECT {}0{} FROM data",
-            "CASE WHEN a = 1 THEN 'x' ELSE ".repeat(MAX_HEAVY_DEPTH + 1),
-            " END".repeat(MAX_HEAVY_DEPTH + 1)
-        );
-        assert!(validate_read_only(&nested).is_ok());
         // 並べるだけなら入れ子に数えない。
         let flat = vec!["CASE WHEN a = 1 THEN 1 ELSE 0 END"; MAX_SQL_DEPTH * 2].join(" + ");
         let r = validate_read_only(&format!("SELECT {flat}, SUM({flat}) FROM data"));
@@ -636,6 +757,87 @@ mod tests {
         ] {
             let r = validate_read_only(&sql);
             assert!(r.is_ok(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn case_depth_limit_is_inclusive_and_precedes_parsing() {
+        let deep = "SQL の入れ子が深すぎます";
+        // `MAX_HEAVY_DEPTH + 1` は、1 つ目の CASE だけが 2 通りに読まれない形。
+        for (open, close, max) in [
+            ("CASE WHEN a = 1 THEN 'x' ELSE ", " END", MAX_SQL_DEPTH),
+            ("case when a = 1 then 1 else ", " end", MAX_SQL_DEPTH),
+            ("CASE m WHEN 1 THEN 1 ELSE ", " END", MAX_SQL_DEPTH),
+            ("CASE d.m WHEN 1 THEN 1 ELSE ", " END", MAX_SQL_DEPTH),
+            ("CASE WHEN ", " THEN 1 END", MAX_SQL_DEPTH),
+            ("CASE WHEN d.end = 1 THEN 1 ELSE ", " END", MAX_SQL_DEPTH),
+            ("CASE WHEN a -> end THEN 1 ELSE ", " END", MAX_SQL_DEPTH),
+            ("CASE WHEN a LIKE end THEN 1 ELSE ", " END", MAX_SQL_DEPTH),
+            ("CASE WHEN a = 1 THEN ", " ELSE 0 END", MAX_HEAVY_DEPTH + 1),
+            (
+                "CASE WHEN a = 1 THEN d.end WHEN b THEN ",
+                " END",
+                MAX_HEAVY_DEPTH + 1,
+            ),
+            ("CASE ", " WHEN 1 THEN 1 END", MAX_HEAVY_DEPTH + 1),
+            ("CASE + ", " WHEN 1 THEN 1 END", MAX_HEAVY_DEPTH),
+        ] {
+            let nest =
+                |n: usize| format!("SELECT {}0{} FROM data d", open.repeat(n), close.repeat(n));
+            let at = nest(max);
+            let r = validate_read_only(&at);
+            assert!(r.is_ok(), "{open}: {r:?}");
+            assert!(table_names(&at).is_some(), "{open}");
+            let over = nest(max + 1);
+            let e = validate_read_only(&over).unwrap_err();
+            assert!(e.0.starts_with(deep), "{open}: {e}");
+            assert!(e.0.contains("WHEN を並べて"), "{open}: {e}");
+            assert!(table_names(&over).is_none(), "{open}");
+        }
+        // 括弧をまたいでも続けて数え、SQL として読めない入力でも先に上限で断る。
+        for sql in [
+            format!(
+                "SELECT {}0",
+                "CASE WHEN a THEN (CASE WHEN a THEN 1 ELSE ".repeat(MAX_SQL_DEPTH / 2 + 1)
+            ),
+            format!("SELECT {}", "CASE ".repeat(MAX_SQL_DEPTH + 1)),
+            // CAST などの入れ子と合わせて数える。
+            format!("SELECT {}0", "CAST(CASE + ".repeat(MAX_HEAVY_DEPTH / 2 + 1)),
+            format!(
+                "SELECT {}0",
+                "CASE WHEN b = end THEN 1 ELSE ".repeat(MAX_SQL_DEPTH + 1)
+            ),
+            format!(
+                "SELECT {}0",
+                "CASE WHEN end THEN 1 ELSE ".repeat(MAX_SQL_DEPTH + 1)
+            ),
+        ] {
+            let e = validate_read_only(&sql).unwrap_err();
+            assert!(e.0.starts_with(deep), "{sql}: {e}");
+        }
+    }
+
+    #[test]
+    fn case_in_a_row_is_not_nesting() {
+        // 列や別名としての `case`・`end` は、CASE の始まりにも終わりにも数えない。
+        for unit in [
+            "CASE WHEN d.case = 1 THEN d.end ELSE d.else END",
+            "CASE WHEN d.case = 1 THEN 1 ELSE d.and END",
+            "CASE WHEN a = 1 THEN 1 ELSE b[1] END",
+            "CASE WHEN a = 1 THEN 1 ELSE xor END",
+            "CASE WHEN a = 1 THEN (CASE b WHEN 1 THEN 2 END) END",
+            "CASE WHEN a = 1 THEN 1 ELSE \"end\" END",
+            "CASE (a) WHEN 1 THEN 2 END",
+            "CASE WHEN CAST(a AS int) = 1 THEN 1 END",
+            "d.as",
+        ] {
+            for joint in [" + ", " || ", " = 1 OR "] {
+                let sql = vec![unit; MAX_SQL_DEPTH * 2].join(joint);
+                let sql = format!("SELECT {sql} AS case, 1 AS end FROM data d");
+                let r = validate_read_only(&sql);
+                assert!(r.is_ok(), "{unit}{joint}: {r:?}");
+                assert!(table_names(&sql).is_some(), "{unit}{joint}");
+            }
         }
     }
 
