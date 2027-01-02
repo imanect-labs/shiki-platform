@@ -11,6 +11,9 @@ use crate::error::RagError;
 /// やり直しの対象として覚えておく、失敗した文書の数。超えた分は全部の作り直しでやり直す。
 pub const MAX_FAILED_NODES: i64 = super::rebuild::MAX_FAILED_NODES;
 
+/// 全テナントの突き合わせの対象が無いときに、最初の行に使うテナント（単一テナント構成の既定の名前）。
+const SEED_TENANT: &str = "default";
+
 /// 何をするか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexRunMode {
@@ -143,7 +146,7 @@ pub async fn start(
     requested_by: &str,
 ) -> Result<(Uuid, Vec<String>), RagError> {
     let batch = Uuid::new_v4();
-    let targets: Vec<(String, Option<Vec<Uuid>>)> = match (mode, tenant) {
+    let mut targets: Vec<(String, Option<Vec<Uuid>>)> = match (mode, tenant) {
         (IndexRunMode::RetryFailed, _) => failed_nodes(pool, tenant)
             .await?
             .into_iter()
@@ -156,6 +159,11 @@ pub async fn start(
             .map(|p| (p.tenant_id, None))
             .collect(),
     };
+    // Postgres に文書が 1 件も無くても、索引にだけ残るテナントは確かめる。それを探すのは全体の実行の最後の行なので、
+    // きっかけの行を 1 つ作る（どの名前でも、そのテナントを正しく突き合わせるだけで害は無い）。
+    if targets.is_empty() && tenant.is_none() && mode == IndexRunMode::Verify {
+        targets.push((SEED_TENANT.to_string(), None));
+    }
     let rebuilds = mode != IndexRunMode::Verify;
     // 索引にだけ残るテナントを確かめるのは、全テナントを対象にしたときだけ。
     let whole = tenant.is_none() && mode != IndexRunMode::RetryFailed;

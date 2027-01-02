@@ -884,3 +884,86 @@ async fn verify_gives_up_when_the_index_cannot_be_read() {
     }
     assert_eq!(env.status().await.phase, "failed");
 }
+
+/// Postgres に文書が 1 件も無くても、全体の突き合わせは索引にだけ残ったテナントを見つける。全体の作り直しも、全テナントを
+/// 1 つのまとまりで始める。
+#[tokio::test]
+async fn verify_all_finds_leftovers_even_when_postgres_is_empty() {
+    let Some(env) = setup().await else { return };
+    // 共有のデータベースにはほかのテストの文書があるので、空のデータベースを作って使う。
+    let name = format!("shiki_index_run_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("create database {name}"))
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let options = (*env.pool.connect_options()).clone().database(&name);
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let deps = Arc::new(PipelineDeps {
+        pool: pool.clone(),
+        config: config(),
+        parser: Arc::clone(&env.parser) as _,
+        embedder: Arc::new(FakeEmbedder),
+        vector: Arc::clone(&env.vector) as _,
+        fulltext: Arc::clone(&env.deps.fulltext),
+        indexer_storage: Arc::new(IndexerStorage::new(
+            pool.clone(),
+            Arc::clone(&env.object_store),
+        )),
+    });
+    env.vector
+        .upsert(
+            &env.alice,
+            &[ChunkPoint {
+                chunk_id: Uuid::new_v4(),
+                node_id: Uuid::new_v4(),
+                version: 1,
+                vector: fake_vector("x"),
+                authz_tags: vec![],
+            }],
+        )
+        .await
+        .unwrap();
+
+    let (_, started) = admin::start(&pool, IndexRunMode::Rebuild, None, "operator")
+        .await
+        .unwrap();
+    assert!(started.is_empty(), "作り直すものは無い");
+    let (batch, _) = admin::start(&pool, IndexRunMode::Verify, None, "operator")
+        .await
+        .unwrap();
+    while index_run::step_once(&deps).await.unwrap() == StepOutcome::Advanced {}
+    let rows = admin::batch_status(&pool, batch).await.unwrap();
+    assert!(rows.iter().all(|r| r.phase == "done"));
+    let left = rows
+        .iter()
+        .find(|r| r.tenant_id == env.alice.tenant_id())
+        .expect("索引にだけ残ったテナント");
+    assert_eq!(left.report.indexes[VECTOR].surplus, 1);
+
+    // 索引にだけ残るテナントのほかに、文書のあるテナントがあれば、そのテナントから始まる。
+    sqlx::query(
+        "insert into rag_chunk (id, tenant_id, org, node_id, version, kind, ordinal, content, \
+                                char_count, authz_tags) \
+         select gen_random_uuid(), t, 'acme', gen_random_uuid(), 1, 'leaf', 0, 'x', 1, '{}' \
+         from unnest(array['t-one', 't-two']) as t",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, started) = admin::start(&pool, IndexRunMode::Rebuild, None, "operator")
+        .await
+        .unwrap();
+    assert_eq!(started, vec!["t-one", "t-two"]);
+
+    drop(deps);
+    pool.close().await;
+    sqlx::query(&format!("drop database {name} with (force)"))
+        .execute(&env.pool)
+        .await
+        .unwrap();
+}
