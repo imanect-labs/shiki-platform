@@ -22,7 +22,15 @@ from fastapi import APIRouter, HTTPException
 from opentelemetry import trace
 
 from .quality import block_quality, docling_quality
-from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
+from .schemas import (
+    BlockType,
+    ParsedBlock,
+    ParseRequest,
+    ParseResponse,
+    ParserKind,
+    Prov,
+    SourceRequest,
+)
 from .security import source_url_rejection
 from .settings import get_settings
 from .telemetry import inference_span
@@ -132,13 +140,29 @@ def _parse_error(error: str, detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"error": error, "detail": detail})
 
 
-async def _download(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> bytes:
+class SourceUnavailableError(HTTPException):
+    """取得元の側の理由で取れなかった（後で取れることがある）。
+
+    /parse の応答は従来どおり 422 `source_fetch_failed`。再試行を分けたい呼び出し側が捕まえる。
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(422, detail={"error": "source_fetch_failed", "detail": detail})
+
+
+# 送り直しても取れない応答。ほかは取得元の障害か、期限切れの署名（403。新しい URL なら取れる）。
+_PERMANENT_STATUS = {400, 404, 410}
+
+
+async def _download(
+    url: str, *, limit: int | None = None, transport: httpx.AsyncBaseTransport | None = None
+) -> bytes:
     """許可ホスト検証済みの URL を取りに行く（`transport` はテスト用の差し替え口）。
 
     リダイレクトは追従しない。許可ホストが 3xx で許可外（内部ホスト等）へ向けても、
     そこへは行かない（行き先を検証せずに追従すると許可リストの意味が消える・#812）。
     """
-    limit = get_settings().max_download_bytes
+    limit = get_settings().max_download_bytes if limit is None else limit
     try:
         async with httpx.AsyncClient(
             timeout=60.0, follow_redirects=False, transport=transport
@@ -160,16 +184,24 @@ async def _download(url: str, *, transport: httpx.AsyncBaseTransport | None = No
                         )
                     chunks.append(chunk)
                 return b"".join(chunks)
+    # httpx の例外の文には署名付きの URL が入る。応答やログに残さないよう、文は自分で作る。
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        detail = f"取得元が HTTP {status} を返しました"
+        if status in _PERMANENT_STATUS:
+            raise _parse_error("source_fetch_failed", detail) from exc
+        raise SourceUnavailableError(detail) from exc
     except httpx.HTTPError as exc:
-        raise _parse_error("source_fetch_failed", str(exc)) from exc
+        # 接続できない・途中で切れた・応答の圧縮を展開できないなど。
+        detail = f"取得元から読み取れませんでした（{type(exc).__name__}）"
+        raise SourceUnavailableError(detail) from exc
 
 
-def _decode_inline(content_base64: str) -> bytes:
+def _decode_inline(content_base64: str, limit: int) -> bytes:
     """インラインバイト列を取り出す（呼び出し側が取得済み・worker は取りに行かない）。
 
     上限はダウンロード経路と同じ値を使う（経路で緩まないようにする）。
     """
-    limit = get_settings().max_download_bytes
     # base64 は 4/3 に膨らむ。デコード前に弾いてメモリを踏まない。
     if len(content_base64) > limit // 3 * 4 + 4:
         raise _parse_error("source_too_large", f"blob が上限 {limit} bytes を超えています")
@@ -182,18 +214,18 @@ def _decode_inline(content_base64: str) -> bytes:
     return data
 
 
-async def _load(req: ParseRequest) -> bytes:
-    """要求からバイト列を得る。URL 指定のときだけ worker がダウンロードする。"""
+async def load_source(req: SourceRequest, limit: int) -> bytes:
+    """要求から `limit` bytes までを得る。URL 指定のときだけ worker がダウンロードする。"""
     if req.content_base64 is not None:
-        return _decode_inline(req.content_base64)
+        return _decode_inline(req.content_base64, limit)
     # スキーマの検証で片方は必ず入っている。
     assert req.source_url is not None
     # 取りに行く前に宛先を限る（内部ホスト・IP リテラル・許可外を拒否・#812）。
     rejection = source_url_rejection(req.source_url, get_settings().source_url_allowed_hosts)
     if rejection is not None:
-        logger.warning("parse tenant=%s source_url を拒否: %s", req.tenant_id, rejection)
+        logger.warning("tenant=%s source_url を拒否: %s", req.tenant_id, rejection)
         raise _parse_error("source_url_not_allowed", rejection)
-    return await _download(req.source_url)
+    return await _download(req.source_url, limit=limit)
 
 
 def _plain_text_blocks(data: bytes) -> list[ParsedBlock]:
@@ -538,7 +570,7 @@ def _slide_response(data: bytes) -> ParseResponse:
 @router.post("/parse")
 async def parse(req: ParseRequest) -> ParseResponse:
     content_type = req.content_type.split(";")[0].strip().lower()
-    data = await _load(req)
+    data = await load_source(req, get_settings().max_download_bytes)
     # 文書の中身・ファイル名は span に載せない（種別・大きさ・件数だけ）。
     # content_type は呼び出し側の入力そのもの。受け付ける種別のときだけ載せ、それ以外は
     # "other" にまとめる（任意の文字列を span 経由で外へ出さない）。

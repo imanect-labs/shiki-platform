@@ -357,6 +357,7 @@ audit_actions! {
     ThreadSetPins = "thread.set_pins", "固定する文書を変更", Chat;
     ThreadSetSkills = "thread.set_skills", "スキルを変更", Chat;
     ThreadShare = "thread.share", "スレッドを共有", Share;
+    ThreadSharedWithMeList = "thread.shared_with_me.list", "共有された会話の一覧", Share;
     ThreadSharesList = "thread.shares.list", "スレッドの共有先の一覧", Share;
     ThreadStream = "thread.stream", "生成の経過を受信", Chat;
     ThreadUiAction = "thread.ui_action", "画面部品の操作を受け付け", Chat;

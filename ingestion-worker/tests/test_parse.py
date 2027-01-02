@@ -18,7 +18,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _stub_download(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
-    async def fake_download(_url: str) -> bytes:
+    async def fake_download(_url: str, *, limit: int) -> bytes:
         return data
 
     monkeypatch.setattr(parse_mod, "_download", fake_download)

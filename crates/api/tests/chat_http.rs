@@ -3198,3 +3198,180 @@ async fn chat_post_validates_attachment_node_id() {
     assert_eq!(refs[0]["node_id"], "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d5e");
     assert_eq!(refs[0]["name"], "b.pdf");
 }
+
+/// `ids` の会話を閲覧だけできる authz（共有された会話の一覧の検証用）。
+struct ViewerOf(Vec<uuid::Uuid>);
+
+#[async_trait]
+impl AuthzClient for ViewerOf {
+    async fn check(
+        &self,
+        _s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+        _c: Consistency,
+    ) -> Result<bool, AuthzError> {
+        Ok(r == Relation::Viewer
+            && self
+                .0
+                .iter()
+                .any(|id| o.as_str() == format!("thread:default|{id}")))
+    }
+    async fn write_tuple(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        Ok(true)
+    }
+    async fn delete_tuple(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        Ok(true)
+    }
+    async fn read_tuples(
+        &self,
+        _o: &FgaObject,
+        _r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        Ok(vec![])
+    }
+    async fn list_objects(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        Ok(self
+            .0
+            .iter()
+            .map(|id| format!("thread:default|{id}"))
+            .collect())
+    }
+    async fn delete_object_tuples(&self, _o: &FgaObject) -> Result<u32, AuthzError> {
+        Ok(0)
+    }
+    async fn read_subject_objects(
+        &self,
+        _s: &Subject,
+        _t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        Ok(vec![])
+    }
+}
+
+/// 共有された会話の一覧（shiki-platform#649）: 持ち主の名前はディレクトリから引き、引けなければ null。続きの位置は
+/// 不透明で、会話の id を含まず、読めない位置・別の一覧の位置は 400。
+#[tokio::test]
+async fn shared_threads_list_resolves_owner_names_and_seals_the_cursor() {
+    let Some((mut state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let named = format!("shared-{}", uuid::Uuid::new_v4().simple());
+    let unknown = format!("shared-{}", uuid::Uuid::new_v4().simple());
+    state
+        .directory
+        .upsert_user(
+            &named,
+            "default",
+            "acme",
+            "owner@acme.example",
+            "持ち主の名前",
+        )
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (owner, title) in [(&unknown, "古い会話"), (&named, "新しい会話")] {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO thread (org, tenant_id, owner, title) VALUES ('acme', 'default', $1, $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(title)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    state.chat = Some(Arc::new(
+        chat::ChatStore::connect(pool.clone(), Arc::new(ViewerOf(ids.clone())), None)
+            .await
+            .unwrap(),
+    ));
+    let (cookie, _) = login(&sessions, "sid-shared-649").await;
+    let app = build_router(state);
+    let get = |query: String| {
+        let app = app.clone();
+        let req = Request::builder()
+            .uri(format!("/threads/shared-with-me{query}"))
+            .header(COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+
+    let resp = get("?limit=1".into()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let first = body_json(resp).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    let item = &first["items"][0];
+    assert_eq!(item["id"], ids[1].to_string());
+    assert_eq!(item["title"], "新しい会話");
+    assert_eq!(item["owner_name"], "持ち主の名前");
+    assert_eq!(item["my_role"], "viewer");
+    // 持ち主の id は出さない（名前だけを出す）。
+    assert!(item.get("owner").is_none());
+    let cursor = first["next_cursor"].as_str().unwrap().to_string();
+    assert!(!cursor.contains(&ids[1].to_string()));
+
+    let resp = get(format!("?limit=1&cursor={cursor}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let second = body_json(resp).await;
+    assert_eq!(second["items"][0]["id"], ids[0].to_string());
+    assert!(second["items"][0]["owner_name"].is_null());
+
+    let resp = get(format!("?cursor={cursor}x")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["code"], "cursor_invalid");
+    // ドライブの「共有されたもの」へは持ち込めない。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/shares/shared-with-me?cursor={cursor}"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/threads/shared-with-me")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    for (sql, key) in [
+        ("DELETE FROM thread WHERE tenant_id = 'default' AND org = 'acme' AND owner = $1", &named),
+        ("DELETE FROM thread WHERE tenant_id = 'default' AND org = 'acme' AND owner = $1", &unknown),
+        ("DELETE FROM directory_user WHERE tenant_id = 'default' AND org = 'acme' AND user_id = $1", &named),
+    ] {
+        sqlx::query(sql).bind(key).execute(&pool).await.unwrap();
+    }
+}
