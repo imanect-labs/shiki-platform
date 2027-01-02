@@ -389,7 +389,7 @@ impl StorageService {
             // 既に編集前の内容（取り消し済み・手で戻した等）。版は積まない。
             tx.rollback().await?;
             let node = self.load_node(ctx, file_id, false).await?;
-crate::audit_trail::mark_unchanged(AuditAction::FileVersionRestore, "もう編集前の内容");
+            crate::audit_trail::mark_unchanged(AuditAction::FileVersionRestore, "もう編集前の内容");
             return Ok(RevertOutcome::AlreadyReverted(node));
         }
         // 直前の版より後の内容版のうち、取り消す編集でないもの＝後から入った他の編集があるか。

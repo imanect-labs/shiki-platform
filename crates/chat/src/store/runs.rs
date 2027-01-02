@@ -467,6 +467,13 @@ impl ChatStore {
         let Some((stops,)) = before else {
             return Err(ChatError::NotFound);
         };
+        if !stops {
+            mark_unchanged(
+                AuditAction::ThreadRunCancel,
+                "もう終わった・中止済みの生成の中止",
+            );
+            return Ok(());
+        }
         sqlx::query(
             "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
              WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3",
@@ -477,16 +484,9 @@ impl ChatStore {
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
-        if stops {
-            let ids = serde_json::json!({ "run_id": run_id });
-            let action = AuditAction::ThreadRunCancel;
-            super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
-        } else {
-            mark_unchanged(
-                AuditAction::ThreadRunCancel,
-                "もう終わった・中止済みの生成の中止",
-            );
-        }
+        let ids = serde_json::json!({ "run_id": run_id });
+        let action = AuditAction::ThreadRunCancel;
+        super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
         Ok(())
     }

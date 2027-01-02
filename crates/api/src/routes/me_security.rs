@@ -159,7 +159,7 @@ pub async fn sign_out_other_sessions(
         .map_err(account_error)?;
     let user = ctx.principal().id.as_str();
     let action = AuditAction::MeSessionSignOutOthers;
-    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref()).await?;
+    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref()).await;
     tracing::info!(user = %ctx.principal().id, "他の全セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -194,12 +194,15 @@ pub async fn sign_out_session(
         .await
         .map_err(account_error)?;
     let action = AuditAction::MeSessionSignOut;
-    record_sign_out(&state, &ctx, action, "session", &id, trace.as_deref()).await?;
+    record_sign_out(&state, &ctx, action, "session", &id, trace.as_deref()).await;
     tracing::info!(user = %ctx.principal().id, session = %id, "セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// ログアウトさせたことを監査に残す。セッションは Keycloak にあり同じ Tx に乗らないので、成功を見届けてから書く。
+///
+/// 書けなくてもログアウトは済んでいるので、応答は変えない（失敗にすると、画面は切れたセッションを残し、やり直しは 404 に
+/// なる）。許可の行が無いことは、ルータの検査（`server::audit_check`）が記録の漏れとして報告する。
 async fn record_sign_out(
     state: &AppState,
     ctx: &authz::AuthContext,
@@ -207,7 +210,7 @@ async fn record_sign_out(
     object_type: &str,
     object_id: &str,
     trace_id: Option<&str>,
-) -> Result<(), ApiError> {
+) {
     let entry = AuditEntry {
         action,
         object_type,
@@ -216,11 +219,9 @@ async fn record_sign_out(
         trace_id,
         metadata: serde_json::json!({}),
     };
-    state
-        .audit
-        .record_chained(ctx, entry)
-        .await
-        .map_err(|e| ApiError::Internal(format!("audit: {e}")))
+    if let Err(e) = state.audit.record_chained(ctx, entry).await {
+        tracing::error!(error = %e, "ログアウトの監査を書けない");
+    }
 }
 
 /// Account API の失敗を API エラーへ写す。本文はログにだけ残す。

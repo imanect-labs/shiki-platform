@@ -81,6 +81,14 @@ curl -s -X PUT "$SHIKI/admin/tenants/acme/workflow-retention" \
 - 設定の変更は `tenant.workflow_retention.set` として監査に残り、ハッシュチェーンに連結する（actor は
   `provisioner:<client>`、metadata に `retention_days` と変更前の `previous`）。自律ポリシ
   （`PUT /admin/tenants/{t}/autonomous-policy`）の変更も同様に `tenant.autonomous_policy.set` として残る。
+- 掃除で消した件数は、1 回ごとに `workflow.retention.purge` として監査に 1 行残る（actor は
+  `system:workflow-retention`、metadata に種類ごとの件数と `retention_days`）。消すものが無い回は残さない。
+
+## 監査の記録の漏れを見張る
+
+変更系の API が成功したのに、決めた操作が監査に残らなかったときは、応答を変えずに error のログ（「操作は成功したが、
+監査に記録されていない」）とメトリクス `shiki.audit.missing`（属性 `http.request.method`・`http.route`）に残す。
+増えたら、その操作の記録が漏れている。DB の障害で監査だけが書けなかったか、実装の不具合なので、ログの操作名と時刻から調べる。
 
 ## 監査ログの保持期間
 

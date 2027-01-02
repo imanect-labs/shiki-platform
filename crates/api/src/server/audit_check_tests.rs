@@ -12,6 +12,11 @@ const RULES: &[(&str, &str, AuditRule)] = &[
         "/items/{id}",
         AuditRule::Records(&[AuditAction::FileDelete]),
     ),
+    (
+        "PATCH",
+        "/items/{id}",
+        AuditRule::RecordsEach(&[AuditAction::FileDelete, AuditAction::FileUpdate]),
+    ),
     ("POST", "/preview", AuditRule::NotRecorded("下見だけ")),
 ];
 
@@ -22,6 +27,29 @@ fn app(on_missing: OnMissing, item: axum::routing::MethodRouter) -> Router {
         .route("/preview", post(|| async { "ok" }))
         .route("/unlisted", post(|| async { "ok" }).get(|| async { "ok" }));
     with_audit_check(router, Arc::new(AuditMap::new(RULES)), on_missing)
+}
+
+/// ログをためる書き込み先。
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
 }
 
 async fn call(app: Router, method: &str, uri: &str) -> (StatusCode, String) {
@@ -80,6 +108,38 @@ async fn success_with_an_allow_row_passes_and_a_deny_row_does_not() {
     }
 }
 
+/// 1 つのリクエストで複数を変えたら、宣言した操作のすべてに行が要る。
+#[tokio::test]
+async fn each_expected_action_needs_its_own_row() {
+    let Some(audit) = recorder().await else {
+        return;
+    };
+    let patched = |expected: &'static [AuditAction]| {
+        let audit = audit.clone();
+        axum::routing::patch(move || async move {
+            expected
+                .iter()
+                .copied()
+                .for_each(storage::audit_trail::expect);
+            write(&audit, Decision::Allow).await; // file.delete だけを残す
+            "ok"
+        })
+    };
+    let both: &[AuditAction] = &[AuditAction::FileDelete, AuditAction::FileUpdate];
+    for (expected, status) in [
+        (&both[..1], StatusCode::OK),
+        (both, StatusCode::INTERNAL_SERVER_ERROR),
+        (&[], StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let app = app(OnMissing::Fail, patched(expected));
+        let (got, body) = call(app, "PATCH", "/items/1").await;
+        assert_eq!(got, status, "{expected:?}: {body}");
+        if expected.len() == 2 {
+            assert!(body.contains("file.update") && !body.contains("file.delete"));
+        }
+    }
+}
+
 #[tokio::test]
 async fn missing_row_names_the_route_and_the_action() {
     let item = || post(|| async { "ok" });
@@ -88,9 +148,22 @@ async fn missing_row_names_the_route_and_the_action() {
     for part in ["POST /items/{id}", "file.delete", "audit_map.rs"] {
         assert!(body.contains(part), "{part} が文に無い: {body}");
     }
-    // 本番のビルドの扱いでは、応答を変えない。
+    // 本番のビルドの扱いでは、応答を変えずに error のログを残す。
+    let logs = Logs::default();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish(),
+    );
     let (status, body) = call(app(OnMissing::Report, item()), "POST", "/items/1").await;
+    drop(guard);
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    for part in ["ERROR", "/items/{id}", "file.delete"] {
+        assert!(logs.contains(part), "{part} がログに無い: {logs}");
+    }
 }
 
 #[tokio::test]

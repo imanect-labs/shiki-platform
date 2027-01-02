@@ -77,6 +77,10 @@ impl RunStore {
         if !matches!(status.as_str(), "queued" | "running") {
             return Ok(CancelOutcome::AlreadyTerminal(status));
         }
+        if already_requested {
+            // ここでは何も変えない。残りのドレインは scheduler の tick（[`Self::drain_cancel_requested`]）が進める。
+            return Ok(CancelOutcome::AlreadyRequested);
+        }
         sqlx::query(
             "UPDATE workflow_run SET cancel_requested = true, updated_at = now() \
              WHERE tenant_id = $1 AND run_id = $2",
@@ -87,16 +91,10 @@ impl RunStore {
         .await
         .map_err(map_db)?;
         drain_one(&mut tx, tenant_id, run_id).await?;
-        if !already_requested {
-            let action = AuditAction::WorkflowRunCancel;
-            audit::record_operation(&mut tx, ctx, action, workflow_id, run_id, trace_id).await?;
-        }
+        let action = AuditAction::WorkflowRunCancel;
+        audit::record_operation(&mut tx, ctx, action, workflow_id, run_id, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
-        Ok(if already_requested {
-            CancelOutcome::AlreadyRequested
-        } else {
-            CancelOutcome::Requested
-        })
+        Ok(CancelOutcome::Requested)
     }
 
     /// cancel_requested な run のドレインを進める（scheduler tick から・リーダーのみ）。

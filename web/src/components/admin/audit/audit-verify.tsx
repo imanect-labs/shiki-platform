@@ -88,7 +88,7 @@ export function VerifyChainButton() {
           <DialogHeader>
             <DialogTitle>監査ログのチェーンを検証</DialogTitle>
             <DialogDescription>
-              実データを変える操作の記録を、古い順につながりと内容が記録時のままかを確かめます。検証したことも監査ログに残ります。
+              ハッシュチェーンに連結された記録を、古い順につながりと内容が記録時のままかを確かめます。検証したことも監査ログに残ります。
             </DialogDescription>
           </DialogHeader>
           <div aria-live="polite" className="flex flex-col gap-2 text-sm">
@@ -141,7 +141,7 @@ export function VerifyChainButton() {
               </p>
             ) : null}
             <p className="text-xs leading-relaxed text-muted-foreground">
-              記録の書き換え・削除・差し込みを検知できます。DB に書き込める人が、それ以降の記録をすべて計算し直す改ざんは検知できません。読み取り・拒否の記録はチェーンに入りません。
+              記録の書き換え・削除・差し込みを検知できます。DB に書き込める人が、それ以降の記録をすべて計算し直す改ざんは検知できません。読み取り・拒否と、会話の操作やワークフローの実行の開始など数の多い記録は、チェーンに入らないので検証しません。
             </p>
           </div>
           <DialogFooter>

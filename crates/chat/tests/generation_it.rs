@@ -351,14 +351,24 @@ async fn post_feedback_and_cancel_are_audited_with_ids_only() {
             .await
             .unwrap();
     }
+    let mut touched = Vec::new();
     for _ in 0..2 {
         store
             .request_cancel(&c, thread, posted.run_id, None)
             .await
             .unwrap();
+        let at: String = sqlx::query_scalar(
+            "SELECT updated_at::text FROM generation_run WHERE run_id = $1 AND tenant_id = $2",
+        )
+        .bind(posted.run_id)
+        .bind(&tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        touched.push(at);
     }
+    assert_eq!(touched[0], touched[1], "2 回目の中止は行を更新しない");
 
-    let feedback = json!({ "message_id": answer });
     assert_eq!(
         audits(&pool, &tenant, thread).await,
         vec![
@@ -370,8 +380,14 @@ async fn post_feedback_and_cancel_are_audited_with_ids_only() {
                     "run_id": posted.run_id,
                 })
             ),
-            ("thread.feedback".to_string(), feedback.clone()),
-            ("thread.feedback".to_string(), feedback),
+            (
+                "thread.feedback".to_string(),
+                json!({ "message_id": answer, "op": "set" })
+            ),
+            (
+                "thread.feedback".to_string(),
+                json!({ "message_id": answer, "op": "clear" })
+            ),
             (
                 "thread.run.cancel".to_string(),
                 json!({ "run_id": posted.run_id })

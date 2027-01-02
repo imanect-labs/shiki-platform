@@ -105,6 +105,7 @@ case は expires_at（作成から24時間）で物理削除する。利用可�
 未着手配送は held、送信中は delivery_unknown として fence を更新する。
 既に外部へ出たリクエストを取り消せるとは保証しない。
 監査は既存の tenant.audit_retention_days に従い、報告の90日処理では消さない。
+本文を消した件数と期限の日数は、組織ごとに `bug_report.retention.purge` として監査に残る（actor は `system:bug-report-retention`。本文は載せない）。
 tenant 消去は tenant_id を持つ表を依存順で導出する既存 purge に含まれる。
 台帳の状態が deleting/deleted の tenant は claim/照合を停止する。
 claim は org lock の取得後に台帳行を押さえて状態を再確認するため、撤去の開始（deleting への更新）は

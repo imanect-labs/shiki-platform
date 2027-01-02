@@ -15,7 +15,7 @@ use storage::audit::actor_ctx;
 use uuid::Uuid;
 use workflow_engine::run::graph::RunGraph;
 use workflow_engine::run::store::RunOrigin;
-use workflow_engine::{CancelOutcome, ResumeOutcome, RunStore, WorkflowIr};
+use workflow_engine::{CancelOutcome, ResumeOutcome, RunStatus, RunStore, WorkflowIr};
 
 /// 入力に入れて、監査に漏れていないことを確かめる文字列。
 const SECRET: &str = "入力の中身-9f2c";
@@ -273,7 +273,24 @@ async fn cancel_and_resume_record_who_did_it_only_when_something_changed() {
     .await
     .unwrap();
     assert_eq!(cancel().await.unwrap(), CancelOutcome::Requested);
+    // リースが切れた後の 2 回目の要求も、run を変えない（終わらせるのは scheduler のドレイン）。
+    sqlx::query(
+        "UPDATE step_execution SET lease_expires_at = now() - interval '1 second' \
+         WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(run)
+    .execute(&env.pool)
+    .await
+    .unwrap();
     assert_eq!(cancel().await.unwrap(), CancelOutcome::AlreadyRequested);
+    let status = || env.runs.run_status(&env.tenant, run);
+    assert_eq!(status().await.unwrap(), Some(RunStatus::Running));
+    env.runs
+        .drain_cancel_requested(Some(&env.tenant))
+        .await
+        .unwrap();
+    assert_eq!(status().await.unwrap(), Some(RunStatus::Cancelled));
     let rows = env.audits("workflow.run.cancel").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "editor");

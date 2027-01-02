@@ -27,6 +27,7 @@ pub struct AuditTrail {
 struct Inner {
     recorded: HashSet<(AuditAction, Decision)>,
     unchanged: HashMap<AuditAction, &'static str>,
+    expected: HashSet<AuditAction>,
 }
 
 impl AuditTrail {
@@ -52,6 +53,12 @@ impl AuditTrail {
         self.lock().unchanged.get(&action).copied()
     }
 
+    /// ハンドラが「この操作も残すはず」と宣言した操作（[`expect`]）。
+    #[must_use]
+    pub fn expected(&self) -> HashSet<AuditAction> {
+        self.lock().expected.clone()
+    }
+
     // 途中で panic しても中身は壊れない（1 回の挿入か代入だけ）ので、そのまま読む。
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
@@ -69,6 +76,13 @@ pub(crate) fn note(action: AuditAction, decision: Decision) {
 /// 1 つのリクエストの中のほかの操作の漏れは隠さない。
 pub fn mark_unchanged(action: AuditAction, reason: &'static str) {
     let _ = CURRENT.try_with(|t| t.lock().unchanged.insert(action, reason));
+}
+
+/// このリクエストで `action` も行うことを宣言する（1 つのリクエストで複数の変更を受けるハンドラが、変更ごとに呼ぶ）。
+///
+/// 宣言した操作は、どれも許可の行か [`mark_unchanged`] が要る。1 つの行が、ほかの変更の記録の漏れを隠さない。
+pub fn expect(action: AuditAction) {
+    let _ = CURRENT.try_with(|t| t.lock().expected.insert(action));
 }
 
 /// 今の入れ物を引き継いで `fut` を動かす（`tokio::spawn` に渡す future を包む）。

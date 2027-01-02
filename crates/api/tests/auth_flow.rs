@@ -2273,6 +2273,72 @@ async fn me_security_and_sessions_relay_account_api_with_user_token() {
     );
 }
 
+/// ログアウトが済んだ後に監査を書けなくても、操作は失敗にならず、記録の漏れとして報告される。
+///
+/// テストのビルドでは、成功（2xx）した操作の漏れを `audit_missing` の 500 にする。このコードは、ハンドラが成功を返した
+/// ときにだけ出る（本番のビルドでは 204 のまま、ログとメトリクスに残る）。
+#[tokio::test]
+async fn sign_out_that_cannot_be_audited_is_reported_as_missing() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let idp = spawn_idp_with_account(calls.clone()).await;
+    // DB に届かない構成（監査だけが書けない）。
+    let app = build_router(state_with(config_with(&idp, vec![])));
+    let (session, csrf) = establish_session(app.clone()).await;
+    let one = "/me/sessions/4a08901a-ab06-4096-87bb-2d90fc30c148";
+    for uri in [one, "/me/sessions"] {
+        let resp = send(app.clone(), Method::DELETE, uri, &session, Some(&csrf)).await;
+        assert_eq!(json_body(resp).await["code"], "audit_missing", "{uri}");
+    }
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "Keycloak の失効は済んでいる: {calls:?}");
+}
+
+/// 署名を信じる鍵の登録と失効が、ルータを通して成功し、鍵の組織の監査に残る。
+#[tokio::test]
+async fn trusted_keys_are_audited_over_http() {
+    let Some(pool) = membership_audit_db().await else {
+        return;
+    };
+    let idp = spawn_idp(StatusCode::OK, serde_json::json!({}), KID).await;
+    let mut config = config_with(&idp, vec![]);
+    config.database.url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    config.auth.provisioner_client_id = Some("shiki-provisioner".into());
+    config.auth.provisioner_client_secret = Some("dev-secret".into());
+    let app = build_router(state_with(config));
+    let tenant = format!("t{}", uuid::Uuid::new_v4().simple());
+    let call = |method: Method, uri: String, body: String| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(
+                "authorization",
+                format!("Bearer {}", provisioner_token("shiki-provisioner")),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let body = serde_json::json!({
+        "tenant_id": tenant, "org": "acme", "key_id": "release", "public_key_hex": "07".repeat(32),
+    });
+    let add = call(Method::POST, "/admin/trusted-keys".into(), body.to_string()).await;
+    assert_eq!(add.unwrap().status(), StatusCode::OK);
+    let uri = format!("/admin/trusted-keys/release?tenant_id={tenant}");
+    let revoke = call(Method::DELETE, uri, String::new()).await;
+    assert_eq!(revoke.unwrap().status(), StatusCode::NO_CONTENT);
+
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT action, org FROM audit_log WHERE tenant_id = $1 AND org = 'acme' ORDER BY id",
+    )
+    .bind(&tenant)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let actions: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(actions, ["app.trusted_key.add", "app.trusted_key.revoke"]);
+}
+
 #[tokio::test]
 async fn me_security_requires_session() {
     let idp = spawn_idp(StatusCode::OK, serde_json::json!({}), KID).await;

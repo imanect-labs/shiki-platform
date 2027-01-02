@@ -1,10 +1,12 @@
 //! 変更系（GET 以外）の操作ごとに、監査に何を残すかの対応表。
 //!
 //! [`super::route_table`] の GET 以外の操作は、必ずここに 1 行を持つ（`audit_map_matches_route_table`）。ルートを
-//! 足したら、次のどちらかを書く。
+//! 足したら、次のどれかを書く。
 //!
 //! - `Records`: 成功したときに残す [`AuditAction`]。複数書いたら、どれか 1 つが残ればよい（場合によって残す操作が
 //!   違うとき）。**その操作そのものの名前だけを書く。** ついでに残る読み取りの行を書くと、肝心の記録の漏れを隠す。
+//! - `RecordsEach`: 1 つのリクエストで複数の変更を受ける操作。ハンドラが変更ごとに
+//!   [`storage::audit_trail::expect`] で宣言し、宣言したものはすべて残す。
 //! - `NotRecorded`: 残さない理由。
 //!
 //! 表のとおりに記録されたかは、リクエストごとに [`super::audit_check`] が確かめる。
@@ -15,13 +17,15 @@ use std::sync::{Arc, OnceLock};
 #[allow(clippy::enum_glob_use)] // 表を 1 操作 1 行で読めるように、操作の名前だけで書く。
 use storage::audit::AuditAction::{self, *};
 
-use AuditRule::{NotRecorded, Records};
+use AuditRule::{NotRecorded, Records, RecordsEach};
 
 /// 1 つの操作の、監査の決まり。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum AuditRule {
     /// 成功したら、このどれかを許可の行として残す。
     Records(&'static [AuditAction]),
+    /// 1 つのリクエストで複数を変えうる。ハンドラが [`storage::audit_trail::expect`] で宣言した操作を、すべて残す。
+    RecordsEach(&'static [AuditAction]),
     /// 残さない（理由。表を読む人のために書き、空でないことをテストで確かめる）。
     #[allow(dead_code)]
     NotRecorded(&'static str),
@@ -100,7 +104,7 @@ pub(super) const AUDIT_ROWS: &[AuditRow] = &[
     ("POST", "/mini-apps/workflow-inputs", NotRecorded("編集画面の候補を返すだけで、何も変えない")),
     ("POST", "/mini-apps/input-check", NotRecorded("保存前の検証だけで、何も変えない")),
     ("POST", "/mini-apps/pin-updates", NotRecorded("新しい版を調べて返すだけで、何も変えない")),
-    ("POST", "/mini-apps/{id}/access-check", NotRecorded("使う人の権限を確かめるだけで、何も変えない")),
+    ("POST", "/mini-apps/{id}/access-check", Records(&[ArtifactAccessCheck])),
     ("POST", "/threads/{thread_id}/messages/{message_id}/save-as-app", Records(&[ArtifactCreate])),
     // --- アプリの配布 ---
     ("POST", "/apps/manifests", Records(&[ArtifactCreate])),
@@ -136,7 +140,7 @@ pub(super) const AUDIT_ROWS: &[AuditRow] = &[
     ("POST", "/data/tables/{id}/imports", Records(&[DataRecordBulkImport])),
     ("POST", "/data/tables/{id}/imports/csv", Records(&[DataRecordBulkImport])),
     ("POST", "/data/tables/{id}/awareness", NotRecorded("カーソルの位置だけ（短い時間で消える）")),
-    ("POST", "/data/tables/{id}/query", NotRecorded("読み取りだけ（一緒に索引を足したら data.index.promote で残る）")),
+    ("POST", "/data/tables/{id}/query", NotRecorded("読み取りだけ（集計は data.query.aggregate、一緒に足した索引は data.index.promote で残る）")),
     ("POST", "/data/sql", NotRecorded("読み取りだけ")),
     ("POST", "/data/views/{id}/run", NotRecorded("保存した検索の読み取りだけ")),
     ("POST", "/data/views", Records(&[ArtifactCreate])),
@@ -166,7 +170,7 @@ pub(super) const AUDIT_ROWS: &[AuditRow] = &[
     ("PATCH", "/secrets/{id}/binding", Records(&[SecretBindingUpdate])),
     // --- 会話 ---
     ("POST", "/threads", Records(&[ThreadCreate])),
-    ("PATCH", "/threads/{id}", Records(&[ThreadRename, ThreadPin, ThreadSetOrigin])),
+    ("PATCH", "/threads/{id}", RecordsEach(&[ThreadRename, ThreadPin, ThreadSetOrigin])),
     ("DELETE", "/threads/{id}", Records(&[ThreadDelete])),
     ("PUT", "/threads/{id}/skills", Records(&[ThreadSetSkills])),
     ("PUT", "/threads/{id}/messages/{message_id}/feedback", Records(&[ThreadFeedback])),
@@ -268,7 +272,7 @@ mod tests {
                 "{method} {path} が 2 行ある: {HOW} の片方を消す"
             );
             match rule {
-                Records(actions) => assert!(
+                Records(actions) | RecordsEach(actions) => assert!(
                     !actions.is_empty(),
                     "{method} {path} の Records が空: {HOW} に、残す AuditAction を書く"
                 ),

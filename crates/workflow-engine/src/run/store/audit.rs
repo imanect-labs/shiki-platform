@@ -8,7 +8,8 @@ use sqlx::PgConnection;
 use storage::audit::{actor_ctx, record_on, AuditAction, AuditEntry, Chain, Decision};
 use uuid::Uuid;
 
-use super::{map_db, GcReport, RunStoreError};
+use super::gc::{PurgedCounts, WEBHOOK_DELIVERY_RETENTION_DAYS};
+use super::{map_db, RunStoreError};
 
 /// 保持期間の掃除の主体（監査の actor）。
 pub(super) const RETENTION_ACTOR: &str = "system:workflow-retention";
@@ -108,18 +109,15 @@ pub(super) async fn record_operation(
     .map_err(map_audit)
 }
 
-/// 保持期間の掃除で消した件数を、テナントごとに 1 行残す（何も消さなければ残さない）。
+/// 保持期間の掃除で消した件数を、テナントごとに 1 行残す（件数の控えがあるときだけ呼ぶ）。
 pub(super) async fn record_purge(
     conn: &mut PgConnection,
     tenant_id: &str,
     org: &str,
     retention_days: i32,
-    webhook_delivery_days: i32,
-    report: &GcReport,
+    counts: &PurgedCounts,
+    truncated: bool,
 ) -> Result<(), RunStoreError> {
-    if report.is_empty() {
-        return Ok(());
-    }
     let ctx = actor_ctx(tenant_id, org, RETENTION_ACTOR).map_err(map_audit)?;
     record_on(
         conn,
@@ -132,12 +130,12 @@ pub(super) async fn record_purge(
             trace_id: None,
             metadata: json!({
                 "retention_days": retention_days,
-                "runs": report.runs_deleted,
-                "journal": report.journal_deleted,
-                "decision_cache": report.decision_cache_deleted,
-                "webhook_deliveries": report.webhook_deliveries_deleted,
-                "webhook_delivery_retention_days": webhook_delivery_days,
-                "truncated": report.truncated,
+                "runs": counts.runs,
+                "journal": counts.journal,
+                "decision_cache": counts.decision_cache,
+                "webhook_deliveries": counts.webhook_deliveries,
+                "webhook_delivery_retention_days": WEBHOOK_DELIVERY_RETENTION_DAYS,
+                "truncated": truncated,
             }),
         },
         Chain::Yes,

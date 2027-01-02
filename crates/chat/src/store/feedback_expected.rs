@@ -140,7 +140,7 @@ impl ChatStore {
             .await
             .map_err(map_db)?;
         }
-        let ids = serde_json::json!({ "message_id": message_id });
+        let ids = serde_json::json!({ "message_id": message_id, "op": "expected" });
         let action = AuditAction::ThreadFeedback;
         super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;

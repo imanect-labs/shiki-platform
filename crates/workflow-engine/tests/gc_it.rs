@@ -181,6 +181,45 @@ async fn purge_audits(pool: &PgPool, tenant: &str) -> Vec<(String, i64, i64)> {
     Vec::new()
 }
 
+/// 削除のあと監査を書けずに終わっても、消した件数は失われず、次の掃除が 1 行で残す。
+#[tokio::test]
+async fn purged_count_survives_an_audit_failure() {
+    let Some(pool) = setup().await else { return };
+    let tenant = create_tenant(&pool, 90).await;
+    let store = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
+    let run_id = create_run(&store, &tenant).await;
+    finish_run_days_ago(&pool, &tenant, run_id, 91, "succeeded").await;
+
+    // 監査のチェーンのロックを握り、監査の書き込みだけを待ちの上限で失敗させる。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:' || $1, 0))")
+        .bind(format!("{tenant}|org"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let impatient = PgPoolOptions::new()
+        .connect_with(options.options([("lock_timeout", "200ms")]))
+        .await
+        .unwrap();
+    let failing = RunStore::new(impatient, workflow_engine::DEFAULT_LEASE_SECS);
+    assert!(failing.purge_tenant_history(&tenant).await.is_err());
+    assert!(
+        !run_exists(&pool, &tenant, run_id).await,
+        "削除は確定している"
+    );
+    holder.rollback().await.unwrap();
+
+    // 消すものはもう無いが、控えた件数が残る。その次の掃除では増えない。
+    store.purge_tenant_history(&tenant).await.unwrap();
+    store.purge_tenant_history(&tenant).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &tenant).await,
+        vec![("system:workflow-retention".to_string(), 1, 90)]
+    );
+}
+
 #[tokio::test]
 async fn expired_terminal_run_is_purged_with_children() {
     let Some(pool) = setup().await else { return };

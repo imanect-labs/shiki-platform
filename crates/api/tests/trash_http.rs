@@ -685,8 +685,6 @@ async fn trash_list_shows_retention_deadline() {
     );
 }
 
-/// 運用者の口のハンドラ: 範囲・省略・桁溢れは 400 で値を変えない、`null` で止める、無いテナントは 404。
-/// 変更は provisioner を記録者として監査に残る。
 /// ドライブの変更系の操作が、成功したら監査に 1 行残る。ルータは、残らなければ 500 にする（監査の対応表）。
 ///
 /// 共有の付け外しは別のタスクで監査を書き、2 回目の失効は何も変えない。どちらも 500 にならないことを見る。
@@ -749,6 +747,8 @@ async fn drive_changes_are_audited_over_http() {
     );
 }
 
+/// 運用者の口のハンドラ: 範囲・省略・桁溢れは 400 で値を変えない、`null` で止める、無いテナントは 404。
+/// 変更は provisioner を記録者として監査に残る。
 #[tokio::test]
 async fn admin_trash_retention_handler_validates_and_records() {
     let Some(env) = setup().await else { return };

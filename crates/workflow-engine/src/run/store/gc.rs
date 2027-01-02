@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::types::Json;
 use sqlx::PgPool;
 use tracing::Instrument;
 
@@ -74,15 +75,59 @@ pub struct GcReport {
     pub failed_tenants: u64,
 }
 
-impl GcReport {
-    /// 1 件も消していないか。
-    pub(super) fn is_empty(&self) -> bool {
-        self.runs_deleted
-            + self.journal_deleted
-            + self.decision_cache_deleted
-            + self.webhook_deliveries_deleted
-            == 0
+/// 消した行の種類（`tenant.workflow_gc_unaudited` のキー・[`PurgedCounts`] の項目と同じ名前）。
+#[derive(Debug, Clone, Copy)]
+enum Purged {
+    Runs,
+    Journal,
+    DecisionCache,
+    WebhookDeliveries,
+}
+
+impl Purged {
+    fn key(self) -> &'static str {
+        match self {
+            Purged::Runs => "runs",
+            Purged::Journal => "journal",
+            Purged::DecisionCache => "decision_cache",
+            Purged::WebhookDeliveries => "webhook_deliveries",
+        }
     }
+}
+
+/// 消したが、まだ監査に残していない件数（`tenant.workflow_gc_unaudited`）。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct PurgedCounts {
+    pub runs: u64,
+    pub journal: u64,
+    pub decision_cache: u64,
+    pub webhook_deliveries: u64,
+}
+
+/// 消した件数を、削除と同じ Tx で控える（監査を書く前に落ちても、次の掃除が残せるように）。
+async fn note_purged(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    kind: Purged,
+    deleted: u64,
+) -> Result<(), RunStoreError> {
+    if deleted == 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE tenant SET workflow_gc_unaudited = jsonb_set( \
+             COALESCE(workflow_gc_unaudited, '{}'::jsonb), ARRAY[$2], \
+             to_jsonb(COALESCE((workflow_gc_unaudited->>$2)::bigint, 0) + $3)) \
+         WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .bind(kind.key())
+    .bind(i64::try_from(deleted).unwrap_or(i64::MAX))
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db)?;
+    Ok(())
 }
 
 /// 保持期間を過ぎた terminal run を 1 バッチ消す。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。
@@ -245,7 +290,7 @@ impl RunStore {
         let mut report = GcReport::default();
         let mut last_error = None;
         for (tenant_id, org, days) in tenants {
-            // 途中で失敗しても、それまでのバッチはコミット済み。消えた分の件数は必ず監査に残す。
+            // 途中で失敗しても、それまでのバッチはコミット済み。消えた分は控え（`note_purged`）から監査に残す。
             let mut one = GcReport::default();
             let purged = self.purge_one_tenant(&tenant_id, days, &mut one).await;
             let audited = self.audit_purge(&tenant_id, &org, days, &one).await;
@@ -272,7 +317,9 @@ impl RunStore {
         Ok(report)
     }
 
-    /// 1 テナントで消した件数を監査に残す。
+    /// 控えてある「消したが、まだ監査に残していない件数」を監査に 1 行残し、控えを消す（同じ Tx）。
+    ///
+    /// 前の掃除が監査を書く前に落ちていれば、その分もここで残る。控えが無ければ何もしない。
     async fn audit_purge(
         &self,
         tenant_id: &str,
@@ -280,12 +327,24 @@ impl RunStore {
         days: i32,
         report: &GcReport,
     ) -> Result<(), RunStoreError> {
-        if report.is_empty() {
-            return Ok(());
-        }
         let mut tx = self.db.begin().await.map_err(map_db)?;
-        let delivery_days = WEBHOOK_DELIVERY_RETENTION_DAYS;
-        audit::record_purge(&mut tx, tenant_id, org, days, delivery_days, report).await?;
+        let noted: Option<Json<PurgedCounts>> = sqlx::query_scalar(
+            "SELECT workflow_gc_unaudited FROM tenant WHERE tenant_id = $1 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?
+        .flatten();
+        let Some(Json(counts)) = noted else {
+            return Ok(());
+        };
+        audit::record_purge(&mut tx, tenant_id, org, days, &counts, report.truncated).await?;
+        sqlx::query("UPDATE tenant SET workflow_gc_unaudited = NULL WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db)?;
         tx.commit().await.map_err(map_db)
     }
 
@@ -299,7 +358,7 @@ impl RunStore {
         // run を先に消す。journal はその結果（run 行の消滅）を見て消せるようになる。
         report.truncated |= self
             .purge_in_batches(
-                PURGE_RUNS_SQL,
+                (PURGE_RUNS_SQL, Purged::Runs),
                 tenant_id,
                 days,
                 RUN_BATCH,
@@ -311,7 +370,7 @@ impl RunStore {
             .await?;
         report.truncated |= self
             .purge_in_batches(
-                PURGE_DECISION_CACHE_SQL,
+                (PURGE_DECISION_CACHE_SQL, Purged::DecisionCache),
                 tenant_id,
                 days,
                 DECISION_CACHE_BATCH,
@@ -320,7 +379,7 @@ impl RunStore {
             .await?;
         report.truncated |= self
             .purge_in_batches(
-                PURGE_WEBHOOK_DELIVERY_SQL,
+                (PURGE_WEBHOOK_DELIVERY_SQL, Purged::WebhookDeliveries),
                 tenant_id,
                 WEBHOOK_DELIVERY_RETENTION_DAYS,
                 WEBHOOK_DELIVERY_BATCH,
@@ -336,21 +395,24 @@ impl RunStore {
     /// 出さず、`truncated` も誤検知しない。
     async fn purge_in_batches(
         &self,
-        sql: &str,
+        (sql, kind): (&str, Purged),
         tenant_id: &str,
         retention_days: i32,
         limit: i64,
         total: &mut u64,
     ) -> Result<bool, RunStoreError> {
         for _ in 0..MAX_BATCHES {
+            let mut tx = self.db.begin().await.map_err(map_db)?;
             let deleted = sqlx::query(sql)
                 .bind(tenant_id)
                 .bind(retention_days)
                 .bind(limit)
-                .execute(&self.db)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_db)?
                 .rows_affected();
+            note_purged(&mut tx, tenant_id, kind, deleted).await?;
+            tx.commit().await.map_err(map_db)?;
             *total += deleted;
             if deleted < u64::try_from(limit).unwrap_or(u64::MAX) {
                 return Ok(false);
@@ -373,14 +435,17 @@ impl RunStore {
         // 走査開始位置。初回は None（SQL 側で `-infinity` に落ちる）。
         let mut cursor: Option<chrono::DateTime<chrono::Utc>> = None;
         for _ in 0..MAX_BATCHES {
+            let mut tx = self.db.begin().await.map_err(map_db)?;
             let deleted: Vec<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(PURGE_JOURNAL_SQL)
                 .bind(tenant_id)
                 .bind(retention_days)
                 .bind(JOURNAL_BATCH)
                 .bind(cursor)
-                .fetch_all(&self.db)
+                .fetch_all(&mut *tx)
                 .await
                 .map_err(map_db)?;
+            note_purged(&mut tx, tenant_id, Purged::Journal, deleted.len() as u64).await?;
+            tx.commit().await.map_err(map_db)?;
             *total += deleted.len() as u64;
             if deleted.len() < usize::try_from(JOURNAL_BATCH).unwrap_or(usize::MAX) {
                 return Ok(false);

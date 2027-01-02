@@ -376,6 +376,64 @@ async fn inventory_revokes_workflow_tuple_on_delegator_loss() {
     assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
 }
 
+/// 棚卸しで監査を書けなかったら、委譲の失効も止めるのも取り消され、次の棚卸しがやり直す。
+#[tokio::test]
+async fn inventory_retries_when_the_audit_cannot_be_written() {
+    let Some((pool, fga)) = setup().await else {
+        return;
+    };
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let alice = user_ctx(&tenant, "alice");
+    let store = DelegationStore::new(pool.clone(), fga.clone());
+    let folder = alice.ns().folder("retry");
+    fga.write_tuple(&alice.subject(), Relation::Viewer, &folder)
+        .await
+        .unwrap();
+    let workflow_id = Uuid::new_v4();
+    let scopes = ["storage.read".to_string()];
+    let grant = GrantRequest {
+        scope: "storage.read".into(),
+        object: folder.clone(),
+        relation: Relation::Viewer,
+    };
+    store
+        .enable(&alice, workflow_id, 1, &scopes, &[grant])
+        .await
+        .expect("enable");
+    fga.delete_tuple(&alice.subject(), Relation::Viewer, &folder)
+        .await
+        .unwrap();
+
+    // 監査のチェーンのロックを握り、監査の書き込みだけを待ちの上限で失敗させる。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:' || $1, 0))")
+        .bind(format!("{tenant}|acme"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let impatient = PgPoolOptions::new()
+        .connect_with(options.options([("lock_timeout", "200ms")]))
+        .await
+        .unwrap();
+    let failing = DelegationStore::new(impatient, fga.clone());
+    assert!(failing.inventory(&tenant).await.is_err());
+    holder.rollback().await.unwrap();
+    assert!(suspend_audits(&pool, &tenant, workflow_id).await.is_empty());
+
+    assert_eq!(store.inventory(&tenant).await.unwrap(), vec![workflow_id]);
+    let admission = store
+        .check_run_start(&tenant, workflow_id, &scopes)
+        .await
+        .unwrap();
+    assert!(
+        matches!(admission, RunAdmission::DelegationInvalid(_)),
+        "{admission:?}"
+    );
+    assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
+}
+
 /// 台帳行の `object_ref` を他テナントの object へ書き換える（破損・改竄の再現）。
 async fn tamper_object_ref(pool: &PgPool, tenant: &str, workflow_id: Uuid, object_ref: &str) {
     let n = sqlx::query(

@@ -150,7 +150,7 @@ export function AuditDetail({
         <Row label="チェーン">
           {/* 検証は「チェーンを検証」から（#828）。鍵も外部アンカーも無いので改ざん防止とは書かない（PIT-12）。 */}
           <span className="text-muted-foreground">
-            {e.chained ? "ハッシュチェーンに連結（実データを変える操作）" : "連結なし（読み取り・拒否の記録）"}
+            {e.chained ? "ハッシュチェーンに連結（検証の対象）" : "連結なし（検証の対象外）"}
           </span>
         </Row>
       </dl>

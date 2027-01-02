@@ -96,8 +96,24 @@ async fn check(map: &AuditMap, on_missing: OnMissing, req: Request, next: Next) 
 
 /// 記録の漏れの説明（漏れていなければ `None`）。
 fn missing(map: &AuditMap, method: &str, path: &str, trail: &AuditTrail) -> Option<String> {
-    let actions = match map.get(method, path) {
-        Some(AuditRule::Records(actions)) => actions,
+    let done = |a: &AuditAction| trail.has(*a, Decision::Allow) || trail.unchanged(*a).is_some();
+    let missing: Vec<AuditAction> = match map.get(method, path) {
+        Some(AuditRule::Records(actions)) if actions.iter().any(done) => return None,
+        Some(AuditRule::Records(actions)) => actions.to_vec(),
+        Some(AuditRule::RecordsEach(actions)) => {
+            let expected = trail.expected();
+            // 1 つも宣言しなかったら、どれを確かめればよいか分からないので漏れとみなす。
+            let each = actions.iter().copied().filter(|a| expected.contains(a));
+            let each: Vec<AuditAction> = each.collect();
+            if !each.is_empty() && each.iter().all(done) {
+                return None;
+            }
+            if each.is_empty() {
+                actions.to_vec()
+            } else {
+                each.into_iter().filter(|a| !done(a)).collect()
+            }
+        }
         Some(AuditRule::NotRecorded(_)) => return None,
         None => {
             return Some(format!(
@@ -105,11 +121,7 @@ fn missing(map: &AuditMap, method: &str, path: &str, trail: &AuditTrail) -> Opti
             ))
         }
     };
-    let done = |a: &AuditAction| trail.has(*a, Decision::Allow) || trail.unchanged(*a).is_some();
-    if actions.iter().any(done) {
-        return None;
-    }
-    let names: Vec<&str> = actions.iter().map(|a| a.as_str()).collect();
+    let names: Vec<&str> = missing.iter().map(|a| a.as_str()).collect();
     Some(format!(
         "{method} {path} は成功したが、対応表の操作（{}）の許可の行が監査に無い。成功したときに記録するか、\
          何も変わらなかった成功なら storage::audit_trail::mark_unchanged で理由を付ける\

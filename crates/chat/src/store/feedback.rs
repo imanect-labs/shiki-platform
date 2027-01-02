@@ -124,7 +124,7 @@ impl ChatStore {
             .await
             .map_err(map_db)?;
         }
-        let ids = json!({ "message_id": message_id });
+        let ids = json!({ "message_id": message_id, "op": "set" });
         let action = AuditAction::ThreadFeedback;
         record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
@@ -163,7 +163,7 @@ impl ChatStore {
             mark_unchanged(AuditAction::ThreadFeedback, "付いていない評価の取り消し");
             return Ok(());
         }
-        let ids = json!({ "message_id": message_id });
+        let ids = json!({ "message_id": message_id, "op": "clear" });
         let action = AuditAction::ThreadFeedback;
         record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(map_db)?;
