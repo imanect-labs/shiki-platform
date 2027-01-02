@@ -196,9 +196,7 @@ impl DataStore {
             })
             .collect();
         budget
-            .stage(&limits, || {
-                resolve::compile(&sel, &infos, limits.max_join_depth)
-            })
+            .stage(&limits, || resolve::compile(&sel, &infos, &limits))
             .map_err(rej)?
             .map_err(rej)
     }

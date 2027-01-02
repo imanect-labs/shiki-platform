@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use super::ast::{BExpr, Cmp, Col, Lit, Operand};
 use crate::query::ir::{CondOp, Condition};
-use crate::query::limits::charge;
+use crate::query::limits::{charge, condition_nodes, QueryLimits};
 use crate::query::reject::{QueryRejection, RejectCode};
 
 type R<T> = Result<T, QueryRejection>;
@@ -165,12 +165,40 @@ fn like(pattern: &str, loc: super::ast::Loc) -> R<(CondOp, String)> {
 /// 翻訳器（列の束縛は呼び出し側が与える）。
 pub(crate) struct Translator<'r> {
     pub resolve: &'r mut dyn FnMut(&Col) -> R<RCol>,
+    /// 作ってよい条件のノード数の残り（1 つの問い合わせの全部の条件で共有する）。
+    pub nodes_left: &'r mut usize,
+    pub limits: &'r QueryLimits,
 }
 
 impl Translator<'_> {
-    /// `T(p)`（`want = true`）または `F(p)`（`want = false`）。
-    #[allow(clippy::too_many_lines)] // 翻訳表をそのまま 1 か所に並べる。
+    /// 作る条件のノード数を予算から引く。
+    fn spend(&mut self, n: usize) -> R<()> {
+        *self.nodes_left = self
+            .nodes_left
+            .checked_sub(n)
+            .ok_or_else(|| self.limits.nodes())?;
+        Ok(())
+    }
+
+    /// `T(p)`（`want = true`）または `F(p)`（`want = false`）。作るノード数は IR の検査と同じ数え方で予算から引く。
     pub(crate) fn tr(&mut self, e: &BExpr, want: bool) -> R<Condition> {
+        // 中の条件を作る前に、束ねるノードの分を引く（`convert` の形と揃える）。
+        match e {
+            BExpr::And(_) | BExpr::Or(_) => self.spend(1)?,
+            BExpr::Unknown { negated, .. } => self.spend(if want == *negated { 1 } else { 3 })?,
+            BExpr::Truth { negated, .. } => self.spend(usize::from(want == *negated))?,
+            BExpr::Not(_) => {}
+            _ => {
+                let c = self.convert(e, want)?;
+                self.spend(condition_nodes(&c))?;
+                return Ok(c);
+            }
+        }
+        self.convert(e, want)
+    }
+
+    #[allow(clippy::too_many_lines)] // 翻訳表をそのまま 1 か所に並べる。
+    fn convert(&mut self, e: &BExpr, want: bool) -> R<Condition> {
         charge(1);
         Ok(match e {
             BExpr::Const(b) => {
@@ -194,11 +222,9 @@ impl Translator<'_> {
                 let t = self.tr(inner, true)?;
                 let f = self.tr(inner, false)?;
                 // (p IS NULL) が TRUE ⇔ p が UNKNOWN。IS NULL 自体は 2 値（UNKNOWN にならない）。
-                let unknown = Condition::All(vec![not(t.clone()), not(f.clone())]);
-                let known = Condition::Any(vec![t, f]);
                 match (want, negated) {
-                    (true, false) | (false, true) => unknown,
-                    _ => known,
+                    (true, false) | (false, true) => Condition::All(vec![not(t), not(f)]),
+                    _ => Condition::Any(vec![t, f]),
                 }
             }
             BExpr::Truth {
@@ -279,6 +305,11 @@ impl Translator<'_> {
             } => {
                 let c = (self.resolve)(col)?;
                 let has_null = list.iter().any(|l| matches!(l, Lit::Null));
+                // 配列を作る前に、要素が予算に収まるかを見る（引くのは作った条件の全体で・`tr`）。
+                let values = list.iter().filter(|l| !matches!(l, Lit::Null)).count();
+                if !(want == *negated && has_null) && values > *self.nodes_left {
+                    return Err(self.limits.nodes());
+                }
                 let vals = list
                     .iter()
                     .filter(|l| !matches!(l, Lit::Null))
@@ -390,7 +421,14 @@ mod tests {
                 numeric: c.name == "n",
             })
         };
-        Translator { resolve: &mut r }.tr(e, want).unwrap()
+        let limits = QueryLimits::default();
+        Translator {
+            resolve: &mut r,
+            nodes_left: &mut limits.max_ast_nodes.clone(),
+            limits: &limits,
+        }
+        .tr(e, want)
+        .unwrap()
     }
 
     #[test]
@@ -416,6 +454,113 @@ mod tests {
             serde_json::to_value(tr(&BExpr::Not(Box::new(lt)), true)).unwrap(),
             json!({"cmp": {"field": "n", "op": "gte", "value": 5}})
         );
+    }
+
+    #[test]
+    fn condition_nodes_are_limited_while_translating() {
+        let leaf = BExpr::ColNull {
+            col: col("s"),
+            negated: false,
+        };
+        let limits = QueryLimits::default();
+        let run = |e: &BExpr| {
+            let mut r = |c: &Col| -> R<RCol> {
+                Ok(RCol {
+                    key: c.name.clone(),
+                    numeric: false,
+                })
+            };
+            Translator {
+                resolve: &mut r,
+                nodes_left: &mut limits.max_ast_nodes.clone(),
+                limits: &limits,
+            }
+            .tr(e, true)
+        };
+        // 束ねるノードで 1 つ、`IS NULL` の比較で 2 つ使う。
+        let or = |n: usize| BExpr::Or(vec![leaf.clone(); n]);
+        let most = (limits.max_ast_nodes - 1) / 2;
+        assert!(run(&or(most)).is_ok());
+        let e = run(&or(most + 1)).unwrap_err();
+        assert_eq!(e.limit.unwrap().name, "max_ast_nodes");
+        // 段数の上限いっぱいの条件も、同じ上限で断る。
+        let deep = (1..limits.max_ast_depth).fold(leaf.clone(), |inner, _| BExpr::Unknown {
+            inner: Box::new(inner),
+            negated: false,
+        });
+        let e = run(&deep).unwrap_err();
+        assert_eq!(e.limit.unwrap().name, "max_ast_nodes");
+    }
+
+    #[test]
+    fn spent_nodes_match_the_ir_count() {
+        let lit = |s: &str| Lit::Str(s.into());
+        let cmp_of = |op| BExpr::Cmp {
+            lhs: Operand::Col(col("s")),
+            op,
+            rhs: Operand::Lit(lit("x")),
+            loc: None,
+        };
+        let among = |negated| BExpr::In {
+            col: col("s"),
+            list: vec![lit("a"), lit("b"), lit("c")],
+            negated,
+            loc: None,
+        };
+        let between = BExpr::Between {
+            col: col("n"),
+            lo: Lit::Num("1".into()),
+            hi: Lit::Num("2".into()),
+            negated: true,
+            loc: None,
+        };
+        let unknown = |e: BExpr, negated| BExpr::Unknown {
+            inner: Box::new(e),
+            negated,
+        };
+        let truth = |e: BExpr, negated| BExpr::Truth {
+            inner: Box::new(e),
+            value: true,
+            negated,
+        };
+        let all = vec![
+            BExpr::Const(true),
+            cmp_of(Cmp::Eq),
+            cmp_of(Cmp::Ne),
+            cmp_of(Cmp::Lt),
+            among(false),
+            among(true),
+            between.clone(),
+            unknown(cmp_of(Cmp::Ne), false),
+            unknown(among(true), true),
+            truth(between, false),
+            truth(cmp_of(Cmp::Eq), true),
+            BExpr::Not(Box::new(BExpr::Or(vec![cmp_of(Cmp::Ne), among(false)]))),
+        ];
+        let limits = QueryLimits::default();
+        for e in all.iter().cloned().chain([BExpr::And(all.clone())]) {
+            for want in [true, false] {
+                let nodes = condition_nodes(&tr(&e, want));
+                let run = |budget: usize| {
+                    let mut r = |c: &Col| -> R<RCol> {
+                        Ok(RCol {
+                            key: c.name.clone(),
+                            numeric: c.name == "n",
+                        })
+                    };
+                    let mut left = budget;
+                    Translator {
+                        resolve: &mut r,
+                        nodes_left: &mut left,
+                        limits: &limits,
+                    }
+                    .tr(&e, want)
+                    .map(|_| left)
+                };
+                assert_eq!(run(nodes).unwrap(), 0, "{e:?} {want}");
+                assert!(run(nodes - 1).is_err(), "{e:?} {want}");
+            }
+        }
     }
 
     #[test]
