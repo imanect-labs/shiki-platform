@@ -3,14 +3,14 @@
 /// - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` か `OTEL_EXPORTER_OTLP_ENDPOINT` が空なら**何もしない**（エクスポートしない・
 ///   fetch も差し替えない＝計装前と同じ動き）。宛先は OTLP/HTTP（collector の 4318）。
 /// - **公開入口なので、外部の `traceparent` / `tracestate` は読まない**（`IngressTraceContextPropagator`）。Next.js の
-///   span は常に Shiki が発行した trace_id で始まる。中継の route handler と middleware（rewrites の素通し）は、
+///   span は常に Shiki が発行した trace_id で始まる。中継の route handler と middleware（WebSocket の中継）は、
 ///   上流へ送るヘッダからも外部の値を落とす（`lib/trace-headers.ts`）。
 /// - BFF の中継（`/api/*` の route handler）が shiki-server に送る fetch に、Shiki 発行の W3C `traceparent` を付け、
 ///   shiki-server のリクエスト span が Next.js の span の下につながるようにする。付けるのは `BACKEND_ORIGIN` 宛てだけ
 ///   （外部にはトレースの識別子を漏らさない）。api が受信値を継続するのは `telemetry.trust_incoming_trace_context` を
 ///   有効にしたときだけ（docs/guides/tracing.md「信頼境界」）。
 /// - span の URL 情報はルートテンプレートだけにして出す（`SanitizingSpanExporter`）。
-/// - next.config.mjs の rewrites（`/auth/*` の素通し・共同編集の WebSocket）は route handler を通らないので、
+/// - middleware の中継（共同編集の WebSocket）は route handler を通らないので、
 ///   Next.js のリクエスト span の下には入らない。内部プロキシの送信（node:http）にこの計装が `http GET` の span を
 ///   張り、その span を親とする `traceparent` が付く（Next.js のリクエスト span とは別のトレースになる）。
 /// - ブラウザ側の計装は対象外。

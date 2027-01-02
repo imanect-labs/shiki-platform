@@ -6,6 +6,7 @@
 "use client";
 
 import { apiFetch } from "@/lib/api";
+import { publicConfig } from "@/lib/runtime-config";
 import type { components } from "@/generated/api";
 
 type InstallAppRequest = components["schemas"]["InstallAppRequest"];
@@ -154,10 +155,10 @@ export async function fetchManifest(
 
 /// B1 配信オリジン（第3リスナ）。compose/dev の既定はポート 8091。
 export function b1Origin(): string {
-  return process.env.NEXT_PUBLIC_B1_ORIGIN ?? "http://localhost:8091";
+  return publicConfig().b1Origin;
 }
 
 /// ゲートウェイ（第2リスナ）のオリジン。ミニアプリの connect-src と同一。
 export function gatewayOrigin(): string {
-  return process.env.NEXT_PUBLIC_GATEWAY_ORIGIN ?? "http://localhost:8090";
+  return publicConfig().gatewayOrigin;
 }

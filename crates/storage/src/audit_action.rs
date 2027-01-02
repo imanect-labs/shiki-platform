@@ -299,6 +299,7 @@ audit_actions! {
     OrgAuditVerify = "org_audit.verify", "監査ログのチェーンを検証", Audit;
     OrgAuditViewerGrant = "org_audit.viewer.grant", "監査閲覧者を付与", Audit;
     OrgAuditViewerRevoke = "org_audit.viewer.revoke", "監査閲覧者を剥奪", Audit;
+    OrgInitialAdminGrant = "org.initial_admin.grant", "最初の管理者を設定", Admin;
     OrgMemberGrant = "org.member.grant", "組織のメンバーに追加", Admin;
     OrgMemberRevoke = "org.member.revoke", "組織のメンバーから外す", Admin;
     RagDiagnose = "rag.diagnose", "検索の取りこぼしを診断", Search;

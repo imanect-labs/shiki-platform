@@ -12,11 +12,12 @@
 
 "use client";
 
+import { publicConfig } from "@/lib/runtime-config";
 import { sha256Hex } from "@/lib/sha256";
 
 /// Keycloak realm の issuer（ブラウザから到達可能な URL）。
 export function oidcIssuer(): string {
-  return process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "http://localhost:8081/realms/shiki";
+  return publicConfig().oidcIssuer;
 }
 
 function randomUrlSafe(bytes: number): string {

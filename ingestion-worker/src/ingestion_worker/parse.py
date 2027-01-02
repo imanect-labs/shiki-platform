@@ -21,6 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from opentelemetry import trace
 
+from .models import docling_artifacts
 from .quality import block_quality, docling_quality
 from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
 from .security import source_url_rejection
@@ -46,22 +47,34 @@ _PLAIN_TEXT_TYPES = {"text/plain"}
 _SLIDE_TYPE = "application/vnd.shiki.slide+json"
 
 
+class ConverterUnavailableError(RuntimeError):
+    """変換器を用意できない（モデルの取得の失敗など）。文書のせいではないので、再試行できる。"""
+
+
 class _ConverterHolder:
-    """DocumentConverter の遅延シングルトン（レイアウトモデルのロードが重い）。"""
+    """DocumentConverter の遅延シングルトン（PDF 用と、それ以外用）。
+
+    PDF 用の準備はモデルの取得（数百 MB）を含みうる。PDF 以外は取得もモデルも要らないので分け、
+    待たせない。**どちらもイベントループの上では呼ばない**（`_docling_parse` がスレッドで呼ぶ）。
+    """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._converter: Any | None = None
+        self._locks = {True: threading.Lock(), False: threading.Lock()}
+        self._converters: dict[bool, Any] = {}
 
-    def get(self) -> Any:
-        if self._converter is None:
-            with self._lock:
-                if self._converter is None:
-                    self._converter = _build_converter()
-        return self._converter
+    def get(self, *, pdf: bool) -> Any:
+        if pdf not in self._converters:
+            with self._locks[pdf]:
+                if pdf not in self._converters:
+                    build = _build_pdf_converter if pdf else _build_document_converter
+                    try:
+                        self._converters[pdf] = build()
+                    except Exception as exc:
+                        raise ConverterUnavailableError(str(exc)) from exc
+        return self._converters[pdf]
 
 
-def _build_converter() -> Any:
+def _build_pdf_converter() -> Any:
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import (
         PdfPipelineOptions,
@@ -74,8 +87,27 @@ def _build_converter() -> Any:
     ocr = TesseractCliOcrOptions(lang=["jpn", "jpn_vert", "eng"])
     pdf_options = PdfPipelineOptions(do_ocr=True, do_table_structure=True, ocr_options=ocr)
     pdf_options.table_structure_options.do_cell_matching = True
+    pdf_options.artifacts_path = docling_artifacts()
     return DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options)}
+    )
+
+
+def _build_document_converter() -> Any:
+    from docling.datamodel.base_models import InputFormat
+    from docling.document_converter import DocumentConverter
+
+    # モデルを使う形式を外す。残すと、形式の取り違えで Docling の既定の版を取りに行く。
+    uses_models = {InputFormat.PDF, InputFormat.IMAGE}
+    return DocumentConverter(allowed_formats=[f for f in InputFormat if f not in uses_models])
+
+
+def _is_pdf(content_type: str, file_name: str, data: bytes) -> bool:
+    """Docling は中身と拡張子でも形式を決めるので、宣言が違っていても PDF なら PDF 用に回す。"""
+    return (
+        content_type == "application/pdf"
+        or data.startswith(b"%PDF-")
+        or file_name.lower().endswith(".pdf")
     )
 
 
@@ -599,12 +631,13 @@ async def _docling_parse(
     from docling.datamodel.base_models import ConversionStatus, DocumentStream
 
     logger.info("parse tenant=%s file=%s type=%s", req.tenant_id, req.file_name, content_type)
-    converter = get_converter_holder().get()
+    pdf = _is_pdf(content_type, req.file_name, data)
 
     def _convert() -> Any:
         started.set()
         try:
-            return converter.convert(
+            # 準備（モデルの取得を含みうる）も重い同期処理なので、ここで行う。
+            return get_converter_holder().get(pdf=pdf).convert(
                 DocumentStream(name=req.file_name, stream=BytesIO(data)),
                 raises_on_error=False,
             )
@@ -616,6 +649,14 @@ async def _docling_parse(
         # Docling（OCR・表構造解析）は重い同期処理。イベントループをブロックすると
         # /healthz 含む全リクエストが止まるため、スレッドプールへ逃がす。
         result = await asyncio.to_thread(_convert)
+    except ConverterUnavailableError as exc:
+        # 422 は恒久エラーとして扱われ、再試行されない。モデルの取得の失敗は時間を置けば直りうる。
+        logger.warning("変換器を用意できません", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "parser_unavailable", "detail": str(exc)},
+            headers={"Retry-After": "30"},
+        ) from exc
     except Exception as exc:  # Docling 内部の予期しない失敗も 422 に正規化する。
         raise _parse_error("parse_failed", str(exc)) from exc
 

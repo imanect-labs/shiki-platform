@@ -8,7 +8,7 @@ SaaS のテナント作成・削除・名前空間移行の運用手順。実装
 - `auth.provisioner_client_id` / `auth.provisioner_client_secret` が設定されていること
   （未設定なら `/admin/*` はルート自体が存在しない＝fail-closed）。
 - `auth.tenancy=multi` であること（`SHIKI__AUTH__TENANCY=multi`）。single のままテナント作成を呼ぶと
-  409 `tenancy_single` で拒否される（single は全ユーザーを固定テナントに解決するため、作ったテナントに誰も入れない・#808）。
+  409 `tenancy_single` で拒否される（1 社専有の最初の管理者は、下の「最初の管理者を作る」。single は全ユーザーを固定テナントに解決するため、作ったテナントに誰も入れない・#808）。
   single＋provisioner 設定時は起動ログに warn が出る。
 - provisioner は Keycloak の confidential client（service account 有効・realm-management ロール
   `manage-users` / `manage-realm` / `query-*` 付与・audience `shiki-api`）。dev は realm import 済み。
@@ -47,6 +47,36 @@ curl -s -X POST "$SHIKI/admin/tenants" \
   で付与するまで、誰も監査ログを読めない。
 - Keycloak の org group は **`/tenants/<tenant_id>/<org>`** に作られ、初期 admin はそこへ入る（#811）。
   realm は全テナント共用なので、group をテナントで修飾して同じ org slug の別テナントと共有させない。
+
+## 最初の管理者を作る（1 社専有・shiki-admin initial-admin）
+
+`auth.tenancy=single` では `POST /admin/tenants` を使えない（409）。組織は設定の `auth.tenant_id` に 1 つだけあるので、
+その組織の管理者だけを作る。サーバーと同じ設定で、同じコンテナから実行する。
+
+```bash
+shiki-admin initial-admin --email admin@example.com
+# 管理者: admin@example.com（tenant=default org=default user=...）
+# 権限: member・admin・audit_viewer を付けました
+# 一時パスワード: ...
+```
+
+- 前提は、サーバーが一度起動して migration が済んでいることと、provisioner の設定（`auth.provisioner_client_id` / `_secret`）。
+- Keycloak に利用者と組織のグループ（`/tenants/<tenant_id>/<org>`）を作り、`member`・`admin`（管理コンソール）・
+  `audit_viewer`（監査ログ）を付ける。
+- 何度実行しても同じ結果になる。途中で止まったときは、原因を直して同じコマンドを実行すると続きから揃う。同時に実行しても
+  1 つずつ進む。
+- 一時パスワードは標準出力にだけ出る。受け取れなかったときは、本人がパスワードを決める前なら、もう一度実行すると発行し直す。
+- `--org` を省くと `default`（所属グループから組織が決まらない利用者が入る組織と同じ名前）。
+- **後から足す利用者も、Keycloak で `/tenants/<tenant_id>/<org>` のグループに入れる。** ログインで組織の `member` が付くのは、
+  グループから組織が決まる人だけ（`deploy/keycloak/README.md`）。
+- 監査に `org.initial_admin.grant` として残り、ハッシュチェーンに連結する。始める前（`phase=requested`）・利用者を作った後
+  （`user_created`）・完了（`completed`）の行が同じ `operation` でつながる。始める前の行を残せなければ、何も変えない。
+  `completed` の無い `operation` は途中で止まった実行で、再実行の `completed` に `resumes` として残る。
+  実行者（`--actor`）の扱いは下の `audit-viewer` と同じ。
+- 組織の管理者を後から足すときにも使える。すでに Keycloak にいる利用者は、組織のグループに入れて権限を付ける。パスワードには
+  触れない。次の人は、何も変えずに断る: メールアドレスが `--email` と違う人、入る組織や部署が変わる人（従来の形のグループに
+  いる人は、先に下の `migrate-org-groups` で移す）。
+- `auth.tenancy=multi` では断る。
 
 ## 監査閲覧者の付与・剥奪（shiki-admin audit-viewer）
 

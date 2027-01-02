@@ -3,6 +3,7 @@
 //! ```text
 //! shiki-admin retenant (--legacy | --from <tenant>) --to <tenant> [--actor <id>] [--execute]
 //! shiki-admin secrets-reencrypt [--execute] [--batch <n>]
+//! shiki-admin initial-admin --email <e> [--username <u>] [--org <o>] [--actor <id>]
 //! shiki-admin audit-viewer (grant|revoke) --tenant <t> --org <o> --user <sub> [--actor <id>]
 //! shiki-admin audit-retention --tenant <t> --days <n> [--actor <id>]
 //! shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]
@@ -21,6 +22,8 @@
 //!
 //! `secrets-reencrypt` は旧版（AAD なし）シークレットを行束縛の現行版へ移す（#814・
 //! `shiki_admin/secrets_reencrypt.rs`）。
+//! `initial-admin`: 1 社専有（`auth.tenancy=single`）の組織に、最初の管理者を作る（即時実行・冪等・
+//! `shiki_admin/initial_admin.rs`）。
 //! `audit-viewer`: 監査閲覧者（`organization#audit_viewer`・#634）を付ける・外す（即時実行）。
 //! `audit-retention`: 監査ログの保持期間（90〜3650 日・既定 365・#831）を設定する（即時実行）。
 //! `trash-retention`: ゴミ箱の保持期間（1〜3650 日・`off`・既定は無効・GAP-108c）を設定する（即時実行・
@@ -70,6 +73,8 @@ mod audit_viewer;
 mod data_shape;
 #[path = "shiki_admin/direct_shares.rs"]
 mod direct_shares;
+#[path = "shiki_admin/initial_admin.rs"]
+mod initial_admin;
 #[path = "shiki_admin/keys.rs"]
 mod keys;
 #[path = "shiki_admin/org_groups.rs"]
@@ -93,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("retenant") => retenant(&args[1..]).await,
         Some("secrets-reencrypt") => secrets_reencrypt::run(&args[1..]).await,
+        Some("initial-admin") => initial_admin::run(&args[1..]).await,
         Some("audit-viewer") => audit_viewer::run(&args[1..]).await,
         Some("audit-retention") => audit_retention::run(&args[1..]).await,
         Some("trash-retention") => trash_retention::run(&args[1..]).await,
@@ -104,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!(
                 "usage: shiki-admin retenant (--legacy | --from <tenant>) --to <tenant> [--actor <id>] [--execute]\n       \
                  shiki-admin secrets-reencrypt [--execute] [--batch <n>]\n       \
+                 shiki-admin initial-admin --email <e> [--username <u>] [--org <o>] [--actor <id>]\n       \
                  shiki-admin audit-viewer (grant|revoke) --tenant <t> --org <o> --user <sub> [--actor <id>]\n       \
                  shiki-admin audit-retention --tenant <t> --days <n> [--actor <id>]\n       \
                  shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]\n       \

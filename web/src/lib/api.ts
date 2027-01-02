@@ -5,7 +5,7 @@ import { setStorageScope, storageScopeGeneration } from "@/lib/user-storage";
 /// OpenAPI(utoipa) から生成した型。手書きの API 型は持たない。
 export type MeResponse = components["schemas"]["MeResponse"];
 
-/// 同一オリジンの BFF プロキシ経由で shiki-server を叩く（Next rewrites で /api/* → server）。
+/// 同一オリジンの BFF プロキシ経由で shiki-server を叩く（route handler が /api/* → server へ中継する）。
 const API_BASE = "/api";
 
 /// CSRF Cookie 名。サーバの定数 `crate::session::CSRF_COOKIE`（"shiki_csrf"）と一致させる契約。

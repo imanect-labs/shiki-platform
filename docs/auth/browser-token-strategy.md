@@ -4,7 +4,7 @@
   実装の所在: BFF エンドポイント `crates/api/src/routes/auth/`、セッション層 `crates/api/src/session/`
   （`SessionStore` トレイト＋Redis 実装・`tenant_id` キースコープ）、session ミドルウェア
   `crates/api/src/middleware/session.rs`（Cookie→session→Principal＋CSRF＋refresh）、
-  OIDC backchannel `crates/api/src/oidc.rs`。web は同一オリジン（Next rewrites）＋セッション Cookie。
+  OIDC backchannel `crates/api/src/oidc.rs`。web は同一オリジン（BFF 中継・§7.1）＋セッション Cookie。
 - **日付**: 2026-06-18
 - **関連**: design.md §4.1 / design-caveats.md PIT-26〜30 / docs/auth/skillex-identity.md / roadmap phase-9 Task 9.6
 - **正本との関係**: design.md が確定したら本書は背景記録（ADR）として残す。設計を変えるのは design.md。
@@ -148,10 +148,10 @@ phase-9 Task 9.6 の「BFF（`crates/app-gateway`）」は**ミニアプリ用�
 - 本番用のリバースプロキシは compose に**無く**、web は compose 未収録（`pnpm dev` 別建て）。Cookie は first-party 化されていない。
 
 **決定**:
-- **同一オリジン配信を前提化**する（リバースプロキシ or Next rewrites で `/api/*` → shiki-server）。セッション Cookie を first-party にし、CORS+credential の複雑さを避ける。
+- **同一オリジン配信を前提化**する（web が `/api/*`・`/auth/*` を route handler で、共同編集の WebSocket を middleware で、起動時の `BACKEND_ORIGIN` へ中継する。Next の rewrites は宛先がビルド時に固定されるので使わない）。セッション Cookie を first-party にし、CORS+credential の複雑さを避ける。
 - **SameSite=Lax** を採用。OIDC の **state/PKCE 相関 Cookie** は Keycloak からの**トップレベル GET ナビゲーション（cross-site）で callback に戻る際に送出される必要があるため Lax 必須**（Strict だと callback で相関 Cookie が届かない）。セッション Cookie 本体も揃えて Lax。
 - 状態変更リクエストは **double-submit CSRF トークン**で防御。
-- dev で別ポート運用を続ける場合は、CORS `Allow-Credentials: true` ＋ オリジン固定、または Next dev rewrite で同一オリジン化する。
+- dev で別ポート運用を続ける場合は、CORS `Allow-Credentials: true` ＋ オリジン固定、または web の中継で同一オリジン化する。
 
 ### 7.2 マルチテナント時の Redis トポロジと PIT-26 整合（論点2の根拠）
 
@@ -169,4 +169,4 @@ phase-9 Task 9.6 の「BFF（`crates/app-gateway`）」は**ミニアプリ用�
 - §5.2 の新規/変更ファイル群の実装（BFF エンドポイント、session ミドルウェア、Redis 配線、Cookie/CSRF、web 改修）。
 - セッションキーの **`tenant_id` スコープ**実装（共用プール型 Redis での論理分離・§7.2）。
 - compose への Redis 追加と、オンプレ縮退仕様（PIT-29）への「Redis 依存」追記。
-- 同一オリジン配信（リバースプロキシ / Next rewrites）の構成。
+- 同一オリジン配信の構成（実装済み・§7.1）。

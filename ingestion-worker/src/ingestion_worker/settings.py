@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     # 測り直し、SHIKI__RAG__RELEVANCE_MODEL も揃えること（スコアのスケールはモデルごとに違う・
     # 食い違いはサーバのログに警告が出る・#424）。
     rerank_model: str = "hotchpotch/japanese-reranker-cross-encoder-xsmall-v1"
+    # 事前に置いたモデルの置き場（`python -m ingestion_worker.models fetch` で作る）。
+    # 指定すると、ここだけを使って外へは取りに行かず、足りなければ起動を止める。
+    # 空なら初回に取得して HF_HOME にキャッシュする。
+    models_dir: str = ""
     # /parse がダウンロードする blob の上限（bytes）。Rust 側の max_parse_bytes と対にする。
     max_download_bytes: int = 50 * 1024 * 1024
     # 埋め込みのバッチサイズ（CPU 前提の控えめな既定）。

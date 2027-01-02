@@ -255,27 +255,23 @@ test.describe("Web のトレース（OTel 無効）", () => {
   });
 });
 
-test.describe("middleware（rewrites の素通し）", () => {
-  /// `NextResponse.next({ request: { headers } })` は上流へ渡すヘッダを `x-middleware-override-headers` に並べる。
-  function forwarded(res: Response): string[] {
-    return (res.headers.get("x-middleware-override-headers") ?? "").split(",").filter(Boolean);
-  }
+test.describe("middleware（共同編集の WebSocket の中継）", () => {
+  const WS = "http://web.test/api/collab/docs/d1/ws";
 
-  for (const pathname of ["/auth/callback?code=x", "/api/collab/docs/d1/ws"]) {
-    test(`${pathname} は外部のトレース文脈ヘッダを落として素通しする`, () => {
-      const req = new NextRequest(`http://web.test${pathname}`, { headers: { ...EXT_HEADERS, accept: "*/*" } });
-      const res = middleware(req);
-      expect(res.headers.get("location")).toBeNull();
-      expect(res.headers.get("x-middleware-next")).toBe("1");
-      expect(forwarded(res)).toContain("accept");
-      for (const h of Object.keys(EXT_HEADERS)) expect(forwarded(res)).not.toContain(h);
-    });
-  }
+  test("upgrade は外部のトレース文脈ヘッダを落として上流へ渡す", () => {
+    const req = new NextRequest(WS, { headers: { ...EXT_HEADERS, accept: "*/*", upgrade: "websocket" } });
+    const res = middleware(req);
+    expect(res.headers.get("x-middleware-rewrite")).toBe("http://localhost:8080/collab/docs/d1/ws");
+    // 上流へ渡すヘッダは `x-middleware-override-headers` に並ぶ。
+    const forwarded = (res.headers.get("x-middleware-override-headers") ?? "").split(",");
+    expect(forwarded).toContain("accept");
+    for (const h of Object.keys(EXT_HEADERS)) expect(forwarded).not.toContain(h);
+  });
 
-  test("トレース文脈ヘッダが無ければヘッダを書き換えない", () => {
-    const res = middleware(new NextRequest("http://web.test/auth/session"));
+  test("upgrade でない要求は、ログイン誘導も中継もせず route handler に任せる", () => {
+    const res = middleware(new NextRequest(WS));
     expect(res.headers.get("x-middleware-next")).toBe("1");
-    expect(res.headers.get("x-middleware-override-headers")).toBeNull();
+    expect(res.headers.get("x-middleware-rewrite")).toBeNull();
   });
 
   test("保護ルートのログイン誘導は変わらない", () => {

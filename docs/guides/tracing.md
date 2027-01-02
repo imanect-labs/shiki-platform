@@ -36,7 +36,7 @@
   web はここで何も取り出さない伝搬器を入れている（`web/src/instrumentation-sanitize.ts`）。Next.js の span は常に
   新しい trace_id で始まる。
 - **web は上流へ外部のヘッダを渡さない。** 中継の route handler（`web/src/app/api/**/route.ts`）と、route handler を
-  通らない rewrites の素通し（`/auth/*`・共同編集の WebSocket。`web/src/middleware.ts`）で `traceparent` /
+  通らない middleware の中継（共同編集の WebSocket。`web/src/middleware.ts`）で `traceparent` /
   `tracestate` / `baggage` を落とす（`web/src/lib/trace-headers.ts`）。OTel が有効なら、fetch の計装が Shiki 発行の
   `traceparent` を `BACKEND_ORIGIN` 宛てにだけ付け直す。OTel が無効なら何も付かない。
 - **api は既定で受信値を信頼しない**（`telemetry.trust_incoming_trace_context=false`）。web → api を一つのトレースで
@@ -309,7 +309,7 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 ## 番号が無いときの調べ方
 
 利用者の報告した時刻・操作から `http.route` と時間帯で絞る（TraceQL 例: `{ span.http.route = "/files/{id}" && duration > 2s }`）。
-`/auth/*` と共同編集の WebSocket は rewrites の素通しで BFF の中継を通らないので、番号は付かない。
+共同編集の WebSocket は BFF の中継を通らないので、番号は付かない。
 
 ## できる範囲
 

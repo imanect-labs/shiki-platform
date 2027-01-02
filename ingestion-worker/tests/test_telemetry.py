@@ -147,7 +147,7 @@ def test_docling_parse_span_records_page_count(traced, monkeypatch: pytest.Monke
             document = SimpleNamespace(pages={1: object(), 2: object(), 3: object()})
             return SimpleNamespace(status=ConversionStatus.SUCCESS, document=document, errors=[])
 
-    holder = SimpleNamespace(get=lambda: FakeConverter())
+    holder = SimpleNamespace(get=lambda pdf: FakeConverter())
     monkeypatch.setattr(parse_mod, "get_converter_holder", lambda: holder)
     monkeypatch.setattr(
         parse_mod,
@@ -240,7 +240,7 @@ def test_parse_failure_records_only_error_type_not_message(
         def convert(self, *_args, **_kwargs):
             raise RuntimeError(f"broken page: {secret}")
 
-    holder = SimpleNamespace(get=lambda: FailingConverter())
+    holder = SimpleNamespace(get=lambda pdf: FailingConverter())
     monkeypatch.setattr(parse_mod, "get_converter_holder", lambda: holder)
     client, exporter = traced
     resp = client.post(
