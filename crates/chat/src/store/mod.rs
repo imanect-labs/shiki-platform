@@ -23,6 +23,7 @@ mod preferences;
 mod reaper;
 mod retrieval_signal;
 mod runs;
+mod shared_with_me;
 mod sharing;
 mod stream;
 mod thread_manage;
@@ -41,6 +42,9 @@ pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
 pub use post::{BranchTarget, PostResult};
 pub use retrieval_signal::AnswerRetrievalSignal;
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};
+pub use shared_with_me::{
+    SharedThread, SharedThreadPage, SHARED_THREAD_SCAN_AFTER_SQL, SHARED_THREAD_SCAN_FIRST_SQL,
+};
 pub use thread_manage::{MAX_PINNED, MAX_THREAD_TITLE_CHARS};
 pub use threads::ThreadOrigin;
 pub(crate) use trial_runs::{TrialKey, TrialRow, STALE_RESERVATION_SECS};
