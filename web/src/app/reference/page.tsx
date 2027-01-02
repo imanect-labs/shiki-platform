@@ -39,8 +39,7 @@ import {
 
 export const metadata: Metadata = { title: "Reference" };
 
-/* 参照デザイン(boards.com)の忠実な写経。アクセントは紫を排しブルー基調。
-   これをフロントのデザイン品質の基準線とする（後で shiki ドメインへ写像）。 */
+/* 表示の試験に使うページ。Shiki の画面のお手本ではない（お手本は docs/guides/design-system.md）。 */
 
 // グラデーション（紫/マゼンタは不使用）
 const G = {
