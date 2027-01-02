@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
     # 呼び出し側が諦めても解析スレッドは走り続ける。上限を超える要求は待たせずに
     # 503 で返し、取り残しがスレッドプールと CPU を食い潰さないようにする（#405）。
     max_concurrent_parses: int = 2
+    # Markdown を Docling に渡す前の確かめ（markdown_limits.py）にかけてよい CPU 時間の最大
+    # （1 以上の整数秒）。この範囲で文書の大きさに応じて決まる。超えた文書は平文として読む。
+    markdown_check_timeout_secs: int = Field(default=120, ge=1)
     # 起動時にモデルを読み込んで空打ちしておく（バックグラウンド）。しないと、起動後や
     # 久しぶりの最初の検索が reranker の読み込み（torch の import を含めて十数秒）を待つ。
     warmup_models: bool = True

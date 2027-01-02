@@ -11,6 +11,8 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "docling>=2.15",
+    # docling の間接依存だが、解析の前の確かめ（markdown_limits.py）で直接使う。
+    "marko>=2.1",
     # ruri-v3（ModernBERT-Ja）は transformers>=4.48 が必要。
     "sentence-transformers>=3.3",
     "transformers>=4.48",

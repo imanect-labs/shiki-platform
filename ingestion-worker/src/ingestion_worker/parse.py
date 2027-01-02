@@ -21,8 +21,17 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from opentelemetry import trace
 
+from .markdown_limits import CheckUnavailableError, MarkdownCheck, check_markdown
 from .quality import block_quality, docling_quality
-from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
+from .schemas import (
+    BlockType,
+    ParsedBlock,
+    ParseFallback,
+    ParseRequest,
+    ParseResponse,
+    ParserKind,
+    Prov,
+)
 from .security import source_url_rejection
 from .settings import get_settings
 from .telemetry import inference_span
@@ -84,6 +93,20 @@ _holder = _ConverterHolder()
 
 def get_converter_holder() -> _ConverterHolder:
     return _holder
+
+
+def _reads_as_markdown(file_name: str, data: bytes) -> bool:
+    """Docling が Markdown として読む文書か。
+
+    Docling は形式をファイル名と中身から決めるので、Docling 自身の判定に合わせる。
+    判定はストリームの位置を進めることがあるので、変換に渡すものとは別のストリームで行う。
+    """
+    from docling.datamodel.base_models import DocumentStream, InputFormat
+    from docling.datamodel.document import _DocumentConversionInput
+
+    source = DocumentStream(name=file_name, stream=BytesIO(data))
+    guess = _DocumentConversionInput(path_or_stream_iterator=[])._guess_format(source)
+    return guess == InputFormat.MD
 
 
 class ParseSlots:
@@ -521,9 +544,11 @@ def _docling_blocks(document: Any) -> list[ParsedBlock]:
     return blocks
 
 
-def _plain_text_response(data: bytes) -> ParseResponse:
+def _plain_text_response(
+    data: bytes, fallback: ParseFallback = ParseFallback.NONE
+) -> ParseResponse:
     blocks = _plain_text_blocks(data)
-    quality = block_quality(blocks, ParserKind.PLAIN_TEXT)
+    quality = block_quality(blocks, ParserKind.PLAIN_TEXT, fallback=fallback)
     return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
 
 
@@ -601,9 +626,17 @@ async def _docling_parse(
     logger.info("parse tenant=%s file=%s type=%s", req.tenant_id, req.file_name, content_type)
     converter = get_converter_holder().get()
 
-    def _convert() -> Any:
+    def _convert() -> Any | None:
+        """変換結果。解析の上限に収まらない Markdown は変換せずに None を返す。"""
         started.set()
         try:
+            if _reads_as_markdown(req.file_name, data):
+                check = check_markdown(data, get_settings().markdown_check_timeout_secs)
+                if check is not MarkdownCheck.OK:
+                    logger.warning(
+                        "parse tenant=%s 解析の上限により平文として読む: %s", req.tenant_id, check
+                    )
+                    return None
             return converter.convert(
                 DocumentStream(name=req.file_name, stream=BytesIO(data)),
                 raises_on_error=False,
@@ -616,8 +649,19 @@ async def _docling_parse(
         # Docling（OCR・表構造解析）は重い同期処理。イベントループをブロックすると
         # /healthz 含む全リクエストが止まるため、スレッドプールへ逃がす。
         result = await asyncio.to_thread(_convert)
+    except CheckUnavailableError as exc:
+        # 文書のせいではないので、恒久エラー（422）にせず再試行させる。
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "parser_unavailable", "detail": str(exc)},
+            headers={"Retry-After": "30"},
+        ) from exc
     except Exception as exc:  # Docling 内部の予期しない失敗も 422 に正規化する。
         raise _parse_error("parse_failed", str(exc)) from exc
+
+    if result is None:
+        # 構造は失われるが文字は残す。品質の fallback で、ファイルの画面に警告として出る。
+        return await asyncio.to_thread(_plain_text_response, data, ParseFallback.PLAIN_TEXT)
 
     if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
         errors = "; ".join(str(e) for e in (result.errors or [])) or str(result.status)
