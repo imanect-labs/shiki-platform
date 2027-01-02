@@ -176,6 +176,22 @@ impl TypeDepth {
     }
 }
 
+/// 比較の記号か。
+fn is_comparison(t: Option<&Token>) -> bool {
+    matches!(
+        t,
+        Some(
+            Token::Eq
+                | Token::DoubleEq
+                | Token::Neq
+                | Token::Lt
+                | Token::LtEq
+                | Token::Gt
+                | Token::GtEq
+        )
+    )
+}
+
 /// `words[i]` の次に項（列・リテラルなど）が来るか。`want` と `prev_wanted` は、`words[i]` とその 1 つ前の語が項の
 /// 来る所にあるか、`in_open` はいちばん内側の括弧の種類。
 ///
@@ -195,7 +211,12 @@ fn operand_follows(
         Token::Word(w) if w.quote_style.is_some() || prev == Some(&Token::Period) => false,
         // 項の前に付く語と、問い合わせの始まり。ほかは、予約語と同じ名前でも列。
         Token::Word(_) if want => {
-            is(&["NOT", "CASE", "INTERVAL"])
+            // `1 = not AND amount = 1` の not は列（`not AND (` は、パーサが関数 AND の否定と読む）。
+            let named_not = is(&["NOT"])
+                && is_comparison(prev)
+                && is_word(words.get(i + 1).copied(), &["AND", "OR"])
+                && words.get(i + 2) != Some(&&Token::LParen);
+            (is(&["NOT", "CASE", "INTERVAL"]) && !named_not)
                 // 修飾語なのは `SELECT DISTINCT` と `COUNT(DISTINCT …)` の所だけ（`1 = distinct` は列）。
                 || (is(&["DISTINCT", "ALL"])
                     && (is_word(prev, &["SELECT"])
@@ -253,25 +274,60 @@ const TYPE_WORDS: &[&str] = &[
     "INTEGER",
 ];
 
-/// `列` の後に続く `tail` が、リテラルとの比較・`IS NULL`・`IN (…)` などの条件の形か。
-fn is_condition_tail(tail: &[&Token]) -> bool {
+/// 演算子と同じ名前の列のうち、`NOT` の後ではパーサが `名前 NOT LIKE …` とも読むもの。
+const NEGATED_WORDS: &[&str] = &[
+    "LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR",
+];
+
+/// `tail` の `n` 番目から始まるリテラル（`parse.rs` の `lit` が受け付ける形）の、次の位置。
+fn after_literal(tail: &[&Token], mut n: usize) -> Option<usize> {
     let word = |n: usize, names: &[&str]| is_word(tail.get(n).copied(), names);
-    let literal = |n: usize| {
-        matches!(
+    let mut open = 0usize;
+    while let Some(Token::LParen | Token::Minus) = tail.get(n) {
+        open += usize::from(tail[n] == &Token::LParen);
+        n += 1;
+    }
+    // 型の名前（`TIMESTAMP(3) WITH TIME ZONE '…'` など）。
+    if matches!(tail.get(n), Some(Token::Word(_)))
+        && !word(n, &["TRUE", "FALSE", "NULL"])
+        && !word(n, NEGATED_WORDS)
+    {
+        n += 1;
+        while word(n, TYPE_WORDS)
+            || matches!(
+                tail.get(n),
+                Some(
+                    Token::LParen
+                        | Token::RParen
+                        | Token::LBracket
+                        | Token::RBracket
+                        | Token::Comma
+                        | Token::Number(..)
+                )
+            )
+        {
+            n += 1;
+        }
+        if !matches!(tail.get(n), Some(Token::SingleQuotedString(_))) {
+            return None;
+        }
+    } else if !(word(n, &["TRUE", "FALSE", "NULL"])
+        || matches!(
             tail.get(n),
             Some(Token::Number(..) | Token::SingleQuotedString(_))
-        )
-    };
-    if let Some(
-        Token::Eq
-        | Token::DoubleEq
-        | Token::Neq
-        | Token::Lt
-        | Token::LtEq
-        | Token::Gt
-        | Token::GtEq,
-    ) = tail.first()
+        ))
     {
+        return None;
+    }
+    let end = n + 1 + open;
+    let closed = tail.get(n + 1..end)?.iter().all(|t| **t == Token::RParen);
+    closed.then_some(end)
+}
+
+/// `列` の後に続く `tail` が、比較・`IS NULL`・`IN (…)`・`LIKE`・`BETWEEN` の条件の形か。
+fn is_condition_tail(tail: &[&Token]) -> bool {
+    let word = |n: usize, names: &[&str]| is_word(tail.get(n).copied(), names);
+    if is_comparison(tail.first().copied()) {
         return true;
     }
     if word(0, &["IS"]) {
@@ -281,9 +337,12 @@ fn is_condition_tail(tail: &[&Token]) -> bool {
         );
     }
     let n = usize::from(word(0, &["NOT"]));
+    if word(n, &["BETWEEN"]) {
+        return after_literal(tail, n + 1)
+            .is_some_and(|m| word(m, &["AND"]) && after_literal(tail, m + 1).is_some());
+    }
     (word(n, &["IN"]) && tail.get(n + 1) == Some(&&Token::LParen))
-        || (word(n, &["LIKE", "ILIKE"]) && literal(n + 1))
-        || (word(n, &["BETWEEN"]) && literal(n + 1) && word(n + 2, &["AND"]) && literal(n + 3))
+        || (word(n, &["LIKE", "ILIKE"]) && after_literal(tail, n + 1).is_some())
 }
 
 /// 構造化データの SQL で使う形だけで式を読めているか。読めない構文（`COLLATE`・`OPERATOR(…)`・階乗など）が混じると、
@@ -303,13 +362,7 @@ fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> b
             let negated = prev_wanted
                 && !is_condition_tail(&words[i + 1..])
                 && is_word(prev, &["NOT"])
-                && is_word(
-                    Some(t),
-                    &[
-                        "LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR", "IS",
-                        "NOTNULL", "ISNULL", "AND", "OR", "XOR", "COLLATE", "DIV", "OVERLAPS",
-                    ],
-                );
+                && is_word(Some(t), NEGATED_WORDS);
             !(negated
                 // INTERVAL の値は、パーサの再帰がスタックを守らずに深くなる。
                 || is_word(Some(t), &["CASE", "INTERVAL"])

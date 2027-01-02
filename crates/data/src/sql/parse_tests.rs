@@ -346,6 +346,9 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
         "1 = operator",
         "1 = time",
         "1 = similar",
+        "1 = not AND div IS NULL",
+        "1 = not AND in NOT IN (-1, 2)",
+        "NOT and IS NULL",
         "NOT like = 1",
         "title NOT LIKE 'x'",
         "NOT like IS NOT NULL",
@@ -399,6 +402,38 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
         let e = nesting(&nest(max + 1), &l).unwrap_err().limit.unwrap();
         assert_eq!(e.name, "max_ast_depth", "{left}");
         assert_eq!(e.max, MAX_RESERVED_DEPTH as u64, "{left}");
+    }
+}
+
+#[test]
+fn negated_columns_named_like_operators_nest_up_to_the_depth_limit() {
+    let l = QueryLimits::default();
+    // `NOT` の後の、演算子と同じ名前の列。リテラルは、部分集合が受け付けるどの書き方でもよい。
+    for name in [
+        "like", "ilike", "rlike", "regexp", "in", "between", "similar", "is", "notnull", "isnull",
+        "and", "or", "xor", "collate", "div", "overlaps",
+    ] {
+        for tail in [
+            "BETWEEN -1 AND 2",
+            "NOT BETWEEN (-1) AND -(2)",
+            "BETWEEN DATE '2026-01-01' AND TIMESTAMP(3) WITH TIME ZONE '2026-12-31'",
+            "BETWEEN ('a') AND (TEXT[3] 'z')",
+            "LIKE ('x%')",
+            "NOT LIKE CHARACTER VARYING(10) 'x%'",
+            "IN (-1, NULL)",
+            "IS NOT NULL",
+            "<> -1",
+        ] {
+            for op in ["AND", "OR"] {
+                let sql = format!(
+                    "SELECT title FROM orders WHERE {}amount = 1{}",
+                    format!("NOT {name} {tail} {op} (").repeat(l.max_ast_depth - 1),
+                    ")".repeat(l.max_ast_depth - 1)
+                );
+                let r = nesting(&sql, &l);
+                assert!(r.is_ok(), "{name} {tail} {op}: {r:?}");
+            }
+        }
     }
 }
 
