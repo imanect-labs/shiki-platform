@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     },
 };
@@ -183,6 +183,8 @@ struct Env {
     langfuse: PgPool,
     /// Langfuse 本体が答えるか。
     langfuse_up: Arc<AtomicBool>,
+    /// Langfuse 本体が受け取った記録の数。
+    ingested: Arc<AtomicUsize>,
     kc: KcState,
     dir: PathBuf,
 }
@@ -228,16 +230,28 @@ async fn env() -> Option<Env> {
         .unwrap();
     let langfuse_up = Arc::new(AtomicBool::new(true));
     let up = Arc::clone(&langfuse_up);
-    let lf_base = serve(Router::new().route(
-        "/api/public/health",
-        get(move || async move {
-            if up.load(Ordering::SeqCst) {
-                Ok(Json(json!({ "version": "2.95.11" })))
-            } else {
-                Err(StatusCode::BAD_GATEWAY)
-            }
-        }),
-    ))
+    let ingested = Arc::new(AtomicUsize::new(0));
+    let received = Arc::clone(&ingested);
+    let lf_base = serve(
+        Router::new()
+            .route(
+                "/api/public/health",
+                get(move || async move {
+                    if up.load(Ordering::SeqCst) {
+                        Ok(Json(json!({ "version": "2.95.11" })))
+                    } else {
+                        Err(StatusCode::BAD_GATEWAY)
+                    }
+                }),
+            )
+            .route(
+                "/api/public/ingestion",
+                post(move || async move {
+                    received.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "successes": [], "errors": [] }))
+                }),
+            ),
+    )
     .await;
     let kc = KcState::default();
     let kc_base = keycloak(Arc::clone(&kc)).await;
@@ -353,6 +367,7 @@ async fn env() -> Option<Env> {
         fulltext,
         langfuse,
         langfuse_up,
+        ingested,
         kc,
         dir,
     })
@@ -697,6 +712,76 @@ async fn deletion_does_not_complete_while_langfuse_is_unreachable() {
     config.llm.langfuse = None;
     env.state.config = Arc::new(config);
     assert_eq!(env.delete(&plain).await.unwrap(), StatusCode::NO_CONTENT);
+    env.close().await;
+}
+
+/// 消す処理が成功を返しても残りがあれば完了にせず、どこに残ったかを返す。直した後の再実行で完了する。
+#[tokio::test]
+async fn residue_after_the_second_pass_keeps_the_tenant_deleting() {
+    let Some(env) = env().await else { return };
+    let tenant = env.tenant(format!("er{}", Uuid::new_v4().simple())).await;
+    env.leave(Place::LlmTraces, &tenant).await;
+    // 削除を黙って読み飛ばす（エラーにはならず、行だけが残る）。
+    env.langfuse
+        .execute(
+            "CREATE FUNCTION skip() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RETURN NULL; END $$; \
+             CREATE TRIGGER skip BEFORE DELETE ON traces FOR EACH ROW EXECUTE FUNCTION skip()",
+        )
+        .await
+        .unwrap();
+    match env.delete(&tenant).await {
+        Err(ApiError::RetryLaterJson { body, .. }) => {
+            assert_eq!(body["code"], "tenant_erasure_incomplete");
+            assert_eq!(body["places"], json!(["Langfuse"]));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(env.status(&tenant).await, TenantStatus::Deleting);
+
+    env.langfuse
+        .execute("DROP TRIGGER skip ON traces")
+        .await
+        .unwrap();
+    assert_eq!(env.delete(&tenant).await.unwrap(), StatusCode::NO_CONTENT);
+    assert_eq!(env.status(&tenant).await, TenantStatus::Deleted);
+    env.close().await;
+}
+
+/// 撤去したテナントの LLM の記録は、後から終わった生成の分も Langfuse へ送らない。
+#[tokio::test]
+async fn traces_of_an_erased_tenant_are_not_sent() {
+    let Some(env) = env().await else { return };
+    let tenant = env.tenant(format!("er{}", Uuid::new_v4().simple())).await;
+    let ctx = context(&tenant);
+    let cfg = env.state.config.llm.langfuse.as_ref().unwrap();
+    let gateway = llm_gateway::LlmGateway::build(
+        env.pool.clone(),
+        reqwest::Client::new(),
+        llm_gateway::GatewayConfig {
+            provider: llm_gateway::ProviderConfig {
+                kind: llm_gateway::ProviderKind::Stub,
+                ..Default::default()
+            },
+            langfuse: Some(llm_gateway::LangfuseConfig {
+                base_url: cfg.base_url.clone(),
+                public_key: cfg.public_key.clone(),
+                secret_key: cfg.secret_key.clone(),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    gateway.set_trace_gate(Arc::new(api::tenant_erasure::FencedTraces::new(
+        TenantFence::connect_lazy(env.pool.connect_options().as_ref().clone(), 1),
+    )));
+    let send = || gateway.annotate_trace(&ctx, "trace", "message", &[], &[("score", 1.0)]);
+
+    send().await;
+    assert_eq!(env.ingested.load(Ordering::SeqCst), 1, "撤去の前は送る");
+    assert_eq!(env.delete(&tenant).await.unwrap(), StatusCode::NO_CONTENT);
+    send().await;
+    assert_eq!(env.ingested.load(Ordering::SeqCst), 1, "撤去の後は送らない");
     env.close().await;
 }
 
