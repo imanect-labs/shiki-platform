@@ -136,6 +136,15 @@ fn index_scans(plan: &Value, rel_prefix: &str) -> Vec<(String, String, i64)> {
     out
 }
 
+/// 索引の順に行を返す走査だけ（`index_scans` から Bitmap を除いたもの）。
+///
+/// Bitmap は索引の順を保たず、読んだ後に並べ替える。索引順に歩いて早く止まることを確かめるアサートは、こちらで見る。
+fn ordered_index_scans(plan: &Value, rel_prefix: &str) -> Vec<(String, String, i64)> {
+    let mut scans = index_scans(plan, rel_prefix);
+    scans.retain(|(nt, _, _)| nt != "Bitmap Index Scan");
+    scans
+}
+
 /// SQL リテラル（PREPARE/EXECUTE 用・テスト専用）。
 fn literal(p: &DebugParam) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
@@ -304,7 +313,7 @@ async fn plan_shapes_are_fixed_per_strategy() {
     assert_eq!(d.stats.strategy, "sort", "{:?}", d.stats);
     let st = main_stmt(&d.statements, "sort_drive");
     let plan = explain(&pool, st, true).await;
-    let scans = index_scans(&plan, "data_index_num_p");
+    let scans = ordered_index_scans(&plan, "data_index_num_p");
     let drive = scans
         .iter()
         .find(|(_, idx, _)| idx.contains("val"))
@@ -325,7 +334,7 @@ async fn plan_shapes_are_fixed_per_strategy() {
     let st = main_stmt(&d.statements, "sort_drive");
     assert!(st.sql.contains("(i.val, i.record_int) <"), "{}", st.sql);
     let plan = explain(&pool, st, true).await;
-    let scans = index_scans(&plan, "data_index_num_p");
+    let scans = ordered_index_scans(&plan, "data_index_num_p");
     let drive = scans
         .iter()
         .find(|(_, idx, _)| idx.contains("val"))
@@ -422,11 +431,28 @@ async fn plan_shapes_are_fixed_per_strategy() {
     .unwrap();
     assert_eq!(total as i64, todo_total, "値なしの行も欠落しない");
     let plan = explain(&pool, &st, true).await;
-    let scans = index_scans(&plan, "data_index_text_p");
+    let scans = ordered_index_scans(&plan, "data_index_text_p");
     assert!(
         scans.iter().any(|(_, idx, _)| idx.contains("pkey")),
         "区間 2 は擬似列の主キー順: {scans:?}"
     );
+    // 検査の SubPlan も主キーを読み得るので、駆動が索引順であることは並べ替えが無いことで確かめる。
+    assert_eq!(
+        count_nodes(&plan, "Sort"),
+        0,
+        "区間 2 は並べ替えをしない（索引順）: {plan}"
+    );
+    // 同じ主キーを Bitmap で読んで並べ替える計画は、索引順とみなさない。
+    let bitmap = explain_bitmap(&pool, &st).await;
+    assert!(count_nodes(&bitmap, "Sort") >= 1, "{bitmap}");
+    assert!(
+        index_scans(&bitmap, "data_index_text_p")
+            .iter()
+            .any(|(_, idx, _)| idx.contains("pkey")),
+        "{bitmap}"
+    );
+    let scans = ordered_index_scans(&bitmap, "data_index_text_p");
+    assert!(scans.is_empty(), "Bitmap は索引順ではない: {scans:?}");
     assert_point_probes(&plan, 2);
     assert_single_partition(&plan);
 
@@ -503,7 +529,7 @@ async fn plan_shapes_are_fixed_per_strategy() {
     let st = main_stmt(&d.statements, "composite_drive");
     assert!(st.sql.contains("i.val >"), "keyset 継続: {}", st.sql);
     let plan = explain(&pool, st, true).await;
-    let scans = index_scans(&plan, "data_index_composite_p");
+    let scans = ordered_index_scans(&plan, "data_index_composite_p");
     let drive = scans
         .iter()
         // 値索引（tenant_int, table_int, sort_set_id, val）。主キー（… record_int）ではない。
@@ -797,7 +823,7 @@ async fn o3_plan_shapes_are_point_lookups() {
         // 汎用プランの形（計画時）と、force_generic_plan 下の実行（実行時の枝刈り）。
         let mut conn = pool.acquire().await.unwrap();
         // 汎用プランは全パーティションを載せる（実行時に枝刈りされる）。このテーブルの
-        // パーティションは索引の点検索で読む。
+        // パーティションは索引から読む（ここで見るのは走査の種類だけで、読む行数は見ていない）。
         let parts: BTreeSet<String> = relations_in_plan(&plan, "data_index_text_p")
             .into_iter()
             .collect();
@@ -903,7 +929,7 @@ async fn range_on_the_sort_key_seeks_into_the_range() {
             .unwrap();
         let st = main_stmt(&d.statements, "sort_drive");
         let plan = explain(&pool, st, true).await;
-        let scans = index_scans(&plan, "data_index_num_p");
+        let scans = ordered_index_scans(&plan, "data_index_num_p");
         let drive = scans
             .iter()
             .find(|(_, idx, _)| idx.contains("val"))
