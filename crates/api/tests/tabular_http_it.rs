@@ -708,6 +708,25 @@ async fn tabular_schema_rows_query_patch_flow() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // 上限を超えた SQL は、上限の値と直し方が本文に入る。
+    let long = format!("SELECT '{}'", "x".repeat(tabular::sql_guard::MAX_SQL_BYTES));
+    let (st, body) = json_body(
+        env.app
+            .clone()
+            .oneshot(post(
+                &format!("/files/{id}/tabular/query"),
+                json!({"sql": long}),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let title = body["title"].as_str().unwrap();
+    assert!(
+        title.contains("64KB まで") && title.contains("問い合わせを分けてください"),
+        "{title}"
+    );
 
     // patch（cell 更新・base_rev=現行）。
     let (st, body) = json_body(

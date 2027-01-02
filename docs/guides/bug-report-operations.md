@@ -6,6 +6,91 @@
 本人が宛先を確認して再下書き・再提出する。preview GitHub 設定を本番に流用しない。
 実環境への設定反映・外部照合・外部削除は運用者の承認の下で行う。
 
+## 種別「機能の要望」
+
+不具合の報告と同じ受付で、機能の要望も受け付ける。承認・差し戻し・取り下げ・保留・件数の上限・保存期間は不具合と同じ。
+違いは次の 2 点だけ。
+
+- 本文が無いと何が欲しいか分からないため、種別だけの要望は受け付けない。組織の「利用者が記入した本文の共有を許可する」と、
+  本人の同意がそろったときだけ提出できる。共有を禁止した組織では画面で選べず、API も 403（`content_sharing_disabled`）で断る。
+  同意なし・同意の未指定の提出は 400（`consent_required`）、何も書いていない要望（自動で入る題名だけを含む）は
+  400（`content_required`）で断る。共有の許可の既定は禁止なので、要望を受けたい組織は管理者が受付設定で許可する。
+- 欄の見出しが変わる。送り先の本文では「種別」が「機能の要望」になり、見出しは
+  「やりたかったこと」「どうなるとうれしいか」「今はどうしているか」になる。
+
+共有を許可していた間に書いた要望の下書きは、禁止した後は提出できない。本人が種別を選び直すか、取り下げる。
+
+### この種別を知らない版へ切り戻すとき
+
+「機能の要望」より前の版は、保存された要望を読めない。その版では、今の内容か直近の提出のどちらかが要望の報告は、
+詳細を開けず、提出・承認・取り下げなどで状態も変えられない。要望を提出した後に下書きへ戻し、ほかの種別に変えた報告も
+当てはまるので、一覧では「うまく動かない」などと出ていても開けないことがある。一覧と、どちらにも要望を含まない報告は
+使える。開けない報告も、今の版へ戻せば読める。
+さらに、配送待ちの要望が残っていると、配送ワーカーがその 1 件で止まり、ほかの組織の不具合報告も配送されない。
+その組織の受付設定も変えられない。
+
+GitHub 配送を有効にした環境では、次の順で切り戻す。1 つでも満たせなければ、最後の「配送を止めて切り戻す」へ進む。
+
+1. 今の版を動かしたまま、次の SQL で配送が終わっていない要望を数え、0 件になるのを待つ。
+
+   ```sql
+   BEGIN;
+   SET LOCAL ROLE shiki_maintenance;
+   SET LOCAL row_security = off;
+   SELECT count(*) FROM bug_report_delivery d
+   JOIN bug_report_submission s USING (tenant_id, org, report_id, submission_rev)
+   WHERE d.outcome IN ('queued', 'sending', 'delivery_unknown')
+     AND s.payload->>'category' = 'feature_request';
+   COMMIT;
+   ```
+
+   2 つの表は行レベルセキュリティを強制しているので、全テナントの行を読めるロール `shiki_maintenance`
+   （[DB の保守](./db-maintenance.md)）で数える。`row_security = off` は、行が隠れるロールのときに
+   0 件を返さず、エラーにするための指定。エラーになったら、件数は分からないものとして扱う。
+2. 今の版のまま、全台を `bug_report.enabled = false` で起動し直す（Compose の例を使う環境では、下の
+   「受付・配送を止める設定の反映」のとおりに反映と確認をする）。提出・承認・再送の API と配送ワーカーが止まり、
+   配送待ちは増えなくなる。
+3. もう一度 1 の SQL で数える。0 件なら、`enabled` を元に戻した前の版へ切り替える。
+   1 件でもあれば、`enabled` を戻して 1 からやり直すか、配送を止めて切り戻す。
+
+配送を止めて切り戻す: 急ぐとき、件数を確かめられないとき、`delivery_unknown` が残るときは、前の版を
+`backend = "disabled"` で動かす（反映の確認は手順 2 と同じ）。配送はすべて止まるが、不具合報告の受付（保留）と、要望を含まない報告の
+閲覧は続く（開けない報告の範囲は、この節の初めのとおり）。
+今の版へ戻して `backend = "github"` にすると配送を再開する。配送待ちになってから 24 時間を過ぎたものは保留になり、
+本人の再確認が要る。
+
+#### 受付・配送を止める設定の反映
+
+配布の例 `deploy/compose/docker-compose.bug-report-github.example.yml` は、受付を `true`、送り先を `github` に
+固定している。この追加ファイルを重ねたままでは、`.env` で値を変えても効かない。止めるときは追加ファイルを外す。
+
+1. `.env` を、受付も止めるなら `SHIKI_BUG_REPORT_ENABLED=false`、配送だけを止めて受付を残すなら
+   `SHIKI_BUG_REPORT_ENABLED=true` にする。どちらも `SHIKI_BUG_REPORT_BACKEND=disabled` にする。
+   同じ名前の環境変数がシェルにあると `.env` より優先されるので、無いことも確かめる。
+2. 追加ファイルを付けずに合成し、値が意図どおりかを確かめる。
+
+   ```bash
+   cd deploy/compose
+   docker compose -f docker-compose.yml config shiki-server | grep -E 'SHIKI__BUG_REPORT__(ENABLED|BACKEND)'
+   ```
+
+   ほかの追加ファイルを使っている環境では、配送用の 1 つだけを外し、残りは同じ順で指定する。
+3. 同じ `-f` の並びで、全台の `shiki-server` を作り直す。
+
+   ```bash
+   docker compose -f docker-compose.yml up -d --force-recreate shiki-server
+   ```
+
+4. 動いているコンテナの値も確かめる。
+
+   ```bash
+   docker compose -f docker-compose.yml exec shiki-server printenv SHIKI__BUG_REPORT__ENABLED SHIKI__BUG_REPORT__BACKEND
+   ```
+
+配送を戻すときは、追加ファイルを付けて同じ手順で作り直す。
+
+この版からは、読めない 1 件は 1 時間後に回して（`error_code = unreadable`）、後続の配送を続ける。
+
 ## 保持と消去
 
 起動時と毎時、機能の enabled/backend にかかわらず保持処理を実行する。
@@ -61,6 +146,7 @@ GitHub応答本文・鍵・トークン・報告本文をログやチケット�
    初版に強制再送/手動結果変更 API はない。直接SQLで queued に戻さない。
    解消できなければ担当者へエスカレーションし、重複起票を避ける。
 4. 遮断時は backend=disabled（機能全停止は enabled=false）へ変更し再起動する。
+   Compose の例を使う環境では「受付・配送を止める設定の反映」のとおりに反映し、合成後の値を確認する。
    再開前に tenant 状態・org許可・本人同意・宛先版・承認・試行期限を確認する。
 
 ## 外部保持・消去
