@@ -209,6 +209,13 @@ fn walk(c: &Condition, depth: usize, link_depth: usize, n: &mut Count) {
     }
 }
 
+/// 条件のノード数（[`check_ir`] と同じ数え方）。
+pub(crate) fn condition_nodes(c: &Condition) -> usize {
+    let mut n = Count::default();
+    walk(c, 1, 0, &mut n);
+    n.nodes
+}
+
 fn walk_having(h: &HavingCond, depth: usize, n: &mut Count) {
     n.nodes += 1;
     n.depth = n.depth.max(depth);

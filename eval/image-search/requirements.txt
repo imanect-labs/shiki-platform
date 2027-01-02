@@ -1,0 +1,8 @@
+# torch と torchvision は機器によって入れ元が違うので、README の手順で別に入れる。
+# pillow と matplotlib は、版が違うと画像のハッシュが合わなくなることがある。
+matplotlib==3.11.2
+numpy==2.5.5
+pillow==13.0.0
+requests==2.34.2
+sentence-transformers==6.3.0
+transformers==5.27.1
