@@ -252,10 +252,18 @@ impl SearchService {
         lock_nodes(&mut tx, &[node.id]).await?;
         let (state, content) = state_on(&mut tx, &self.config, ctx, node).await?;
         if let Some(answer) = refusal(state) {
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::FileReindex,
+                "取り込み済みか取り込み中",
+            );
             return Ok(answer);
         }
         // 積む状態（記録が無い・失敗した）は、材料の行から決めたもの（いまの内容のバージョンがある）。
         let Some(version) = content else {
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::FileReindex,
+                "内容がまだ無い",
+            );
             return Ok(ReindexOutcome::InProgress);
         };
         let reason = state_name(state);
@@ -307,6 +315,10 @@ impl SearchService {
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(row) = running {
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::OrgAdminSearchBackfill,
+                "もう動いている",
+            );
             return Ok((row.into_status(), false));
         }
         // 分母（始めたときのファイルの数）。索引 node_file_scan_idx だけで数える。

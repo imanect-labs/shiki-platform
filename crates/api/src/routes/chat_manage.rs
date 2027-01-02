@@ -12,6 +12,8 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use storage::audit::AuditAction;
+use storage::audit_trail::expect;
 use uuid::Uuid;
 
 use crate::{
@@ -62,16 +64,19 @@ pub async fn update_thread(
         None => None,
     };
     if let Some(title) = &req.title {
+        expect(AuditAction::ThreadRename);
         store
             .rename_thread(&ctx, id, title, trace.as_deref())
             .await?;
     }
     if let Some(pinned) = req.pinned {
+        expect(AuditAction::ThreadPin);
         store
             .set_thread_pinned(&ctx, id, pinned, trace.as_deref())
             .await?;
     }
     if let Some((note_id, name)) = note {
+        expect(AuditAction::ThreadSetOrigin);
         store
             .set_thread_origin_note(&ctx, id, note_id, &name, trace.as_deref())
             .await?;

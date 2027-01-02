@@ -171,7 +171,12 @@ async fn a_step_whose_lease_keeps_expiring_fails_after_the_limit() {
 
     // 再開すると数え直し、健全なワーカーが最後まで流す。
     let resumed = store
-        .resume_failed(&tenant, workflow_id, run)
+        .resume_failed(
+            &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+            workflow_id,
+            run,
+            None,
+        )
         .await
         .unwrap();
     let after_resume = step_row(&pool, &tenant, run, "a").await;

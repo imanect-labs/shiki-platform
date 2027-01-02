@@ -103,12 +103,12 @@ pub async fn update_workflow_webhook(
         .set_tenant_enabled(ctx.tenant(), req.enabled, &ctx.principal().id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let action = if req.enabled {
+        AuditAction::TenantWorkflowWebhookEnable
+    } else {
+        AuditAction::TenantWorkflowWebhookDisable
+    };
     if changed {
-        let action = if req.enabled {
-            AuditAction::TenantWorkflowWebhookEnable
-        } else {
-            AuditAction::TenantWorkflowWebhookDisable
-        };
         let entry = AuditEntry {
             action,
             object_type: "tenant",
@@ -120,6 +120,8 @@ pub async fn update_workflow_webhook(
         if let Err(e) = state.audit.record(&ctx, entry).await {
             tracing::warn!(error = %e, "Webhook の停止スイッチの監査を書けない");
         }
+    } else {
+        storage::audit_trail::mark_unchanged(action, "今と同じ設定");
     }
     Ok(Json(WorkflowWebhookSettings {
         enabled: req.enabled,

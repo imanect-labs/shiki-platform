@@ -21,6 +21,8 @@ use axum::{
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use storage::audit::AuditAction;
+use storage::audit_trail::mark_unchanged;
 use utoipa::ToSchema;
 use uuid::Uuid;
 use workflow_engine::{CancelOutcome, ResumeOutcome};
@@ -99,16 +101,31 @@ pub async fn cancel_workflow_run(
     require_run_operator(&state, &ctx, id, run_id).await?;
     let runs = runs_or_503(&state)?;
     let outcome = runs
-        .request_cancel(ctx.tenant_id(), id, run_id)
+        .request_cancel(&ctx, id, run_id, trace.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("cancel: {e}")))?;
     match outcome {
         CancelOutcome::Requested => Ok(Json(CancelResponse {
             outcome: "requested".into(),
         })),
-        CancelOutcome::AlreadyTerminal(_) => Ok(Json(CancelResponse {
-            outcome: "already_terminal".into(),
-        })),
+        CancelOutcome::AlreadyRequested => {
+            mark_unchanged(
+                AuditAction::WorkflowRunCancel,
+                "取り消しを受け付け済みの run",
+            );
+            Ok(Json(CancelResponse {
+                outcome: "requested".into(),
+            }))
+        }
+        CancelOutcome::AlreadyTerminal(_) => {
+            mark_unchanged(
+                AuditAction::WorkflowRunCancel,
+                "もう終わっている run の取り消し",
+            );
+            Ok(Json(CancelResponse {
+                outcome: "already_terminal".into(),
+            }))
+        }
         CancelOutcome::NotFound => Err(ApiError::NotFound),
     }
 }
@@ -195,7 +212,7 @@ pub async fn retry_workflow_run(
                 }
             }
             match runs
-                .resume_failed(ctx.tenant_id(), id, run_id)
+                .resume_failed(&ctx, id, run_id, trace.as_deref())
                 .await
                 .map_err(|e| ApiError::Internal(format!("resume: {e}")))?
             {

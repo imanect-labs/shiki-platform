@@ -159,10 +159,11 @@ pub(crate) async fn run_to_end<T: Send + 'static>(
 
 /// `fut` を `tokio::spawn` で走らせて終わりを待つ。呼ぶ側が捨てられてもタスクは最後まで走る（JoinHandle を
 /// 捨てても切り離されるだけ）。終わらなかったら（panic・ランタイムの停止）理由をログに残して `Err` で返す。
+/// 中で書く監査も、呼ぶ側のリクエストの分として数える。
 async fn spawn_to_end<R: Send + 'static>(
     fut: impl Future<Output = R> + Send + 'static,
 ) -> Result<R, String> {
-    tokio::spawn(fut.in_current_span())
+    tokio::spawn(crate::audit_trail::inherit(fut).in_current_span())
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "FGA の区間を走らせたタスクが終わりませんでした（タプルが残ったかもしれない）");

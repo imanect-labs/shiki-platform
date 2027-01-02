@@ -28,6 +28,9 @@ use uuid::Uuid;
 use workflow_engine::run::graph::RunGraph;
 use workflow_engine::RunStore;
 
+#[path = "../../chat/tests/isolated_db/mod.rs"]
+mod isolated_db;
+
 async fn setup() -> Option<PgPool> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
@@ -160,6 +163,148 @@ async fn count_children(pool: &PgPool, table: &str, tenant: &str, run_id: Uuid) 
         .unwrap()
 }
 
+/// 掃除の監査（actor・消した run の数・期限の日数）。
+async fn purge_audits(pool: &PgPool, tenant: &str) -> Vec<(String, i64, i64)> {
+    // 横断の掃除（`daily_enqueue_is_not_duplicated`）が先に消していると、その掃除が監査を書き終えるまで少し待つ。
+    for _ in 0..50 {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT actor, (metadata->>'runs')::bigint, (metadata->'by_retention_days'->0->>'retention_days')::bigint \
+             FROM audit_log WHERE tenant_id = $1 AND org = 'org' \
+               AND action = 'workflow.retention.purge' ORDER BY id",
+        )
+        .bind(tenant)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        if !rows.is_empty() {
+            return rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Vec::new()
+}
+
+/// 削除のあと監査を書けずに終わっても、消した件数は失われず、次の掃除が 1 行で残す。
+#[tokio::test]
+async fn purged_count_survives_an_audit_failure() {
+    let Some(pool) = setup().await else { return };
+    let tenant = create_tenant(&pool, 90).await;
+    let store = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
+    let run_id = create_run(&store, &tenant).await;
+    finish_run_days_ago(&pool, &tenant, run_id, 91, "succeeded").await;
+
+    // 監査のチェーンのロックを握り、監査の書き込みだけを待ちの上限で失敗させる。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:' || $1, 0))")
+        .bind(format!("{tenant}|org"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let impatient = PgPoolOptions::new()
+        .connect_with(options.options([("lock_timeout", "200ms")]))
+        .await
+        .unwrap();
+    let failing = RunStore::new(impatient, workflow_engine::DEFAULT_LEASE_SECS);
+    assert!(failing.purge_tenant_history(&tenant).await.is_err());
+    assert!(
+        !run_exists(&pool, &tenant, run_id).await,
+        "削除は確定している"
+    );
+    holder.rollback().await.unwrap();
+
+    // 監査の前に設定が変わっても、消したときの日数で残す。
+    sqlx::query("UPDATE tenant SET workflow_retention_days = 365 WHERE tenant_id = $1")
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 消すものはもう無いが、控えた件数が残る。その次の掃除では増えない。
+    store.purge_tenant_history(&tenant).await.unwrap();
+    store.purge_tenant_history(&tenant).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &tenant).await,
+        vec![("system:workflow-retention".to_string(), 1, 90)]
+    );
+}
+
+/// 監査の前にテナントが撤去されても、控えた件数は次の掃除が残す。条件の違う控えは内訳に分ける。
+#[tokio::test]
+async fn unaudited_counts_of_a_removed_tenant_are_recorded() {
+    let Some(pool) = setup().await else { return };
+    let tenant = create_tenant(&pool, 90).await;
+    for (days, runs) in [(7, 2_i64), (90, 3)] {
+        sqlx::query(
+            "INSERT INTO workflow_gc_unaudited (tenant_id, org, retention_days, runs) \
+             VALUES ($1, 'org', $2, $3)",
+        )
+        .bind(&tenant)
+        .bind(days)
+        .bind(runs)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE tenant SET status = 'deleted' WHERE tenant_id = $1")
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
+    store.purge_tenant_history(&tenant).await.unwrap();
+    store.purge_tenant_history(&tenant).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &tenant).await,
+        vec![("system:workflow-retention".to_string(), 5, 7)]
+    );
+    let by_days: Value = sqlx::query_scalar(
+        "SELECT jsonb_path_query_array(metadata, '$.by_retention_days[*].runs') FROM audit_log \
+         WHERE tenant_id = $1 AND org = 'org' AND action = 'workflow.retention.purge'",
+    )
+    .bind(&tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(by_days, json!([2, 3]));
+}
+
+/// 監査に残す前の控えだけが残るテナントは移行でき、控えた件数は移した先の監査に残る。
+#[tokio::test]
+async fn unaudited_counts_move_with_the_tenant() {
+    use storage::tenant_scope::{
+        count_tenant_rows, rename_tenant_rows, sidecar_migration_blocker, tenant_scoped_tables,
+    };
+    let Some(pool) = setup().await else { return };
+    let from = create_tenant(&pool, 90).await;
+    let to = format!("t-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO workflow_gc_unaudited (tenant_id, org, retention_days, runs) \
+         VALUES ($1, 'org', 7, 2)",
+    )
+    .bind(&from)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let tables = tenant_scoped_tables(&pool).await.unwrap();
+    let counts = count_tenant_rows(&pool, &tables, &from).await.unwrap();
+    assert!(counts.contains(&("workflow_gc_unaudited".to_string(), 1)));
+    assert_eq!(sidecar_migration_blocker(&counts), None);
+    let mut tx = pool.begin().await.unwrap();
+    rename_tenant_rows(&mut tx, &tables, &from, &to)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let store = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
+    store.purge_tenant_history(&to).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &to).await,
+        vec![("system:workflow-retention".to_string(), 2, 7)]
+    );
+}
+
 #[tokio::test]
 async fn expired_terminal_run_is_purged_with_children() {
     let Some(pool) = setup().await else { return };
@@ -197,6 +342,12 @@ async fn expired_terminal_run_is_purged_with_children() {
         count_children(&pool, "wait_subscription", &tenant, run_id).await,
         0,
         "wait_subscription も CASCADE で消える（孤児を残さない）"
+    );
+    // 消した件数と期限が、テナントごとに 1 行残る。消すものが無い掃除では増えない。
+    store.purge_tenant_history(&tenant).await.unwrap();
+    assert_eq!(
+        purge_audits(&pool, &tenant).await,
+        vec![("system:workflow-retention".to_string(), 1, 90)]
     );
 }
 
@@ -322,7 +473,11 @@ async fn effect_journal_survives_while_its_run_is_alive() {
 /// 互いの前提を壊す。
 #[tokio::test]
 async fn daily_enqueue_is_folded_into_one_job() {
-    let Some(pool) = setup().await else { return };
+    // 横断の掃除を動かすので、ほかのテストの履歴を消さないよう専用の DB を使う。
+    let Some(db) = isolated_db::IsolatedDb::create("shiki_wf_gc").await else {
+        return;
+    };
+    let pool = PgPool::connect(db.url()).await.unwrap();
     let gc = workflow_engine::HistoryGcWorker::new(pool.clone());
     // **台帳とキューを先に初期化する。** どちらも単一行/単一キューのグローバル状態なので、
     // 前回の失敗実行が残した行があると絶対値の検証が誤検出する（dirty な開発 DB で踏む）。

@@ -35,12 +35,14 @@
 
 use std::time::Duration;
 
+use authz::TenantId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use storage::db_tenant::begin_tenant_tx;
 use tracing::Instrument;
 
-use super::{map_db, RunStore, RunStoreError};
+use super::{audit, map_db, RunStore, RunStoreError};
 
 /// 1 バッチで消す run の数。行ロックと WAL を短く保つための粒度。
 ///
@@ -72,6 +74,78 @@ pub struct GcReport {
     pub truncated: bool,
     /// 失敗して飛ばしたテナント数。1 件でもあればジョブ全体を Err にして jobq に再試行させる。
     pub failed_tenants: u64,
+}
+
+fn parse_tenant(tenant_id: &str) -> Result<TenantId, RunStoreError> {
+    TenantId::parse(tenant_id).map_err(|e| RunStoreError::Internal(format!("tenant_id: {e}")))
+}
+
+/// 1 回の削除で消した件数（種類ごと）。
+#[derive(Debug, Clone, Copy, Default)]
+struct Purged {
+    runs: u64,
+    journal: u64,
+    decision_cache: u64,
+    webhook_deliveries: u64,
+}
+
+/// 掃除するテナントと、その掃除の条件（監査に残す）。
+#[derive(Debug, Clone, Copy)]
+struct PurgeScope<'a> {
+    tenant: &'a TenantId,
+    org: &'a str,
+    retention_days: i32,
+}
+
+/// 消したが、まだ監査に残していない件数（`workflow_gc_unaudited` の 1 行・消したときの組織と保持日数ごと）。
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub(super) struct UnauditedPurge {
+    #[serde(skip)]
+    pub org: String,
+    pub retention_days: i32,
+    pub runs: i64,
+    pub journal: i64,
+    pub decision_cache: i64,
+    pub webhook_deliveries: i64,
+}
+
+/// 消した件数を、削除と同じ Tx で控える（監査を書く前に落ちても、次の掃除が残せるように）。
+async fn note_purged(
+    conn: &mut PgConnection,
+    scope: PurgeScope<'_>,
+    purged: Purged,
+) -> Result<(), RunStoreError> {
+    let counts = [
+        purged.runs,
+        purged.journal,
+        purged.decision_cache,
+        purged.webhook_deliveries,
+    ]
+    .map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    if counts == [0; 4] {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO workflow_gc_unaudited AS u \
+             (tenant_id, org, retention_days, runs, journal, decision_cache, webhook_deliveries) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (tenant_id, org, retention_days) DO UPDATE SET \
+             runs = u.runs + EXCLUDED.runs, \
+             journal = u.journal + EXCLUDED.journal, \
+             decision_cache = u.decision_cache + EXCLUDED.decision_cache, \
+             webhook_deliveries = u.webhook_deliveries + EXCLUDED.webhook_deliveries",
+    )
+    .bind(scope.tenant.as_str())
+    .bind(scope.org)
+    .bind(scope.retention_days)
+    .bind(counts[0])
+    .bind(counts[1])
+    .bind(counts[2])
+    .bind(counts[3])
+    .execute(conn)
+    .await
+    .map_err(map_db)?;
+    Ok(())
 }
 
 /// 保持期間を過ぎた terminal run を 1 バッチ消す。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。
@@ -217,8 +291,9 @@ impl RunStore {
         &self,
         tenant_scope: Option<&str>,
     ) -> Result<GcReport, RunStoreError> {
-        let tenants: Vec<(String, i32)> = sqlx::query_as(
-            "SELECT tenant_id, workflow_retention_days FROM tenant \
+        // tenant-sql: allow(全テナントの保持日数を引く掃除の入口。消すのはテナントごと)
+        let tenants: Vec<(String, String, i32)> = sqlx::query_as(
+            "SELECT tenant_id, org, workflow_retention_days FROM tenant \
               WHERE status <> 'deleted' AND (($1::text IS NULL) OR tenant_id = $1)",
         )
         .bind(tenant_scope)
@@ -232,20 +307,42 @@ impl RunStore {
         // 失敗件数は最後に Err へ畳んで jobq の再試行に載せる（黙って成功にしない）。
         let mut report = GcReport::default();
         let mut last_error = None;
-        for (tenant_id, days) in tenants {
-            match self.purge_one_tenant(&tenant_id, days).await {
-                Ok(one) => {
-                    report.runs_deleted += one.runs_deleted;
-                    report.journal_deleted += one.journal_deleted;
-                    report.decision_cache_deleted += one.decision_cache_deleted;
-                    report.webhook_deliveries_deleted += one.webhook_deliveries_deleted;
-                    report.truncated |= one.truncated;
-                }
-                Err(e) => {
-                    tracing::error!(tenant = %tenant_id, error = %e, "テナントの履歴 GC に失敗（他テナントは継続）");
-                    report.failed_tenants += 1;
-                    last_error = Some(e);
-                }
+        for (tenant_id, org, days) in tenants {
+            // 途中で失敗しても、それまでのバッチはコミット済み。消えた分は控え（`note_purged`）から監査に残す。
+            let mut one = GcReport::default();
+            let purged = self
+                .purge_one_tenant(&tenant_id, &org, days, &mut one)
+                .await;
+            let audited = self.audit_purge(&tenant_id, one.truncated).await;
+            report.runs_deleted += one.runs_deleted;
+            report.journal_deleted += one.journal_deleted;
+            report.decision_cache_deleted += one.decision_cache_deleted;
+            report.webhook_deliveries_deleted += one.webhook_deliveries_deleted;
+            report.truncated |= one.truncated;
+            if let Err(e) = purged.and(audited) {
+                tracing::error!(tenant = %tenant_id, error = %e, "テナントの履歴 GC に失敗（他テナントは継続）");
+                report.failed_tenants += 1;
+                last_error = Some(e);
+            }
+        }
+        // 監査の前に撤去されたテナントの控え（上の一覧に出ない）も残す。
+        // org-sql: allow(テナントだけを引く。監査は控えの org ごとに書く)
+        // tenant-sql: allow(控えの残るテナントを引く掃除の入口。監査を書いて消すのはテナントごと)
+        let removed: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT u.tenant_id FROM workflow_gc_unaudited u \
+              WHERE (($1::text IS NULL) OR u.tenant_id = $1) \
+                AND NOT EXISTS (SELECT 1 FROM tenant t \
+                                 WHERE t.tenant_id = u.tenant_id AND t.status <> 'deleted')",
+        )
+        .bind(tenant_scope)
+        .fetch_all(&self.db)
+        .await
+        .map_err(map_db)?;
+        for tenant_id in removed {
+            if let Err(e) = self.audit_purge(&tenant_id, false).await {
+                tracing::error!(tenant = %tenant_id, error = %e, "撤去済みのテナントの履歴 GC の監査に失敗");
+                report.failed_tenants += 1;
+                last_error = Some(e);
             }
         }
         if let Some(e) = last_error {
@@ -257,102 +354,160 @@ impl RunStore {
         Ok(report)
     }
 
-    /// 1 テナント分を消す（`failed_tenants` は使わない）。
+    /// 控えてある「消したが、まだ監査に残していない件数」を監査に残し、控えを消す（同じ Tx）。
+    ///
+    /// 監査は組織ごとに 1 行で、件数は消したときの保持日数ごとの内訳を持つ。前の掃除が監査を書く前に落ちていれば、
+    /// その分もここで残る。控えが無ければ何もしない（テナントの行は押さえないので、ほかの掃除を待たない）。
+    async fn audit_purge(&self, tenant_id: &str, truncated: bool) -> Result<(), RunStoreError> {
+        let tenant = parse_tenant(tenant_id)?;
+        let mut tx = begin_tenant_tx(&self.db, &tenant).await.map_err(map_db)?;
+        // org-sql: allow(テナントの控えをまとめて引き取る。監査は行の org ごとに分けて書く)
+        let mut noted: Vec<UnauditedPurge> = sqlx::query_as(
+            "DELETE FROM workflow_gc_unaudited WHERE tenant_id = $1 \
+             RETURNING org, retention_days, runs, journal, decision_cache, webhook_deliveries",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        noted.sort_by(|a, b| (&a.org, a.retention_days).cmp(&(&b.org, b.retention_days)));
+        for of_org in noted.chunk_by(|a, b| a.org == b.org) {
+            audit::record_purge(&mut tx, tenant_id, of_org, truncated).await?;
+        }
+        tx.commit().await.map_err(map_db)
+    }
+
+    /// 1 テナント分を消し、コミットした件数を `report` に足す（`failed_tenants` は使わない）。
     async fn purge_one_tenant(
         &self,
         tenant_id: &str,
+        org: &str,
         days: i32,
-    ) -> Result<GcReport, RunStoreError> {
+        report: &mut GcReport,
+    ) -> Result<(), RunStoreError> {
+        let tenant = parse_tenant(tenant_id)?;
+        let scope = PurgeScope {
+            tenant: &tenant,
+            org,
+            retention_days: days,
+        };
         // run を先に消す。journal はその結果（run 行の消滅）を見て消せるようになる。
-        let (runs, runs_left) = self
-            .purge_in_batches(PURGE_RUNS_SQL, tenant_id, days, RUN_BATCH)
+        report.truncated |= self
+            .purge_in_batches(scope, PURGE_RUNS_SQL, days, RUN_BATCH, |n| {
+                report.runs_deleted += n;
+                Purged {
+                    runs: n,
+                    ..Purged::default()
+                }
+            })
             .await?;
-        let (journal, journal_left) = self.purge_journal_in_batches(tenant_id, days).await?;
-        let (decisions, decisions_left) = self
+        report.truncated |= self
+            .purge_journal_in_batches(scope, &mut report.journal_deleted)
+            .await?;
+        report.truncated |= self
             .purge_in_batches(
+                scope,
                 PURGE_DECISION_CACHE_SQL,
-                tenant_id,
                 days,
                 DECISION_CACHE_BATCH,
+                |n| {
+                    report.decision_cache_deleted += n;
+                    Purged {
+                        decision_cache: n,
+                        ..Purged::default()
+                    }
+                },
             )
             .await?;
-        let (deliveries, deliveries_left) = self
+        report.truncated |= self
             .purge_in_batches(
+                scope,
                 PURGE_WEBHOOK_DELIVERY_SQL,
-                tenant_id,
                 WEBHOOK_DELIVERY_RETENTION_DAYS,
                 WEBHOOK_DELIVERY_BATCH,
+                |n| {
+                    report.webhook_deliveries_deleted += n;
+                    Purged {
+                        webhook_deliveries: n,
+                        ..Purged::default()
+                    }
+                },
             )
             .await?;
-        Ok(GcReport {
-            runs_deleted: runs,
-            journal_deleted: journal,
-            decision_cache_deleted: decisions,
-            webhook_deliveries_deleted: deliveries,
-            truncated: runs_left || journal_left || decisions_left || deliveries_left,
-            failed_tenants: 0,
-        })
+        Ok(())
     }
 
-    /// 1 テナント分を「消えなくなるまで」バッチ削除する。戻り値は (削除数, 消し残しの有無)。
+    /// 1 テナント分を「消えなくなるまで」バッチ削除する。消した数を `count` で種類に振り分け、消し残しの有無を返す。
     ///
     /// 削除行数が `limit` 未満になった時点で打ち切る。ちょうど消し切ったときに余分な空振りクエリを
     /// 出さず、`truncated` も誤検知しない。
     async fn purge_in_batches(
         &self,
+        scope: PurgeScope<'_>,
         sql: &str,
-        tenant_id: &str,
-        retention_days: i32,
+        days: i32,
         limit: i64,
-    ) -> Result<(u64, bool), RunStoreError> {
-        let mut total = 0u64;
+        mut count: impl FnMut(u64) -> Purged,
+    ) -> Result<bool, RunStoreError> {
         for _ in 0..MAX_BATCHES {
+            let mut tx = begin_tenant_tx(&self.db, scope.tenant)
+                .await
+                .map_err(map_db)?;
             let deleted = sqlx::query(sql)
-                .bind(tenant_id)
-                .bind(retention_days)
+                .bind(scope.tenant.as_str())
+                .bind(days)
                 .bind(limit)
-                .execute(&self.db)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_db)?
                 .rows_affected();
-            total += deleted;
+            note_purged(&mut tx, scope, count(deleted)).await?;
+            tx.commit().await.map_err(map_db)?;
             if deleted < u64::try_from(limit).unwrap_or(u64::MAX) {
-                return Ok((total, false));
+                return Ok(false);
             }
         }
-        Ok((total, true))
+        Ok(true)
     }
 
-    /// journal を「消えなくなるまで」カーソル付きでバッチ削除する。戻り値は (削除数, 消し残しの有無)。
+    /// journal を「消えなくなるまで」カーソル付きでバッチ削除する。消すたびに `total` へ足し、消し残しの有無を返す。
     ///
     /// run 側と違い**カーソルを持つ**。journal の削除条件は「期限切れ かつ 所有 run が不在」で、
     /// 生存 run に属する期限切れ行は消せないまま index の先頭に残るため、毎バッチ先頭から
     /// 舐め直すと 1 GC の総走査が O(消せない行数 × バッチ数) になる（`PURGE_JOURNAL_SQL` 参照）。
     async fn purge_journal_in_batches(
         &self,
-        tenant_id: &str,
-        retention_days: i32,
-    ) -> Result<(u64, bool), RunStoreError> {
-        let mut total = 0u64;
+        scope: PurgeScope<'_>,
+        total: &mut u64,
+    ) -> Result<bool, RunStoreError> {
         // 走査開始位置。初回は None（SQL 側で `-infinity` に落ちる）。
         let mut cursor: Option<chrono::DateTime<chrono::Utc>> = None;
         for _ in 0..MAX_BATCHES {
-            let deleted: Vec<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(PURGE_JOURNAL_SQL)
-                .bind(tenant_id)
-                .bind(retention_days)
-                .bind(JOURNAL_BATCH)
-                .bind(cursor)
-                .fetch_all(&self.db)
+            let mut tx = begin_tenant_tx(&self.db, scope.tenant)
                 .await
                 .map_err(map_db)?;
-            total += deleted.len() as u64;
+            let deleted: Vec<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(PURGE_JOURNAL_SQL)
+                .bind(scope.tenant.as_str())
+                .bind(scope.retention_days)
+                .bind(JOURNAL_BATCH)
+                .bind(cursor)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_db)?;
+            let purged = Purged {
+                journal: deleted.len() as u64,
+                ..Purged::default()
+            };
+            note_purged(&mut tx, scope, purged).await?;
+            tx.commit().await.map_err(map_db)?;
+            *total += deleted.len() as u64;
             if deleted.len() < usize::try_from(JOURNAL_BATCH).unwrap_or(usize::MAX) {
-                return Ok((total, false));
+                return Ok(false);
             }
             // 次バッチはこのバッチで到達した位置から。`>=` なので同着群は取りこぼさない。
             cursor = deleted.iter().map(|r| r.0).max().or(cursor);
         }
-        Ok((total, true))
+        Ok(true)
     }
 }
 

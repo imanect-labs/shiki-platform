@@ -12,6 +12,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use storage::directory::admin::{DirectoryChangeSet, DirectoryOperation};
 use uuid::Uuid;
 
+/// 同じ冪等キーの再送で、前の操作を返す（新しくは何も要求していない）。
+fn mark_resent() {
+    let action = storage::audit::AuditAction::OrgAdminDirectoryUpdate;
+    storage::audit_trail::mark_unchanged(action, "同じ冪等キーの再送");
+}
+
 pub async fn submit(
     state: &AppState,
     ctx: &AuthContext,
@@ -26,6 +32,7 @@ pub async fn submit(
         .existing_request(ctx, request.idempotency_key, &hash)
         .await?
     {
+        mark_resent();
         return Ok(operation);
     }
     let _lease = store.lease(ctx).await?.ok_or(ApiError::Conflict)?;
@@ -33,6 +40,7 @@ pub async fn submit(
         .existing_request(ctx, request.idempotency_key, &hash)
         .await?
     {
+        mark_resent();
         return Ok(operation);
     }
     let prepared = store
@@ -59,10 +67,12 @@ pub async fn submit_sync(
     let hash = storage::directory::admin::request_hash(&request)?;
     let store = state.directory.admin();
     if let Some(operation) = store.existing_request(ctx, key, &hash).await? {
+        mark_resent();
         return Ok(operation);
     }
     let _lease = store.lease(ctx).await?.ok_or(ApiError::Conflict)?;
     if let Some(operation) = store.existing_request(ctx, key, &hash).await? {
+        mark_resent();
         return Ok(operation);
     }
     Ok(store.enqueue(ctx, &request, &hash, trace).await?)

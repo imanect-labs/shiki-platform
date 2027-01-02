@@ -135,7 +135,15 @@ async fn cancel_drains_waiting_run_and_timer_never_revives() {
     while w.claim_and_run_once("w1").await.unwrap() {}
 
     // waiting_timer で停止中 → cancel 要求で即 terminal 化（running なし）。
-    let outcome = store.request_cancel(&tenant, wf, run_id).await.unwrap();
+    let outcome = store
+        .request_cancel(
+            &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+            wf,
+            run_id,
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(outcome, CancelOutcome::Requested);
     let d = store
         .run_detail(&tenant, wf, run_id)
@@ -160,13 +168,26 @@ async fn cancel_drains_waiting_run_and_timer_never_revives() {
 
     // 二重キャンセルは already_terminal。
     assert!(matches!(
-        store.request_cancel(&tenant, wf, run_id).await.unwrap(),
+        store
+            .request_cancel(
+                &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+                wf,
+                run_id,
+                None
+            )
+            .await
+            .unwrap(),
         CancelOutcome::AlreadyTerminal(_)
     ));
     // 別 workflow_id では存在秘匿（NotFound）。
     assert_eq!(
         store
-            .request_cancel(&tenant, Uuid::new_v4(), run_id)
+            .request_cancel(
+                &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+                Uuid::new_v4(),
+                run_id,
+                None
+            )
             .await
             .unwrap(),
         CancelOutcome::NotFound
@@ -205,7 +226,15 @@ async fn resume_restarts_failed_step_without_reexecuting_checkpoints() {
     assert_eq!(a_counter.load(Ordering::SeqCst), 1);
 
     // failed 以外は resume 不可（succeeded run で NotFailed を検証する代わりに二重 resume で確認）。
-    let outcome = store.resume_failed(&tenant, wf, run_id).await.unwrap();
+    let outcome = store
+        .resume_failed(
+            &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+            wf,
+            run_id,
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(outcome, ResumeOutcome::Resumed);
     while w.claim_and_run_once("w1").await.unwrap() {}
 
@@ -230,7 +259,15 @@ async fn resume_restarts_failed_step_without_reexecuting_checkpoints() {
     assert!(events.iter().any(|e| e.kind == "run.resumed"));
     // 完走済み run の resume は NotFailed。
     assert!(matches!(
-        store.resume_failed(&tenant, wf, run_id).await.unwrap(),
+        store
+            .resume_failed(
+                &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+                wf,
+                run_id,
+                None
+            )
+            .await
+            .unwrap(),
         ResumeOutcome::NotFailed(_)
     ));
 
@@ -291,7 +328,15 @@ async fn resume_grace_always_outlasts_the_configured_lease() {
         .unwrap();
 
         assert_eq!(
-            store.resume_failed(&tenant, wf, run_id).await.unwrap(),
+            store
+                .resume_failed(
+                    &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+                    wf,
+                    run_id,
+                    None
+                )
+                .await
+                .unwrap(),
             ResumeOutcome::Resumed
         );
 
@@ -356,7 +401,15 @@ async fn resume_grace_is_measured_from_cancel_time_not_resume_time() {
     .unwrap();
 
     assert_eq!(
-        store.resume_failed(&tenant, wf, run_id).await.unwrap(),
+        store
+            .resume_failed(
+                &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+                wf,
+                run_id,
+                None
+            )
+            .await
+            .unwrap(),
         ResumeOutcome::Resumed
     );
 

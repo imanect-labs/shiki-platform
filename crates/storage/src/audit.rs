@@ -1,10 +1,13 @@
 //! 監査ログ基盤（Task 1.9）。
 //!
 //! 全データ操作と認可判定（who/what/object/decision/trace_id）を append-only に記録する。
-//! 実データを変える操作の行は `prev_hash`/`entry_hash` でハッシュチェーンに連結し、
+//! 実データを変える操作の行は `prev_hash`/`entry_hash` でハッシュチェーンに連結し（会話の操作やワークフローの実行の
+//! 開始など、数が多く組織ごとのロックを待たせられないものは連結しない）、
 //! [`crate::audit_chain`] で先頭からたどって検証できる（#828）。鍵も外部アンカーも無いので、
 //! DB に書き込める者がチェーンを丸ごと計算し直す改竄は検知できない（PIT-12）。
 //! trace_id は OTel と共有し Langfuse 突合の土台とする。
+
+use std::time::Duration;
 
 use authz::AuthContext;
 use chrono::{DateTime, SubsecRound, Utc};
@@ -13,10 +16,11 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 pub use crate::audit_action::{AuditAction, AuditCategory};
+use crate::audit_trail::{self, AuditTrail};
 use crate::error::StorageError;
 
 /// 認可判定の結果（記録用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Decision {
     Allow,
     Deny,
@@ -76,10 +80,7 @@ impl AuditRecorder {
         ctx: &AuthContext,
         entry: AuditEntry<'_>,
     ) -> Result<(), StorageError> {
-        let mut tx = self.db.begin().await?;
-        record_on(&mut tx, ctx, entry, Chain::No).await?;
-        tx.commit().await?;
-        Ok(())
+        self.record_in_own_tx(ctx, entry, Chain::No, None).await
     }
 
     /// 専用トランザクションで 1 件記録し、**ハッシュチェーンにつなぐ**（[`Self::record`] の対）。
@@ -93,9 +94,58 @@ impl AuditRecorder {
         ctx: &AuthContext,
         entry: AuditEntry<'_>,
     ) -> Result<(), StorageError> {
+        self.record_in_own_tx(ctx, entry, Chain::Yes, None).await
+    }
+
+    /// [`Self::record_chained`] と同じだが、`limit` までに書けなければ諦めて `Err` を返す。
+    ///
+    /// 取り消せない変更（外部のセッションの失効など）が済んだ後に使う。チェーンのロックや DB の接続を待つうちに
+    /// リクエストの期限を過ぎると、済んだ操作が失敗として返ってしまう。
+    pub async fn record_chained_within(
+        &self,
+        ctx: &AuthContext,
+        entry: AuditEntry<'_>,
+        limit: Duration,
+    ) -> Result<(), StorageError> {
+        // 1 ミリ秒に満たなければ始めない（DB の `lock_timeout` は 0 だと無制限になる）。
+        if limit.as_millis() == 0 {
+            return Err(StorageError::Integrity(
+                "監査を書く時間が残っていません".into(),
+            ));
+        }
+        // 待ちを DB の側でも打ち切る（こちらだけが諦めると、接続がロックを待ったまま残る）。
+        let write = self.record_in_own_tx(ctx, entry, Chain::Yes, Some(limit));
+        tokio::time::timeout(limit, write)
+            .await
+            .unwrap_or_else(|_| {
+                Err(StorageError::Integrity(
+                    "監査を期限内に書けませんでした".into(),
+                ))
+            })
+    }
+
+    /// 専用のトランザクションで 1 件書く。リクエストの入れ物には、**コミットできてから**入れる（INSERT の後の
+    /// コミットの失敗を、記録済みと数えない）。
+    async fn record_in_own_tx(
+        &self,
+        ctx: &AuthContext,
+        entry: AuditEntry<'_>,
+        chain: Chain,
+        lock_timeout: Option<Duration>,
+    ) -> Result<(), StorageError> {
+        let (action, decision) = (entry.action, entry.decision);
         let mut tx = self.db.begin().await?;
-        record_on(&mut tx, ctx, entry, Chain::Yes).await?;
+        if let Some(limit) = lock_timeout {
+            sqlx::query("SELECT pg_catalog.set_config('lock_timeout', $1, true)")
+                .bind(format!("{}ms", limit.as_millis()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        AuditTrail::new()
+            .scope(record_on(&mut tx, ctx, entry, chain))
+            .await?;
         tx.commit().await?;
+        audit_trail::note(action, decision);
         Ok(())
     }
 }
@@ -223,7 +273,15 @@ pub async fn record_on(
     .bind(HASH_VERSION)
     .execute(&mut *conn)
     .await?;
+    audit_trail::note(entry.action, entry.decision);
     Ok(())
+}
+
+/// 人のリクエストではない処理（掃除・自動実行・運用者の操作）の記録者として、監査に渡す文脈を作る。
+///
+/// `actor` は監査の actor にそのまま載る（掃除なら `system:<名前>`）。権限の確認には使わない。
+pub fn actor_ctx(tenant_id: &str, org: &str, actor: &str) -> Result<AuthContext, StorageError> {
+    crate::service::system_ctx(tenant_id, org, actor)
 }
 
 /// 新しく記録する行のハッシュの版（#828）。

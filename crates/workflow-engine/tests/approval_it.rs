@@ -944,7 +944,12 @@ async fn cancelling_the_run_cancels_the_pending_approval() {
         1
     );
     env.runs
-        .request_cancel(&env.tenant, env.workflow, run)
+        .request_cancel(
+            &storage::audit::actor_ctx(&env.tenant, "acme", "alice").unwrap(),
+            env.workflow,
+            run,
+            None,
+        )
         .await
         .unwrap();
     env.runs

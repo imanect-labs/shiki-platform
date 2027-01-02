@@ -505,13 +505,13 @@ impl ChatStore {
                 "同じ実行先「{target}」のボタンが、すでに別のワークフローに結び付いています"
             )));
         }
-        let done = sqlx::query(
+        let bound: Vec<String> = sqlx::query_scalar(
             "INSERT INTO ui_action_binding \
                  (tenant_id, thread_id, message_id, action_id, workflow_id, workflow_version, workflow_name) \
              SELECT m.tenant_id, m.thread_id, m.id, x.action_id, $5, $6, $7 \
              FROM message m, unnest($4::text[]) AS x(action_id) \
              WHERE m.id = $3 AND m.thread_id = $2 AND m.tenant_id = $1 AND m.org = $8 \
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT DO NOTHING RETURNING action_id",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
@@ -521,15 +521,23 @@ impl ChatStore {
         .bind(version)
         .bind(&name)
         .bind(ctx.org())
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
-        if done.rows_affected() == 0 {
+        if bound.is_empty() {
             // 先に同じワークフローへ結び付いていた（先の束縛を残す）。
             return Err(ChatError::Invalid(
                 "このボタンの実行先はもう決まっています".into(),
             ));
         }
+        let ids = json!({
+            "message_id": message_id,
+            "action_ids": bound,
+            "workflow_id": id,
+            "version": version,
+        });
+        let action = AuditAction::ThreadUiAction;
+        super::audit_log::record_done(&mut tx, ctx, action, thread_id, ids, trace_id).await?;
         tx.commit().await.map_err(|e| map_db(&e))?;
         Ok(())
     }

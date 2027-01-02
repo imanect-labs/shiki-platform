@@ -303,6 +303,8 @@ pub async fn disconnect_chatgpt(
             json!({}),
         )
         .await;
+    } else {
+        storage::audit_trail::mark_unchanged(AuditAction::MeChatgptDisconnect, "連携していない");
     }
     Ok(StatusCode::NO_CONTENT)
 }

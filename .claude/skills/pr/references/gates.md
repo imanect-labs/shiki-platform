@@ -113,6 +113,12 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - 全指摘を見る: `--all`。静的に見えない動的 SQL（`format!` 等）の位置: `--list-dynamic`。
 - **版を上げる**: ci.yml の `QUERYLINT_REV` と上の入れ方を揃えて上げ、新しい規則の指摘を見てからベースラインを作り直す。
 
+## 監査の対応表（`crates/api/src/server/audit_map.rs`）
+
+- **`audit_map_matches_route_table` が落ちた**: 出た操作を `AUDIT_ROWS` に足す。残すなら `Records(&[その操作の AuditAction])`、残さないなら `NotRecorded("理由")`。ついでに残る読み取りの操作は書かない（漏れを隠す）。
+- **結合テストが 500 `audit_missing` になった**: 成功したのに許可の行が無い。変更と同じ Tx で `record_on` を呼ぶ。別のタスクで書くなら `storage::audit_trail::inherit` で包む。
+- **何も変わらない成功**: `storage::audit_trail::mark_unchanged(操作, "理由")` を付ける。変わったのに記録できないときには使わない。
+
 ## テストの選択と対応表（CI が回すものを決める表）
 
 PR の CI は変更ファイルから回すジョブ・テストを選ぶ（`scripts/ci-select.py`・#921/#922。結果は Job Summary の「テストの選択」）。

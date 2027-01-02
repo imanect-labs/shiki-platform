@@ -327,6 +327,10 @@ impl DataStore {
                     ),
                 ));
             }
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::DataIndexPromote,
+                "もう索引がある列",
+            );
             return self.field_index_state(ctx.tenant_id(), &table, f).await;
         }
         let cap = self.max_indexed_fields_for(ctx.tenant_id()).await?;
@@ -397,6 +401,10 @@ impl DataStore {
         };
         if !promotable(def) {
             // 並行の昇格が先に済ませた。
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::DataIndexPromote,
+                "並行の昇格が先に済ませた",
+            );
             tx.rollback().await.map_err(map_db)?;
             return Ok((true, false));
         }

@@ -973,7 +973,7 @@ async fn reindexing_an_unrecorded_pdf_makes_it_readable() {
     let state = env.search.index_state(&alice, &node).await.unwrap();
     let resumed = env
         .runs
-        .resume_failed(&env.tenant, wf, failed.run_id)
+        .resume_failed(&user_ctx(&env.tenant, "alice"), wf, failed.run_id, None)
         .await
         .unwrap();
     let after = env.drive(failed.run_id, &env.executor).await;
@@ -1197,7 +1197,7 @@ async fn index_wait_gives_up_after_the_limit_and_resume_waits_again() {
         .unwrap();
     let resumed = env
         .runs
-        .resume_failed(&env.tenant, wf, first.run_id)
+        .resume_failed(&user_ctx(&env.tenant, "alice"), wf, first.run_id, None)
         .await
         .unwrap();
     let rewaiting = env.drive(first.run_id, &env.executor).await;
@@ -1274,7 +1274,7 @@ async fn script_failures_keep_the_host_code() {
             .unwrap();
         let resumed = env
             .runs
-            .resume_failed(&env.tenant, wf, o.run_id)
+            .resume_failed(&user_ctx(&env.tenant, "alice"), wf, o.run_id, None)
             .await
             .unwrap();
         let status = env

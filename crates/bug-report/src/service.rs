@@ -254,6 +254,10 @@ impl BugReportService {
             if previous_hash != hash {
                 return Err(Error::Conflict);
             }
+            storage::audit_trail::mark_unchanged(
+                request.command.audit_action(),
+                "同じ冪等キーの再送",
+            );
             // 古い snapshot 本文を replay で返さない（管理者・再下書きも考慮）。
             tx.commit().await?;
             return self.get(ctx, request.id, trace).await;
@@ -263,7 +267,8 @@ impl BugReportService {
         }
         let policy = store::policy(&mut tx, ctx).await?;
         let old = report.status;
-        let (next, action) = match &request.command {
+        let action = request.command.audit_action();
+        let next = match &request.command {
             Command::Submit {
                 policy_rev,
                 consent,
@@ -289,20 +294,14 @@ impl BugReportService {
                     .bind(ctx.tenant_id()).bind(ctx.org()).bind(report.id).bind(report.submission_rev).bind(json(&payload)?).bind(hash_content(&payload)?)
                     .bind(policy.rev).bind(&ctx.principal().id).bind(content_consent).bind(notice_version).bind(if self.destination_version.is_some() { "github" } else { "disabled" }).bind(self.destination_version.unwrap_or(1)).bind(json(ctx.principal())?).execute(&mut *tx).await?;
                 // 宛先と版を本人提出時に固定する。
-                (
-                    policy.submitted_status(self.destination_version.is_some()),
-                    AuditAction::BugReportSubmit,
-                )
+                policy.submitted_status(self.destination_version.is_some())
             }
             Command::Approve => {
                 if old != Status::PendingApproval {
                     return Err(Error::Conflict);
                 }
-                (
-                    approve_submission(&mut tx, ctx, &report, self.destination_version.is_some())
-                        .await?,
-                    AuditAction::BugReportApprove,
-                )
+                approve_submission(&mut tx, ctx, &report, self.destination_version.is_some())
+                    .await?
             }
             Command::Reject { reason } => {
                 if reason.trim().is_empty() || reason.chars().count() > 2000 {
@@ -313,7 +312,7 @@ impl BugReportService {
                 }
                 sqlx::query("UPDATE bug_report_submission SET rejected_by=$5,rejected_at=now(),rejection_reason=$6 WHERE tenant_id=$1 AND org=$2 AND report_id=$3 AND submission_rev=$4")
                     .bind(ctx.tenant_id()).bind(ctx.org()).bind(report.id).bind(report.submission_rev).bind(&ctx.principal().id).bind(reason).execute(&mut *tx).await?;
-                (Status::Rejected, AuditAction::BugReportReject)
+                Status::Rejected
             }
             Command::Retry => {
                 retry_delivery(
@@ -324,10 +323,10 @@ impl BugReportService {
                     self.destination_version.is_some(),
                 )
                 .await?;
-                (Status::Queued, AuditAction::BugReportDispatch)
+                Status::Queued
             }
-            Command::Cancel => (Status::Cancelled, AuditAction::BugReportCancel),
-            Command::Reopen => (Status::Draft, AuditAction::BugReportReopen),
+            Command::Cancel => Status::Cancelled,
+            Command::Reopen => Status::Draft,
         };
         if !old.permits(next) {
             return Err(Error::Conflict);
@@ -361,6 +360,19 @@ pub struct CommandRequest {
     pub expected_rev: i64,
     pub key: String,
     pub command: Command,
+}
+impl Command {
+    /// この指示を監査に残すときの操作。
+    fn audit_action(&self) -> AuditAction {
+        match self {
+            Command::Submit { .. } => AuditAction::BugReportSubmit,
+            Command::Approve => AuditAction::BugReportApprove,
+            Command::Reject { .. } => AuditAction::BugReportReject,
+            Command::Retry => AuditAction::BugReportDispatch,
+            Command::Cancel => AuditAction::BugReportCancel,
+            Command::Reopen => AuditAction::BugReportReopen,
+        }
+    }
 }
 fn owner(ctx: &AuthContext, report: &BugReport) -> Result<(), Error> {
     if report.reporter_id != ctx.principal().id {

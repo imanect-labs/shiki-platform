@@ -275,6 +275,42 @@ async fn revocation_suspends_and_run_start_denied() {
         status, "suspended_reconsent",
         "黙って動き続けず再同意要求へ"
     );
+
+    // 止めたことは監査に 1 行だけ残る（止まっている間に何度確かめても増えない）。
+    for _ in 0..2 {
+        store
+            .check_run_start(&tenant, workflow_id, &["storage.read".into()])
+            .await
+            .unwrap();
+    }
+    store.inventory(&tenant).await.unwrap();
+    assert_eq!(
+        suspend_audits(&pool, &tenant, workflow_id).await,
+        vec![(
+            "system:workflow-delegation".to_string(),
+            serde_json::json!({
+                "reason": "delegator_lost_access", "delegator": "alice", "version": 1,
+            })
+        )]
+    );
+}
+
+/// 自動停止の監査（actor・metadata）。
+async fn suspend_audits(
+    pool: &PgPool,
+    tenant: &str,
+    workflow_id: Uuid,
+) -> Vec<(String, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT actor, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND org = 'acme' AND action = 'workflow.suspend' \
+           AND decision = 'allow' AND object_id = $2 ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(workflow_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -337,6 +373,119 @@ async fn inventory_revokes_workflow_tuple_on_delegator_loss() {
     .await
     .unwrap();
     assert_eq!(active, 0);
+    assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
+}
+
+/// 棚卸しで監査を書けなかったら、委譲の失効も止めるのも取り消され、次の棚卸しがやり直す。
+#[tokio::test]
+async fn inventory_retries_when_the_audit_cannot_be_written() {
+    let Some((pool, fga)) = setup().await else {
+        return;
+    };
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let alice = user_ctx(&tenant, "alice");
+    let store = DelegationStore::new(pool.clone(), fga.clone());
+    let folder = alice.ns().folder("retry");
+    fga.write_tuple(&alice.subject(), Relation::Viewer, &folder)
+        .await
+        .unwrap();
+    let workflow_id = Uuid::new_v4();
+    let scopes = ["storage.read".to_string()];
+    let grant = GrantRequest {
+        scope: "storage.read".into(),
+        object: folder.clone(),
+        relation: Relation::Viewer,
+    };
+    store
+        .enable(&alice, workflow_id, 1, &scopes, &[grant])
+        .await
+        .expect("enable");
+    fga.delete_tuple(&alice.subject(), Relation::Viewer, &folder)
+        .await
+        .unwrap();
+
+    // 監査のチェーンのロックを握り、監査の書き込みだけを待ちの上限で失敗させる。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('audit_chain:' || $1, 0))")
+        .bind(format!("{tenant}|acme"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let impatient = PgPoolOptions::new()
+        .connect_with(options.options([("lock_timeout", "200ms")]))
+        .await
+        .unwrap();
+    let failing = DelegationStore::new(impatient, fga.clone());
+    assert!(failing.inventory(&tenant).await.is_err());
+    holder.rollback().await.unwrap();
+    assert!(suspend_audits(&pool, &tenant, workflow_id).await.is_empty());
+
+    // 登録の行を別の Tx が押さえている間、棚卸しは委譲の行を押さえずに待つ（登録 → 委譲の順。逆ならデッドロックする）。
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM workflow_registration WHERE tenant_id = $1 AND workflow_id = $2 FOR UPDATE",
+    )
+    .bind(&tenant)
+    .bind(workflow_id)
+    .execute(&mut *other)
+    .await
+    .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
+    assert!(failing.inventory(&tenant).await.is_err(), "登録の行で待つ");
+    let waiting = {
+        let (store, tenant) = (
+            DelegationStore::new(pool.clone(), fga.clone()),
+            tenant.clone(),
+        );
+        tokio::spawn(async move { store.inventory(&tenant).await })
+    };
+    wait_until_blocked_by(&pool, holder_pid).await;
+    let free = sqlx::query(
+        "SELECT 1 FROM workflow_delegation WHERE tenant_id = $1 AND workflow_id = $2 \
+         FOR UPDATE NOWAIT",
+    )
+    .bind(&tenant)
+    .bind(workflow_id)
+    .execute(&mut *other)
+    .await;
+    assert!(free.is_ok(), "{free:?}");
+    waiting.abort();
+    let _ = waiting.await;
+    other.rollback().await.unwrap();
+
+    assert_eq!(store.inventory(&tenant).await.unwrap(), vec![workflow_id]);
+    let admission = store
+        .check_run_start(&tenant, workflow_id, &scopes)
+        .await
+        .unwrap();
+    assert!(
+        matches!(admission, RunAdmission::DelegationInvalid(_)),
+        "{admission:?}"
+    );
+    assert_eq!(suspend_audits(&pool, &tenant, workflow_id).await.len(), 1);
+}
+
+/// `holder` の接続が持つロックを、ほかの接続が待ち始めるまで待つ。
+async fn wait_until_blocked_by(pool: &PgPool, holder: i32) {
+    for _ in 0..200 {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("登録の行のロックを待つ接続が現れない");
 }
 
 /// 台帳行の `object_ref` を他テナントの object へ書き換える（破損・改竄の再現）。

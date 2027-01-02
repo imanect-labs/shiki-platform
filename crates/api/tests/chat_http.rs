@@ -1242,6 +1242,125 @@ async fn chat_thread_rename_pin_delete_over_http() {
         .any(|t| t["id"] == tid.as_str()));
 }
 
+/// 会話の操作（評価の付け外し・図のボタンの実行先の決定）が、ルータを通して成功し、監査に残る。
+#[tokio::test]
+async fn chat_changes_are_audited_over_http() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let login = login(&sessions, "sid-chat-audit").await;
+    let who = (login.0.as_str(), login.1);
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let app = build_router(state);
+    let (_, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        who,
+        Some(serde_json::json!({"title": "t"})),
+    )
+    .await;
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let uri = format!("/threads/{tid}/messages");
+    let (st, posted) = send_json(
+        &app,
+        "POST",
+        &uri,
+        who,
+        Some(serde_json::json!({"text": "図を出して"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{posted}");
+    let mid = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let message = format!("/threads/{tid}/messages/{mid}");
+
+    // 評価の付け外し（付いていない評価の取り消しも成功するが、行は増えない）。
+    let feedback = format!("{message}/feedback");
+    let (st, _) = send_json(
+        &app,
+        "PUT",
+        &feedback,
+        who,
+        Some(serde_json::json!({"rating": "up"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    for _ in 0..2 {
+        let (st, _) = send_json(&app, "DELETE", &feedback, who, None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+    }
+
+    // 実行先の決まっていないボタンのある図を回答に置き、実行先を選ぶ。
+    let name = format!("audit-{}", &tid[..8]);
+    let ir = serde_json::json!({
+        "ir_version": 1, "name": name, "declared_scopes": [], "edges": [],
+        "triggers": [{ "kind": "interactive" }],
+        "input_schema": { "type": "object", "properties": { "amount": { "type": "integer" } } },
+        "nodes": [{ "id": "a", "type": "script.run", "params": {
+            "source": { "inline": "function main(i){ return { ok: true }; }" }, "input": { "$from": "input" }
+        }}],
+    });
+    let (st, saved) = send_json(
+        &app,
+        "POST",
+        "/workflows",
+        who,
+        Some(serde_json::json!({ "ir": ir })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{saved}");
+    let block = format!(
+        "app 申請\n金額 = number 必須 円 as amount\nbutton 申請する -> workflow 無い-{name}"
+    );
+    sqlx::query("UPDATE message SET content = $2 WHERE id = $1::uuid")
+        .bind(&mid)
+        .bind(serde_json::json!([{ "type": "text", "text": format!("```ui\n{block}\n```") }]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hash: String =
+        sqlx::query_scalar("SELECT left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 16)")
+            .bind(&block)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bind = serde_json::json!({ "action_id": format!("{hash}:a1"), "workflow_id": saved["id"] });
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &format!("{message}/ui-bindings"),
+        who,
+        Some(bind),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT action, metadata->>'op' FROM audit_log \
+         WHERE tenant_id = 'default' AND object_id = $1 AND decision = 'allow' ORDER BY id",
+    )
+    .bind(&tid)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let rows: Vec<(&str, Option<&str>)> = rows
+        .iter()
+        .map(|r| (r.0.as_str(), r.1.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("thread.create", None),
+            ("thread.post", None),
+            ("thread.feedback", Some("set")),
+            ("thread.feedback", Some("clear")),
+            ("thread.ui_action", None),
+        ]
+    );
+}
+
 /// カスタム指示（#900）: 本人の分の読み書き・上限超過の 400（画面へ出す `detail` 付き）・
 /// 未認証 401・CSRF 無しの書き込み拒否・chat 無効の 503。
 #[tokio::test]

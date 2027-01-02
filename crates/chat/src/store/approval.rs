@@ -98,6 +98,10 @@ impl ChatStore {
             .await
             .map_err(|e| map_db(&e))?;
             if decided.is_some() {
+                storage::audit_trail::mark_unchanged(
+                    AuditAction::AgentApprovalDecision,
+                    "もう判断が済んでいる",
+                );
                 return Ok(false);
             }
             return Err(ChatError::Invalid(

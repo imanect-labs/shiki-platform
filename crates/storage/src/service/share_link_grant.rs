@@ -96,6 +96,10 @@ impl StorageService {
                 .fetch_optional(&mut *tx)
                 .await?;
                 let Some(grole) = grole else {
+                    crate::audit_trail::mark_unchanged(
+                        AuditAction::NodeShareLinkGrantRevoke,
+                        "無いか取り消し済みの権限の取り消し",
+                    );
                     tx.rollback().await?;
                     return Ok(());
                 };

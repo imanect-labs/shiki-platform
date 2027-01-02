@@ -12,8 +12,33 @@
 use std::sync::Arc;
 
 use authz::{AuthContext, AuthzClient, Consistency, FgaObject, Namespace, Relation};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use storage::audit::{actor_ctx, record_on, AuditAction, AuditEntry, Chain, Decision};
 use uuid::Uuid;
+
+/// 自動停止の主体（監査の actor・人が止めたときは `workflow.disable` がその人で残る）。
+pub const SUSPEND_ACTOR: &str = "system:workflow-delegation";
+
+/// 自動で止めた理由（監査に残す種類）。
+#[derive(Debug, Clone, Copy)]
+enum SuspendReason {
+    /// 宣言したスコープに、同意していないものがある。
+    ScopeNotConsented,
+    /// 委譲の記録が壊れていて、確かめられない。
+    BrokenDelegation,
+    /// 委譲した人が、対象への権限を失った。
+    DelegatorLostAccess,
+}
+
+impl SuspendReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            SuspendReason::ScopeNotConsented => "scope_not_consented",
+            SuspendReason::BrokenDelegation => "broken_delegation",
+            SuspendReason::DelegatorLostAccess => "delegator_lost_access",
+        }
+    }
+}
 
 /// 委譲 1 件の付与要求（有効化者が選んだ (object, relation)）。
 #[derive(Debug, Clone)]
@@ -272,6 +297,7 @@ impl DelegationStore {
                 relation: g.relation.as_str(),
             })
             .collect();
+        lock_registration(tx, tenant, workflow_id).await?;
         let revoked = self
             .revoke_except_within(tx, tenant, workflow_id, &keep)
             .await?;
@@ -483,7 +509,8 @@ impl DelegationStore {
         }
         // 3. declared_scopes ⊆ consented_scopes。
         if let Some(missing) = declared_scopes.iter().find(|s| !consented.contains(s)) {
-            self.suspend(tenant_id, workflow_id).await?;
+            let reason = SuspendReason::ScopeNotConsented;
+            self.suspend(tenant_id, workflow_id, reason, None).await?;
             return Ok(RunAdmission::DelegationInvalid(format!(
                 "scope {missing} が未同意"
             )));
@@ -495,7 +522,9 @@ impl DelegationStore {
             let Some(obj) = FgaObject::from_qualified(&d.object_ref, tenant_id) else {
                 // 台帳が壊れている（形式崩れ・他テナントの object）＝委譲を検証できない
                 // → fail-closed で不許可（再同意要求）。
-                self.suspend(tenant_id, workflow_id).await?;
+                let reason = SuspendReason::BrokenDelegation;
+                self.suspend(tenant_id, workflow_id, reason, Some(&d.delegator))
+                    .await?;
                 return Ok(RunAdmission::DelegationInvalid(format!(
                     "委譲台帳の object_ref が不正形式またはテナント不一致: {}",
                     d.object_ref
@@ -510,7 +539,9 @@ impl DelegationStore {
                 .map_err(|e| DelegationError::Authz(e.to_string()))?;
             if !ok {
                 // 失権を検知 → 停止（次回実行は開始されず再同意要求）。
-                self.suspend(tenant_id, workflow_id).await?;
+                let reason = SuspendReason::DelegatorLostAccess;
+                self.suspend(tenant_id, workflow_id, reason, Some(&d.delegator))
+                    .await?;
                 return Ok(RunAdmission::DelegationInvalid(format!(
                     "委譲者 {} が {} on {} を失権",
                     d.delegator,
@@ -543,6 +574,7 @@ impl DelegationStore {
                 .await
                 .map_err(|e| DelegationError::Authz(e.to_string()))?;
             if !ok {
+                let reason = SuspendReason::DelegatorLostAccess;
                 // 失権: workflow プリンシパルの FGA タプルを撤去。
                 let wf_subject =
                     Namespace::for_tenant(tenant_id).workflow_principal(&d.workflow_id.to_string());
@@ -550,14 +582,19 @@ impl DelegationStore {
                 // 握り潰して revoke すると、live なままのタプルが以後の inventory から漏れ、
                 // fail-closed 撤去が破れる（P1）。撤去成功まで suspend だけは先に効かせる。
                 if let Err(e) = self.authz.delete_tuple(&wf_subject, relation, &obj).await {
-                    self.suspend(tenant_id, d.workflow_id).await?;
+                    self.suspend(tenant_id, d.workflow_id, reason, Some(&d.delegator))
+                        .await?;
                     tracing::warn!(error = %e, workflow = %d.workflow_id, "委譲タプル撤去に失敗（次回再試行）");
                     if !revoked_workflows.contains(&d.workflow_id) {
                         revoked_workflows.push(d.workflow_id);
                     }
                     continue;
                 }
-                // delegation 行を revoke・registration を suspend。
+                // delegation 行の revoke・registration の suspend・監査を 1 つの Tx で確定する。分けると、監査を書けなかった
+                // ときに revoke だけが残り、次の棚卸しの対象から外れて登録が有効なままになる。失敗したら行が
+                // 残るので、次の棚卸しがやり直す（タプルの撤去は、無くても成功する）。
+                let mut tx = self.db.begin().await.map_err(map_db)?;
+                lock_registration(&mut tx, tenant_id, d.workflow_id).await?;
                 sqlx::query(
                     "UPDATE workflow_delegation SET revoked_at = now() \
                      WHERE tenant_id = $1 AND workflow_id = $2 AND delegator = $3 \
@@ -568,10 +605,18 @@ impl DelegationStore {
                 .bind(&d.delegator)
                 .bind(&d.scope)
                 .bind(&d.object_ref)
-                .execute(&self.db)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_db)?;
-                self.suspend(tenant_id, d.workflow_id).await?;
+                suspend_on(
+                    &mut tx,
+                    tenant_id,
+                    d.workflow_id,
+                    reason,
+                    Some(&d.delegator),
+                )
+                .await?;
+                tx.commit().await.map_err(map_db)?;
                 if !revoked_workflows.contains(&d.workflow_id) {
                     revoked_workflows.push(d.workflow_id);
                 }
@@ -628,17 +673,18 @@ impl DelegationStore {
     }
 
     /// registration を `suspended_reconsent` にする（失権検知時）。
-    async fn suspend(&self, tenant_id: &str, workflow_id: Uuid) -> Result<(), DelegationError> {
-        sqlx::query(
-            "UPDATE workflow_registration SET status = 'suspended_reconsent', updated_at = now() \
-             WHERE tenant_id = $1 AND workflow_id = $2",
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .execute(&self.db)
-        .await
-        .map_err(map_db)?;
-        Ok(())
+    ///
+    /// 監査は、止めたときだけ同じ Tx で残す（もう止まっていれば何も変えず、残さない）。
+    async fn suspend(
+        &self,
+        tenant_id: &str,
+        workflow_id: Uuid,
+        reason: SuspendReason,
+        delegator: Option<&str>,
+    ) -> Result<(), DelegationError> {
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        suspend_on(&mut tx, tenant_id, workflow_id, reason, delegator).await?;
+        tx.commit().await.map_err(map_db)
     }
 
     async fn active_delegations(
@@ -670,6 +716,73 @@ impl DelegationStore {
         .await
         .map_err(map_db)
     }
+}
+
+/// 登録の行を先に押さえる（まだ無ければ何もしない）。
+///
+/// 登録と委譲の両方を変える Tx は、どれも**登録 → 委譲**の順にロックする（「権限も取り消す」・ワークフローの削除の
+/// 後始末と同じ順）。逆にすると、棚卸しと手動の取り消しが重なったときにデッドロックする。
+async fn lock_registration(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    workflow_id: Uuid,
+) -> Result<(), DelegationError> {
+    // org-sql: allow((tenant_id, workflow_id) が主キーの 1 行を押さえるだけで、値は読まない)
+    sqlx::query(
+        "SELECT 1 FROM workflow_registration \
+         WHERE tenant_id = $1 AND workflow_id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(workflow_id)
+    .execute(conn)
+    .await
+    .map_err(map_db)?;
+    Ok(())
+}
+
+/// [`DelegationStore::suspend`] の本体（呼び出し側の Tx で止めて、監査も残す）。
+async fn suspend_on(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    workflow_id: Uuid,
+    reason: SuspendReason,
+    delegator: Option<&str>,
+) -> Result<(), DelegationError> {
+    // org-sql: allow(主体のいない自動停止。(tenant_id, workflow_id) が主キーで、行の org を監査に使う)
+    let stopped: Option<(String, Option<i64>)> = sqlx::query_as(
+        "UPDATE workflow_registration SET status = 'suspended_reconsent', updated_at = now() \
+         WHERE tenant_id = $1 AND workflow_id = $2 AND status <> 'suspended_reconsent' \
+         RETURNING org, enabled_version",
+    )
+    .bind(tenant_id)
+    .bind(workflow_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_db)?;
+    let Some((org, version)) = stopped else {
+        return Ok(());
+    };
+    let map_audit = |e: storage::StorageError| DelegationError::Internal(format!("audit: {e}"));
+    let ctx = actor_ctx(tenant_id, &org, SUSPEND_ACTOR).map_err(map_audit)?;
+    record_on(
+        conn,
+        &ctx,
+        AuditEntry {
+            action: AuditAction::WorkflowSuspend,
+            object_type: "workflow",
+            object_id: &workflow_id.to_string(),
+            decision: Decision::Allow,
+            trace_id: None,
+            metadata: serde_json::json!({
+                "reason": reason.as_str(),
+                "delegator": delegator,
+                "version": version,
+            }),
+        },
+        Chain::Yes,
+    )
+    .await
+    .map_err(map_audit)
 }
 
 /// 取り消した委譲 1 件（「権限も取り消す」の結果・監査に残す）。

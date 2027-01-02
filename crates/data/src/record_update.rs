@@ -94,6 +94,10 @@ impl DataStore {
             .await?;
         if out.record_int.is_none() {
             // 変更なし（リビジョン・outbox を作らない）。
+            storage::audit_trail::mark_unchanged(
+                storage::audit::AuditAction::DataRecordUpdate,
+                "値が変わらない更新",
+            );
             tx.rollback().await.map_err(map_db)?;
         } else {
             tx.commit().await.map_err(map_db)?;

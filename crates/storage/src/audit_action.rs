@@ -169,6 +169,7 @@ audit_actions! {
     BugReportSent = "bug_report.sent", "不具合報告の配送完了", Chat;
     BugReportFailed = "bug_report.failed", "不具合報告の配送停止", Chat;
     BugReportReconcile = "bug_report.reconcile", "不具合報告の配送を照合", Chat;
+    BugReportRetentionPurge = "bug_report.retention.purge", "保持期間を過ぎた不具合報告の本文を削除", System;
     BugReportRead = "bug_report.read", "不具合報告を参照", Chat;
 
     AgentApprovalDecide = "agent.approval.decide", "承認の判断（権限確認）", Agent;
@@ -182,6 +183,8 @@ audit_actions! {
     AppInstallSignature = "app.install.signature", "アプリの署名を検証", App;
     AppRegistryPublish = "app.registry.publish", "アプリをレジストリに公開", App;
     AppTableRolesUpdate = "app.table_roles.update", "アプリのテーブルを使える部署・グループを変更", App;
+    AppTrustedKeyAdd = "app.trusted_key.add", "署名を信じる鍵を登録", Admin;
+    AppTrustedKeyRevoke = "app.trusted_key.revoke", "署名を信じる鍵を失効", Admin;
     AppUninstall = "app.uninstall", "アプリをアンインストール", App;
     AppYank = "app.yank", "アプリの公開を取り下げ", App;
     ArtifactAccessCheck = "artifact.access_check", "使う人の権限を確かめる", Share;
@@ -269,6 +272,8 @@ audit_actions! {
     MeChatgptConnect = "me.chatgpt.connect", "ChatGPT プランを連携", Chat;
     MeChatgptDisconnect = "me.chatgpt.disconnect", "ChatGPT プランの連携を解除", Chat;
     MeCustomInstructionsUpdate = "me.custom_instructions.update", "カスタム指示を変更", Chat;
+    MeSessionSignOut = "me.session.sign_out", "セッションからログアウト", System;
+    MeSessionSignOutOthers = "me.session.sign_out_others", "ほかの全セッションからログアウト", System;
     MePreferencesUpdate = "me.preferences.update", "ユーザー設定を変更", Chat;
     MiniappResolve = "miniapp.resolve", "ミニアプリを開く", App;
     NodeBreadcrumbRead = "node.breadcrumb.read", "フォルダの階層を参照", Folder;
@@ -373,6 +378,11 @@ audit_actions! {
     WorkflowDelegationRevoke = "workflow.delegation.revoke", "ワークフローの権限を取り消す", Workflow;
     WorkflowDisable = "workflow.disable", "ワークフローを無効化", Workflow;
     WorkflowEnable = "workflow.enable", "ワークフローを有効化", Workflow;
+    WorkflowRetentionPurge = "workflow.retention.purge", "保持期間を過ぎた実行履歴を削除", System;
+    WorkflowRunCancel = "workflow.run.cancel", "ワークフローの実行を取り消し", Workflow;
+    WorkflowRunResume = "workflow.run.resume", "失敗した所から実行を再開", Workflow;
+    WorkflowRunStart = "workflow.run.start", "ワークフローの実行を開始", Workflow;
+    WorkflowSuspend = "workflow.suspend", "ワークフローの自動実行を自動で停止", Workflow;
     WorkflowTriggerSuppressed = "workflow.trigger.suppressed", "イベントトリガの発火を抑止", Workflow;
     WorkflowTryRun = "workflow.try_run", "AI がワークフローを試運転", Workflow;
     WorkflowWebhookDelete = "workflow.webhook.delete", "Webhook の受け口を削除", Workflow;

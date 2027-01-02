@@ -685,6 +685,68 @@ async fn trash_list_shows_retention_deadline() {
     );
 }
 
+/// ドライブの変更系の操作が、成功したら監査に 1 行残る。ルータは、残らなければ 500 にする（監査の対応表）。
+///
+/// 共有の付け外しは別のタスクで監査を書き、2 回目の失効は何も変えない。どちらも 500 にならないことを見る。
+#[tokio::test]
+async fn drive_changes_are_audited_over_http() {
+    let Some(env) = setup().await else { return };
+    let folder = {
+        let ctx = env.ctx("alice");
+        let node = env.storage.create_folder(&ctx, None, "共有", None).await;
+        node.expect("フォルダ").id
+    };
+    let file = env.write("alice", Some(folder), "a.txt").await;
+    let call = |method: &'static str, path: String, body: Value| {
+        let env = &env;
+        async move {
+            let req = env.req(method, "alice", &path, Some(&body), true);
+            let (status, body) = env.send(req).await;
+            assert!(status.is_success(), "{method} {path}: {status} {body}");
+            body
+        }
+    };
+    let share = json!({ "target": { "type": "user", "id": "bob" }, "role": "viewer" });
+    call("PUT", format!("/nodes/{folder}/shares"), share.clone()).await;
+    call("DELETE", format!("/nodes/{folder}/shares"), share).await;
+    let link = json!({ "audience": "organization", "role": "viewer" });
+    let link = call("POST", format!("/nodes/{file}/share-links"), link).await;
+    let link = format!("/share-links/{}", link["link_id"].as_str().unwrap());
+    call("PATCH", link.clone(), json!({ "expires_at": null })).await;
+    for _ in 0..2 {
+        call("DELETE", link.clone(), json!({})).await;
+    }
+    for (kind, id) in [("files", file), ("folders", folder)] {
+        call("DELETE", format!("/{kind}/{id}"), json!({})).await;
+        call("POST", format!("/{kind}/{id}/restore"), json!({})).await;
+    }
+
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_log WHERE tenant_id = $1 AND org = $2 AND decision = 'allow' \
+           AND (action LIKE 'node.%share%' OR action ~ '^(file|folder)[.](delete|restore)$') \
+         ORDER BY id",
+    )
+    .bind(&env.tenant)
+    .bind(&env.org)
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "node.share",
+            "node.unshare",
+            "node.share_link.create",
+            "node.share_link.extend",
+            "node.share_link.revoke",
+            "file.delete",
+            "file.restore",
+            "folder.delete",
+            "folder.restore",
+        ]
+    );
+}
+
 /// 運用者の口のハンドラ: 範囲・省略・桁溢れは 400 で値を変えない、`null` で止める、無いテナントは 404。
 /// 変更は provisioner を記録者として監査に残る。
 #[tokio::test]

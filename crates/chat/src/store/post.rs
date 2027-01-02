@@ -12,6 +12,7 @@ use serde_json::json;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use super::audit_log::record_done;
 use super::runs::{map_db, CHAT_GENERATION_QUEUE};
 use crate::model::{Attachment, ContentBlock, RunModel, SkillPin};
 
@@ -95,7 +96,7 @@ impl ChatStore {
     ///
     /// `edit_of` が無ければ表示中の枝の葉に続ける。あれば編集元と同じ親に新しい発話を置く
     /// （編集元とその続きは消さずに別の枝として残る）。どちらでも新しい応答が表示中の枝になる。
-    #[allow(clippy::too_many_arguments)] // 発話の全構成要素（呼び出し元は api 1 箇所）。
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 発話の全構成要素（呼び出し元は api 1 箇所）。
     pub async fn post_message_on_branch(
         &self,
         ctx: &AuthContext,
@@ -263,6 +264,20 @@ impl ChatStore {
         .await
         .map_err(|e| ChatError::Internal(format!("enqueue: {e}")))?;
 
+        let ids = json!({
+            "user_message_id": user_id,
+            "assistant_message_id": asst_id,
+            "run_id": run_id,
+        });
+        record_done(
+            &mut tx,
+            ctx,
+            AuditAction::ThreadPost,
+            thread_id,
+            ids,
+            trace_id,
+        )
+        .await?;
         tx.commit().await.map_err(map_db)?;
         Ok(PostResult {
             run_id,

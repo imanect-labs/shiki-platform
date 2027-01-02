@@ -11,11 +11,12 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use storage::audit::{AuditAction, AuditEntry, Decision};
 use utoipa::ToSchema;
 
 use crate::{
     error::ApiError,
-    extract::{AuthContextExt, SessionAccessToken},
+    extract::{AuthContextExt, DeadlineExt, SessionAccessToken, TraceIdExt},
     keycloak_account::{KcCredentialContainer, KcDevice, KeycloakAccount, KeycloakAccountError},
     state::AppState,
 };
@@ -149,12 +150,18 @@ pub async fn list_sessions(
 pub async fn sign_out_other_sessions(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
+    deadline: DeadlineExt,
     SessionAccessToken(token): SessionAccessToken,
 ) -> Result<StatusCode, ApiError> {
     KeycloakAccount::new(&state.http, &state.config.auth, &token)
         .delete_other_sessions()
         .await
         .map_err(account_error)?;
+    let user = ctx.principal().id.as_str();
+    let action = AuditAction::MeSessionSignOutOthers;
+    let limit = deadline.wait_up_to(SIGN_OUT_AUDIT_LIMIT);
+    record_sign_out(&state, &ctx, action, "user", user, trace.as_deref(), limit).await;
     tracing::info!(user = %ctx.principal().id, "他の全セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -176,6 +183,8 @@ pub async fn sign_out_other_sessions(
 pub async fn sign_out_session(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
+    deadline: DeadlineExt,
     SessionAccessToken(token): SessionAccessToken,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -187,8 +196,49 @@ pub async fn sign_out_session(
         .delete_session(&id)
         .await
         .map_err(account_error)?;
+    let action = AuditAction::MeSessionSignOut;
+    let limit = deadline.wait_up_to(SIGN_OUT_AUDIT_LIMIT);
+    record_sign_out(
+        &state,
+        &ctx,
+        action,
+        "session",
+        &id,
+        trace.as_deref(),
+        limit,
+    )
+    .await;
     tracing::info!(user = %ctx.principal().id, session = %id, "セッションをログアウト");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// ログアウトの監査を待つ上限。リクエストの期限が近ければ、さらに短くする。過ぎたら記録の漏れとして報告する。
+const SIGN_OUT_AUDIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// ログアウトさせたことを監査に残す。セッションは Keycloak にあり同じ Tx に乗らないので、成功を見届けてから書く。
+///
+/// 書けなくてもログアウトは済んでいるので、応答は変えない（失敗にすると、画面は切れたセッションを残し、やり直しは 404 に
+/// なる）。許可の行が無いことは、ルータの検査（`server::audit_check`）が記録の漏れとして報告する。
+async fn record_sign_out(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    action: AuditAction,
+    object_type: &str,
+    object_id: &str,
+    trace_id: Option<&str>,
+    limit: std::time::Duration,
+) {
+    let entry = AuditEntry {
+        action,
+        object_type,
+        object_id,
+        decision: Decision::Allow,
+        trace_id,
+        metadata: serde_json::json!({}),
+    };
+    if let Err(e) = state.audit.record_chained_within(ctx, entry, limit).await {
+        tracing::error!(error = %e, "ログアウトの監査を書けない");
+    }
 }
 
 /// Account API の失敗を API エラーへ写す。本文はログにだけ残す。

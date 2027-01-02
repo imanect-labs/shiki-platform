@@ -695,7 +695,12 @@ async fn failures_are_classified_and_cleared_by_resume() {
 
     // 再開すると run は実行中に戻り、古い理由は残らない。
     let resumed = store
-        .resume_failed(&tenant, workflow_id, conflict)
+        .resume_failed(
+            &storage::audit::actor_ctx(&tenant, "acme", "alice").unwrap(),
+            workflow_id,
+            conflict,
+            None,
+        )
         .await
         .unwrap();
     assert!(

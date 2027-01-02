@@ -1048,6 +1048,17 @@ PK `(tenant_id, workflow_id, delegator, scope, object_ref)`）。実装の詳細
 
 run 作成時に `run_id・trigger_kind・principal・delegator` を audit_log へ記録する（Task 10.4）。委譲の付与・失効も `workflow_delegation` の更新と同時に監査へ残す。
 
+| 操作 | 監査 | 記録者 | チェーン |
+| --- | --- | --- | --- |
+| run の作成（手動・やり直し・子・schedule・event） | `workflow.run.start` | 実行主体 | つながない |
+| 取り消しの受付 | `workflow.run.cancel` | 操作した人 | つなぐ |
+| 失敗した step からの再開 | `workflow.run.resume` | 操作した人 | つなぐ |
+| 委譲が無効なことによる自動停止（`suspended_reconsent`） | `workflow.suspend` | `system:workflow-delegation` | つなぐ |
+| 保持期間の掃除（§12.2） | `workflow.retention.purge` | `system:workflow-retention` | つなぐ |
+
+- どれも状態を変える Tx の中で書く。状態が変わらなかったとき（終わった run の取り消し・見送った起動など）は書かない。入力ときっかけの内容は載せない。
+- run の作成は、自動実行の数が多く、組織ごとのロックで起動を待たせないためにチェーンにつながない。チェーンの検証（`GET /org-audit/verify`）が確かめるのは連結した行だけで、run の作成の行の書き換えや削除は検知できない（会話の発言・中止・評価・ボタンの実行先の決定も同じ）。
+
 ### 6.8 構造化データ（data）の実行主体（Task 15.7）
 
 data の行述語（`row_policy`）・フィールドマスクは**ユーザーの属性**（本人 id・ロール・個別共有）で評価する。
@@ -1776,6 +1787,7 @@ queue 滞留・step 実行時間・リトライ率・リース失効率・スケ
 - **GC は `workflow.enabled` から独立して起動する**（#448）。保持期間はプライバシー/コンプライアンス側の義務であり、「新規 run を受け付けるか」とは別の責務である。ワークフローランタイム（`spawn_workflow_runtime`）の中に置くと、過去にワークフローを使っていたデプロイが機能を無効化した瞬間に保持義務まで止まり、既存履歴が期限を過ぎても永久に残る。配線は `wiring::wire_workflow` の enabled ゲートの**手前**。
 - **テナント横断の削除は公開しない**。`RunStore` の公開入口は対象テナントが引数に現れる `purge_tenant_history` だけで、横断版は `pub(crate)`（`HistoryGcWorker` 専用）。保守ジョブに `AuthContext` は載らない（実行主体が存在しない）ので、境界は可視性で担保する。
 - **削除は必ずバッチ**（run は 50 件・journal は 2000 行ごとにコミット。run は CASCADE で子行が桁で増えるので小さく取る）。数百万行を 1 TX で消すと長時間のロックと巨大な WAL で本番が止まる。途中失敗しても消えた分は確定済みで、次回が続きから再開する（冪等）。
+- **監査はテナントごとに 1 行**（`workflow.retention.purge`・種類ごとの件数と、保持日数ごとの内訳）。バッチごとにコミットするので、件数は削除と同じ Tx で `workflow_gc_unaudited` に控え（消したときの組織と保持日数ごと）、最後に監査を書く Tx で消す。監査の前に止まっても、設定が変わっても、テナントを撤去しても、次の回が控えを拾い、消したときの条件で残す（`by_retention_days`）。
 - **走査はテナント単位**（`workflow_run (tenant_id, finished_at)` の partial index）。全テナントを 1 クエリで舐めると、保持期間が最短のテナントに引きずられて長期保持テナントの履歴まで毎日走査する。
 - **候補は `FOR UPDATE SKIP LOCKED` で固定する**。ロックしないと、候補を読んでから DELETE するまでの間に `resume_failed` が同じ run を再開でき、再開済みの run を消してしまう。
 - **`effect_journal` は「期限切れ かつ 所有 run が消えている」ものだけ消す**。保持期間は run の生存期間より短く設定できるため、`created_at` だけで消すと実行中 run の副作用記録が先に消え、再開時に二重実行される（PIT-31）。

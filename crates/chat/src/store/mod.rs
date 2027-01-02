@@ -9,6 +9,7 @@
 
 mod answer_images;
 mod approval;
+mod audit_log;
 mod autonomous;
 mod branches;
 mod compaction;
