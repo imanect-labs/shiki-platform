@@ -28,7 +28,9 @@ use authz::{AuthContext, Principal};
 use rag::embedding::{EmbedInput, EmbedResponse, EmbeddingProvider};
 use rag::pipeline::{consumer, relay, PipelineDeps, RAG_INGEST_QUEUE};
 use rag::types::{BlockType, ParsedBlock, ParsedDocument};
-use rag::vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};
+use rag::vector_store::{
+    ChunkPoint, IndexedChunk, PreFilter, ScoredChunk, VectorSearch, VectorStore,
+};
 /// フェイク ObjectStore が返す本体と、その sha256（取り込みは本体の sha256・大きさを blob の行と突き合わせる）。
 const FAKE_TEXT: &str = "四半期の報告。";
 const FAKE_TEXT_SHA256: &str = "ba34f643186c69b33318704175e9fe2daf13097209f7e80e16704c422fa68cb4";
@@ -250,6 +252,38 @@ impl VectorStore for FakeVectorStore {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(query.limit);
         Ok(hits)
+    }
+    async fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError> {
+        let mut out: Vec<IndexedChunk> = self
+            .points
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, p)| t == ctx.tenant_id() && after.is_none_or(|a| p.chunk_id > a))
+            .map(|(_, p)| IndexedChunk {
+                chunk_id: p.chunk_id,
+                node_id: p.node_id,
+                version: p.version,
+            })
+            .collect();
+        out.sort_by_key(|c| c.chunk_id);
+        out.truncate(limit);
+        Ok(out)
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, RagError> {
+        let tenants: std::collections::BTreeSet<String> = self
+            .points
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect();
+        Ok(tenants.into_iter().collect())
     }
     async fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError> {
         self.points.lock().unwrap().retain(|(t, _)| t != tenant_id);

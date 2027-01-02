@@ -21,7 +21,9 @@ use shiki_http_trace::TracedSend;
 use uuid::Uuid;
 
 use crate::error::RagError;
-use crate::vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};
+use crate::vector_store::{
+    ChunkPoint, IndexedChunk, PreFilter, ScoredChunk, VectorSearch, VectorStore,
+};
 
 /// 検索・書込に使う alias（正本設計 §4.3 の `rag_chunks_active`）。
 pub const ACTIVE_ALIAS: &str = "rag_chunks_active";
@@ -32,6 +34,9 @@ pub const ACTIVE_ALIAS: &str = "rag_chunks_active";
 /// おおよそ数 MB に収まる大きさにしてある。これ以上大きくしても往復が減るだけで、
 /// 中間表現のメモリと Qdrant 側の 1 リクエスト処理時間が伸びる。
 const UPSERT_BATCH_POINTS: usize = 256;
+
+/// テナントの一覧を 1 回で取る上限。届いたら一覧が切れているおそれがあるのでエラーにする。
+const MAX_LISTED_TENANTS: usize = 100_000;
 
 pub struct QdrantVectorStore {
     http: reqwest::Client,
@@ -106,6 +111,14 @@ impl QdrantVectorStore {
 
     fn post(&self, url: String) -> reqwest::RequestBuilder {
         self.request(reqwest::Method::POST, url)
+    }
+
+    async fn put_points(&self, body: &Value) -> Result<reqwest::Response, RagError> {
+        Ok(self
+            .put(self.url(&format!("/collections/{ACTIVE_ALIAS}/points?wait=true")))
+            .json(body)
+            .send_traced()
+            .await?)
     }
 
     /// 非 2xx を [`RagError::Vector`] に写す。
@@ -251,11 +264,15 @@ impl VectorStore for QdrantVectorStore {
                     })
                 })
                 .collect();
-            let resp = self
-                .put(self.url(&format!("/collections/{ACTIVE_ALIAS}/points?wait=true")))
-                .json(&json!({"points": body_points}))
-                .send_traced()
-                .await?;
+            let body = json!({"points": body_points});
+            let mut resp = self.put_points(&body).await?;
+            // 準備した後に collection が消えた（稼働中に索引を空にした・復旧した）。準備済みの印を下ろして
+            // 作り直す。印を残すと、再起動するまで全ての取り込みが 404 で失敗し続ける。
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                self.ready.store(false, Ordering::Release);
+                self.ensure_ready(points[0].vector.len()).await?;
+                resp = self.put_points(&body).await?;
+            }
             Self::ensure_ok(resp).await?;
         }
         Ok(())
@@ -371,6 +388,79 @@ impl VectorStore for QdrantVectorStore {
             });
         }
         Ok(out)
+    }
+
+    async fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError> {
+        // scroll は ID の昇順で、`offset` はその ID を**含む**。1 件多く取って先頭の `after` を除く。
+        let mut body = json!({
+            "limit": limit.max(1) + 1,
+            "filter": Self::build_filter(ctx, &PreFilter::TenantOnly, &[], &[]),
+            "with_payload": ["node_id", "version"],
+            "with_vector": false,
+        });
+        if let Some(after) = after {
+            body["offset"] = json!(after.to_string());
+        }
+        let resp = self
+            .post(self.url(&format!("/collections/{ACTIVE_ALIAS}/points/scroll")))
+            .json(&body)
+            .send_traced()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let body = Self::ensure_ok(resp).await?;
+        let points = body["result"]["points"]
+            .as_array()
+            .ok_or_else(|| RagError::Vector("qdrant 応答に points がありません".into()))?;
+        let mut out = Vec::with_capacity(points.len());
+        for p in points {
+            let uuid = |v: &Value| v.as_str().and_then(|s| Uuid::parse_str(s).ok());
+            let (Some(chunk_id), Some(node_id), Some(version)) = (
+                uuid(&p["id"]),
+                uuid(&p["payload"]["node_id"]),
+                p["payload"]["version"].as_i64(),
+            ) else {
+                return Err(RagError::Vector("qdrant 応答の point が不正です".into()));
+            };
+            if after.is_none_or(|a| chunk_id > a) {
+                out.push(IndexedChunk {
+                    chunk_id,
+                    node_id,
+                    version,
+                });
+            }
+        }
+        out.truncate(limit.max(1));
+        Ok(out)
+    }
+
+    async fn list_tenants(&self) -> Result<Vec<String>, RagError> {
+        // facet は payload index（`tenant_id` は keyword）だけを読む。
+        let resp = self
+            .post(self.url(&format!("/collections/{ACTIVE_ALIAS}/facet")))
+            .json(&json!({"key": "tenant_id", "limit": MAX_LISTED_TENANTS, "exact": true}))
+            .send_traced()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let body = Self::ensure_ok(resp).await?;
+        let hits = body["result"]["hits"]
+            .as_array()
+            .ok_or_else(|| RagError::Vector("qdrant 応答に hits がありません".into()))?;
+        if hits.len() >= MAX_LISTED_TENANTS {
+            return Err(RagError::Vector("テナントの一覧が上限に届きました".into()));
+        }
+        Ok(hits
+            .iter()
+            .filter_map(|h| h["value"].as_str().map(str::to_string))
+            .collect())
     }
 
     async fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError> {

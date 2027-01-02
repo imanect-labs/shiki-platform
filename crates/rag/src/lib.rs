@@ -82,6 +82,8 @@ pub use search_types::{
     SearchResponse, SearchResult, SearchScope, StageTimings,
 };
 pub use vector_qdrant::QdrantVectorStore;
-pub use vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};
+pub use vector_store::{
+    ChunkPoint, IndexedChunk, PreFilter, ScoredChunk, VectorSearch, VectorStore,
+};
 
 pub mod help;

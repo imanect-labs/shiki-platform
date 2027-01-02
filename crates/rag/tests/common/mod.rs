@@ -24,7 +24,9 @@ use authz::{
 };
 use rag::embedding::{EmbedInput, EmbedResponse, EmbeddingProvider};
 use rag::rerank::{RerankPassage, RerankScore, Reranker};
-use rag::vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};
+use rag::vector_store::{
+    ChunkPoint, IndexedChunk, PreFilter, ScoredChunk, VectorSearch, VectorStore,
+};
 use rag::RagError;
 use storage::{ObjectStore, ObjectStoreError};
 use uuid::Uuid;
@@ -205,6 +207,38 @@ impl VectorStore for FakeVectorStore {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(query.limit);
         Ok(hits)
+    }
+    async fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError> {
+        let mut out: Vec<IndexedChunk> = self
+            .points
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, p)| t == ctx.tenant_id() && after.is_none_or(|a| p.chunk_id > a))
+            .map(|(_, p)| IndexedChunk {
+                chunk_id: p.chunk_id,
+                node_id: p.node_id,
+                version: p.version,
+            })
+            .collect();
+        out.sort_by_key(|c| c.chunk_id);
+        out.truncate(limit);
+        Ok(out)
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, RagError> {
+        let tenants: std::collections::BTreeSet<String> = self
+            .points
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect();
+        Ok(tenants.into_iter().collect())
     }
     async fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError> {
         self.points.lock().unwrap().retain(|(t, _)| t != tenant_id);

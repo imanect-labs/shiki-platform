@@ -2204,6 +2204,17 @@ impl rag::vector_store::VectorStore for EmptyVectors {
     ) -> Result<Vec<rag::vector_store::ScoredChunk>, rag::RagError> {
         Ok(vec![])
     }
+    async fn list_chunks(
+        &self,
+        _ctx: &authz::AuthContext,
+        _after: Option<uuid::Uuid>,
+        _limit: usize,
+    ) -> Result<Vec<rag::IndexedChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    async fn list_tenants(&self) -> Result<Vec<String>, rag::RagError> {
+        Ok(vec![])
+    }
     async fn purge_tenant(&self, _t: &str) -> Result<(), rag::RagError> {
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! パイプラインの常駐ループの失敗を、一時的な失敗と続く障害に分けてログに出す。
 //!
-//! relay・consumer・まとめての取り込みのループは、失敗しても次の周期でやり直す（Tx はロールバックされ、
+//! relay・consumer・まとめての取り込み・索引の作り直しのループは、失敗しても次の周期でやり直す（Tx はロールバックされ、
 //! outbox・ジョブは未処理のまま残る）。DB 接続の一瞬の途切れのような一時的な失敗が 1 回起きただけで
 //! ERROR を出すと、運用の障害通知に載ってしまう。そこで一時的な失敗は WARN に留め、次のどちらかで ERROR にする。
 //!
@@ -33,7 +33,7 @@ pub(super) enum Severity {
     Error,
 }
 
-/// パイプラインの 3 つのループの失敗の数え方。
+/// パイプラインの 4 つのループの失敗の数え方。
 ///
 /// プロセスに 1 つ持ち、リーダーの交代（[`super::run_as_leader`] のやり直し）をまたいで使う。
 /// ループごとに数えるのは、ERROR の文言（障害通知の名寄せ）をループごとに分けるため。
@@ -42,6 +42,7 @@ pub(super) struct LoopStreaks {
     pub(super) relay: FailureStreak,
     pub(super) consume: FailureStreak,
     pub(super) backfill: FailureStreak,
+    pub(super) index_run: FailureStreak,
 }
 
 impl LoopStreaks {
@@ -58,6 +59,10 @@ impl LoopStreaks {
             backfill: FailureStreak::new(
                 "取り込みのまとめての取り込みに失敗（次周期で再試行）",
                 "取り込みのまとめての取り込みに失敗（一時的な失敗とみて次周期で再試行）",
+            ),
+            index_run: FailureStreak::new(
+                "索引の作り直しに失敗（次周期で再試行）",
+                "索引の作り直しに失敗（一時的な失敗とみて次周期で再試行）",
             ),
         }
     }

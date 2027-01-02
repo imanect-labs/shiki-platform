@@ -10,7 +10,11 @@
 //! shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]
 //! shiki-admin resync-direct-shares
 //! shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]
+//! shiki-admin search-index (rebuild [--execute] [--failed]|verify|status|cancel) (--all | --tenant <t>)
 //! ```
+//!
+//! `search-index`: 検索の索引を残っている本文から作り直す・Postgres と突き合わせる（稼働中に実行する・
+//! `shiki_admin/search_index.rs`）。
 //!
 //! `data-table-shape`: 構造化データのテーブルの形（行数・型・種類数・頻度の形・値なし率・作成順との相関・
 //! リンクのファンアウト）を**値を含まない数値**の JSON で出す（Task 15.12・query-optimizer.md §9.3・
@@ -74,6 +78,8 @@ mod direct_shares;
 mod keys;
 #[path = "shiki_admin/org_groups.rs"]
 mod org_groups;
+#[path = "shiki_admin/search_index.rs"]
+mod search_index;
 #[path = "shiki_admin/secrets_reencrypt.rs"]
 mod secrets_reencrypt;
 #[path = "shiki_admin/trash_retention.rs"]
@@ -100,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
         Some("data-table-shape") => data_shape::run(&args[1..]).await,
         Some("resync-direct-shares") => direct_shares::run(&args[1..]).await,
         Some("migrate-org-groups") => org_groups::run(&args[1..]).await,
+        Some("search-index") => search_index::run(&args[1..]).await,
         _ => {
             eprintln!(
                 "usage: shiki-admin retenant (--legacy | --from <tenant>) --to <tenant> [--actor <id>] [--execute]\n       \
@@ -110,7 +117,8 @@ async fn main() -> anyhow::Result<()> {
                  shiki-admin workflow-conditions [--tenant <t>] [--all-versions] [--batch <n>]\n       \
                  shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]\n       \
                  shiki-admin resync-direct-shares\n       \
-                 shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]"
+                 shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]\n       \
+                 shiki-admin search-index (rebuild [--execute] [--failed]|verify|status|cancel) (--all | --tenant <t>)"
             );
             bail!("不明なサブコマンド");
         }

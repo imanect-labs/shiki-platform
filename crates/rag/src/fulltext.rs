@@ -13,7 +13,7 @@ use authz::AuthContext;
 use uuid::Uuid;
 
 use crate::error::RagError;
-use crate::vector_store::{PreFilter, ScoredChunk};
+use crate::vector_store::{IndexedChunk, PreFilter, ScoredChunk};
 
 /// 全文索引へ入れる 1 チャンク分のドキュメント。
 pub struct FulltextDoc<'a> {
@@ -53,6 +53,21 @@ pub trait FulltextIndex: Send + Sync {
         scope_tags: &[String],
         exclude: &[Uuid],
     ) -> Result<Vec<ScoredChunk>, RagError>;
+
+    /// 索引に入っているチャンクを、`chunk_id` の昇順で `after` の次から返す（Postgres との突き合わせ用）。
+    ///
+    /// `tenant_id = ctx.tenant_id` は検索と同じく実装が無条件に掛ける。**空が返ったら終わり**
+    /// （件数が `limit` より少ないことを終わりの合図にしない）。索引が無ければ空を返す。
+    /// 同じ `chunk_id` の文書が 2 つ入っていれば 2 件返す（そのときだけ `limit` を超える）。
+    fn list_chunks(
+        &self,
+        ctx: &AuthContext,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, RagError>;
+
+    /// 索引を持つテナントの一覧（運用の突き合わせ専用・利用者の要求からは呼ばない）。
+    fn list_tenants(&self) -> Result<Vec<String>, RagError>;
 
     /// テナント消去（SAAS.2）: 当該テナントの index を破棄する。
     fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError>;
