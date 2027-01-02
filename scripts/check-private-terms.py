@@ -175,32 +175,50 @@ class Scanner:
 
 # ---------------------------------------------------------------- git
 
+def filter_drivers(cwd):
+    """フィルターの設定の名前。変更の有無を見るときに、サブモジュールの設定のフィルターも動くので、それも含める。"""
+    def run(*args):
+        p = subprocess.run(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
+        return p.stdout.decode("utf-8", "surrogateescape")
+
+    found = {k.rpartition(".")[0] for k in run("config", "-z", "--name-only", "--get-regexp", r"^filter\.").split("\0") if k.count(".") > 1}
+    top = run("rev-parse", "--show-toplevel").rstrip("\n")
+    for entry in run("ls-files", "-z", "-s", "--full-name", ":/").split("\0") if top else ():
+        path = os.path.join(top, entry.partition("\t")[2])
+        if entry.startswith("160000 ") and os.path.exists(os.path.join(path, ".git")):
+            found |= filter_drivers(path)
+    return found
+
+
 @functools.lru_cache(maxsize=None)
 def without_filters(cwd):
     """clean フィルター（設定した外のコマンド）を空にする指定。中身は、変換する前のまま調べる。"""
-    p = subprocess.run(["git", "config", "-z", "--name-only", "--get-regexp", r"^filter\."], cwd=cwd,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
-    drivers = {k.rpartition(".")[0] for k in p.stdout.decode("utf-8", "surrogateescape").split("\0") if k.count(".") > 1}
+    drivers = filter_drivers(cwd)
     if any("=" in d for d in drivers):
         raise CheckError("clean フィルターの設定を読み取れない")
     return [a for d in sorted(drivers) for a in ("-c", f"{d}.clean=", "-c", f"{d}.process=", "-c", f"{d}.required=false")]
 
 
 # 調べるだけで、リポジトリのフックを動かさない。
-QUIET_GIT = ["-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+QUIET_GIT = ["-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             "-c", "log.showSignature=false"]
 
 
-def git(args, cwd=None, check=True, env=None, stdin=b"", raw=False):
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", **(env or {}))
+def git(args, cwd=None, check=True, env=None, stdin=b"", raw=False, passed=(0,)):
+    # フックは承認の前に走るので、部分クローンに足りない中身も取り寄せない（古い Git は前者を知らないので、接続も禁じる）。
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", LC_ALL="C", **(env or {}))
     try:
         quiet = QUIET_GIT + (without_filters(cwd) if args[0] in ("add", "diff", "rm") else [])
         p = subprocess.run(["git", *quiet, *args], cwd=cwd, env=env,
                            input=stdin, capture_output=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない、または時間がかかりすぎた") from None
-    if p.returncode != 0:
+    if p.returncode not in passed:
         if check:
             # git の標準エラーにはブランチ名やパスが入るので出さない。
+            if args[0] != "config" and git(["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], cwd, check=False):
+                raise CheckError(f"git {args[0]} が失敗した。部分クローンで、調べる中身が手元に無いのかもしれない。先に別の呼び出しで "
+                                 "`git log -p -M --cc HEAD --not --remotes=origin >/dev/null` を動かして取り寄せる")
             raise CheckError(f"git {args[0]} が失敗した")
         return None
     return p.stdout if raw else p.stdout.decode("utf-8", "surrogateescape")
@@ -247,8 +265,8 @@ def decodings(data, known_text=False):
     return found
 
 
-DIFF_OPTS = ["--unified=0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--ignore-submodules=none",
-             "--src-prefix=a/", "--dst-prefix=b/"]
+DIFF_OPTS = ["--no-relative", "--unified=0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+             "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/"]
 
 
 def unquote(path):
@@ -299,27 +317,44 @@ def parse_patch(patch):
     return files
 
 
-def binary_additions(f, cwd, env):
-    """Git がバイナリとみなしたファイルのうち、UTF-16 などの文字のもの。前の版に無い行を返す。"""
+def binary_additions(f, cwd, env, worktree=False):
+    """Git がバイナリとみなしたファイルのうち、UTF-16 などの文字のもの。足した行を、読めた形ごとに返す。"""
     if not f["binary"] or not f["blobs"] or MEDIA.search(f["path"]) or not f["blobs"][-1].strip("0"):
         return []
     *old, new = [git(["cat-file", "blob", b], cwd, check=False, env=env, raw=True) if b.strip("0") else b""
                  for b in f["blobs"]]
+    if None in old or new is None and not worktree:
+        raise CheckError("調べる中身が手元に無い")
     if new is None:  # 作業ツリーにだけある中身
         try:
             with open(os.path.join(cwd or "", f["path"]), "rb") as file:
                 new = file.read()
         except OSError:
             raise CheckError("読めないファイルがある") from None
-    before = {l for data in old for t in decodings(data or b"") for l in t.split("\n")}
-    return [[(n, l) for n, l in enumerate(t.split("\n"), 1) if l not in before] for t in decodings(new)]
+    before = [t for data in old for t in decodings(data)]
+    if len(old) > 1:  # マージでは、どの親にも無い行だけを見る
+        public = {l for t in before for l in t.split("\n")}
+        return [[(n, l) for n, l in enumerate(t.split("\n"), 1) if l not in public] for t in decodings(new)]
+    # 前の版の文字コードを決められないときは、いちばん近い読み方と比べる。
+    return [min((added_lines(b, t) for b in before or [""]), key=len) for t in decodings(new)]
 
 
-def scan_patch(scanner, patch, prefix, cwd=None, env=None):
+def added_lines(before, after):
+    """文字として読んだ 2 つの版から、足した行を (行番号, 行) で返す。UTF-8 のファイルと同じく、Git に比べさせる。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [os.path.join(tmp, name) for name in ("before", "after")]
+        for path, text in zip(paths, (before, after)):
+            with open(path, "wb") as f:
+                f.write(text.encode("utf-8", "replace"))
+        patch = git(["diff", "--no-index", "--text", *DIFF_OPTS, "--", *paths], tmp, passed=(0, 1))
+    return [line for f in parse_patch(patch) for line in f["added"]]
+
+
+def scan_patch(scanner, patch, prefix, cwd=None, env=None, worktree=False):
     for f in parse_patch(patch):
         if f["new"]:
             scanner.scan([(f"{prefix}新しいパスの名前", f["path"], None)])
-        versions = binary_additions(f, cwd, env)
+        versions = binary_additions(f, cwd, env, worktree)
         if f["added"]:
             data = "\n".join(b for _, b in f["added"]).encode("utf-8", "surrogateescape")
             numbers = [n for n, _ in f["added"]]
@@ -341,10 +376,17 @@ def resolve(rev, cwd, kind="commit"):
     return out.strip() if out else None
 
 
+def commits_of(revs, cwd):
+    """指すコミットの番号。コミットでないものは落とし、重複は除く。タグが多くても Git は 1 回だけ起動する。"""
+    asked = "".join(f"{r}^{{commit}}\n" for r in dict.fromkeys(revs) if "\n" not in r)
+    out = git(["cat-file", "--batch-check=%(objecttype) %(objectname)"], cwd, stdin=asked.encode("utf-8", "surrogateescape"))
+    return list(dict.fromkeys(l.split(" ")[1] for l in out.split("\n") if re.fullmatch(r"commit [0-9a-f]+", l)))
+
+
 def scan_commits(scanner, cwd, revs=("HEAD",)):
     """origin にまだ無いコミットを 1 つずつ調べる。最後の差分だけを見ると、途中で消した語が公開される。"""
     git(["rev-parse", "--git-dir"], cwd)  # リポジトリの外なら、ここで失敗させる
-    revs = [r for r in revs if r.startswith("--") or resolve(r, cwd)]
+    revs = [*dict.fromkeys(r for r in revs if r.startswith("--")), *commits_of([r for r in revs if not r.startswith("--")], cwd)]
     if not revs:
         return
     begin, end = f"begin-{uuid.uuid4()}", f"end-{uuid.uuid4()}"
@@ -365,7 +407,7 @@ def scan_worktree(scanner, cwd):
     base = resolve("HEAD", cwd) or git(EMPTY_TREE, cwd).strip()
     root = git(["rev-parse", "--show-toplevel"], cwd).strip()
     scan_patch(scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], root), "コミットする変更の ", root)
-    scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--"], root), "作業ツリーの ", root)
+    scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--"], root), "作業ツリーの ", root, worktree=True)
     scan_files(scanner, root, git(["ls-files", "-z", "--others", "--exclude-standard"], root).split("\0"), "追跡していない ")
 
 
@@ -397,6 +439,7 @@ def scan_files(scanner, root, paths, prefix=""):
 
 UNREADABLE = "公開する値を読み取れない。変数や $(…) を使わずに直に書くか、ファイルに書いて別の呼び出しで投稿する"
 SPLIT = "ブランチやコミットを変えてから公開している。変える操作と、push・PR の作成を、別の呼び出しに分ける"
+RECONFIGURED = "リモート・設定・参照を変えてから公開している。変える操作と、push・PR の作成を、別の呼び出しに分ける"
 KEYWORDS_IN = {"if", "while", "until", "for", "case", "select", "{"}
 KEYWORDS_MID = {"then", "do", "else", "elif", "!"}
 KEYWORDS_OUT = {"fi", "done", "esac", "}"}
@@ -432,6 +475,23 @@ GH_READS = {"view", "list", "status", "checks", "diff", "checkout", "watch", "do
 GH_LOCAL = {"auth", "browse", "config", "help", "version", "search", "status", "completion", "extension", "alias"}
 COMMIT_LONG = {"message", "file", "author", "date", "trailer", "template", "cleanup", "reuse-message", "reedit-message",
                "fixup", "squash", "pathspec-from-file"}
+
+
+PUSH_LONG = {"verbose", "quiet", "repo", "all", "branches", "mirror", "delete", "tags", "dry-run", "porcelain", "force",
+             "force-with-lease", "force-if-includes", "recurse-submodules", "thin", "receive-pack", "exec", "set-upstream",
+             "progress", "prune", "verify", "follow-tags", "signed", "atomic", "push-option", "ipv4", "ipv6"}
+def full_names(args):
+    """git push の長い指定の省略形（`--tag` など）を、Git と同じく、1 つに決まるときだけ元の名前に直す。"""
+    known, out = PUSH_LONG | {f"no-{name}" for name in PUSH_LONG}, []
+    for at, a in enumerate(args):
+        if a == "--":
+            return out + list(args[at:])
+        name, eq, value = a[2:].partition("=")
+        if a.startswith("--") and name not in known:
+            found = [k for k in known if k.startswith(name)]
+            a = f"--{found[0]}{eq}{value}" if len(found) == 1 else a
+        out.append(a)
+    return out
 
 
 INDEX = "\0index"  # written の中で、索引を表す印
@@ -471,6 +531,9 @@ class HookScan:
     def __init__(self, scanner, cwd, detect=False):
         self.scanner, self.cwd, self.detect = scanner, cwd, detect
         self.moved = set()      # 公開の前に、HEAD などを変えたリポジトリ
+        self.reset = set()      # 公開の前に、何を push するかを決める設定を変えたリポジトリ
+        self.refreshed = set()  # 公開の前に、送り先か、送り先の様子を表す参照・タグを変えたリポジトリ
+        self.pushed = set()     # 公開の前に、別の push をしたリポジトリ
         self.committed = set()  # 同じ呼び出しの中でコミットしたリポジトリ
         self.restored = set()   # 公開の前に、git で作業ツリーを変えたリポジトリ
         self.adds = []          # (作業ディレクトリ, git add の引数)
@@ -793,16 +856,20 @@ class HookScan:
 
     def git(self, args, cmd, before, outer, git_env):
         shell = outer.copy()  # -C は git だけに効く。標準入力は、外のシェルのディレクトリから開く
-        configured = False
+        configured = []  # -c で渡した設定。読み取れないものは空の文字列
         while args and (args[0].literal() or "").startswith("-"):
             option = args[0].literal()
             if option == "-c" and len(args) > 1:
-                configured = configured or bool(re.match(r"(push|remote)\.|$", args[1].literal() or "", re.I))
+                configured.append(args[1].literal() or "")
+            if option.startswith("--config-env"):
+                # 値は環境変数にあって決められないので、名前だけを残す。
+                setting = option.partition("=")[2] or len(args) > 1 and args[1].literal() or ""
+                configured.append(setting.partition("=")[0])
             if option == "-C" and len(args) > 1:
                 to = self.try_value(args[1], outer)
                 shell.cwd = self.path(to, shell) if to and (shell.cwd or os.path.isabs(to)) else None
             git_env = git_env or option.startswith(("--git-dir", "--work-tree", "--namespace"))
-            args = args[2:] if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else args[1:]
+            args = args[2:] if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source") else args[1:]
         sub = args[0].literal() if args else None
         if sub in ("push", "commit"):
             if self.detect:
@@ -813,6 +880,7 @@ class HookScan:
             top = self.toplevel(shell)
             if sub == "push":
                 self.push(values, shell, top, configured)
+                self.pushed.add(self.shared(shell.cwd))
             else:
                 self.commit(values, cmd, before, shell, top, outer)
         elif sub in ("add", "stage", "rm"):
@@ -820,6 +888,8 @@ class HookScan:
             if self.conditional or outer.depth:
                 self.maybe.add(INDEX)
             self.adds.append((shell.cwd, args[1:], outer.copy(), ["rm", "-q", "--cached", "-f"] if sub == "rm" else ["add"]))
+        elif sub in ("config", "remote", "fetch") and not self.detect:
+            self.reconfigure(sub, [self.try_value(a, outer) for a in args[1:]], shell)
         elif sub in MOVES and not self.detect:
             first = args[1].literal() if len(args) > 1 else None
             if not (sub in ("branch", "tag", "stash", "notes") and (first in LISTING or len(args) == 1 and sub != "stash")):
@@ -828,6 +898,61 @@ class HookScan:
                 self.moved.add(top)
                 if sub not in ("branch", "tag", "notes", "update-ref", "symbolic-ref"):
                     self.restored.add(top and top.rstrip("\n"))
+
+    def reconfigure(self, sub, words, shell):
+        """push の送り先・対象を変え得る操作を覚える。読むだけの形は除く。"""
+        changed = self.refreshed
+        if sub == "config":
+            opts, plain = options([w or "" for w in words], "f", {"file", "blob", "type", "default", "comment", "value", "url"})
+            names = {o for o, _ in opts}
+            edits = names & {"--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e"}
+            verb = plain[0] if plain and plain[0] in ("set", "unset", "rename-section", "remove-section", "edit", "get", "list") else None
+            if not edits and (verb in ("get", "list") or names & {"-l", "--list"} or any(n.startswith("--get") for n in names)
+                              or verb is None and len(plain) == 1 and plain[0]):
+                return
+            renamed = "--rename-section" in names or verb == "rename-section"
+            keys = [k.lower() for k in ([*plain[1 if verb else 0:], ""])[:2 if renamed else 1]]
+            # 送り先にも、送るものにも関わらない設定は除く。
+            keys = [k for k in keys if not re.fullmatch(r"push\.autosetupremote|remote\..*\.prune(tags)?", k)]
+            if any(re.match(r"(push|remote|include|includeif)(\.|$)|$", k) for k in keys):
+                changed = self.reset
+            elif not any(re.match(r"(url|branch)(\.|$)", k) for k in keys):
+                return
+        elif sub == "remote" and (not words or words[0] in ("-v", "--verbose", "show", "get-url")) and "update" not in words:
+            return
+        elif self.writes_local_refs(sub, words, shell.cwd):
+            changed = self.reset
+        # どのリポジトリにも効く設定かもしれないので、--global などは場所を問わない。
+        anywhere = sub == "config" and {"--global", "--system", "-f", "--file"} & names
+        changed.add(None if anywhere or not shell.cwd or not os.path.isdir(shell.cwd) else self.shared(shell.cwd))
+
+    @staticmethod
+    def writes_local_refs(sub, words, cwd):
+        """手元のブランチやタグを書き換え得る fetch か。取得済みのブランチ（refs/remotes）と新しいタグだけなら、含めない。"""
+        def local(spec):
+            to = spec.lstrip("+").partition(":")[2]
+            return bool(to) and not to.startswith("refs/remotes/")
+
+        if sub == "remote":
+            return any(w is None or w.startswith("--mirror") for w in words)
+        opts, plain = options([w or "" for w in words], "oj", {"depth", "deepen", "shallow-since", "shallow-exclude", "upload-pack", "refmap",
+                                                              "jobs", "negotiation-tip", "filter", "server-option"})
+        names = {o for o, _ in opts}
+        fetched = git(["config", "--get-regexp", r"^remote\..*\.fetch$"], cwd, check=False) if cwd and os.path.isdir(cwd) else ""
+        return (None in words or bool(names & {"--stdin", "--refmap", "-f", "--force"}) or any(map(local, plain[1:]))
+                or any(local(l.split(" ", 1)[-1]) for l in (fetched or "").splitlines()))
+
+    @staticmethod
+    def shared(cwd):
+        """設定と参照の置き場。worktree を分けていても、同じリポジトリなら同じになる。"""
+        place = git(["rev-parse", "--git-common-dir"], cwd, check=False)
+        return os.path.realpath(os.path.join(cwd, place.rstrip("\n"))) if place else None
+
+    def check_settled(self, cwd, tags):
+        """先に変えた設定や参照で、送るものが変わり得るなら止める。tags は、名前で選んでいないタグも送るか。"""
+        changed = self.reset | (self.refreshed if tags else set())
+        if changed and changed & {None, self.shared(cwd)}:
+            raise CheckError(RECONFIGURED)
 
     def toplevel(self, shell):
         cwd = self.path(".", shell)
@@ -922,57 +1047,160 @@ class HookScan:
         if git(args, cwd, check=False, env=env) is None:
             raise CheckError("git add を確かめられない。git add と git commit を、別の呼び出しに分ける")
 
-    def push(self, args, shell, top, configured=False):
+    def push(self, args, shell, top, configured=()):
         self.check_not_moved(top)
-        opts, plain = options(args, "o", {"push-option", "receive-pack", "exec", "repo"}, eq=False)
-        names, cwd = {o for o, _ in opts}, shell.cwd
-        if names & {"-d", "--delete"}:
-            return
+        opts, plain = options(full_names(args), "o", {"push-option", "receive-pack", "exec", "repo", "recurse-submodules"}, eq=False)
+        names, repo, cwd = set(), None, shell.cwd
+        for option, value in opts:  # Git と同じく、後の指定が勝つ
+            base = option[5:] if option.startswith("--no-") else {"-d": "delete"}.get(option, option[2:])
+            same = {"--all", "--branches"} if base in ("all", "branches") else {"--" + base}
+            names = names - same if option.startswith("--no-") else names | {"--" + base if base else option}
+            repo = (None if option.startswith("--no-") else value) if base == "repo" else repo
+        if self.follows_tags(opts, cwd, configured):
+            names.add("--follow-tags")
+        else:
+            names.discard("--follow-tags")
         revs, refs, specs = [], [], plain[1:]
+        self.check_settled(cwd, names & {"--follow-tags", "--tags", "--mirror"} or any("*" in s for s in specs))
+        if "--delete" in names:
+            if not specs:
+                return
+            specs = [":" + s for s in specs]
         if not specs and not names & {"--all", "--branches", "--mirror"}:
             chosen = git(["config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.default)$"], cwd, check=False) or ""
-            if configured or any(l and not re.match(r"push\.default (simple|current|upstream|tracking|nothing)$", l)
-                                 for l in chosen.split("\n")):
+            if any(re.match(r"(push|remote|include|includeif)\.|$", c, re.I) for c in configured) or any(
+                    l and not re.match(r"push\.default (simple|current|upstream|tracking|nothing)$", l) for l in chosen.split("\n")):
                 raise CheckError("push の対象が git の設定で決まっている。リモートと、送るブランチの名前を直に書く")
-        if (git(["config", "--type=bool", "push.followTags"], cwd, check=False) or "").strip() == "true":
-            names.add("--follow-tags")
-        every = "--mirror" in names or any("*" in s for s in specs)
-        every_name = git(["for-each-ref", "--format=%(refname)"], cwd).split() if every else []
+        every = "--mirror" in names
+        every_name = git(["for-each-ref", "--format=%(refname)"], cwd).split() if any("*" in s for s in specs) else []
+        tags = []  # 注釈を調べるタグの範囲
+        replaced, matching = set(), False  # この push で指す先が変わる、送り先の参照
         for spec in specs:
             src, colon, dst = spec.lstrip("+").partition(":")
             if colon and not src and not dst:
+                matching = True
                 names.add("--branches")  # `:` は、同じ名前のブランチを全部送る
                 continue
-            if "*" in src and dst:
+            if "*" in src:
                 head, _, tail = src.partition("*")
                 for ref in every_name:
                     if ref.startswith(head) and ref.endswith(tail) and len(ref) >= len(head) + len(tail):
-                        refs.append(dst.replace("*", ref[len(head):len(ref) - len(tail)], 1))
+                        revs.append(ref)
+                        refs.append((dst or src).replace("*", ref[len(head):len(ref) - len(tail)], 1))
+                        replaced.add(refs[-1])
+                        tags += [ref] * ref.startswith("refs/tags/")
             if not src or "*" in src or src == "tag":
                 continue
+            full = (git(["rev-parse", "--symbolic-full-name", "--end-of-options", src], cwd, check=False) or "").split("\n")[-2:][0]
+            if not resolve(src, cwd) or full.startswith("refs/remotes/") or src == "FETCH_HEAD":
+                self.check_settled(cwd, True)  # 先の fetch などで、指すものが変わる
             revs.append(src if resolve(src, cwd) else "HEAD")
             refs += [src] * (src not in ("HEAD", "@")) + [dst] * bool(dst)
             tag = resolve(src, cwd, "tag")
             if tag:
-                self.scanner.scan([("push するタグの文の", git(["cat-file", "tag", tag], cwd), "text")])
-        if specs and not revs and not every and "--branches" not in names:
+                body = git(["cat-file", "tag", tag], cwd)
+                self.scanner.scan([("push するタグの名前", body.partition("\ntag ")[2].partition("\n")[0], None),
+                                   ("push するタグの文の", body, "text")])
+            to = dst or full
+            replaced.add(to if to.startswith("refs/") else "refs/heads/" + to)
+        if specs and not revs and not every and not names & {"--branches", "--tags", "--follow-tags"}:
             return  # 消すだけの push
         for wanted, rev, where in ((every, "--all", []), (names & {"--all", "--branches"}, "--branches", ["refs/heads"]),
-                                   (names & {"--tags", "--follow-tags"}, "--tags", ["refs/tags"])):
+                                   ("--tags" in names, "--tags", ["refs/tags"])):
             if wanted:
                 revs.append(rev)
                 refs += git(["for-each-ref", "--format=%(refname)", *where], cwd).split("\n")
-                for text in git(["for-each-ref", "--format=%(if:equals=tag)%(objecttype)%(then)%(contents)%(end)%00",
-                                 *(where or ["refs/tags"])], cwd).split("\0"):
-                    self.scanner.scan([("push するタグの文の", text.strip("\n"), "text")])
-        if not revs or revs == ["--tags"]:
+                tags = ["refs/tags"] if rev != "--branches" else tags
+        if not specs and not set(revs) - {"--tags"}:
             revs.append("HEAD")
+        if "--follow-tags" in names and "refs/tags" not in tags:
+            # 先の push で、送り先に残る参照が変わっているかもしれない。
+            known = not configured and self.shared(cwd) not in self.pushed and not names & {"--receive-pack", "--exec"}
+            followed = self.followed_tags(plain[0] if plain else repo, revs, replaced, cwd, matching, known)
+            tags += followed
+            revs += followed
+            refs += followed
+        if tags:
+            self.scan_tags(tags, cwd)
         if {"HEAD", "@"} & set(revs):
             scan_branch(self.scanner, cwd)
         for ref in filter(None, refs):
             for name in {ref, re.sub(r"^(refs/)?(heads|tags|notes|remotes)/", "", ref)}:
                 self.scanner.scan([("push する参照の名前", name, None)])
         scan_commits(self.scanner, cwd, revs)
+
+    def scan_tags(self, tags, cwd):
+        """注釈付きタグの名前と文を、タグごとに 1 つの文として調べる。別の名前で送っても、タグの中には元の名前が残る。"""
+        fields = "".join(f"%(if:equals=tag)%(objecttype)%(then)%({f})%(end)%00" for f in ("tag", "contents"))
+        found = git(["for-each-ref", f"--format={fields}", *tags], cwd).split("\0")
+        for name, text in zip(found[::2], found[1::2]):
+            self.scanner.scan([("push するタグの名前", name.strip("\n"), None), ("push するタグの文の", text.strip("\n"), "text")])
+
+    @staticmethod
+    def follows_tags(opts, cwd, configured):
+        """届く注釈付きタグも送る push か。Git と同じく、設定より -c、-c より引数、その中では後のものを採る。"""
+        follow = (git(["config", "--type=bool", "push.followTags"], cwd, check=False) or "").strip() == "true"
+        for setting in configured:  # `=` が無ければ有効。--config-env のように値が分からないときも、有効とみなす
+            key, given, value = setting.partition("=")
+            if key.lower().startswith(("include.", "includeif.")):
+                follow = True  # 読み込む先で有効にしているかもしれない
+            elif not key or key.lower() == "push.followtags":
+                follow = not given or value.lower() not in ("false", "no", "off", "0", "")
+        for option, _ in opts:
+            if option in ("--follow-tags", "--no-follow-tags"):
+                follow = option == "--follow-tags"
+        return follow
+
+    @staticmethod
+    def followed_tags(repo, revs, replaced, cwd, matching=False, known=True):
+        """--follow-tags が送り得る注釈付きタグ。
+
+        Git は、送る参照のほか、送り先に残る参照から届くタグも送る。このフックはコマンドの実行が承認される前に走るので、
+        送り先には聞かず、取得済みのブランチで見分ける（手元に見えない参照からだけ届くタグは分からない）。取得済みの
+        ブランチが送り先の様子を表していると言えないとき（known でないときも）は、注釈付きタグを全部調べる。
+        """
+        listed = ["for-each-ref", "--format=%(if:equals=tag)%(objecttype)%(then)%(refname)%(end)"]
+        every = git([*listed, "refs/tags"], cwd).split()
+        if not every or not known:
+            return every
+        branch = (git(["symbolic-ref", "--quiet", "HEAD"], cwd, check=False) or "").strip()
+        remotes = git(["remote"], cwd).split("\n")[:-1]
+        if repo is None:
+            repo = (branch and git(["for-each-ref", "--format=%(push:remotename)", branch], cwd).strip()
+                    or (git(["config", "remote.pushDefault"], cwd, check=False) or "").strip()
+                    or ("origin" if "origin" in remotes else remotes[0] if len(remotes) == 1 else None))
+        if repo not in remotes:
+            return every
+        fetched = (git(["config", "--get-all", f"remote.{repo}.fetch"], cwd, check=False) or "").split("\n")[:-1]
+        whole = f"refs/heads/*:refs/remotes/{repo}/*"
+        if (not {whole, "+" + whole} & set(fetched) or any(f.startswith("^") for f in fetched)  # 枝を絞ったクローン
+                or git(["remote", "get-url", repo], cwd) != git(["remote", "get-url", "--push", "--all", repo], cwd)
+                or git(["config", "--get-regexp", r"^remote\..*\.(receivepack|vcs)$"], cwd, check=False)):
+            return every
+        # 送る枝の名前だけを書いた push でも、送り先の枝を別の名前にする設定。
+        default = (git(["config", "push.default"], cwd, check=False) or "").strip()
+        if default in ("upstream", "tracking") or git(["config", "--get-regexp", r"^remote\..*\.(push|mirror)$"], cwd, check=False):
+            return every
+        prefix = f"refs/remotes/{repo}/"
+        there = {}
+        for line in git(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", prefix], cwd).splitlines():
+            name, oid, symref = line.split(" ")
+            if not symref:
+                there[name[len(prefix):]] = oid
+        if not there:
+            return every  # まだ一度も取得していない
+        replaced = {r[len("refs/heads/"):] for r in replaced if r.startswith("refs/heads/")}
+        tips = [r for r in revs if not r.startswith("--")]
+        if "--branches" in revs:
+            for line in git(["for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads"], cwd).splitlines():
+                name, oid = line.split(" ")
+                if not matching or name in there:
+                    tips.append(oid)
+                    replaced.add(name)
+        elif not replaced and branch and "HEAD" in revs:
+            replaced.add(git(["for-each-ref", "--format=%(push)", branch], cwd).strip().removeprefix(prefix))
+        tips = commits_of([*tips, *(oid for name, oid in there.items() if name not in replaced)], cwd)
+        return git([*listed, *(f"--merged={t}" for t in tips), "refs/tags"], cwd).split() if tips else []
 
     # ---- gh
 
@@ -1056,8 +1284,24 @@ class HookScan:
             top = git(["rev-parse", "--show-toplevel"], self.path(".", shell), check=False)
             if top is not None:
                 self.check_not_moved(top.rstrip("\n"))
+                follow = self.follows_tags([], shell.cwd, [])
+                self.check_settled(shell.cwd, follow)
+                tags = self.followed_by_pr_create(shell.cwd) if follow else []
+                if tags:
+                    self.scan_tags(tags, shell.cwd)
+                for tag in tags:
+                    self.scanner.scan([("push する参照の名前", tag[len("refs/tags/"):], None)])
                 scan_branch(self.scanner, shell.cwd)
-                scan_commits(self.scanner, shell.cwd)
+                scan_commits(self.scanner, shell.cwd, ["HEAD", *tags])
+
+    def followed_by_pr_create(self, cwd):
+        """gh pr create が今のブランチを push するときに、push.followTags で一緒に送られる注釈付きタグ。"""
+        branch = (git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd, check=False) or "").strip()
+        head, remotes = resolve("HEAD", cwd), git(["remote"], cwd).split("\n")[:-1]
+        if branch and self.shared(cwd) not in self.pushed and any(resolve(f"refs/remotes/{r}/{branch}", cwd) == head for r in remotes):
+            return []  # 送り先と同じなら、gh は push しない
+        # どこへ送るかは gh が決める（まだ登録していないフォークのこともある）ので、注釈付きタグを全部調べる。
+        return self.followed_tags(None, [], set(), cwd, known=False)
 
     @staticmethod
     def check_complete(kind, given, plain):
