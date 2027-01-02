@@ -389,13 +389,23 @@ impl Tool for SlideEditTool {
 /// 長いノートは作り切れずに利用者へ続きを聞き返していた・プレビュー検証 S5）。
 pub struct SaveSlideTool {
     drafts: Mutex<HashMap<String, collab::slide::SlideDoc>>,
+    /// 見本の pptx から作る道具（pptx.create）も提示しているか（説明文で使い分けを案内する）。
+    with_pptx: bool,
 }
 
 impl SaveSlideTool {
     pub fn new() -> Self {
         SaveSlideTool {
             drafts: Mutex::new(HashMap::new()),
+            with_pptx: false,
         }
+    }
+
+    /// 見本の pptx から作る道具と一緒に提示する（提示していない道具へ案内しないため、有無を渡す）。
+    #[must_use]
+    pub fn with_pptx(mut self, offered: bool) -> Self {
+        self.with_pptx = offered;
+        self
     }
 }
 
@@ -437,7 +447,14 @@ impl Tool for SaveSlideTool {
     fn name(&self) -> &str {
         ToolName::SaveSlide.as_str()
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
+        static DESC_WITH_PPTX: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "見本の .pptx かそれを使うスキルが指定されたときと、A4 などの紙を頼まれたときは、こちらではなく \
+                 pptx.create を使う。{}",
+                *DESC
+            )
+        });
         static DESC: LazyLock<String> = LazyLock::new(|| {
             format!(
                 "会話で生成したスライド一式を新しいスライドの下書きとして用意する。ユーザーが\
@@ -454,7 +471,11 @@ impl Tool for SaveSlideTool {
                 design_guidance()
             )
         });
-        DESC.as_str()
+        if self.with_pptx {
+            DESC_WITH_PPTX.as_str()
+        } else {
+            DESC.as_str()
+        }
     }
     fn input_schema(&self) -> serde_json::Value {
         let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();

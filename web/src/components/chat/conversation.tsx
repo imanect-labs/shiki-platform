@@ -726,7 +726,7 @@ export function Conversation({
         const doc = parseDocumentRef(raw);
         // 遷移するのは**新規作成**のときだけ（編集で遷移すると会話中のユーザーを勝手に
         // 画面外へ連れて行くことになる）。作成は承認済み＝ユーザーが意図した操作。
-        if (!doc || !doc.created) return;
+        if (!doc || !doc.created || !doc.autoOpen) return;
         const href = documentRefHref(doc);
         if (!href) return; // 専用エディタが無い種別（カードのみ）。
         // 最後に作られたものを開く（複数作った場合の直観に合わせる）。
@@ -1054,28 +1054,28 @@ export function Conversation({
   );
 
 
-  // 承認/却下を送る（自律エージェントのブロックを解く・Task 5.6）。
+  // 承認/却下を送る（自律エージェントのブロックを解く・Task 5.6）。押されたカードの要求を受け取って送る。
+  // streamRef は表示の更新より先に次の要求へ進むので、そこから読むと、見ていない中身を承認してしまう。
   const decideApproval = React.useCallback(
-    (approved: boolean) => {
-      const s = streamRef.current;
-      if (!s?.approval || !s.runId) return;
-      const { tool_call_id, name } = s.approval;
-      const runId = s.runId;
+    (runId: string, request: ApprovalRequest, approved: boolean) => {
       setError(null);
-      updateStream((prev) => (prev ? { ...prev, approvalPending: true } : prev));
+      updateStream((prev) =>
+        prev && prev.runId === runId && prev.approval === request ? { ...prev, approvalPending: true } : prev,
+      );
       void submitApproval(threadId, runId, {
-        toolCallId: tool_call_id,
-        toolName: name,
+        toolCallId: request.tool_call_id,
+        toolName: request.name,
+        inputSha256: request.input_sha256,
         approved,
       }).catch((e) => {
         // 決定はサーバに残っていない（run は承認待ちのまま）。同じ承認要求をまだ出しているときだけ
         // エラーを出して送信中を解き、同じカードから送り直せるようにする。次のカードへ進んだ後や
         // 生成が終わった後に届いた古い失敗は、今の表示（別の承認・生成のエラー）を上書きしない。
         const cur = streamRef.current;
-        if (!cur || cur.runId !== runId || cur.approval?.tool_call_id !== tool_call_id) return;
+        if (!cur || cur.runId !== runId || cur.approval !== request) return;
         setError(e instanceof Error ? e.message : "承認の送信に失敗しました");
         updateStream((prev) =>
-          prev && prev.runId === runId && prev.approval?.tool_call_id === tool_call_id
+          prev && prev.runId === runId && prev.approval === request
             ? { ...prev, approvalPending: false }
             : prev,
         );
@@ -2092,13 +2092,14 @@ function StreamingRow({
   onOpenTasks,
 }: {
   stream: StreamState;
-  onApproval: (approved: boolean) => void;
+  onApproval: (runId: string, request: ApprovalRequest, approved: boolean) => void;
   approvalRef: (el: HTMLDivElement | null) => void;
   threadId: string;
   /// 回答内にタスクの 1 行を出すか（上のバーが無い分割ビュー。押すとタスクのシートを開く）。
   planInline: boolean;
   onOpenTasks: () => void;
 }) {
+  const { runId, approval } = stream;
   const restoring = stream.restoreUntil !== null;
   const showLoader =
     !restoring &&
@@ -2157,11 +2158,11 @@ function StreamingRow({
           ) : null}
           {waiting.atBottom && !restoring ? <StreamWaitingLine /> : null}
           {stream.budget ? <BudgetBanner {...stream.budget} /> : null}
-          {stream.approval ? (
+          {runId && approval ? (
             <ApprovalCard
-              request={stream.approval}
+              request={approval}
               pending={stream.approvalPending}
-              onDecision={onApproval}
+              onDecision={(approved) => onApproval(runId, approval, approved)}
               cardRef={approvalRef}
             />
           ) : null}

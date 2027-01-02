@@ -814,9 +814,10 @@ async fn the_worker_asks_for_approval_before_starting() {
         let r1 = post(text.clone()).await;
         let call1 = wait_approval(&env.pool, r1).await;
         assert_eq!(env.runs_of(wf).await, 0, "承認するまで run はできない");
+        let seen = env.chat.pending_input_sha256(&env.alice, r1).await.unwrap();
         assert!(env
             .chat
-            .submit_approval(&env.alice, thread.id, r1, &call1, "try_workflow", false, None)
+            .submit_approval(&env.alice, thread.id, r1, &call1, "try_workflow", seen.as_deref(), false, None)
             .await
             .unwrap());
         wait_done(&env.pool, r1).await;
@@ -828,9 +829,10 @@ async fn the_worker_asks_for_approval_before_starting() {
         let call2 = wait_approval(&env.pool, r2).await;
         assert_ne!(call1, call2);
         assert_eq!(env.runs_of(wf).await, 0);
+        let seen = env.chat.pending_input_sha256(&env.alice, r2).await.unwrap();
         assert!(env
             .chat
-            .submit_approval(&env.alice, thread.id, r2, &call2, "try_workflow", true, None)
+            .submit_approval(&env.alice, thread.id, r2, &call2, "try_workflow", seen.as_deref(), true, None)
             .await
             .unwrap());
         wait_done(&env.pool, r2).await;

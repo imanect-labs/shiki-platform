@@ -114,6 +114,8 @@ pub struct ChatWorker {
     office_creator: Option<Arc<office::OfficeCreator>>,
     /// Excel・Word のレイアウト編集エンジン（office.read / office.excel_edit / office.word_edit・#725）。
     office_engine: Option<Arc<office::engine::OfficeEngine>>,
+    /// 見本の pptx から作る（pptx.template_read / pptx.create・§4.8）。未配線なら提示しない。
+    pptx: Option<Arc<office::pptx::PptxComposer>>,
     /// 構造化データ（data_query / data_schema / data_record_write・Task 15.7）。未配線なら提示しない。
     data: Option<data::DataStore>,
     /// テーブルを作る・直す道具（data_table_create / data_table_update・T05）の状態の進め方のストア。
@@ -174,6 +176,7 @@ impl ChatWorker {
             office_live,
             office_creator,
             office_engine,
+            pptx: None,
             data: None,
             data_fsm: None,
             role_directory: None,
@@ -199,6 +202,13 @@ impl ChatWorker {
     #[must_use]
     pub fn with_help_search(mut self, help: Option<Arc<rag::help::HelpSearchService>>) -> Self {
         self.help_search = help;
+        self
+    }
+
+    /// 見本の pptx から作る道具（pptx.template_read / pptx.create）を配線する。`tabular` と揃ったときだけ提示する。
+    #[must_use]
+    pub fn with_pptx(mut self, pptx: Option<Arc<office::pptx::PptxComposer>>) -> Self {
+        self.pptx = pptx;
         self
     }
 

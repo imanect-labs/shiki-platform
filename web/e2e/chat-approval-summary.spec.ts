@@ -124,7 +124,9 @@ test("承認の送信が失敗したら、エラーを出して同じカード�
 
   // 1 回目だけ、監査の書き込みに失敗して決定ごと取り消されたときと同じ 500 を返す。
   let failed = 0;
+  const sent: { input_sha256?: string | null }[] = [];
   await page.route("**/runs/*/approvals", async (route) => {
+    sent.push(route.request().postDataJSON());
     if (failed === 0) {
       failed += 1;
       await route.fulfill({ status: 500, body: "internal" });
@@ -144,6 +146,37 @@ test("承認の送信が失敗したら、エラーを出して同じカード�
   await reject.click();
   await expect(card).toHaveCount(0, { timeout: 30_000 });
   expect(failed).toBe(1);
+  // 見せた中身のハッシュを付けて送る（サーバは、いま承認を待つ中身と違えば受け付けない）。
+  expect(sent.map((b) => b.input_sha256)).toEqual([sent[0].input_sha256, sent[0].input_sha256]);
+  expect(sent[0].input_sha256).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test("見せた中身と違う要求への承認は受け付けられず、確かめ直すよう伝える", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const folderId = await createFolder(page, uniqueName("変わった中身"));
+  await page.goto("/");
+  await ask(
+    page,
+    `calltool:csv.write ${JSON.stringify({ name: uniqueName("変わった表"), csv: "key,value\na,1\n", parent_id: folderId })}`,
+  );
+  const card = page.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+
+  // 古いカードから届いたときと同じく、違う中身のハッシュで 1 回だけ送る。
+  let stale = true;
+  await page.route("**/runs/*/approvals", async (route) => {
+    const body = route.request().postDataJSON();
+    if (stale) body.input_sha256 = "0".repeat(64);
+    stale = false;
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await card.getByRole("button", { name: "承認して続行" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "新しく表示された内容を確かめてください" })).toBeVisible();
+  await expect(card).toBeVisible();
+
+  await card.getByRole("button", { name: "却下" }).click();
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
 });
 
 test("承認要求が片付いた後に届いた古い送信の失敗は、エラーとして出さない", async ({ page }) => {

@@ -91,6 +91,9 @@ impl AutonomousMode {
         /// Office Engine の編集（office.excel_edit / office.word_edit・#725）は office.edit と同じく
         /// 保存で新しい版になり版履歴から戻せるため含める（human 決定）。含めないと、オートでも
         /// 既存の Excel・Word の編集が承認カードで止まり、誰も押さなければ却下扱いで畳まれる。
+        /// 見本からの作成（pptx.create）は含めない: 資料から引いた値と表を、資料とは見られる人の違う
+        /// フォルダへ書き写すため、消しても開示は取り消せない。中身を人が見て 1 枚ごとに承認する（FR-8）。
+        /// 全自動は drive.move と同じく自動承認する。
         const VERSIONED_WRITES: [ToolName; 11] = [
             ToolName::FsWrite,
             ToolName::FsEdit,
@@ -269,6 +272,7 @@ mod tests {
             "office.live_edit",
             "save_document",
             "save_sheet",
+            "pptx.create",
             "drive.move",
         ] {
             assert!(!p.is_pre_authorized(tool), "{tool} は承認必須で止まること");
@@ -305,6 +309,8 @@ mod tests {
             "fs_delete",
             "office.live_edit",
             "drive.move",
+            // 資料の値を、見られる人の違うフォルダへ書き写しうる。
+            "pptx.create",
             "try_workflow",
         ] {
             assert!(!p.is_pre_authorized(tool), "{tool} は不可逆のため承認維持");

@@ -28,6 +28,8 @@ export type DocumentRef = {
   version: number | null;
   /// 新規作成なら true（フロントはこのときだけ自動遷移する）。
   created: boolean;
+  /// 新規作成でも自動遷移させないときだけ false（カードを押して開く・pptx.create）。
+  autoOpen: boolean;
   /// 提案バージョン（WOPI ロック中の office.edit・PIT-44）なら true。
   /// current には**まだ入っていない**ので「編集しました」と言い切らない。
   proposal: boolean;
@@ -48,6 +50,7 @@ export function parseDocumentRef(raw: unknown): DocumentRef | null {
     kind: typeof r.kind === "string" ? r.kind : "file",
     version: typeof r.version === "number" ? r.version : null,
     created: r.created === true,
+    autoOpen: r.auto_open !== false,
     proposal: r.proposal === true,
     moved: r.moved === true,
     movedTo: typeof r.moved_to === "string" ? r.moved_to : null,

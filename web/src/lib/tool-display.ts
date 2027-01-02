@@ -513,6 +513,24 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     nodeIdKey: "node_id",
   },
 
+  // 見本の PowerPoint から作る。
+  "pptx.template_read": {
+    icon: Presentation,
+    category: "read",
+    lead: objectOf("見本の PowerPoint"),
+    verb: "読み込み",
+    failed: "読み込めませんでした",
+    nodeIdKey: "template_id",
+  },
+  "pptx.create": {
+    icon: Presentation,
+    category: "write",
+    lead: (t) => (t ? `「${t}」を PowerPoint で` : "PowerPoint を"),
+    verb: "作成",
+    suru: true,
+    target: named(),
+  },
+
   // CSV（表・SQL 分析）。
   "csv.query": {
     icon: Braces,

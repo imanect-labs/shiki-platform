@@ -76,6 +76,7 @@ pub struct RunContext<'a> {
 }
 
 /// 累積中のツール呼び出し（1 ステップ分）。
+#[derive(Clone)]
 pub(crate) struct PendingCall {
     pub(crate) id: String,
     pub(crate) name: String,

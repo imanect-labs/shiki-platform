@@ -212,6 +212,8 @@ const ALL_VOCAB: ToolActivityItem[] = [
   { name: "office.read", input: {} },
   { name: "office.excel_edit", input: {} },
   { name: "office.word_edit", input: {} },
+  { name: "pptx.template_read", input: {} },
+  { name: "pptx.create", input: { name: "研修の案内" } },
   { name: "csv.query", input: { sql: "SELECT category, count(*) FROM data GROUP BY category" } },
   { name: "csv.patch", input: {} },
   { name: "csv.write", input: { name: "集計結果" } },

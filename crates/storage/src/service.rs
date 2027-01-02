@@ -159,6 +159,12 @@ impl StorageService {
         }
     }
 
+    /// 保存できる 1 ファイルの大きさの上限（バイト）。作る前に大きさを確かめる呼び出し側が見る。
+    #[must_use]
+    pub const fn max_upload_size(&self) -> i64 {
+        self.max_upload_size
+    }
+
     /// 共有リンク失効タイマ用の通知ハンドル（#342）。タイマ spawner がこれを購読し、
     /// `next_share_link_expiry()` まで sleep しつつ、新期限設定の `notify_one()` で起きる。
     pub fn expiry_notify(&self) -> Arc<Notify> {

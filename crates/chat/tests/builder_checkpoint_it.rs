@@ -781,8 +781,9 @@ async fn a_trial_is_not_run_twice_when_the_next_generation_is_rate_limited() {
             assert!(Instant::now() < deadline, "承認待ちに入らない");
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
+        let seen = store.pending_input_sha256(&alice, run_id).await.unwrap();
         assert!(store
-            .submit_approval(&alice, thread, run_id, &call_id, "try_workflow", true, None)
+            .submit_approval(&alice, thread, run_id, &call_id, "try_workflow", seen.as_deref(), true, None)
             .await
             .unwrap());
         wait_rate_limited(&pool, &tenant, run_id).await;

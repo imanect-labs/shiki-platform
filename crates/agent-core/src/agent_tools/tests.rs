@@ -114,7 +114,7 @@ impl Approver for YesApprover {
     }
 }
 
-fn ctx() -> AuthContext {
+pub(super) fn ctx() -> AuthContext {
     AuthContext::new(
         authz::Principal {
             kind: authz::PrincipalKind::User,

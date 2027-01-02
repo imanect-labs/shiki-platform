@@ -26,6 +26,9 @@ pub struct ApprovalDecisionRequest {
     pub tool_call_id: String,
     /// 承認要求元のツール名（承認要求の値と一致しなければ 400）。
     pub tool_name: String,
+    /// 画面が見せた中身のハッシュ（SSE の approval_requested の input_sha256）。いま承認を待つ中身と違えば 400。
+    #[serde(default)]
+    pub input_sha256: Option<String>,
     /// true で承認、false で却下。
     pub approved: bool,
 }
@@ -40,7 +43,7 @@ pub struct ApprovalDecisionRequest {
     request_body = ApprovalDecisionRequest,
     responses(
         (status = 204, description = "決定を受理（先勝ち・既決なら no-op）"),
-        (status = 400, description = "承認待ちのツール呼び出しでない・ツール名が承認要求と一致しない", body = crate::error_body::BadRequestBody),
+        (status = 400, description = "承認待ちのツール呼び出しでない・ツール名か中身が承認要求と一致しない", body = crate::error_body::BadRequestBody),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "存在しない"),
         (status = 503, description = "chat 無効"),
@@ -61,6 +64,7 @@ pub async fn submit_approval(
             run_id,
             &req.tool_call_id,
             &req.tool_name,
+            req.input_sha256.as_deref(),
             req.approved,
             trace.as_deref(),
         )

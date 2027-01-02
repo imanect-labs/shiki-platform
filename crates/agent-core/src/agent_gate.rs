@@ -13,7 +13,7 @@ use crate::agent::PendingCall;
 use crate::approval::{ApprovalDecision, Approver};
 use crate::event::{AgentError, AgentEvent, EventSink};
 use crate::profile::AgentOptions;
-use crate::tool::{Tool, ToolOutcome};
+use crate::tool::{Prepared, Tool, ToolOutcome};
 
 /// 承認ゲートの判定結果。
 pub(crate) enum Authz {
@@ -81,6 +81,52 @@ pub(crate) async fn authorize(
     })
 }
 
+/// 承認の前の検査（[`Tool::prepare`]）を通す。
+///
+/// 通れば承認と実行に使う呼び出しを返す（確定した入力があれば差し替える）。落ちたら `Err` に
+/// モデルへ返す観測を入れる。未知のツールは素通しし、[`execute_tool`] が unknown にする。
+pub(crate) async fn prepare(
+    tool_map: &HashMap<&str, &Arc<dyn Tool>>,
+    ctx: &AuthContext,
+    call: &PendingCall,
+    trace_id: Option<&str>,
+) -> Result<PendingCall, ToolOutcome> {
+    let Some(tool) = tool_map.get(call.name.as_str()) else {
+        return Ok(call.clone());
+    };
+    let leave_span = |kind: &'static str| {
+        // 検査で止めた呼び出しは [`execute_tool`] を通らないので、同じ形の span をここで 1 つ残す。
+        let _ = tracing::info_span!(
+            "gen_ai.execute_tool",
+            "otel.name" = format!("execute_tool {}", tool.name()),
+            "gen_ai.operation.name" = "execute_tool",
+            "gen_ai.tool.name" = tool.name(),
+            "gen_ai.tool.call.id" = call.id.as_str(),
+            "otel.status_code" = "ERROR",
+            "error.type" = kind,
+        )
+        .entered();
+    };
+    match tool.prepare(ctx, &call.input, trace_id).await {
+        Ok(Prepared::AsIs) => Ok(call.clone()),
+        Ok(Prepared::Ready(input)) => Ok(PendingCall {
+            input,
+            ..call.clone()
+        }),
+        Ok(Prepared::Refused(outcome)) => {
+            leave_span("tool_error");
+            Err(*outcome)
+        }
+        Err(e) => {
+            leave_span("tool_failed");
+            Err(ToolOutcome::error(format!(
+                "tool '{}' failed: {e}",
+                call.name
+            )))
+        }
+    }
+}
+
 /// この呼び出しが**承認ゲートの対象か**（ツール属性だけで決まる・await 不要・#349）。
 ///
 /// 未知ツールは `execute_tool` 側で unknown エラーにするため素通し。
@@ -114,7 +160,7 @@ pub(crate) fn is_gated(
 
 /// 1 ツール呼び出しを実行する（未知は観測エラーへ・確認は [`authorize`] 済み前提）。
 ///
-/// 全ツール呼び出しの単一の実行点なので、ここで GenAI semconv の `execute_tool` span を付ける
+/// 全ツール呼び出しの単一の実行点なので（検査で止めた呼び出しだけは [`prepare`] が残す）、ここで GenAI semconv の `execute_tool` span を付ける
 /// （各ツール実装には付けない）。属性はツール名・呼び出し ID・結果の成否だけで、**入力・出力の
 /// 本文は載せない**。ツール名は登録済みのツールと照合できたときだけ載せる（モデルが返した
 /// 未知の名前をそのまま外へ出さない）。

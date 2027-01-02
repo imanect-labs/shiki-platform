@@ -20,7 +20,7 @@ use futures::stream::StreamExt;
 use llm_gateway::Block;
 
 use crate::agent::{PendingCall, PLAN_TOOL};
-use crate::agent_gate::{authorize, emit_tool_events, execute_tool, is_gated, Authz};
+use crate::agent_gate::{authorize, emit_tool_events, execute_tool, is_gated, prepare, Authz};
 use crate::approval::Approver;
 use crate::cite::CitationLedger;
 use crate::event::{AgentError, AgentEvent, EventSink, RecoveryAction};
@@ -257,6 +257,14 @@ async fn run_sequential(
         if parallel.contains(&i) {
             continue;
         }
+        // 前の道具を動かしている間に止められていたら、残りは動かさない。
+        if sink.is_cancelled() {
+            return Ok(SequentialRun {
+                results,
+                cancelled: true,
+                recalled,
+            });
+        }
         // 読み戻し（保存済みの記録を読む・[`crate::archive`]）: 副作用は無く、承認ゲートの対象外。
         // 回数と 1 回の量はステップの枠で絞る。
         if let Some(archive) = phase
@@ -317,9 +325,23 @@ async fn run_sequential(
             });
             continue;
         }
+        // 承認の前の検査: 落ちた呼び出しは承認を求めずにモデルへ返す。通れば、承認にも実行にも
+        // 確定した入力を使う（ループ検出とモデルの履歴は、モデルが書いた元の入力のまま）。
+        let call = match prepare(phase.tool_map, phase.ctx, call, phase.trace_id).await {
+            Ok(prepared) => prepared,
+            Err(outcome) => {
+                results.push(Processed {
+                    index: i,
+                    outcome,
+                    disposition: Disposition::Executed,
+                    references: Vec::new(),
+                });
+                continue;
+            }
+        };
         // 承認ゲート（Task 5.6）: 破壊系は事前許可 or ユーザー承認まで実行しない。
         let (outcome, disposition) =
-            match authorize(phase.tool_map, call, phase.opts, phase.approver, sink).await? {
+            match authorize(phase.tool_map, &call, phase.opts, phase.approver, sink).await? {
                 Authz::Cancel => {
                     return Ok(SequentialRun {
                         results,
@@ -329,7 +351,7 @@ async fn run_sequential(
                 }
                 Authz::Reject(msg) => (ToolOutcome::error(msg), Disposition::Rejected),
                 Authz::Proceed => (
-                    execute_tool(phase.tool_map, phase.ctx, call, phase.trace_id).await,
+                    execute_tool(phase.tool_map, phase.ctx, &call, phase.trace_id).await,
                     Disposition::Executed,
                 ),
             };
@@ -369,3 +391,6 @@ async fn handle_plan_tool(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod prepare_tests;

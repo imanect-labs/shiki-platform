@@ -294,6 +294,31 @@ impl ChatWorker {
         )));
     }
 
+    /// 見本の pptx から紙・スライドを作るツール。Collabora は要らず、ingestion-worker と SQL の実行があれば使える。
+    /// 作るツールは worker の順番を待つことがあるので、run の停止を見て保存の前にやめる。
+    pub(super) fn push_pptx_tools(
+        &self,
+        tools: &mut Vec<Arc<dyn Tool>>,
+        run: &ClaimedRun,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if let (Some(pptx), Some(tabular)) = (&self.pptx, &self.tabular) {
+            tools.push(Arc::new(crate::pptx_tool::PptxTemplateReadTool::new(
+                pptx.clone(),
+            )));
+            tools.push(Arc::new(crate::pptx_tool::PptxCreateTool::new(
+                pptx.clone(),
+                tabular.clone(),
+                run.run_id,
+                Arc::new(crate::pptx_tool::RunStop::new(
+                    self.store.clone(),
+                    run.run_id,
+                    Arc::clone(cancel),
+                )),
+            )));
+        }
+    }
+
     /// ドキュメント共同編集ツールの配線（ノート=Task 11P.4／スライド=Task 11.3）。
     ///
     /// collab ハブと storage が両方配線されている時のみ提示する。編集は共有 Yjs へ
@@ -302,7 +327,10 @@ impl ChatWorker {
         // 下書きツールは保存も共同編集もしない（確定は UI 保存）ため、collab/storage の
         // 配線に依存させない（下書き生成フローを任意配線構成でも使えるようにする）。
         tools.push(Arc::new(crate::document_tool::SaveNoteTool::new()));
-        tools.push(Arc::new(crate::slide_tool::SaveSlideTool::new()));
+        tools.push(Arc::new(
+            crate::slide_tool::SaveSlideTool::new()
+                .with_pptx(self.pptx.is_some() && self.tabular.is_some()),
+        ));
         // 下書き CSV（csv_draft・下書き確定型・Task 11.11・storage 非依存・確定は UI 保存）。
         tools.push(Arc::new(crate::csv_tool::SaveCsvTool::new()));
         // 下書きスキル（skill_draft・下書き確定型・#919・保存はスキルエディタで人が行う）。

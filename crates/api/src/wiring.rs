@@ -578,6 +578,7 @@ pub(crate) async fn wire_chat(
         worker_config,
     )
     .with_help_search(wire_help(config, search)?)
+    .with_pptx(wire_pptx(config, storage)?)
     .with_bug_report(bug_report)
     // 構造化データは API・ワークフローと同じチョークポイントを共有する。
     .with_data((**data).clone())
@@ -608,6 +609,26 @@ pub(crate) async fn wire_chat(
         "チャット生成ワーカーを起動しました"
     );
     Ok(Some(Arc::new(store)))
+}
+
+/// 見本の pptx から作る道具。ingestion-worker を使う構成（RAG か Office が有効）でだけ配線する
+/// （Collabora は使わない）。
+fn wire_pptx(
+    config: &AppConfig,
+    storage: &Arc<storage::StorageService>,
+) -> anyhow::Result<Option<Arc<office::pptx::PptxComposer>>> {
+    if !config.rag.enabled && !config.office.enabled {
+        return Ok(None);
+    }
+    let http = shiki_http_trace::internal_client_builder()
+        .default_headers(worker_headers(config)?)
+        .build()
+        .context("pptx 作成用 HTTP クライアントの構築に失敗")?;
+    Ok(Some(Arc::new(office::pptx::PptxComposer::new(
+        http,
+        &config.rag.worker_base_url,
+        Arc::clone(storage),
+    ))))
 }
 
 /// 本人に見えるワークフローの検索源（search_workflows）。一覧 API と同じ ArtifactStore

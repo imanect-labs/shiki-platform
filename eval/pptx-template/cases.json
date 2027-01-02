@@ -1,0 +1,26 @@
+[
+  {
+    "id": "event",
+    "label": "店の催し（A4 縦）",
+    "template": { "file": "event-a4-portrait.pptx", "name": "催しの案内の見本.pptx" },
+    "data": { "file": "event.csv", "name": "催しの予定.csv" },
+    "skill": { "file": "event.md", "name": "催しの案内づくり", "description": "お店の催しの案内を、店の見本どおりの A4 の紙で作る。催しのお知らせ・チラシを頼まれたときに使う" },
+    "prompt": "1月23日の催しのお知らせの紙を作って。会場は「こもれび 2階」です。"
+  },
+  {
+    "id": "training",
+    "label": "社内研修（A4 横）",
+    "template": { "file": "training-a4-landscape.pptx", "name": "研修の案内の見本.pptx" },
+    "data": { "file": "training.csv", "name": "研修の進行.csv" },
+    "skill": { "file": "training.md", "name": "研修の案内づくり", "description": "社内研修の案内を、会社の見本どおりの A4 横の紙で作る。研修のお知らせを頼まれたときに使う" },
+    "prompt": "「伝わる資料の作り方」の研修の案内を作ってください。部屋は第1会議室です。"
+  },
+  {
+    "id": "product",
+    "label": "新商品の紹介（16:9）",
+    "template": { "file": "product-wide.pptx", "name": "新商品の紹介の見本.pptx" },
+    "data": { "file": "product.csv", "name": "新商品の一覧.csv" },
+    "skill": { "file": "product.md", "name": "新商品の紹介づくり", "description": "新商品を紹介するスライドを、会社の見本どおりに 1 枚作る。新商品の紹介を頼まれたときに使う" },
+    "prompt": "持ち歩ける保温カップを紹介するスライドを1枚お願い。"
+  }
+]

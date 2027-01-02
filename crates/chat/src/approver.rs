@@ -270,7 +270,7 @@ impl Approver for DbApprover {
         &self,
         tool_call_id: &str,
         name: &str,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
     ) -> ApprovalDecision {
         // 待つ間は生成の枠を返す（未回答の承認が他の run を止めない・検証 C-P1-3）。保留の上限
         // （プロセス全体・ユーザーごと）を超えるなら**待たずに却下**する（枠を握ったまま待たない・R3-5）。
@@ -284,7 +284,7 @@ impl Approver for DbApprover {
         // 冪等。API はこれと照合する）。続けて承認待ちへ遷移（fencing 不一致なら no-op＝takeover 済み）。
         let _ = self
             .store
-            .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
+            .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name, input)
             .await;
         let _ = self
             .store
@@ -314,7 +314,11 @@ impl Approver for DbApprover {
                 }
             }
             // 決定が入っていれば適用する。
-            if let Ok(Some(approved)) = self.store.poll_approval(self.run_id, tool_call_id).await {
+            if let Ok(Some(approved)) = self
+                .store
+                .poll_approval(self.run_id, tool_call_id, name, input)
+                .await
+            {
                 self.resume_running().await;
                 return if approved {
                     ApprovalDecision::Approved

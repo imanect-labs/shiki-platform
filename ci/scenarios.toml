@@ -81,6 +81,7 @@ e2e = [
     "chat-approval-summary.spec.ts",
     "chat-data-table-tool.spec.ts",
     "chat-mobile.spec.ts",
+    "chat-pptx-create.spec.ts",
     "chat-answer-export.spec.ts",
     "chat-thread-export.spec.ts",
     "chat-translation-export.spec.ts",
@@ -111,6 +112,7 @@ e2e = [
     "office-frame-permissions.spec.ts",
     "office-live-real-llm-deep.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "queued-message.spec.ts",
     "sheet-swipe.spec.ts",
     "sidebar-mobile.spec.ts",
@@ -169,6 +171,7 @@ e2e = [
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "office.spec.ts",
     "search-page.spec.ts",
     "select-escape.spec.ts",
@@ -229,6 +232,7 @@ e2e = [
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
+    "office-unavailable.spec.ts",
     "office.spec.ts",
     "share-export.spec.ts",
 ]
@@ -459,7 +463,7 @@ e2e = ["client-error.spec.ts", "admin-data.spec.ts", "custom-instructions.spec.t
 [scenario.reference]
 pages = ["web/src/app/reference/**"]
 crates = []
-e2e = ["answer-images.spec.ts", "answer-links.spec.ts", "help-citations-gallery.spec.ts", "markdown-gallery.spec.ts", "tool-activity-gallery.spec.ts", "yui-basemap.spec.ts", "yui-gallery-mobile.spec.ts"]
+e2e = ["answer-images.spec.ts", "answer-links.spec.ts", "help-citations-gallery.spec.ts", "markdown-gallery.spec.ts", "pptx-approval.spec.ts", "tool-activity-gallery.spec.ts", "yui-basemap.spec.ts", "yui-gallery-mobile.spec.ts"]
 
 # ワークフロー／アプリ品質向上キャンペーンの APP の E2E（docs/workflow/quality-campaign.md §7・APP-01〜12）。
 # 共通部品（web/e2e/campaign/）は web/e2e 直下の spec 以外なので、paths で受けてこのシナリオだけを回す

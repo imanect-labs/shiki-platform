@@ -59,6 +59,8 @@ export default function OfficePage() {
   const [versionsOpen, setVersionsOpen] = React.useState(false);
   // 解錠（redeem）後にセッション取得をやり直すためのリロードキー。
   const [reloadKey, setReloadKey] = React.useState(0);
+  // 画面では開けなくても本人が読めるファイルなら、ダウンロードの導線を出す（Office 編集の無い構成・停止中）。
+  const [readable, setReadable] = React.useState(false);
   const editorRef = React.useRef<OfficeEditorHandle>(null);
   // 引用箇所から開いたとき（?cite=）: 読み込み後にこの一節を文書内で検索する（#508）。
   // 段落全体で探すと、該当の段落がまるごと選択される（先頭だけだと途中までしか選ばれない）。
@@ -68,11 +70,13 @@ export default function OfficePage() {
   React.useEffect(() => {
     let cancelled = false;
     setState({ phase: "loading" });
+    setReadable(false);
     // 文書名（パネルの会話タイトル用）と編集セッションを並行取得する。
-    Promise.all([
-      createOfficeSession(fileId),
-      getNode(fileId).catch(() => null),
-    ])
+    const nodeRequest = getNode(fileId).catch(() => null);
+    void nodeRequest.then((node) => {
+      if (!cancelled) setReadable(node?.kind === "file");
+    });
+    Promise.all([createOfficeSession(fileId), nodeRequest])
       .then(([session, node]) => {
         if (!cancelled) {
           setState({ phase: "ready", session, fileName: node?.name ?? "文書", node });
@@ -187,6 +191,18 @@ export default function OfficePage() {
     </Button>
   ) : undefined;
 
+  const unavailableActions = (
+    <>
+      {openInChat}
+      {readable ? (
+        <Button variant={openInChat ? "outline" : "default"} onClick={download}>
+          <Download aria-hidden />
+          ダウンロード
+        </Button>
+      ) : null}
+    </>
+  );
+
   if (state.phase === "loading") {
     // 拡張子から表計算/文書を推定して骨格を出し分ける（初回は URL しか無いので doc 既定）。
     const kind = /\.(xlsx|ods|csv)$/i.test(fileId) ? "sheet" : "doc";
@@ -198,7 +214,7 @@ export default function OfficePage() {
         icon={FileWarning}
         title="この文書は開けません"
         description="ファイルが存在しないか、開く権限がないか、ブラウザ編集に対応していない形式です。パスワード付き共有リンクの場合はパスワードで開けます。"
-        actions={openInChat}
+        actions={unavailableActions}
       >
         {/* パスワード付き共有リンクの解錠（#342）。?lt=<token> がある時のみ表示。 */}
         {unlockTokenFromUrl() ? (
@@ -217,7 +233,7 @@ export default function OfficePage() {
         icon={PlugZap}
         title="Office 編集サービスに接続できません"
         description="Collabora が起動していません。管理者に office profile の有効化（docker compose --profile office up）を確認してください。"
-        actions={openInChat}
+        actions={unavailableActions}
       />
     );
   }
@@ -229,7 +245,7 @@ export default function OfficePage() {
         description={state.message}
         actions={
           <>
-            {openInChat}
+            {unavailableActions}
             <Button variant="outline" onClick={() => setReloadKey((k) => k + 1)}>
               もう一度試す
             </Button>

@@ -1,0 +1,404 @@
+[
+  {
+    "id": "event-1",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 20,
+    "tokens": {
+      "input": 79428,
+      "output": 3814,
+      "requests": 7,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "4"
+    ],
+    "texts": {
+      "見出し": "1月23日は、こもれびで5つの催しがあります",
+      "誘い": "はじめての方も、お気軽にお越しください。その日の催しは、午前10時から午後4時までの間に行われます。参加費は500円からで、定員は催しごとに決まっています。",
+      "ひとこと": "作業台や窓ぎわの席など、場所は催しごとに違います。下の時間割をご覧になって、お好きな催しをお選びください。"
+    }
+  },
+  {
+    "id": "event-2",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 20,
+    "tokens": {
+      "input": 64183,
+      "output": 2387,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 6,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "見出し": "1月23日は、手を動かして楽しむ催しが並びます",
+      "誘い": "こもれび 2階で、ものづくりやお茶の時間を楽しめる一日です。はじめての方も、気軽にお越しください。お好きな時間の催しを選んでお楽しみいただけます。",
+      "ひとこと": "ご都合の合う時間に、ぜひお気軽にお立ち寄りください。"
+    }
+  },
+  {
+    "id": "event-3",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 19,
+    "tokens": {
+      "input": 64253,
+      "output": 2007,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 6,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "見出し": "1月23日は、手を動かして楽しむ一日です",
+      "誘い": "はじめての方も、気軽にご参加いただけます。その日の催しを、始まる時間の順にご案内します。ご都合のよい時間の催しにお越しください。",
+      "ひとこと": "お気軽にお越しください。ご不明な点は、店のスタッフにお声がけください。"
+    }
+  },
+  {
+    "id": "event-4",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 19,
+    "tokens": {
+      "input": 76857,
+      "output": 2263,
+      "requests": 7,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 7,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "見出し": "1月23日は、手を動かす催しが5つ",
+      "誘い": "はじめての方も気軽にお越しください。絵付けや編み物、ランプ作りなど、お好きな時間の催しに参加できます。",
+      "ひとこと": "ご都合のよい時間をお選びください。定員には限りがありますので、お早めにどうぞ。"
+    }
+  },
+  {
+    "id": "event-5",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 21,
+    "tokens": {
+      "input": 75081,
+      "output": 2581,
+      "requests": 7,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 6,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "見出し": "手を動かして楽しむ、5つの催し",
+      "誘い": "手を動かして楽しめる催しを、この日は5つご用意しました。はじめての方も、お気軽にご参加ください。",
+      "ひとこと": "席や定員には限りがあります。ご都合のよい催しを選んで、どうぞお越しください。"
+    }
+  },
+  {
+    "id": "product-1",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 17,
+    "tokens": {
+      "input": 64276,
+      "output": 2004,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "55",
+      "6"
+    ],
+    "texts": {
+      "ひとこと": "持ち歩ける、あたたかさが続く保温カップ",
+      "特長": "ふたを回さずに片手で開けられる\n底まで手が届く広い口\n6時間たっても55度以上を保つ"
+    }
+  },
+  {
+    "id": "product-2",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 19,
+    "tokens": {
+      "input": 64225,
+      "output": 2347,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "55",
+      "6"
+    ],
+    "texts": {
+      "ひとこと": "片手で開けて、外でも温かさが続く保温カップ",
+      "特長": "ふたを回さずに片手で開けられる\n底まで手が届く広い口\n6時間たっても55度以上を保つ"
+    }
+  },
+  {
+    "id": "product-3",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 18,
+    "tokens": {
+      "input": 63246,
+      "output": 2003,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "55",
+      "6"
+    ],
+    "texts": {
+      "ひとこと": "片手で開けて、6時間たっても温かい",
+      "特長": "ふたを回さずに片手で開けられる\n底まで手が届く広い口\n6時間たっても55度以上を保つ"
+    }
+  },
+  {
+    "id": "product-4",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 17,
+    "tokens": {
+      "input": 64411,
+      "output": 1953,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "55",
+      "6"
+    ],
+    "texts": {
+      "ひとこと": "片手で開けられて、長く温かい保温カップ",
+      "特長": "ふたを回さずに片手で開けられる\n底まで手が届く広い口\n6時間たっても55度以上を保つ"
+    }
+  },
+  {
+    "id": "product-5",
+    "made": true,
+    "rewrites": 1,
+    "approvals": 1,
+    "seconds": 25,
+    "tokens": {
+      "input": 99459,
+      "output": 3562,
+      "requests": 8,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 7,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [
+      "55",
+      "6"
+    ],
+    "texts": {
+      "ひとこと": "ふたを回さず片手で開けられる保温カップ",
+      "特長": "ふたを回さずに片手で開けられる\n底まで手が届く広い口\n6時間たっても55度以上を保つ"
+    }
+  },
+  {
+    "id": "training-1",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 20,
+    "tokens": {
+      "input": 78844,
+      "output": 2479,
+      "requests": 7,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 7,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "ねらい": "読む人に伝わる資料を、自分で組み立てて直せるようになります。",
+      "内容": "言いたいことを絞り、図と表を選び、自分の資料を直す流れで学びます。講義、個人の練習、班での感想交換を行います。資料を作る機会のある社員が対象です。",
+      "お願い": "ふだん使っているパソコンをお持ちください。"
+    }
+  },
+  {
+    "id": "training-2",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 19,
+    "tokens": {
+      "input": 65091,
+      "output": 2017,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "ねらい": "資料の読み手に伝わる構成と見せ方を身につけます。",
+      "内容": "読む人を決め、言いたいことを1つに絞り、図と表を選んで、自分の資料を直すまでを実際に練習します。資料を作る機会のある社員が対象です。",
+      "お願い": "当日は、ふだん使っているパソコンをお持ちください。"
+    }
+  },
+  {
+    "id": "training-3",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 19,
+    "tokens": {
+      "input": 65148,
+      "output": 2161,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "ねらい": "資料を相手に伝わるように作る考え方と手順を身につけます。",
+      "内容": "読む人を決め、言いたいことを1つに絞り、図と表を選んで、自分の資料を直します。お互いに資料を見せ合い、感想を伝え合う時間もあります。資料を作る機会のある社員が対象です。",
+      "お願い": "持ち物は、ふだん使っているパソコンです。"
+    }
+  },
+  {
+    "id": "training-4",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 18,
+    "tokens": {
+      "input": 63790,
+      "output": 2224,
+      "requests": 6,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 5,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "ねらい": "資料を読む人を意識して、言いたいことが伝わる資料を作れるようになります。",
+      "内容": "読む人を決め、言いたいことを1つに絞り、図と表を選んで自分の資料を直す研修です。講義・個人の練習・班での感想交換を行います。資料を作る機会のある社員が対象です。",
+      "お願い": "持ち物は、ふだん使っているパソコンです。"
+    }
+  },
+  {
+    "id": "training-5",
+    "made": true,
+    "rewrites": 0,
+    "approvals": 1,
+    "seconds": 20,
+    "tokens": {
+      "input": 90833,
+      "output": 2520,
+      "requests": 8,
+      "models": [
+        "claude-haiku-5-5"
+      ]
+    },
+    "tools": 9,
+    "opened": true,
+    "used_slide": false,
+    "wrong": [],
+    "overflow": [],
+    "unsourced": [],
+    "texts": {
+      "ねらい": "相手に伝わる資料を、読む人を決めるところから作れるようになります。",
+      "内容": "資料の読み手の決め方、伝えたいことの絞り込み、図と表の選び方、自分の資料の直し方を、講義と練習で学びます。資料を作る機会のある社員が対象です。",
+      "お願い": "ふだん使っているパソコンをお持ちください。"
+    }
+  }
+]

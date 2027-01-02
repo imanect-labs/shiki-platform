@@ -34,6 +34,7 @@ mod ui_actions;
 mod ui_runs;
 mod yui_actions;
 
+pub use approval::approval_input_sha256;
 pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
 pub(crate) use context_snapshot::SnapshotBuilder;
 pub use context_snapshot::{ContextSnapshot, SnapshotEntry};

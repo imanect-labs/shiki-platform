@@ -326,6 +326,18 @@ pub trait AttachmentStore: Send + Sync {
     ) -> Result<Vec<u8>, ToolError>;
 }
 
+/// 承認の前の検査の結果（[`Tool::prepare`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prepared {
+    /// モデルの入力のまま進める（検査しないツールの既定）。
+    AsIs,
+    /// 検査に通った。承認要求にも実行にも、モデルの入力の代わりに**確定した入力**を使う
+    /// （承認する人が見た中身と、実行する中身が同じになる）。
+    Ready(serde_json::Value),
+    /// 検査に落ちた。承認を求めず、実行もせず、この結果をモデルへ返して直させる。
+    Refused(Box<ToolOutcome>),
+}
+
 /// ツール（LLM に提示し、モデルが自律的に呼ぶ）。
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
@@ -350,6 +362,23 @@ pub trait Tool: Send + Sync {
     /// 並列化の可否は各ツールが自分で表明する。
     fn is_read_only(&self) -> bool {
         false
+    }
+
+    /// 承認を求める**前に**中身を検査し、実行に使う入力を確定する。既定は何もしない。
+    ///
+    /// 承認ゲートの対象になる呼び出しを含む逐次経路で、承認の要否を決める前に必ず 1 回呼ぶ
+    /// （事前許可で承認を飛ばすモードでも検査は飛ばさない）。並列に回す読み取り
+    /// （[`Self::is_read_only`]）では呼ばない。
+    ///
+    /// **副作用を持たせない**こと（まだ誰も承認していない）。権限は [`Self::call`] でも改めて確かめる
+    /// （承認を待つ間に共有が外れることがある）。
+    async fn prepare(
+        &self,
+        _ctx: &AuthContext,
+        _input: &serde_json::Value,
+        _trace_id: Option<&str>,
+    ) -> Result<Prepared, ToolError> {
+        Ok(Prepared::AsIs)
     }
 
     /// 呼び出しユーザーの権限（`ctx`）で実行する。confused-deputy を避けるため、

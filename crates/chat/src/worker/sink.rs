@@ -349,12 +349,15 @@ impl EventSink for WorkerSink {
             other => other,
         };
         if let AgentEvent::ApprovalRequested {
-            tool_call_id, name, ..
+            tool_call_id,
+            name,
+            input,
+            ..
         } = &event
         {
             match self
                 .store
-                .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
+                .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name, input)
                 .await
             {
                 Ok(true) => {}

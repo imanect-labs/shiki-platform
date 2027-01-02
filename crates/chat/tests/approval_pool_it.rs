@@ -449,6 +449,7 @@ async fn other_user_chat_completes(store: &ChatStore, observe: &PgPool, c: &Auth
 /// 承認の送信が（プールが尽きていないので）すぐ通る。
 async fn approve(store: &ChatStore, c: &AuthContext, thread: Uuid, run: Uuid, tool_call_id: &str) {
     let t = Instant::now();
+    let seen = store.pending_input_sha256(c, run).await.unwrap();
     let accepted = store
         .submit_approval(
             c,
@@ -456,6 +457,7 @@ async fn approve(store: &ChatStore, c: &AuthContext, thread: Uuid, run: Uuid, to
             run,
             tool_call_id,
             "data_record_write",
+            seen.as_deref(),
             true,
             None,
         )
@@ -677,6 +679,7 @@ async fn sweeper_recovers_approval_runs_that_lost_their_job() {
                         run.fencing_token,
                         "tc-1",
                         "data_record_write",
+                        &serde_json::json!({}),
                     )
                     .await
                     .unwrap();

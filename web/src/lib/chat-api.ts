@@ -585,6 +585,8 @@ export type ApprovalRequest = {
   tool_call_id: string;
   name: string;
   input: unknown;
+  /// `input` のハッシュ。決定に付けて返す（見せた中身への決定だと、サーバが確かめる）。
+  input_sha256: string;
   reason: string;
 };
 
@@ -786,6 +788,7 @@ function subscribe(threadId: string, handlers: StreamHandlers, runId?: string): 
           tool_call_id: kind.tool_call_id,
           name: kind.name,
           input: kind.input,
+          input_sha256: kind.input_sha256 ?? "",
           reason: kind.reason,
         });
         break;
@@ -1010,7 +1013,7 @@ export async function cancelRun(threadId: string, runId: string): Promise<void> 
 export async function submitApproval(
   threadId: string,
   runId: string,
-  decision: { toolCallId: string; toolName: string; approved: boolean },
+  decision: { toolCallId: string; toolName: string; inputSha256: string; approved: boolean },
 ): Promise<void> {
   const res = await apiFetch(`/threads/${threadId}/runs/${runId}/approvals`, {
     method: "POST",
@@ -1018,11 +1021,15 @@ export async function submitApproval(
     body: JSON.stringify({
       tool_call_id: decision.toolCallId,
       tool_name: decision.toolName,
+      input_sha256: decision.inputSha256 || null,
       approved: decision.approved,
     }),
   });
   // 失敗（監査の書き込みに失敗して決定ごと取り消された 500 など）は呼び出し側へ伝える。
   // 既決の二重送信は 204（no-op）なので、ここでは失敗にならない。
+  if (res.status === 400) {
+    throw new Error("承認を求めている中身が変わったか、もう終わっています。新しく表示された内容を確かめてください。");
+  }
   if (!res.ok) throw new Error(`承認の送信に失敗しました (${res.status})`);
 }
 

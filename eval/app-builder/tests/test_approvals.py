@@ -15,6 +15,7 @@ from fake_chat import ChatFake, RunScript
 
 REQ = {
     "type": "approval_requested",
+    "input_sha256": "h1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請", "op": "create", "data": {"title": "x"}},
@@ -49,6 +50,7 @@ def test_denies_with_the_tool_name_and_records_s9():
             "run_id": run_id,
             "tool_call_id": "tc1",
             "tool_name": "data_record_write",
+            "input_sha256": "h1",
             "approved": False,
         }
     ]
@@ -63,6 +65,33 @@ def test_denies_with_the_tool_name_and_records_s9():
         "tools": ["data_record_write"],
         "errors": [],
     }
+
+
+def test_a_changed_request_with_the_same_call_id_is_decided_again():
+    """再開で中身が変わった要求は、前の送信が 400 でも、新しいハッシュで答える。"""
+    fake = ChatFake()
+    c, th, run_id = _thread(fake)
+    log = ApprovalLog()
+    handle_request(c, th, "other-run", REQ, ApprovalPolicy(), log)
+    assert log.entries[0]["error"]
+    handle_request(c, th, run_id, REQ, ApprovalPolicy(), log)
+    handle_request(c, th, run_id, {**REQ, "input_sha256": "h2"}, ApprovalPolicy(), log)
+    assert [a["input_sha256"] for a in fake.approvals][-2:] == ["h1", "h2"]
+
+
+def test_the_same_input_for_another_tool_is_decided_again():
+    """同じ ID・同じ中身のままツールだけが変わった要求には、もう一度答える。"""
+    sent = []
+
+    class Client:
+        def approve(self, thread_id, run_id, **decision):
+            sent.append((decision["tool_name"], decision["approved"]))
+
+    log = ApprovalLog()
+    policy = ApprovalPolicy(frozenset({"fs_append"}))
+    for name in ("fs_append", "fs_write", "fs_append"):
+        handle_request(Client(), "th", "run", {**REQ, "name": name}, policy, log)
+    assert sent == [("fs_append", True), ("fs_write", False)]
 
 
 def test_listed_tools_are_approved():

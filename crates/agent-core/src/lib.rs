@@ -95,8 +95,8 @@ pub use retrieval_signal::{
     SearchSlot,
 };
 pub use tool::{
-    ArtifactRef, ArtifactStore, AttachmentRef, AttachmentStore, Citation, CsvDraft, SlideDraft,
-    Tool, ToolError, ToolOutcome, ToolUsage, WebSource,
+    ArtifactRef, ArtifactStore, AttachmentRef, AttachmentStore, Citation, CsvDraft, Prepared,
+    SlideDraft, Tool, ToolError, ToolOutcome, ToolUsage, WebSource,
 };
 pub use tool_search::CatalogSearch;
 pub use tools::{
