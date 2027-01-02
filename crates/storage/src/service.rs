@@ -64,6 +64,8 @@ pub struct StorageService {
     /// redeem の総当たり/Argon2 CPU DoS を抑える固定窓レート制限（#342 レビュー B-3・プロセス内）。
     /// principal / token を prefix 付き鍵で同じ器に載せる。
     redeem_limiter: share_link_ratelimit::RedeemRateLimiter,
+    /// つないでいる OpenFGA のストアの識別子（渡されていなければ空）。
+    authz_store: Arc<str>,
     /// 親のタプルを付け替える処理（移動の全体と、改名の後の付け直し）の並行数（プロセス内）。DB の接続と行のロックを
     /// 持ったまま OpenFGA を待つので、この処理が占有する接続をプールの半分までに絞る。この処理が押さえている行や
     /// 監査のチェーンを待つほかの書き込み（内容の保存・削除・復元など）は、接続を持って待つが、絞らない。
@@ -155,8 +157,17 @@ impl StorageService {
             max_upload_size,
             expiry_notify: Arc::new(Notify::new()),
             redeem_limiter: share_link_ratelimit::RedeemRateLimiter::default(),
+            authz_store: Arc::from(""),
             parent_swaps: Arc::new(Semaphore::new(swaps as usize)),
         }
+    }
+
+    /// つないでいる OpenFGA のストアの識別子を渡す（同じ DB を使うサーバーが、別のストアにつないでいないかを見分ける・
+    /// `share_link_departed`）。
+    #[must_use]
+    pub fn with_authz_store(mut self, store_id: &str) -> Self {
+        self.authz_store = Arc::from(store_id);
+        self
     }
 
     /// 共有リンク失効タイマ用の通知ハンドル（#342）。タイマ spawner がこれを購読し、
@@ -211,6 +222,7 @@ mod reindex;
 mod restore;
 mod share_lease;
 mod share_link;
+mod share_link_departed;
 mod share_link_expiry;
 mod share_link_grant;
 mod share_link_ratelimit;
@@ -243,6 +255,7 @@ pub use purge_empty::{
 };
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
+pub use share_link_departed::{FormerMemberSweep, Joining, LinkGrantHolder, LinkGrantRelease};
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use trash::FolderDeleteCondition;
 pub use workspace_io::WriteAtOutcome;

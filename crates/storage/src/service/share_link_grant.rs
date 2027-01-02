@@ -51,6 +51,7 @@ impl StorageService {
     /// redeem 側の条件付き upsert が revoked 行を復活させないため一律 `Forbidden` になる（#375）。
     /// 明示共有（viewer/editor）は別 relation なので決して剥奪されない（#366 B-2）。
     ///
+    /// 組織を離れた人の片付けが行を消した user にも、有効なリンクなら取消済みの行を残す（以後は解錠できない）。
     /// 存在しない／既に取消済みの grant は冪等成功。リンクが無い／別テナントは存在秘匿の `Forbidden`。
     #[tracing::instrument(
         name = "storage.revoke_share_link_grant",
@@ -95,7 +96,16 @@ impl StorageService {
                 .bind(ctx.tenant_id())
                 .fetch_optional(&mut *tx)
                 .await?;
-                let Some(grole) = grole else {
+                // live な行が無くても、組織を離れた人の片付け（`share_link_departed`）が先に行を消していることがある。その
+                // ときは取消済みの行を作る（取消は片付けとの順に依らず durable）。解錠していない人・取消済みの人は 0 行で、
+                // そのまま冪等成功。
+                let grole = if let Some(role) = grole {
+                    role
+                } else if let Some(role) =
+                    insert_denied_grant(&mut tx, ctx, link_id, user_id).await?
+                {
+                    role
+                } else {
                     tx.rollback().await?;
                     return Ok(());
                 };
@@ -173,6 +183,12 @@ impl StorageService {
         tenant_id: &str,
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
+        // 片付けが控えた行は、リンクが恒久失効したら要らない（live grant が無くても消す）。
+        sqlx::query("DELETE FROM node_share_link_released WHERE tenant_id = $1 AND link_id = $2")
+            .bind(tenant_id)
+            .bind(link_id)
+            .execute(&mut **tx)
+            .await?;
         // 剥奪候補: このリンクの live grant（既に個別取消済みの行はタプルを手放しているので対象外）。
         let targets: Vec<(String, String)> = sqlx::query_as(
             "SELECT user_id, role FROM node_share_link_grant \
@@ -303,4 +319,36 @@ impl StorageService {
             .await,
         )
     }
+}
+
+/// 片付け（`share_link_departed`）が行を消した人に、取消済みの台帳の行を作る（作ったら、その role）。
+///
+/// 片付けが消したかは、片付けが控えた行（`node_share_link_released`）で確かめる（解錠したことの無い人には作らない）。行が
+/// すでにあるか、リンクが有効でなければ `None`。
+async fn insert_denied_grant(
+    conn: &mut sqlx::PgConnection,
+    ctx: &AuthContext,
+    link_id: Uuid,
+    user_id: &str,
+) -> Result<Option<String>, StorageError> {
+    authz::validate_user_id(user_id)
+        .map_err(|e| StorageError::Invalid(format!("user_id が不正です: {e}")))?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO node_share_link_grant \
+           (link_id, node_id, user_id, tenant_id, kind, role, revoked_at) \
+         SELECT link_id, node_id, $2, tenant_id, kind, role, now() FROM node_share_link \
+         WHERE link_id = $1 AND tenant_id = $3 AND org = $4 \
+           AND password_hash IS NOT NULL \
+           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) \
+           AND EXISTS (SELECT 1 FROM node_share_link_released r \
+             WHERE r.tenant_id = $3 AND r.link_id = $1 AND r.user_id = $2) \
+         ON CONFLICT (link_id, user_id) DO NOTHING \
+         RETURNING role",
+    )
+    .bind(link_id)
+    .bind(user_id)
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .fetch_optional(conn)
+    .await?)
 }

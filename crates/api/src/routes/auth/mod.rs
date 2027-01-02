@@ -10,7 +10,9 @@ pub mod callback;
 // テストだけのファイルは *_tests.rs にする（単一チョークポイントとテナント条件の字句ゲートが本番のコードと分けて見る）。
 #[cfg(test)]
 #[path = "gateway_fixture_tests.rs"]
-mod gateway_fixture;
+pub(crate) mod gateway_fixture;
+#[cfg(test)]
+mod link_grant_release_tests;
 pub mod login;
 pub mod logout;
 pub(crate) mod membership_audit;

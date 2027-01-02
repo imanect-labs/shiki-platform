@@ -14,6 +14,10 @@
 //!   ロールはログインの同期と同じ決め方（[`role_member::desired_roles`]・所属グループとロールの claim の元の属性
 //!   `roles`・D-140）。記録の無いロール（手で書いたタプル）には触れない。
 //!
+//! 組織の member を外したら、その組織の文書へパスワード付きの共有リンクで得た権限も片付ける
+//! （[`release_left`]・#395）。件数に応じて時間がかかるので、照合のページを終えてロックを放した後に、別のタスクで 1 人ずつ
+//! 進める（後ろの人の member の剥奪を遅らせない）。失敗しても storage の定期の掃除がやり直す。
+//!
 //! # 監査
 //!
 //! 外したものは、主体を `system:membership-reconcile` にした監査に残す（組織は 1 つにつき 1 行、ロールは 1 人 1 回で
@@ -76,6 +80,8 @@ const MAX_BATCH: usize = 1_000;
 /// 前の回から間隔のこの割合が経っていれば、その回を進める（各サーバーのタイマーは前の回の始まりより少し遅れて
 /// 鳴るので、間隔ちょうどで比べると 1 台のサーバーでも 1 回おきに飛ばしてしまう）。
 pub const INTERVAL_SLACK: f64 = 0.9;
+/// 片付けを待つ回の数の上限（あふれた回の分は、storage の定期の掃除が台帳から見つける）。
+const LEFT_QUEUE: usize = 4;
 /// Keycloak に届くかを確かめ直す、続いた失敗の人数。
 pub const MAX_FAILURE_STREAK: usize = 3;
 /// ロールの claim の元になる利用者の属性（`deploy/keycloak/README.md` の User Profile・shiki-web のマッパー）。
@@ -126,6 +132,8 @@ pub struct ReconcileDeps {
     pub directory: Arc<DirectoryStore>,
     /// 部署を外したら構造化データの購読へ知らせる（ログインの同期と同じ）。
     pub data: Arc<data::DataStore>,
+    /// 組織の member を外したら、その組織の文書にリンクで得た権限を片付ける（#395・ログインの同期と同じ）。
+    pub storage: Arc<storage::StorageService>,
     /// Keycloak の管理 API（上限時間つきのクライアント）。
     pub http: reqwest::Client,
     pub auth: AuthConfig,
@@ -157,6 +165,16 @@ pub struct ReconcileReport {
     pub skipped_invalid_id: usize,
     /// 最後まで読んで頭に戻った。
     pub wrapped: bool,
+    /// 組織の member を外した人（リンクで得た権限を、照合を終えてロックを放した後に片付ける・[`release_left`]）。
+    pub left: Vec<LeftOrgs>,
+}
+
+/// 組織の member を外した人と、その組織。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOrgs {
+    pub tenant: TenantId,
+    pub user_id: String,
+    pub orgs: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -184,6 +202,14 @@ pub fn spawn(mut deps: ReconcileDeps, config: &MembershipReconcileConfig) {
     deps.batch_size = config.batch_size.clamp(1, MAX_BATCH);
     let interval = Duration::from_secs(config.interval_secs).max(MIN_INTERVAL);
     deps.interval = interval;
+    // 片付けは 1 本のタスクで順に進める（照合を待たせない・回が重なっても並列に増えない）。
+    let (left_tx, mut left_rx) = tokio::sync::mpsc::channel::<Vec<LeftOrgs>>(LEFT_QUEUE);
+    let storage = Arc::clone(&deps.storage);
+    tokio::spawn(async move {
+        while let Some(left) = left_rx.recv().await {
+            release_left(&storage, &left).await;
+        }
+    });
     tokio::spawn(async move {
         // 起動直後の負荷を避けて少し待つ。
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -191,7 +217,16 @@ pub fn spawn(mut deps: ReconcileDeps, config: &MembershipReconcileConfig) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            match run_once(&deps).await {
+            let mut result = run_once(&deps).await;
+            if let Ok(Some(r)) = &mut result {
+                let left = std::mem::take(&mut r.left);
+                if !left.is_empty() && left_tx.try_send(left).is_err() {
+                    tracing::warn!(
+                        "照合: リンクの権限の片付けが追いつかないか止まっているので、この回の分は定期の掃除に任せます"
+                    );
+                }
+            }
+            match result {
                 Ok(Some(r)) if r.revoked_orgs + r.revoked_roles + r.failed > 0 => tracing::info!(
                     read = r.read,
                     checked = r.checked,
@@ -217,6 +252,20 @@ pub fn spawn(mut deps: ReconcileDeps, config: &MembershipReconcileConfig) {
             }
         }
     });
+}
+
+/// 組織の member を外した人の、リンクで得た権限を片付ける（照合のロックの外で呼ぶ）。
+pub(crate) async fn release_left(storage: &storage::StorageService, left: &[LeftOrgs]) {
+    for l in left {
+        org_member::release_link_grants(
+            storage,
+            MembershipSource::Reconcile,
+            &l.tenant,
+            &l.user_id,
+            &l.orgs,
+        )
+        .await;
+    }
 }
 
 /// 1 回分を照合する（ほかのサーバーが照合中か、前の回（どのサーバーの回でも）から間隔が経っていなければ `Ok(None)`）。
@@ -341,7 +390,14 @@ pub(crate) async fn reconcile_page(
                 audit_failed,
             } => {
                 report.checked += 1;
-                report.revoked_orgs += orgs;
+                report.revoked_orgs += orgs.len();
+                if let (false, Some(tenant)) = (orgs.is_empty(), usable_tenant(entry)) {
+                    report.left.push(LeftOrgs {
+                        tenant,
+                        user_id: entry.user_id.clone(),
+                        orgs,
+                    });
+                }
                 report.revoked_roles += roles;
                 report.audit_failed += audit_failed;
             }
@@ -386,9 +442,9 @@ enum UserOutcome {
     Untouched,
     /// id が識別子に使えない（[`usable_tenant`]・OpenFGA も Keycloak も読んでいない）。
     InvalidId,
-    /// 照合した（外した組織・部署の数と、監査に残せなかった行の数）。
+    /// 照合した（外した組織と、外した部署の数・監査に残せなかった行の数）。
     Checked {
-        orgs: usize,
+        orgs: Vec<String>,
         roles: usize,
         audit_failed: usize,
     },
@@ -496,7 +552,7 @@ async fn reconcile_user(
         after_roles_revoked(deps, entry, &tenant, &groups, user_org, &revoked_roles).await;
     }
     UserOutcome::Checked {
-        orgs: revoked_orgs.len(),
+        orgs: revoked_orgs,
         roles: revoked_roles.len(),
         audit_failed: audit.failed(),
     }

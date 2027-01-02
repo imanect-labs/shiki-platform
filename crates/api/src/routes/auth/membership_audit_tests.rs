@@ -38,7 +38,9 @@ use super::gateway_fixture::NoRefs;
 use super::membership_audit::{
     actor_context, AuditSink, MembershipAudit, MembershipSource, RECONCILE_ACTOR, SYNC_ACTOR,
 };
-use super::org_member::{current_orgs, revoke_stale, sync_org_member_audited};
+use super::org_member::{
+    current_orgs, revoke_stale, sync_org_member_audited, NoPriorGrants, PriorLinkGrants,
+};
 use super::role_member::{current_roles, revoke_roles, sync_roles};
 use crate::config::{AuthConfig, Tenancy};
 use crate::keycloak_admin::KeycloakAdmin;
@@ -283,7 +285,8 @@ async fn login_sync_records_one_row_per_org_change() {
     let login = MembershipSource::Login;
     let acme = user("t", &["/tenants/t/acme/eng"]);
 
-    let out = sync_org_member_audited(&fga, &sink, login, &acme, &tenant, layout).await;
+    let out =
+        sync_org_member_audited(&fga, &sink, &NoPriorGrants, login, &acme, &tenant, layout).await;
     assert!(out.granted);
     assert_eq!(out.revoked, ["gone", "old"]);
     let meta = |source: &str, org: &str| json!({ "source": source, "org": org });
@@ -316,7 +319,8 @@ async fn login_sync_records_one_row_per_org_change() {
     );
 
     // 2 回目は何も変えないので、記録もしない（変えたときだけ）。
-    let again = sync_org_member_audited(&fga, &sink, login, &acme, &tenant, layout).await;
+    let again =
+        sync_org_member_audited(&fga, &sink, &NoPriorGrants, login, &acme, &tenant, layout).await;
     assert!(!again.granted && again.revoked.is_empty());
     assert!(sink.take().is_empty());
 
@@ -324,6 +328,7 @@ async fn login_sync_records_one_row_per_org_change() {
     let left = sync_org_member_audited(
         &fga,
         &sink,
+        &NoPriorGrants,
         MembershipSource::SessionRefresh,
         &user("t", &[]),
         &tenant,
@@ -357,8 +362,16 @@ async fn a_grant_that_cannot_be_recorded_is_undone_but_a_revoke_is_kept() {
     let layout = GroupLayout::TenantScoped;
     let acme = user("t", &["/tenants/t/acme"]);
 
-    let out =
-        sync_org_member_audited(&fga, &sink, MembershipSource::Login, &acme, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        MembershipSource::Login,
+        &acme,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(!out.granted, "記録できない付与は付けなかったことにする");
     assert!(
         !fga.has(&me, Relation::Member, &ns.organization("acme")),
@@ -372,8 +385,16 @@ async fn a_grant_that_cannot_be_recorded_is_undone_but_a_revoke_is_kept() {
 
     // 記録が戻れば、次の同期で付け直して記録する。
     sink.fail(false);
-    let out =
-        sync_org_member_audited(&fga, &sink, MembershipSource::Login, &acme, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        MembershipSource::Login,
+        &acme,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(out.granted);
     assert_eq!(
         sink.take(),
@@ -459,6 +480,64 @@ async fn reconcile_records_under_its_own_actor_and_counts_failures() {
     assert!(!fga.has(&me, Relation::Member, &ns.organization("old")));
     assert!(!fga.has(&me, Relation::Member, &ns.role("sales")));
     assert!(fga.has(&me, Relation::Member, &ns.organization("acme")));
+}
+
+/// 組織に入った時刻を残せない（`true` のあいだ）[`PriorLinkGrants`]。
+struct FailingPrepare(AtomicBool);
+
+#[async_trait]
+impl PriorLinkGrants for FailingPrepare {
+    async fn prepare(
+        &self,
+        _: &TenantId,
+        _: &str,
+        _: &str,
+    ) -> Result<storage::Joining, StorageError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(StorageError::Invalid("試しの失敗".into()));
+        }
+        Ok(storage::Joining::Absent { prior_grants: true })
+    }
+}
+
+/// 組織に入った時刻を残せなければ member を付けない。ほかの組織の剥奪は続き、次の同期で残せれば member も付く。
+#[tokio::test]
+async fn member_is_not_granted_while_joining_cannot_be_recorded() {
+    let (fga, sink) = (Tuples::default(), Rows::default());
+    let tenant = TenantId::parse("t").unwrap();
+    let ns = Namespace::for_tenant("t");
+    let me = ns.user("u1");
+    fga.write_tuple(&me, Relation::Member, &ns.organization("old"))
+        .await
+        .unwrap();
+    let prior = FailingPrepare(AtomicBool::new(true));
+    let principal = user("t", &["/tenants/t/acme"]);
+    let sync = async || {
+        sync_org_member_audited(
+            &fga,
+            &sink,
+            &prior,
+            MembershipSource::Login,
+            &principal,
+            &tenant,
+            GroupLayout::TenantScoped,
+        )
+        .await
+    };
+    let actions = || sink.take().iter().map(|r| r.action).collect::<Vec<_>>();
+
+    let out = sync().await;
+    assert!(!out.granted, "{out:?}");
+    assert!(!fga.has(&me, Relation::Member, &ns.organization("acme")));
+    assert_eq!(out.orgs_to_release(), ["old"], "ほかの組織の剥奪は続く");
+    assert_eq!(actions(), ["org.member.revoke"]);
+
+    prior.0.store(false, Ordering::SeqCst);
+    let out = sync().await;
+    assert!(out.granted, "{out:?}");
+    assert!(fga.has(&me, Relation::Member, &ns.organization("acme")));
+    assert_eq!(out.orgs_to_release(), ["acme"]);
+    assert_eq!(actions(), ["org.member.grant"]);
 }
 
 pub(super) async fn test_pool(db_url: &str) -> sqlx::PgPool {
@@ -602,7 +681,7 @@ async fn mock_keycloak() -> String {
 }
 
 /// Keycloak の管理 API を試しの Keycloak に向けた認証の設定（multi テナント）。
-fn mock_auth(base: &str) -> AuthConfig {
+pub(super) fn mock_auth(base: &str) -> AuthConfig {
     AuthConfig {
         directory_ldap_allowed_hosts: vec![],
         issuer: format!("{base}/realms/shiki"),
@@ -658,6 +737,7 @@ async fn login_and_reconcile_rows_are_chained_and_found_by_user() {
             authz.clone(),
             Arc::new(NoRefs),
         )),
+        storage: super::gateway_fixture::metadata_storage(&pool, &authz),
         http: reqwest::Client::new(),
         auth: mock_auth(&base),
         batch_size: 10,
@@ -674,6 +754,7 @@ async fn login_and_reconcile_rows_are_chained_and_found_by_user() {
         let synced = sync_org_member_audited(
             &*authz,
             &recorder,
+            &NoPriorGrants,
             MembershipSource::Login,
             &principal,
             &tenant,

@@ -25,6 +25,8 @@ struct RedeemRow {
     audience: String,
     role: String,
     password_hash: Option<String>,
+    /// この行を読んだ DB の時刻（member を確かめる前）。
+    checked_at: DateTime<Utc>,
 }
 
 /// `verify_redeem`（ロック**外**）が返す候補。ロック外の読みなので、ここに含まれない
@@ -33,6 +35,8 @@ struct RedeemRow {
 struct RedeemCandidate {
     link_id: Uuid,
     node_id: Uuid,
+    /// member を確かめ始めた時刻（片付ける行を選ぶ・`share_link_departed`）。
+    member_checked_at: DateTime<Utc>,
     /// `verify_password` を通した PHC 文字列。ロック下で同一性を再確認する。
     password_hash: String,
 }
@@ -108,12 +112,17 @@ impl StorageService {
                 // ——`DO UPDATE` の WHERE で弾かれると 0 行＝`None` になり一律 Forbidden へ倒す（fail-closed）。
                 // 事前 SELECT で判定しないのは、同じ真実を 2 箇所に書くと片方が腐るから。この 1 文が原子的
                 // なので、仮に将来ロックを外しても取消済みユーザーの再 redeem は通らない（多層防御）。
+                // querylint: allow(scope/conflict-target) link_id は全テナントで一意で、同じ Tx で自テナント・自組織のリンクと確かめた値
                 let recorded: Option<String> = sqlx::query_scalar(
                     "INSERT INTO node_share_link_grant \
-               (link_id, node_id, user_id, tenant_id, kind, role) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+               (link_id, node_id, user_id, tenant_id, kind, role, member_checked_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              ON CONFLICT (link_id, user_id) DO UPDATE SET \
-               role = EXCLUDED.role, granted_at = now() \
+               role = EXCLUDED.role, granted_at = now(), \
+               \
+               member_checked_at = GREATEST(node_share_link_grant.member_checked_at, \
+                                            EXCLUDED.member_checked_at), \
+               release_started_at = NULL, release_store = NULL \
                WHERE node_share_link_grant.revoked_at IS NULL \
              RETURNING role",
                 )
@@ -123,6 +132,7 @@ impl StorageService {
                 .bind(ctx.tenant_id())
                 .bind(l.kind.as_str())
                 .bind(l.role.as_str())
+                .bind(c.member_checked_at)
                 .fetch_optional(&mut *tx)
                 .await?;
                 if recorded.is_none() {
@@ -234,7 +244,8 @@ impl StorageService {
         // token は自テナント **かつ自 org** の active・パスワード付きリンクのみ一致する（Codex P1/B-4:
         // `anyone` でも org を跨がせない。org は storage の隔離境界＝load_node が絞る）。
         let row: Option<RedeemRow> = sqlx::query_as(
-            "SELECT link_id, node_id, org, kind, audience, role, password_hash \
+            "SELECT link_id, node_id, org, kind, audience, role, password_hash, \
+                    clock_timestamp() AS checked_at \
              FROM node_share_link \
              WHERE token = $1 AND tenant_id = $2 AND org = $3 \
                AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
@@ -274,7 +285,8 @@ impl StorageService {
                         &ctx.subject(),
                         Relation::Member,
                         &ctx.ns().organization(&row.org),
-                        Consistency::MinimizeLatency,
+                        // 判定は強い整合で読む（書いた直後の変更も見る）。
+                        Consistency::HigherConsistency,
                     )
                     .await?;
                 if !member {
@@ -290,6 +302,7 @@ impl StorageService {
         Ok(RedeemCandidate {
             link_id: row.link_id,
             node_id: row.node_id,
+            member_checked_at: row.checked_at,
             password_hash: hash.to_string(),
         })
     }

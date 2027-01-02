@@ -233,19 +233,35 @@ async fn sync_org_member_before_redirect(
     let sync = tokio::spawn({
         let authz = state.authz.clone();
         let audit = state.audit.clone();
+        let storage = state.storage.clone();
         let principal = principal.clone();
         let tenant_id = tenant_id.clone();
         let layout = group_layout(&state.config.auth);
         async move {
-            org_member::sync_org_member_audited(
+            let synced = org_member::sync_org_member_audited(
                 &*authz,
                 &*audit,
+                &*storage,
                 MembershipSource::Login,
                 &principal,
                 &tenant_id,
                 layout,
             )
-            .await
+            .await;
+            let orgs = synced.orgs_to_release();
+            if !orgs.is_empty() {
+                // 片付けは件数に応じて時間がかかるので、ログインを待たせずに裏で行う。
+                tokio::spawn(async move {
+                    org_member::release_link_grants(
+                        &storage,
+                        MembershipSource::Login,
+                        &tenant_id,
+                        &principal.id,
+                        &orgs,
+                    )
+                    .await;
+                });
+            }
         }
     });
     if tokio::time::timeout(ORG_MEMBER_WAIT, sync).await.is_err() {
@@ -345,20 +361,35 @@ pub(crate) async fn sync_memberships(
     principal: Principal,
     tenant_id: authz::TenantId,
 ) {
-    org_member::sync_org_member_audited(
+    let synced = org_member::sync_org_member_audited(
         &*state.authz,
         &*state.audit,
+        &*state.storage,
         MembershipSource::SessionRefresh,
         &principal,
         &tenant_id,
         group_layout(&state.config.auth),
     )
     .await;
+    let (storage, tenant, user) = (
+        state.storage.clone(),
+        tenant_id.clone(),
+        principal.id.clone(),
+    );
     provision_roles(
         state,
         principal,
         tenant_id,
         MembershipSource::SessionRefresh,
+    )
+    .await;
+    // 件数に応じて時間がかかるので、ロールの剥奪を先に済ませる。
+    org_member::release_link_grants(
+        &storage,
+        MembershipSource::SessionRefresh,
+        &tenant,
+        &user,
+        &synced.orgs_to_release(),
     )
     .await;
 }

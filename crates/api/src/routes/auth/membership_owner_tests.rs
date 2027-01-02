@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use super::membership_audit::{MembershipAudit, MembershipSource, RECONCILE_ACTOR, SYNC_ACTOR};
 use super::membership_audit_tests::{attr, dept, row, test_pool, user, v, Rows, Tuples};
-use super::org_member::sync_org_member_audited;
+use super::org_member::{sync_org_member_audited, NoPriorGrants};
 use super::role_member::{current_roles, revoke_roles, role_owner_org, roles_by_owner, sync_roles};
 
 #[test]
@@ -123,13 +123,31 @@ async fn an_org_member_write_that_errors_but_applies_is_recorded() {
 
     // 1. 書き込みは誤りで返ったが適用された: 確かめ直してあるので、付けたものとして記録する。
     *fga.write_err.lock().unwrap() = Some(true);
-    let out = sync_org_member_audited(&fga, &sink, login, &principal, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        login,
+        &principal,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(out.granted, "{out:?}");
     assert!(fga.has(&me, Relation::Member, &acme));
     assert_eq!(sink.take(), [grant()]);
     // 次の同期は何も変えず、何も記録しない（タプルと grant の行がそろっている）。
     *fga.write_err.lock().unwrap() = None;
-    let out = sync_org_member_audited(&fga, &sink, login, &principal, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        login,
+        &principal,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(!out.granted && out.revoked.is_empty());
     assert!(sink.take().is_empty());
 
@@ -140,7 +158,16 @@ async fn an_org_member_write_that_errors_but_applies_is_recorded() {
         .unwrap();
     *fga.write_err.lock().unwrap() = Some(true);
     fga.fail_after_write_err.store(true, Ordering::SeqCst);
-    let out = sync_org_member_audited(&fga, &sink, login, &principal, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        login,
+        &principal,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(!out.granted);
     assert!(
         !fga.has(&me, Relation::Member, &acme),
@@ -159,7 +186,16 @@ async fn an_org_member_write_that_errors_but_applies_is_recorded() {
     // 次の同期で付け直して記録する。
     *fga.write_err.lock().unwrap() = None;
     fga.fail_after_write_err.store(false, Ordering::SeqCst);
-    let out = sync_org_member_audited(&fga, &sink, login, &principal, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        login,
+        &principal,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(out.granted);
     assert!(fga.has(&me, Relation::Member, &acme));
     assert_eq!(sink.take(), [grant()]);
@@ -169,7 +205,16 @@ async fn an_org_member_write_that_errors_but_applies_is_recorded() {
         .await
         .unwrap();
     *fga.write_err.lock().unwrap() = Some(false);
-    let out = sync_org_member_audited(&fga, &sink, login, &principal, &tenant, layout).await;
+    let out = sync_org_member_audited(
+        &fga,
+        &sink,
+        &NoPriorGrants,
+        login,
+        &principal,
+        &tenant,
+        layout,
+    )
+    .await;
     assert!(!out.granted);
     assert!(!fga.has(&me, Relation::Member, &acme));
     assert!(sink.take().is_empty());

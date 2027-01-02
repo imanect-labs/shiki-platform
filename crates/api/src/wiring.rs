@@ -27,6 +27,7 @@ pub(crate) async fn wire_storage(
     config: &AppConfig,
     db: &sqlx::PgPool,
     authz: &Arc<dyn AuthzClient>,
+    authz_store: &str,
 ) -> anyhow::Result<(Arc<dyn ObjectStore>, Arc<storage::StorageService>)> {
     use api::config::ObjectStoreBackend;
     let (object_store, presign_get_ttl, presign_put_ttl): (Arc<dyn ObjectStore>, _, _) =
@@ -51,14 +52,17 @@ pub(crate) async fn wire_storage(
         .ensure_bucket()
         .await
         .context("オブジェクトストアのバケット準備に失敗")?;
-    let service = Arc::new(storage::StorageService::new(
-        db.clone(),
-        object_store.clone(),
-        Arc::clone(authz),
-        presign_get_ttl,
-        presign_put_ttl,
-        config.storage.max_upload_size_bytes,
-    ));
+    let service = Arc::new(
+        storage::StorageService::new(
+            db.clone(),
+            object_store.clone(),
+            Arc::clone(authz),
+            presign_get_ttl,
+            presign_put_ttl,
+            config.storage.max_upload_size_bytes,
+        )
+        .with_authz_store(authz_store),
+    );
     let mut version_options = config.storage.version_storage;
     version_options.raw_grace_secs = version_options
         .raw_grace_secs
@@ -70,6 +74,8 @@ pub(crate) async fn wire_storage(
     );
     // 一般アクセス有効期限の失効タイマ（#338・イベント駆動・定期ポーリング無し）。
     storage::expiry_timer::spawn_share_link_expiry_timer(Arc::clone(&service));
+    // 組織を離れた人がパスワード付きリンクで得た権限の掃除（#395・member を外した直後の片付けの取りこぼしを拾う）。
+    storage::former_member_timer::spawn_former_member_sweep(Arc::clone(&service));
     // outbox GC（#413）。`storage_event_outbox` は書込チョークポイントの真下にあり、GC が回らないと
     // 永久成長して claim_undelivered の anti-join が累積イベント数に線形劣化する（＝イベント経路の
     // 性能前提）。全レプリカで同時に走っても安全（SKIP LOCKED で刻む）ためリーダー選出はしない。

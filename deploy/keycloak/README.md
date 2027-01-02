@@ -44,6 +44,16 @@ protocol mapper で claim にしたものから来る（`crates/api/src/middlewa
   ログインとセッションの更新（アクセストークンの寿命ごと）で、そこから決まる組織の `organization#member` を
   OpenFGA に書き、ほかの組織の member を外す（D-130・`crates/api/src/routes/auth/org_member.rs`）。グループから組織が
   決まらない人（既定の組織 `default` に落ちる人）には書かず、既定の組織の member（手で書いたもの）は残す（BUG-200）。
+  - 既定の組織の member を手で外した人に、手で付け直すときは、先に共有リンクの権限の片付けが済んだことを確かめる
+    （手で書くと、ログインの同期が残す「入った時刻」が残らない）。掃除は 60 秒ごとに 200 人ずつ進む。次の結果が 0 に
+    なってから付ける（減らなければ、`docs/design-caveats.md` の PIT-53 の「残した行の終わらせ方」を見る）。
+
+    ```sql
+    SELECT count(*) FROM node_share_link_grant g
+      JOIN node_share_link l ON l.link_id = g.link_id AND l.tenant_id = g.tenant_id
+     WHERE g.tenant_id = '<テナント>' AND l.org = 'default' AND g.user_id = '<利用者の id>' AND g.revoked_at IS NULL;
+    ```
+
   - アプリのゲートウェイはこの member で組織を確かめる（D-130）。shiki の画面の中でアプリを使っている人は、画面の
     読み込み（承認の件数は 60 秒ごと）がセッションの更新を起こすので、shiki のアクセストークンの寿命の後に外れる。
   - **グループ・属性 `roles` から外した人の member と部署・ロール（`role#member`）は、ログインしなくても定期の照合で外れる**（D-136・D-140・
