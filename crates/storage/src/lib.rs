@@ -31,6 +31,7 @@ pub mod audit_view;
 pub mod blob_storage;
 pub mod content_address;
 pub mod db_tenant;
+pub mod destination;
 pub mod directory;
 pub mod error;
 pub mod event;
@@ -49,6 +50,7 @@ pub mod trash_retention;
 pub mod tuple_commit;
 pub mod upload_gc_timer;
 
+pub use destination::SaveDestination;
 pub use directory::{
     escape_like, DirectoryEntry, DirectoryPage, DirectoryRole, DirectoryRolePage, DirectoryStore,
     DirectoryUser, PrincipalProfile, ShareProfiles, DEFAULT_SEARCH_LIMIT,

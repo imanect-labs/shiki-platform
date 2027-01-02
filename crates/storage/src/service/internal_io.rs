@@ -18,6 +18,7 @@ use crate::audit::AuditAction;
 
 use super::upload::{lock_parent_for_create, BlobBody};
 use crate::content_address::sha256_hex;
+use crate::destination::SaveDestination;
 use crate::naming::{numbered_name, OnNameTaken};
 use crate::tuple_commit::{commit_tx_with_tuples, node_creation_tuples};
 use serde_json::Value;
@@ -92,7 +93,7 @@ impl StorageService {
     pub async fn write_file_internal(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         name: &str,
         bytes: &[u8],
         content_type: &str,
@@ -102,7 +103,7 @@ impl StorageService {
             async {
                 self.write_file_named(
                     ctx,
-                    parent_id,
+                    destination,
                     name,
                     bytes,
                     content_type,
@@ -128,7 +129,7 @@ impl StorageService {
     pub async fn write_file_unique_internal(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         file_name: &str,
         bytes: &[u8],
         content_type: &str,
@@ -138,7 +139,7 @@ impl StorageService {
             async {
                 self.write_file_named(
                     ctx,
-                    parent_id,
+                    destination,
                     file_name,
                     bytes,
                     content_type,
@@ -159,7 +160,7 @@ impl StorageService {
     pub async fn write_file_named(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         name: &str,
         bytes: &[u8],
         content_type: &str,
@@ -169,7 +170,7 @@ impl StorageService {
         match self
             .write_file_core(
                 ctx,
-                parent_id,
+                destination.into(),
                 name,
                 bytes,
                 content_type,
@@ -205,7 +206,7 @@ impl StorageService {
     pub async fn write_file_internal_idempotent(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: impl Into<SaveDestination>,
         name: &str,
         bytes: &[u8],
         content_type: &str,
@@ -219,7 +220,7 @@ impl StorageService {
                 match self
                     .write_file_core(
                         ctx,
-                        parent_id,
+                        destination.into(),
                         name,
                         bytes,
                         content_type,
@@ -237,10 +238,31 @@ impl StorageService {
         )
     }
 
+    /// 保存先を、実際に入れる親フォルダー（`None` はドライブのトップ）に決める。
+    ///
+    /// 保存先の解決はここだけで行う。いまは省略もトップに入れる。
+    pub(crate) fn resolve_destination(destination: SaveDestination) -> Option<Uuid> {
+        match destination {
+            SaveDestination::Omitted | SaveDestination::Top => None,
+            SaveDestination::Folder(id) => Some(id),
+        }
+    }
+
     /// 配置先（親フォルダ or org ルート）への新規作成権限を確認する（書込チョークポイントの
     /// 認可部のみ）。`write_file_core` が保存前に使うほか、重い前処理（例: docx 変換）を行う
     /// ハンドラが**変換前に fail-fast** するためにも公開する（未権限ユーザーに無駄な計算をさせない）。
     pub async fn authorize_create(
+        &self,
+        ctx: &AuthContext,
+        destination: impl Into<SaveDestination>,
+        trace_id: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let parent_id = Self::resolve_destination(destination.into());
+        self.authorize_create_at(ctx, parent_id, trace_id).await
+    }
+
+    /// [`Self::authorize_create`] の本体（保存先を決めた後）。
+    async fn authorize_create_at(
         &self,
         ctx: &AuthContext,
         parent_id: Option<Uuid>,
@@ -283,7 +305,7 @@ impl StorageService {
     async fn write_file_core(
         &self,
         ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        destination: SaveDestination,
         name: &str,
         bytes: &[u8],
         content_type: &str,
@@ -302,8 +324,10 @@ impl StorageService {
             )));
         }
 
+        // 保存先はここで 1 回だけ決め、認可と書込の両方に同じ値を使う。
+        let parent_id = Self::resolve_destination(destination);
         // 配置先の認可（finalize の新規作成経路と同一の要求）。
-        self.authorize_create(ctx, parent_id, trace_id).await?;
+        self.authorize_create_at(ctx, parent_id, trace_id).await?;
 
         // content-addressing: バイトを所持しているのでメモリ上でハッシュし、新規 blob のみ書き込む。
         // 既存 blob があれば上書きしない（並行 finalize が参照する共有本体を壊さない・dedup）。

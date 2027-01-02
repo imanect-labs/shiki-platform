@@ -19,8 +19,8 @@ use axum::routing::post;
 use axum::Json;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
+use storage::SaveDestination;
 use utoipa::ToSchema;
-use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::extract::{AuthContextExt, TraceIdExt};
@@ -54,8 +54,10 @@ pub(crate) fn documents_route_decls() -> Vec<RouteDecl> {
 /// Excel ブック作成リクエスト（#381・「新規作成 > スプレッドシート（Excel）」）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateSheetRequest {
-    /// 配置先フォルダ（None は org ルート直下）。
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     /// ファイル名（`.xlsx` は自動付与）。
     pub name: String,
 }
@@ -96,8 +98,10 @@ pub async fn create_sheet(
 /// 本文は受けない（#381）。作成後は Collabora Writer で書く。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateDocumentRequest {
-    /// 配置先フォルダ（None は org ルート直下）。
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     /// ファイル名（`.docx` は自動付与）。
     pub name: String,
 }
@@ -138,7 +142,7 @@ async fn create_blank(
     state: &AppState,
     ctx: &authz::AuthContext,
     trace_id: Option<&str>,
-    parent_id: Option<Uuid>,
+    destination: SaveDestination,
     name: &str,
     kind: office::OfficeKind,
 ) -> Result<Json<NodeResponse>, ApiError> {
@@ -149,7 +153,7 @@ async fn create_blank(
     let node = create_file_unique(
         state,
         ctx,
-        parent_id,
+        destination,
         &kind.file_name(name),
         office::blank_template(kind),
         kind.content_type(),

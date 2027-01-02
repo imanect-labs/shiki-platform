@@ -7,6 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use storage::SaveDestination;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -339,7 +340,10 @@ pub async fn post_patch(
 /// 新規 CSV 保存リクエスト（SQL 結果の「新規 CSV として保存」等）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SaveRequest {
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     pub name: String,
     /// CSV 本文（そのまま保存）。
     pub csv: String,

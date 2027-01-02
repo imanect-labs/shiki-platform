@@ -27,7 +27,7 @@ fn ctx() -> AuthContext {
 }
 
 /// 記録する 1 回分の呼び出し（名前・種別・貼り込み ops・保存先）。
-type RecordedCall = (String, OfficeKind, Vec<LiveOp>, Option<Uuid>);
+type RecordedCall = (String, OfficeKind, Vec<LiveOp>, SaveDestination);
 /// フェイクが返す結果（`Err(())` は作成自体の失敗）。
 type FakeResult = Option<Result<(CreatedOffice, Option<LiveSaveResult>), ()>>;
 
@@ -80,7 +80,7 @@ impl OfficeCreate for FakeCreator {
     async fn create(
         &self,
         _ctx: &AuthContext,
-        parent_id: Option<Uuid>,
+        parent_id: SaveDestination,
         name: &str,
         kind: OfficeKind,
         ops: &[LiveOp],
@@ -159,7 +159,7 @@ async fn save_document_creates_docx_and_pastes_html() {
     let (name, kind, ops, parent) = fake.last_call();
     assert_eq!(name, "提案書.docx");
     assert_eq!(kind, OfficeKind::Document);
-    assert_eq!(parent, None, "保存先の省略はドライブのルート");
+    assert_eq!(parent, SaveDestination::Omitted, "書かなければ省略");
     let LiveOp::AppendHtml { html } = &ops[0] else {
         panic!("append_html で貼り込む: {ops:?}");
     };
@@ -218,7 +218,11 @@ async fn save_sheet_creates_xlsx_and_sets_cells() {
     let (name, kind, ops, parent) = fake.last_call();
     assert_eq!(name, "売上.xlsx", "拡張子を二重付与しない");
     assert_eq!(kind, OfficeKind::Spreadsheet);
-    assert_eq!(parent, Some(folder), "指定した保存先フォルダへ作る（#942）");
+    assert_eq!(
+        parent,
+        SaveDestination::Folder(folder),
+        "指定した保存先フォルダへ作る（#942）"
+    );
     let LiveOp::SetCells { anchor, rows } = &ops[0] else {
         panic!("set_cells で貼り込む: {ops:?}");
     };

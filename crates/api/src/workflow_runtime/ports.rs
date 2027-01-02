@@ -158,7 +158,8 @@ impl NodePorts for ProdNodePorts {
         self.storage
             .write_file_internal_idempotent(
                 &ctx,
-                req.parent_id,
+                // folder の無い定義は「省略」（op_digest は engine が決め、ここでは変えない）。
+                storage::SaveDestination::from(req.parent_id),
                 &req.name,
                 &req.bytes,
                 &req.content_type,
@@ -522,7 +523,8 @@ impl NodePorts for ProdNodePorts {
         let saved = tabular
             .save_new(
                 &ctx,
-                req.parent_id,
+                // folder の無い定義は「省略」（op_digest は engine が決め、ここでは変えない）。
+                storage::SaveDestination::from(req.parent_id),
                 &req.name,
                 &req.csv_bytes,
                 policy,

@@ -5,6 +5,7 @@ import type { components } from "@/generated/api";
 import { apiFetch } from "./api";
 import { measureSearch } from "./client-timing";
 import { numberedName } from "./file-name";
+import { DRIVE_TOP, postToDestination } from "./save-destination";
 import { sha256Hex } from "./sha256";
 import { storageScopeGeneration } from "./user-storage";
 
@@ -306,6 +307,7 @@ const MAX_FREE_NAME_TRIES = 50;
 /// 409 で気付いて次の番号へ進む。iPhone の写真は `IMG_xxxx.jpeg` や `image.jpg` で重なりやすい。
 export async function uploadNewFile(opts: {
   file: File;
+  /// 保存先のフォルダの ID か [`DRIVE_TOP`]。省けば「指定なし」。
   parentId?: string;
   /// 呼び出し元のユーザー世代（順番待ちのアップロードは、受け取った時点の世代）。省けば呼んだ時点の世代。
   expectedScopeGeneration?: number;
@@ -313,7 +315,8 @@ export async function uploadNewFile(opts: {
 }): Promise<NodeResponse> {
   const startedAt = opts.expectedScopeGeneration ?? storageScopeGeneration();
   assertUploadScope(startedAt);
-  const parent = opts.parentId ?? null;
+  // 同名の検索では、トップは親の ID なしで表す。
+  const parent = !opts.parentId || opts.parentId === DRIVE_TOP ? null : opts.parentId;
   const candidates = [
     opts.file.name,
     ...Array.from({ length: MAX_FREE_NAME_TRIES }, (_, i) => numberedName(opts.file.name, i + 1)),
@@ -333,6 +336,7 @@ export async function uploadNewFile(opts: {
 
 export async function uploadFile(opts: {
   file: File;
+  /// 保存先のフォルダの ID か [`DRIVE_TOP`]。省けば「指定なし」。
   parentId?: string;
   targetNodeId?: string;
   baseVersion?: number;
@@ -351,18 +355,15 @@ export async function uploadFile(opts: {
 
   assertUploadScope(startedAt);
   // 1. declare（presigned PUT URL を得る）。
-  const ticket = await apiFetch("/files", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      parent_id: opts.parentId ?? null,
-      name: opts.targetNodeId ? null : name,
-      content_type: contentType,
-      size: file.size,
-      sha256,
-      target_node_id: opts.targetNodeId ?? null,
-      base_version: opts.targetNodeId ? (opts.baseVersion ?? null) : null,
-    }),
+  const ticket = await postToDestination("/files", {
+    // 新しいバージョンとして上げるときは、置き場所を変えないので保存先を付けない。
+    parent_id: opts.targetNodeId ? null : (opts.parentId ?? null),
+    name: opts.targetNodeId ? null : name,
+    content_type: contentType,
+    size: file.size,
+    sha256,
+    target_node_id: opts.targetNodeId ?? null,
+    base_version: opts.targetNodeId ? (opts.baseVersion ?? null) : null,
   }).then((r) => okJson<UploadTicketResponse>(r));
 
   assertUploadScope(startedAt);

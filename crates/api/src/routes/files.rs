@@ -11,7 +11,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use storage::Node;
+use storage::{Node, SaveDestination};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -76,8 +76,10 @@ impl From<Node> for NodeResponse {
 /// `name` が必須。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UploadRequest {
-    /// 配置先フォルダ。未指定は org ルート直下（新規作成時のみ）。
-    pub parent_id: Option<Uuid>,
+    /// 配置先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。新規作成時のみ使う。
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
     /// ファイル名（新規作成時は必須。内容更新時は無視される）。
     pub name: Option<String>,
     pub content_type: String,
@@ -367,4 +369,58 @@ pub async fn restore_file(
         .restore_file(&ctx, id, trace.as_deref())
         .await?;
     Ok(Json(node.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::routes::{
+        collab::{CreateNoteRequest, CreateSlideRequest},
+        documents::{CreateDocumentRequest, CreateSheetRequest},
+        files::UploadRequest,
+        store_org_templates::UseOrgTemplateRequest,
+        tabular::SaveRequest,
+    };
+    use serde_json::{json, Value};
+    use storage::SaveDestination::{self, Folder, Omitted, Top};
+    use uuid::Uuid;
+
+    /// 保存先を受ける API は、どれも省略・`null` を「省略」、`"root"` を「トップ」、ID を「フォルダ」として受ける。
+    #[test]
+    fn create_requests_tell_omitted_from_top() {
+        macro_rules! parent_of {
+            ($t:ty) => {
+                |v: Value| serde_json::from_value::<$t>(v).map(|r| r.parent_id)
+            };
+        }
+        type Parse = fn(Value) -> serde_json::Result<SaveDestination>;
+        let parsers: [(&str, Parse); 7] = [
+            ("/files", parent_of!(UploadRequest)),
+            ("/notes", parent_of!(CreateNoteRequest)),
+            ("/slides", parent_of!(CreateSlideRequest)),
+            ("/documents", parent_of!(CreateDocumentRequest)),
+            ("/sheets", parent_of!(CreateSheetRequest)),
+            ("/tabular/save", parent_of!(SaveRequest)),
+            (
+                "/store/org-templates/{id}/use",
+                parent_of!(UseOrgTemplateRequest),
+            ),
+        ];
+        let id = Uuid::new_v4();
+        let base = json!({ "name": "a", "content_type": "text/plain", "size": 1, "sha256": "", "csv": "" });
+        for (path, parse) in parsers {
+            assert_eq!(parse(base.clone()).unwrap(), Omitted, "{path}");
+            for (parent, want) in [
+                (Value::Null, Omitted),
+                (json!("root"), Top),
+                (json!(id), Folder(id)),
+            ] {
+                let mut body = base.clone();
+                body["parent_id"] = parent;
+                assert_eq!(parse(body).unwrap(), want, "{path}");
+            }
+            let mut body = base.clone();
+            body["parent_id"] = json!("経理");
+            assert!(parse(body).is_err(), "{path}");
+        }
+    }
 }

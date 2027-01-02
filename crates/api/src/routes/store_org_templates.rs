@@ -10,7 +10,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use storage::{OrgTemplate, OrgTemplateDraft, MAX_TEMPLATE_PREVIEW};
+use storage::{OrgTemplate, OrgTemplateDraft, SaveDestination, MAX_TEMPLATE_PREVIEW};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -50,9 +50,10 @@ pub struct PublishOrgTemplateRequest {
 /// テンプレートから作る。
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct UseOrgTemplateRequest {
-    /// 作る先のフォルダ（省略するとマイドライブ）。
+    /// 作る先。フォルダの ID、または `"root"`（ドライブのトップ）。`null` と省略は「指定なし」。
     #[serde(default)]
-    pub parent_id: Option<Uuid>,
+    #[schema(value_type = Option<String>)]
+    pub parent_id: SaveDestination,
 }
 
 /// テンプレートから作ったファイル。

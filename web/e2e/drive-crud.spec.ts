@@ -1,6 +1,12 @@
 import { expect, test, type Locator } from "@playwright/test";
 
-import { cleanupAll, createFolderApi, loginViaKeycloak, trashFolderApi, uniqueName } from "./helpers";
+import { createDocument, createSheet } from "../src/lib/documents-api";
+import { createNote } from "../src/lib/notes-api";
+import { createSlide } from "../src/lib/slides-api";
+import { uploadFile } from "../src/lib/storage";
+import { saveNewCsv } from "../src/lib/tabular-api";
+import { clearUserStorage } from "../src/lib/user-storage";
+import { cleanupAll, createFolderApi, loginViaKeycloak, trashFileApi, trashFolderApi, uniqueName } from "./helpers";
 
 /// Drive の CRUD（フォルダ作成→アップロード→リネーム→移動→削除→ゴミ箱復元）を
 /// UI から一気通貫で検証する（issue #20 受け入れ条件: CRUD が UI から完結）。
@@ -206,4 +212,191 @@ test("3 点メニューの「ID をコピー」でフォルダ・ファイルの
   // コピーした値が「そのファイル」の ID であること: ファイルを開いた先の URL（/file/<id>）と一致する。
   await page.getByText(fileName, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/file/${fileId}(?:[?#]|$)`));
+});
+
+/// 保存先の送り分け: トップを開いて作るときは「トップ」（`"root"`）を明示し、フォルダーの中ではその ID を送る。
+/// `null`（指定なし）で送ると、サーバーは利用者がトップを選んだことを知れない。
+test("ドライブのトップでの新規作成とアップロードは、保存先にトップを明示して送る", async ({ page }) => {
+  test.setTimeout(150_000);
+  await loginViaKeycloak(page);
+  const work = await createFolderApi(page, uniqueName("e2e-保存先"));
+  const made: string[] = [];
+  try {
+    for (const [url, sent, placed] of [
+      ["/drive", "root", null],
+      [`/drive?folder=${work}`, work, work],
+    ] as const) {
+      const created = async (path: string, act: () => Promise<void>, done: string) => {
+        const declared = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === path);
+        const finished = page.waitForResponse(
+          (r) => r.request().method() === "POST" && new RegExp(done).test(new URL(r.url()).pathname),
+        );
+        await act();
+        const res = await finished;
+        expect(res.ok(), `${path}: ${res.status()}`).toBeTruthy();
+        const body = (await res.json()) as { id?: string; node_id?: string };
+        const id = body.id ?? body.node_id ?? "";
+        expect(id, path).toMatch(/^[0-9a-f-]{36}$/);
+        // 送った値を確かめる前に、後片付けへ登録する。
+        made.push(id);
+        expect((await declared).postDataJSON().parent_id, path).toBe(sent);
+        const got = await page.request.get(`/api/files/${id}`);
+        expect(got.status(), `GET /files/${id}`).toBe(200);
+        expect(await got.json(), path).toMatchObject({ id, parent_id: placed });
+      };
+
+      await page.goto(url);
+      await created(
+        "/api/files",
+        () =>
+          page.locator('input[type="file"][multiple]').setInputFiles({
+            name: `${uniqueName("保存先")}.txt`,
+            mimeType: "text/plain",
+            buffer: Buffer.from("save destination e2e\n"),
+          }),
+        "^/api/files/[^/]+/finalize$",
+      );
+      for (const [testId, path] of [
+        ["new-note", "/api/notes"],
+        ["new-document", "/api/documents"],
+        ["new-sheet", "/api/sheets"],
+        ["new-slide", "/api/slides"],
+        ["new-csv", "/api/tabular/save"],
+      ]) {
+        await page.goto(url);
+        await page.getByRole("button", { name: "新規作成" }).click();
+        await created(path, () => page.getByTestId(testId).click(), `^${path}$`);
+      }
+    }
+  } finally {
+    await cleanupAll(...made.map((id) => () => trashFileApi(page, id)), () => trashFolderApi(page, work));
+  }
+});
+
+/// 更新や切り戻しの途中で、`"root"` を知らない前の版のサーバーに当たっても、トップに作れる。前の版は `"root"` を
+/// UUID の誤りとして 400 で断り、何も作らない（その応答をここで返す）。ほかの 400 では送り直さない。
+test("前の版のサーバーが「トップ」を受け付けないときは、指定なしで送り直して作る", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const made: string[] = [];
+  const sent: unknown[] = [];
+  let message = "本文（JSON）を読めません: 識別子（UUID）の形が正しくありません（1 行 19 列目）";
+  await page.route("**/api/notes", async (route) => {
+    const parent = route.request().postDataJSON().parent_id;
+    sent.push(parent);
+    if (parent !== "root") return route.continue();
+    return route.fulfill({
+      status: 400,
+      json: { status: 400, title: "Bad Request", code: "invalid_input", message },
+    });
+  });
+  const create = async () => {
+    await page.goto("/drive");
+    await page.getByRole("button", { name: "新規作成" }).click();
+    await page.getByTestId("new-note").click();
+  };
+  try {
+    await create();
+    await page.waitForURL(/\/notes\/[0-9a-f-]{36}/, { timeout: 25_000 });
+    made.push(page.url().match(/\/notes\/([0-9a-f-]{36})/)?.[1] ?? "");
+    expect(sent).toEqual(["root", null]);
+
+    sent.length = 0;
+    message = "ノート名を指定してください";
+    await create();
+    await expect(page.getByText("ノートの作成に失敗しました", { exact: true })).toBeVisible();
+    expect(sent).toEqual(["root"]);
+  } finally {
+    await cleanupAll(...made.map((id) => () => trashFileApi(page, id)));
+  }
+});
+
+/// 前の版の 400 を待つ間にログインが変わったら、送り直さない（次の人のドライブに作らない）。ログアウトの知らせ（世代）と、
+/// 知らせがまだ届いていないときの CSRF トークンの変化の、どちらでも止まる。確かめた直後に変わったとき（late）は、最初の
+/// トークンのまま送るので、次の人の Cookie とは合わずサーバーが断る。何も変わらなければ 1 回だけ送り直す。
+test("前の版への送り直しは、最初に送ったときのログインの間だけにする", async () => {
+  const parentId = "root";
+  const calls: [string, () => Promise<unknown>][] = [
+    ["/api/notes", () => createNote({ parentId, name: "a" })],
+    ["/api/documents", () => createDocument({ parentId, name: "a" })],
+    ["/api/sheets", () => createSheet({ parentId, name: "a" })],
+    ["/api/slides", () => createSlide({ parentId, name: "a" })],
+    ["/api/tabular/save", () => saveNewCsv({ parentId, name: "a", csv: "x" })],
+    ["/api/files", () => uploadFile({ parentId, file: new File(["x"], "a.txt", { type: "text/plain" }) })],
+  ];
+  const g = globalThis as { document?: unknown };
+  const original = { fetch: globalThis.fetch, document: g.document };
+  try {
+    for (const change of ["logout", "login", "late", "none"] as const) {
+      for (const [path, call] of calls) {
+        const doc = { cookie: "shiki_csrf=first" } as { cookie: string };
+        g.document = doc;
+        const sent: { url: string; parent: unknown; csrf: string | null }[] = [];
+        let release!: (response: Response) => void;
+        const held = new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+        globalThis.fetch = async (input, init) => {
+          sent.push({
+            url: String(input),
+            parent: JSON.parse(String(init?.body)).parent_id,
+            csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+          });
+          // 2 回目は、送られたことだけを見る（その先の処理へ進ませない）。
+          return sent.length === 1 ? held : Response.json({}, { status: 500 });
+        };
+        const outcome = call().then(
+          () => "ok",
+          (e: unknown) => String(e),
+        );
+        await expect.poll(() => sent.length).toBe(1);
+        if (change === "logout") clearUserStorage();
+        if (change === "login") doc.cookie = "shiki_csrf=second";
+        if (change === "late") {
+          // 送り直す前の照合で読むのは 1 回。その直後に、別のタブのログインで Cookie が替わる。
+          let reads = 0;
+          Object.defineProperty(doc, "cookie", {
+            get: () => (reads++ === 0 ? "shiki_csrf=first" : "shiki_csrf=second"),
+          });
+        }
+        release(
+          Response.json(
+            {
+              code: "invalid_input",
+              message: "本文（JSON）を読めません: 識別子（UUID）の形が正しくありません（1 行 19 列目）",
+            },
+            { status: 400 },
+          ),
+        );
+        const result = await outcome;
+        const first = { url: path, parent: "root", csrf: "first" };
+        if (change === "none" || change === "late") {
+          expect(sent, `${change} ${path}`).toEqual([first, { url: path, parent: null, csrf: "first" }]);
+        } else {
+          expect(result, `${change} ${path}`).toContain("ログイン状態が変わった");
+          expect(sent, `${change} ${path}`).toEqual([first]);
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = original.fetch;
+    if (original.document === undefined) delete g.document;
+    else g.document = original.document;
+  }
+});
+
+/// 上のテストの「late」の続き: 前のログインのトークンと、次のログインの Cookie が組になった要求は、サーバーが断る。
+test("前のログインの CSRF トークンでは、次のログインの Cookie があっても作れない", async ({ page }) => {
+  const csrf = async () => (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
+  await loginViaKeycloak(page);
+  const first = await csrf();
+  await page.context().clearCookies();
+  await loginViaKeycloak(page);
+  expect(first).not.toBe("");
+  expect(await csrf()).not.toBe(first);
+  const name = uniqueName("作られないノート");
+  const res = await page.request.post("/api/notes", {
+    headers: { "x-csrf-token": first },
+    data: { parent_id: null, name },
+  });
+  expect(res.status(), await res.text()).toBe(403);
 });

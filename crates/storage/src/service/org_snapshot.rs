@@ -14,6 +14,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
+use crate::destination::SaveDestination;
 use crate::tuple_commit::run_to_end;
 
 impl StorageService {
@@ -65,7 +66,7 @@ impl StorageService {
                 let node = self
                     .write_file_internal(
                         ctx,
-                        Some(folder.id),
+                        SaveDestination::Folder(folder.id),
                         &source.name,
                         &bytes,
                         &content_type,

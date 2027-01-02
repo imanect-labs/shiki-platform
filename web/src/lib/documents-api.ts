@@ -1,6 +1,7 @@
 /// Word 文書（.docx）API クライアント（#332）。型は OpenAPI 生成（@/generated/api）。
 
 import { apiFetch } from "@/lib/api";
+import { postToDestination } from "@/lib/save-destination";
 import type { components } from "@/generated/api";
 
 export type NodeResponse = components["schemas"]["NodeResponse"];
@@ -12,11 +13,7 @@ export async function createDocument(input: {
   parentId?: string | null;
   name: string;
 }): Promise<NodeResponse> {
-  const res = await apiFetch("/documents", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ parent_id: input.parentId ?? null, name: input.name }),
-  });
+  const res = await postToDestination("/documents", { parent_id: input.parentId ?? null, name: input.name });
   if (!res.ok) {
     throw new Error(`Word 文書の作成に失敗しました (${res.status})`);
   }
@@ -29,11 +26,7 @@ export async function createSheet(input: {
   parentId?: string | null;
   name: string;
 }): Promise<NodeResponse> {
-  const res = await apiFetch("/sheets", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ parent_id: input.parentId ?? null, name: input.name }),
-  });
+  const res = await postToDestination("/sheets", { parent_id: input.parentId ?? null, name: input.name });
   if (!res.ok) {
     throw new Error(`Excel ブックの作成に失敗しました (${res.status})`);
   }

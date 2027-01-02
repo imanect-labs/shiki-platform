@@ -108,7 +108,7 @@ export function SlideWorkspace({
   /// PDF の書き出し（印刷ダイアログ）を始める合図。始めたら `onPrintingChange(false)` で戻す。
   printing?: boolean;
   onPrintingChange?: (printing: boolean) => void;
-  /// 画像をアップロードするフォルダ（スライドと同じフォルダ）。分からなければドライブの最上位に置く。
+  /// 画像をアップロードするフォルダ（スライドと同じ場所。トップなら `DRIVE_TOP`）。分からなければ「指定なし」で上げる。
   imageFolder?: () => Promise<string | undefined>;
 }) {
   const slides = useSlides(doc);

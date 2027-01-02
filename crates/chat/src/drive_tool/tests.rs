@@ -507,13 +507,14 @@ async fn move_maps_storage_errors() {
     }
 }
 
-/// 作成系の保存先は省略・空・"root" をルート（None）として受け、UUID 以外は入力エラーにする。
+/// 作成系の保存先は省略と空を省略、"root" をトップとして受け、UUID 以外は入力エラーにする。
 #[test]
 fn parent_id_accepts_root_and_empty() {
+    use storage::SaveDestination::{Folder, Omitted, Top};
     #[derive(Deserialize)]
     struct In {
         #[serde(default, deserialize_with = "super::de_parent_id")]
-        parent_id: Option<Uuid>,
+        parent_id: storage::SaveDestination,
     }
     #[derive(Deserialize)]
     struct Draft {
@@ -522,10 +523,15 @@ fn parent_id_accepts_root_and_empty() {
     }
     let id = Uuid::new_v4();
     for (raw, want) in [
-        (serde_json::json!({}), None),
-        (serde_json::json!({ "parent_id": "" }), None),
-        (serde_json::json!({ "parent_id": "root" }), None),
-        (serde_json::json!({ "parent_id": id.to_string() }), Some(id)),
+        (serde_json::json!({}), Omitted),
+        (serde_json::json!({ "parent_id": null }), Omitted),
+        (serde_json::json!({ "parent_id": "" }), Omitted),
+        (serde_json::json!({ "parent_id": " root " }), Top),
+        (serde_json::json!({ "parent_id": "root" }), Top),
+        (
+            serde_json::json!({ "parent_id": id.to_string() }),
+            Folder(id),
+        ),
     ] {
         assert_eq!(serde_json::from_value::<In>(raw).unwrap().parent_id, want);
     }

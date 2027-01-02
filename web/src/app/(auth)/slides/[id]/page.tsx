@@ -27,6 +27,7 @@ import { useSlideCount } from "@/components/slides/use-slides";
 import { ShareLinkUnlock, unlockTokenFromUrl } from "@/components/share/share-link-unlock";
 import { CollabProvider, type CollabStatus } from "@/lib/collab";
 import { getCollabAccess, type CollabAccess } from "@/lib/notes-api";
+import { DRIVE_TOP } from "@/lib/save-destination";
 import { setPendingSelection } from "@/lib/selection-context";
 import { getNode, isConflict, updateFile } from "@/lib/storage";
 
@@ -109,9 +110,9 @@ export default function SlidePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeId, typeof access === "string" ? access : "ready"]);
 
-  // 画像のアップロード先（スライドと同じフォルダ）。
+  // 画像のアップロード先（スライドと同じフォルダ。トップにあるスライドならトップ）。
   const imageFolder = React.useCallback(
-    () => getNode(nodeId).then((n) => n.parent_id ?? undefined),
+    () => getNode(nodeId).then((n) => n.parent_id ?? DRIVE_TOP),
     [nodeId],
   );
   // 名前の変更（ファイル名を変える。拡張子 .slide は付けたまま）。
