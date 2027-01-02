@@ -1963,6 +1963,9 @@ mod doc_chunks;
 #[path = "http/request_spans.rs"]
 mod request_spans;
 
+#[path = "http/secrets.rs"]
+mod secrets_http;
+
 // --- プロバイダの稼働状況（/org-admin/ai/providers/status・/llm/models の注意） -------------
 
 /// 実 DB の gateway を載せる（稼働状況の集計を読むため）。プロバイダ ID はテストごとに一意にする
