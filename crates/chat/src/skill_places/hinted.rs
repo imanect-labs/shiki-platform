@@ -111,10 +111,9 @@ impl Words {
             .iter()
             .flat_map(|id| [id.hyphenated().to_string(), id.simple().to_string()])
             .collect();
-        let all = forms.iter().map(String::as_str).chain(names);
         Words {
-            only_ids: Matcher::new(forms.iter().map(String::as_str)),
-            all: Matcher::new(all),
+            only_ids: Matcher::new(&forms, std::iter::empty()),
+            all: Matcher::new(&forms, names.into_iter()),
             ids,
         }
     }
@@ -159,46 +158,74 @@ impl Words {
     }
 }
 
-/// 語の集まり（先頭のバイトごと・長い順）。英字の大文字と小文字は区別しない。
-#[derive(Default)]
-struct Matcher(HashMap<u8, Vec<String>>);
+/// 語の集まり（先頭のバイトごと・長い順）。
+struct Matcher(HashMap<u8, Vec<Word>>);
+
+struct Word {
+    text: String,
+    /// ID か（英字の大文字と小文字を区別しない）。名前は見せた形のまま比べる。
+    id: bool,
+}
+
+impl Word {
+    fn matches(&self, before: Option<char>, text: &str) -> bool {
+        let Some((head, rest)) = text.split_at_checked(self.text.len()) else {
+            return false;
+        };
+        if self.id {
+            return head.eq_ignore_ascii_case(&self.text);
+        }
+        // 「IT」で「GitHub」や「ITEM」を崩さない。端が英数字の名前は、英数字に続くところでは一致としない。
+        let joined = |a: Option<char>, b: Option<char>| {
+            a.is_some_and(|c| c.is_ascii_alphanumeric())
+                && b.is_some_and(|c| c.is_ascii_alphanumeric())
+        };
+        head == self.text
+            && !joined(before, head.chars().next())
+            && !joined(head.chars().last(), rest.chars().next())
+    }
+}
 
 impl Matcher {
-    fn new<'a>(words: impl Iterator<Item = &'a str>) -> Matcher {
-        let mut by_first: HashMap<u8, Vec<String>> = HashMap::new();
-        for word in words {
-            if let Some(first) = word.bytes().next() {
+    fn new<'a>(ids: &[String], names: impl Iterator<Item = &'a str>) -> Matcher {
+        let ids = ids.iter().map(|s| (s.as_str(), true));
+        let mut by_first: HashMap<u8, Vec<Word>> = HashMap::new();
+        for (text, id) in ids.chain(names.map(|s| (s, false))) {
+            if let Some(first) = text.bytes().next() {
                 let words = by_first.entry(first.to_ascii_lowercase()).or_default();
-                words.push(word.to_string());
+                words.push(Word {
+                    text: text.to_string(),
+                    id,
+                });
             }
         }
         for words in by_first.values_mut() {
-            words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+            words.sort_by_key(|w| std::cmp::Reverse(w.text.len()));
         }
         Matcher(by_first)
     }
 
-    /// `text` の先頭に一致する、最も長い語の長さ。
-    fn at(&self, text: &str) -> Option<usize> {
+    /// `text` の先頭に一致する、最も長い語の長さ。`before` は直前の文字。
+    fn at(&self, before: Option<char>, text: &str) -> Option<usize> {
         let first = text.bytes().next()?.to_ascii_lowercase();
-        let hit = self.0.get(&first)?.iter().find(|w| {
-            text.get(..w.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(w))
-        });
-        hit.map(String::len)
+        let hit = self.0.get(&first)?.iter().find(|w| w.matches(before, text));
+        hit.map(|w| w.text.len())
     }
 
     fn replace(&self, text: &mut String) {
         let mut out = String::new();
         let (mut copied, mut at) = (0, 0);
+        let mut before = None;
         while let Some(c) = text[at..].chars().next() {
-            if let Some(len) = self.at(&text[at..]) {
+            if let Some(len) = self.at(before, &text[at..]) {
                 out.push_str(&text[copied..at]);
                 out.push_str(HIDDEN);
                 at += len;
                 copied = at;
+                before = text[..at].chars().last();
             } else {
                 at += c.len_utf8();
+                before = Some(c);
             }
         }
         if copied > 0 {
@@ -318,8 +345,14 @@ impl Hinted {
                     words.hide_all(&mut task.title);
                 }
             }
+            // 呼び出しの ID やツール名は、画面が呼び出しと結び付けるのに使うので変えない。
             AgentEvent::SubagentRun { subagent } => {
-                Words::new(state.places.iter()).hide_prose(subagent);
+                let words = Words::new(state.places.iter());
+                for key in ["objective", "boundary"] {
+                    if let Some(Value::String(text)) = subagent.get_mut(key) {
+                        words.hide_all(text);
+                    }
+                }
             }
             AgentEvent::ToolResult {
                 tool_call_id,
@@ -615,6 +648,41 @@ mod tests {
             assert!(!text.contains(&folder.simple().to_string()), "{text}");
             assert!(!text.contains(&folder.to_string()), "{text}");
         }
+    }
+
+    /// 短い英字の名前で、単語・URL・呼び出しの ID の途中を置き換えない。
+    #[test]
+    fn short_names_do_not_break_words_urls_or_call_ids() {
+        let places = ["IT", "call", "A"].map(|name| Place {
+            kind: NodeKind::Folder,
+            id: Uuid::new_v4(),
+            name: name.into(),
+        });
+        let hinted = hinted(&places, BODY);
+        let kept = "GitHub の ITEM と https://example.com/site/it?q=Apple";
+        assert_eq!(hinted.redact(kept), kept);
+        assert_eq!(
+            hinted.redact("IT を調べる。社内IT規程"),
+            format!("{HIDDEN} を調べる。社内{HIDDEN}規程")
+        );
+        let run = json!({
+            "tool_call_id": "call-A",
+            "objective": "IT を調べる",
+            "tool_calls": { "A": 1 },
+        });
+        let AgentEvent::SubagentRun { subagent } =
+            hinted.hide(AgentEvent::SubagentRun { subagent: run })
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            subagent,
+            json!({
+                "tool_call_id": "call-A",
+                "objective": format!("{HIDDEN} を調べる"),
+                "tool_calls": { "A": 1 },
+            })
+        );
     }
 
     /// 計画の題（呼び出しと、画面へ流す計画）にも残らない。状態は変えない。
