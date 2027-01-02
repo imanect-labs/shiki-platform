@@ -14,6 +14,8 @@ import { approvalDetail, type ApprovalDetail } from "@/lib/approval-detail";
 import { breadcrumb, type CrumbResponse } from "@/lib/storage";
 import { describeTool } from "@/lib/tool-display";
 
+import { ApprovalTargetUnread, useApprovalTargetShown } from "./approval-target";
+
 type Resolved = {
   loading: boolean;
   /// 対象のパンくず（末尾が自身）。読めなければ null。
@@ -26,9 +28,10 @@ function pathOf(crumbs: CrumbResponse[]): string {
   return crumbs.map((c) => c.name).join(" / ");
 }
 
-function useResolved(detail: ApprovalDetail): Resolved {
+function useResolved(detail: ApprovalDetail): [Resolved, () => void] {
   const nodeId = detail.nodeId;
   const folderId = detail.folder?.id ?? null;
+  const [attempt, setAttempt] = React.useState(0);
   const [state, setState] = React.useState<Resolved>({
     loading: nodeId !== null || folderId !== null,
     target: null,
@@ -51,8 +54,9 @@ function useResolved(detail: ApprovalDetail): Resolved {
     return () => {
       active = false;
     };
-  }, [nodeId, folderId]);
-  return state;
+  }, [nodeId, folderId, attempt]);
+  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
+  return [state, retry];
 }
 
 /// 汎用の中身（専用の中身が無いツールは理由と送る内容だけを出す）。
@@ -63,6 +67,7 @@ export function ToolApprovalSummary({ request }: { request: ApprovalRequest }) {
 }
 
 function FallbackSummary({ request }: { request: ApprovalRequest }) {
+  useApprovalTargetShown(true);
   const d = describeTool(request);
   return (
     <div className="mb-2 space-y-1 text-[13px]" data-testid="tool-approval-summary">
@@ -78,7 +83,12 @@ function future(d: ReturnType<typeof describeTool>): string {
 }
 
 function DetailSummary({ request, detail }: { request: ApprovalRequest; detail: ApprovalDetail }) {
-  const resolved = useResolved(detail);
+  const [resolved, retry] = useResolved(detail);
+  // id で指した対象・保存先は、名前と場所を出せて初めて「表示できた」とみなす。
+  const unread =
+    !resolved.loading &&
+    ((detail.nodeId !== null && !resolved.target?.length) || (!!detail.folder?.id && !resolved.folder?.length));
+  useApprovalTargetShown(!resolved.loading && !unread);
   const self = resolved.target?.[resolved.target.length - 1];
   const d = describeTool(request, self?.name ?? null);
   const Icon = d.icon;
@@ -114,6 +124,12 @@ function DetailSummary({ request, detail }: { request: ApprovalRequest; detail: 
                 <Folder className="mt-px size-3.5 shrink-0" aria-hidden />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{location}</span>
               </p>
+            ) : null}
+            {unread ? (
+              <ApprovalTargetUnread
+                what={detail.nodeId !== null && !resolved.target?.length ? "対象" : (detail.folder?.label ?? "保存先")}
+                onRetry={retry}
+              />
             ) : null}
             {detail.folder && folder ? (
               <p className="flex items-start gap-1.5 pl-5.5 text-[12px] text-muted-foreground" data-testid="approval-folder">

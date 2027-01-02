@@ -45,6 +45,7 @@ pub mod drive_tool;
 pub mod error;
 pub(crate) mod file_reader;
 pub mod gui_actions;
+pub mod issued_approval;
 pub mod model;
 pub mod office_create_tool;
 pub mod office_engine_tool;
@@ -89,6 +90,7 @@ pub use custom_instructions::CustomInstructions;
 pub use document_tool::{DocumentEditTool, DocumentEmbedTool, DocumentReadTool, SaveNoteTool};
 pub use error::ChatError;
 pub use gui_actions::{ChatActionLedger, ChatSubmitHandler};
+pub use issued_approval::{CurrentApproval, IssuedApproval, RecordedDecision};
 pub use model::{
     Attachment, Citation, ContentBlock, LastModelChoice, Message, PendingApproval, PlanSubtask,
     Role, RunModel, RunStatus, SelectionContext, SelectionKind, SkillPin, StopReason, StreamEvent,

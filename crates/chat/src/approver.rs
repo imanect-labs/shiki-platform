@@ -1,21 +1,24 @@
 //! 承認者アダプタ（Task 5.6）。
 //!
 //! agent-core の [`Approver`] を **durable run に配線**する。承認が必要になると run を
-//! `waiting_approval` にし、`run_approval` に決定が入るまで（or キャンセルまで）**ブロック**する。
+//! `waiting_approval` にし、`run_approval_decision` に決定が入るまで（or キャンセルまで）**ブロック**する。
 //! 待機中もハートビート（別タスク）がリースを延長するため、リースは失効しない。決定/キャンセルで
 //! 走行状態へ戻して継続する。**タイムアウトは既定 deny**（承認なしに破壊系を実行しない・fail-safe）。
+//! 決定は承認要求ごとの ID（[`IssuedApproval`]）で引き、対象（ツール名・入力）が同じときだけ使う。
 //! 承認待ちの保留の上限（プロセス全体・ユーザーごと・[`crate::worker::slot`]）を超える要求は待たずに
 //! 却下し、理由を `failure_recovery`（action = [`APPROVAL_OVERLOADED`]）で知らせる。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agent_core::{ApprovalDecision, ApprovalPolicy, Approver};
+use authz::TenantId;
 use uuid::Uuid;
 
 use crate::autonomous::{AutonomousMode, ModeClamp};
+use crate::issued_approval::{CurrentApproval, IssuedApproval};
 use crate::model::{RunStatus, StreamEventKind};
 use crate::store::ChatStore;
 
@@ -24,17 +27,22 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// 承認待ちの最大時間（既定・超過は deny）。ジョブを失った承認待ちの回収（sweeper）も、最後に
 /// 生きていた時刻からこれを過ぎた run を期限切れとして確定する。
 pub const APPROVAL_MAX_WAIT: Duration = Duration::from_mins(30);
+/// 枠を取り直した後の停止の確認で、DB を読み直す回数の上限。
+const STOP_CHECK_ATTEMPTS: u32 = 5;
 /// 承認待ちの上限で承認要求を待たずに却下したときの `failure_recovery` の action（R3-5）。
 pub const APPROVAL_OVERLOADED: &str = "approval_overloaded";
 
-/// `run_approval` を待つ承認者。1 run に紐づく（run_id＋fencing でゾンビ書込を防ぐ）。
+/// `run_approval_decision` を待つ承認者。1 run に紐づく（run_id＋fencing でゾンビ書込を防ぐ）。
 pub struct DbApprover {
     store: ChatStore,
+    /// run のテナント（決定の検索を台帳の主キーで絞る）。
+    tenant: TenantId,
     run_id: Uuid,
     fencing_token: i64,
     cancel: Arc<AtomicBool>,
+    /// いま承認を求めている要求（承認要求を出した `WorkerSink` と共有する）。
+    current: CurrentApproval,
     poll_interval: Duration,
-    max_wait: Duration,
     /// 自律 run の承認モード再評価コンテキスト（実行中トグル対応・#350）。非自律は `None`。
     mode: Option<ModeContext>,
     /// 実行中クランプ通知の dedup（同じ理由を毎回再送せず**遷移時のみ** SSE へ出す・#350）。
@@ -71,17 +79,20 @@ impl DbApprover {
     /// 本番構築（既定のポーリング/上限）。
     pub fn new(
         store: ChatStore,
+        tenant: &TenantId,
         run_id: Uuid,
         fencing_token: i64,
         cancel: Arc<AtomicBool>,
+        current: CurrentApproval,
     ) -> Self {
         DbApprover {
             store,
+            tenant: tenant.clone(),
             run_id,
             fencing_token,
             cancel,
+            current,
             poll_interval: POLL_INTERVAL,
-            max_wait: APPROVAL_MAX_WAIT,
             mode: None,
             last_clamp: Mutex::new(None),
             extra_pre_authorized: HashSet::new(),
@@ -121,11 +132,10 @@ impl DbApprover {
         policy
     }
 
-    /// テスト用に間隔/上限を差し替える。
+    /// テスト用にポーリングの間隔を差し替える。
     #[must_use]
-    pub fn with_timing(mut self, poll_interval: Duration, max_wait: Duration) -> Self {
+    pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
-        self.max_wait = max_wait;
         self
     }
 
@@ -211,15 +221,17 @@ impl DbApprover {
     }
 
     /// 走行状態へ戻す（決定後の継続用・fencing 一致時のみ）。保留していた枠を取り直してから戻す
-    /// （ツールの実行と続きの生成は枠の中で行う）。承認待ちのツール呼び出しの記録を消す。
+    /// （ツールの実行と続きの生成は枠の中で行う）。
+    ///
+    /// 承認待ちの記録は**枠を待つ前に**消す。枠が空くまでの間に届いた決定を受け付けない。
     async fn resume_running(&self) {
-        if let Some(b) = &self.slot {
-            b.slot.resume().await;
-        }
         let _ = self
             .store
             .clear_pending_approval(self.run_id, self.fencing_token)
             .await;
+        if let Some(b) = &self.slot {
+            b.slot.resume().await;
+        }
         let _ = self
             .store
             .set_run_status_fenced(self.run_id, self.fencing_token, RunStatus::Running)
@@ -228,6 +240,63 @@ impl DbApprover {
 }
 
 impl DbApprover {
+    /// これから実行する操作に発行された承認要求。対象が違う・発行されていないなら `None`（実行しない）。
+    fn request_for(
+        &self,
+        tool_call_id: &str,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Option<IssuedApproval> {
+        self.current
+            .get()
+            .filter(|r| r.covers(tool_call_id, name, input))
+    }
+
+    /// 走行状態へ戻して決定を返す。
+    ///
+    /// 枠が空くのを待つ間に停止されていたら、承認済みでも実行せずに `Cancelled` を返す。
+    async fn resume_with(&self, decision: ApprovalDecision) -> ApprovalDecision {
+        self.resume_running().await;
+        if self.stopped().await {
+            return ApprovalDecision::Cancelled;
+        }
+        decision
+    }
+
+    /// 停止が求められているか（共有フラグか DB のフラグ）。DB を読めなければ少し読み直し、それでも
+    /// 読めなければ停止とみなす（確かめられないまま実行しない）。
+    async fn stopped(&self) -> bool {
+        for _ in 0..STOP_CHECK_ATTEMPTS {
+            if self.cancel.load(Ordering::Relaxed) {
+                return true;
+            }
+            match self.store.is_cancel_requested(self.run_id).await {
+                Ok(requested) => return requested,
+                Err(e) => {
+                    tracing::warn!(run_id = %self.run_id, error = %e, "停止の確認に失敗（読み直す）");
+                }
+            }
+            tokio::time::sleep(self.poll_interval).await;
+        }
+        true
+    }
+
+    /// この承認要求への決定（未決・一時的な DB エラーは `None`）。対象が違う承認は使わない。
+    async fn recorded_decision(&self, request: &IssuedApproval) -> Option<ApprovalDecision> {
+        let decision = self
+            .store
+            .poll_approval(&self.tenant, self.run_id, request.approval_id)
+            .await
+            .ok()??;
+        if decision.approves(request) {
+            return Some(ApprovalDecision::Approved);
+        }
+        if decision.approved {
+            tracing::error!(run_id = %self.run_id, approval_id = %request.approval_id, "承認の記録と実行する操作が一致しないため実行しない");
+        }
+        Some(ApprovalDecision::Rejected)
+    }
+
     /// 保留の上限で承認を待てないときの後始末（承認待ちの記録を消し、理由をストリームに出す）。
     ///
     /// 承認要求の SSE を出す前に記録された承認待ちのツール呼び出し（`WorkerSink`）を消す。run の状態は
@@ -270,8 +339,16 @@ impl Approver for DbApprover {
         &self,
         tool_call_id: &str,
         name: &str,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
     ) -> ApprovalDecision {
+        let Some(request) = self.request_for(tool_call_id, name, input) else {
+            tracing::error!(run_id = %self.run_id, tool = name, "実行する操作と承認要求が一致しないため実行しない");
+            let _ = self
+                .store
+                .clear_pending_approval(self.run_id, self.fencing_token)
+                .await;
+            return ApprovalDecision::Rejected;
+        };
         // 待つ間は生成の枠を返す（未回答の承認が他の run を止めない・検証 C-P1-3）。保留の上限
         // （プロセス全体・ユーザーごと）を超えるなら**待たずに却下**する（枠を握ったまま待たない・R3-5）。
         if let Some(b) = &self.slot {
@@ -280,17 +357,16 @@ impl Approver for DbApprover {
                 return ApprovalDecision::Rejected;
             }
         }
-        // 承認待ちのツール呼び出しを記録する（通常は SSE の承認要求を出す前に WorkerSink が記録済み・
+        // 承認要求を記録する（通常は SSE の承認要求を出す前に WorkerSink が記録済み・
         // 冪等。API はこれと照合する）。続けて承認待ちへ遷移（fencing 不一致なら no-op＝takeover 済み）。
         let _ = self
             .store
-            .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
+            .set_pending_approval(self.run_id, self.fencing_token, &request)
             .await;
         let _ = self
             .store
             .set_run_status_fenced(self.run_id, self.fencing_token, RunStatus::WaitingApproval)
             .await;
-        let start = Instant::now();
         loop {
             // 明示キャンセル（共有フラグ or DB フラグ）で待機を打ち切る。
             let db_cancel = self
@@ -309,24 +385,26 @@ impl Approver for DbApprover {
                     .with_extra(mode.approval_policy())
                     .is_pre_authorized(name)
                 {
-                    self.resume_running().await;
-                    return ApprovalDecision::Approved;
+                    return self.resume_with(ApprovalDecision::Approved).await;
                 }
             }
-            // 決定が入っていれば適用する。
-            if let Ok(Some(approved)) = self.store.poll_approval(self.run_id, tool_call_id).await {
-                self.resume_running().await;
-                return if approved {
-                    ApprovalDecision::Approved
-                } else {
-                    ApprovalDecision::Rejected
-                };
+            // この承認要求への決定が入っていれば適用する。
+            if let Some(decision) = self.recorded_decision(&request).await {
+                return self.resume_with(decision).await;
             }
             // 未決 or 一時的な DB エラーは次ループで再試行（待機継続）。
             // タイムアウトは既定 deny（承認なしに破壊系を実行しない）。
-            if start.elapsed() >= self.max_wait {
-                self.resume_running().await;
-                return ApprovalDecision::Rejected;
+            if request.expired() {
+                // 受付は期限で閉じている（API も同じ期限を見る）。期限内に受理された決定があれば使う。
+                let _ = self
+                    .store
+                    .clear_pending_approval(self.run_id, self.fencing_token)
+                    .await;
+                let decision = self
+                    .recorded_decision(&request)
+                    .await
+                    .unwrap_or(ApprovalDecision::Rejected);
+                return self.resume_with(decision).await;
             }
             tokio::time::sleep(self.poll_interval).await;
         }

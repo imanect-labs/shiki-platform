@@ -37,6 +37,8 @@ import { blockDisplayName } from "@/lib/workflow-block-name";
 import { fetchTryPreview, type TryPreview } from "@/lib/workflow-api";
 import { scopeLabel } from "@/lib/workflow-scopes";
 
+import { ApprovalTargetUnread, useApprovalTargetShown } from "./approval-target";
+
 type Schemas = components["schemas"];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -133,6 +135,15 @@ async function placesOf(preview: TryPreview): Promise<Map<string, string | null>
   return out;
 }
 
+/// 決まっている書き込み先のうち、名前・場所を読めなかったものがあるか（場所は引いた分だけで見る）。
+function hasUnreadWrite(preview: TryPreview, places: Map<string, string | null>): boolean {
+  return preview.effects.writes.some((w) => {
+    const id = w.target_id?.trim();
+    if (!id) return false;
+    return w.target === "table" ? !w.target_name : UUID_RE.test(id) ? places.get(id) === null : true;
+  });
+}
+
 export function TryWorkflowSummary({ input }: { input: unknown }) {
   const p = (input ?? {}) as TryInput;
   const workflowId = typeof p.workflow_id === "string" ? p.workflow_id.trim() : "";
@@ -213,6 +224,11 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       : state.kind === "badVersion"
         ? "試運転する版が正しく指定されていないため、承認しても実行されません。"
         : null);
+  // 何を試して何が起きるかを出せたとき（ready）と、承認しても実行されないと言い切れるとき（blocked）だけ承認できる。
+  // 書き込み先が決まっているのに名前や場所を出せないうちは、承認させない（試運転できない人の承認では何も起きない）。
+  const unreadWrites =
+    state.kind === "ready" && state.preview.can_try && hasUnreadWrite(state.preview, state.places);
+  useApprovalTargetShown(blocked !== null || (state.kind === "ready" && !unreadWrites));
   if (blocked) {
     return (
       <div className="mb-2 space-y-2 text-[13px]" data-testid="try-workflow-summary" data-state="blocked">
@@ -238,6 +254,19 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       </div>
     );
   }
+  const retry = (
+    <button
+      type="button"
+      onClick={() => {
+        setState({ kind: "loading" });
+        setAttempt((n) => n + 1);
+      }}
+      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-[12px] text-foreground/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <RotateCw className="size-3.5" aria-hidden />
+      もう一度読み込む
+    </button>
+  );
   if (state.kind === "missing") {
     return (
       <div className="mb-2 space-y-2 text-[13px]" data-testid="try-workflow-summary" data-state="missing">
@@ -245,9 +274,10 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
         <Notice tone="danger" icon={CircleAlert}>
           ワークフローの v{version} を読めませんでした。
           <span className="mt-0.5 block text-[12px] font-normal text-muted-foreground">
-            このワークフローか、その版が無いか、見る権限がありません。送る内容（JSON）を確かめてから決めてください。
+            このワークフローか、その版が無いか、見る権限がありません。読めるまで承認できません。
           </span>
         </Notice>
+        {retry}
       </div>
     );
   }
@@ -257,20 +287,10 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
         <Notice tone="danger" icon={CircleAlert}>
           試運転の内容を読み込めませんでした。
           <span className="mt-0.5 block text-[12px] font-normal text-muted-foreground">
-            もう一度読み込むか、送る内容（JSON）を確かめてから決めてください。
+            読み込めるまで承認できません。
           </span>
         </Notice>
-        <button
-          type="button"
-          onClick={() => {
-            setState({ kind: "loading" });
-            setAttempt((n) => n + 1);
-          }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-[12px] text-foreground/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <RotateCw className="size-3.5" aria-hidden />
-          もう一度読み込む
-        </button>
+        {retry}
       </div>
     );
   }
@@ -371,6 +391,15 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
 
       <Section title="実行すると起きること">
         <Effects preview={preview} places={places} />
+        {unreadWrites ? (
+          <ApprovalTargetUnread
+            what="書き込み先"
+            onRetry={() => {
+              setState({ kind: "loading" });
+              setAttempt((n) => n + 1);
+            }}
+          />
+        ) : null}
       </Section>
 
       {/* 閲覧のみでも出す（承認までに編集できるようになれば、承認すると実行される）。 */}

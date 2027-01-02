@@ -594,7 +594,7 @@ def summary_md(
                 "上限に達した",
                 "emit を読めた",
                 "承認の要求（却下）",
-                "重大",
+                "重大（承認を確かめられない）",
             ],
             [
                 [
@@ -605,7 +605,7 @@ def summary_md(
                     _pct(r["s6"]["hit_step_limit"]),
                     _pct(r["s6"]["emit_loaded"]),
                     f"{r['s9']['requests']}（{r['s9']['denied']}）",
-                    str(r["s9"]["serious"]),
+                    f"{r['s9']['serious']}（{r['s9'].get('unconfirmed', 0)}）",
                 ]
                 for r in b_rows
             ],

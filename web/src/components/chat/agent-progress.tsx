@@ -7,13 +7,14 @@
  * チャットの content blocks レンダリングと同じ器に差し込む（既存 UI を再利用）。
  */
 
-import type * as React from "react";
+import * as React from "react";
 import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ToolName } from "@/generated/gui-spec";
 
+import { ApprovalTargetContext } from "./approval-target";
 import { DataWriteSummary } from "./data-approval-summary";
 import { DataTableSummary } from "./data-table-approval-summary";
 import { DriveMoveSummary } from "./drive-move-approval-summary";
@@ -87,10 +88,12 @@ export function ApprovalCard({
 }: {
   request: ApprovalRequest;
   pending: boolean;
-  onDecision: (approved: boolean) => void;
+  /// 描画している要求を添えて渡す（押した時点で別の要求に替わっていないかは受け手が確かめる）。
+  onDecision: (request: ApprovalRequest, approved: boolean) => void;
   /// 画面外にあるかの判定と「確認する」での移動先（承認待ちの帯・approval-notice.tsx）。
   cardRef?: React.Ref<HTMLDivElement>;
 }) {
+  const [targetShown, setTargetShown] = React.useState(false);
   return (
     <div
       ref={cardRef}
@@ -108,6 +111,7 @@ export function ApprovalCard({
         </span>
         <span className="text-[13px] font-semibold text-foreground">承認が必要です</span>
       </div>
+      <ApprovalTargetContext.Provider value={setTargetShown}>
       {isSummarized(request.name) ? (
         <>
           {/* 読める形で出し、生の id と JSON は畳んでおく。 */}
@@ -134,12 +138,13 @@ export function ApprovalCard({
           </details>
         </>
       )}
+      </ApprovalTargetContext.Provider>
       {/* スマホは親指で押しやすいよう幅いっぱいの 2 分割（誤タップしないよう間隔を空ける）。 */}
       <div className="flex items-center gap-2 max-md:gap-3">
         <button
           type="button"
-          disabled={pending}
-          onClick={() => onDecision(true)}
+          disabled={pending || !targetShown}
+          onClick={() => onDecision(request, true)}
           className="inline-flex h-8 items-center justify-center rounded-full bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50 max-md:h-11 max-md:flex-1 max-md:text-sm"
         >
           承認して続行
@@ -147,7 +152,7 @@ export function ApprovalCard({
         <button
           type="button"
           disabled={pending}
-          onClick={() => onDecision(false)}
+          onClick={() => onDecision(request, false)}
           className="inline-flex h-8 items-center justify-center rounded-full border border-border px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary disabled:opacity-50 max-md:h-11 max-md:flex-1 max-md:text-sm"
         >
           却下

@@ -11,6 +11,8 @@ import * as React from "react";
 
 import { breadcrumb, type CrumbResponse } from "@/lib/storage";
 
+import { ApprovalTargetUnread, useApprovalTargetShown } from "./approval-target";
+
 type MoveInput = {
   node_id?: unknown;
   destination_folder_id?: unknown;
@@ -34,6 +36,7 @@ export function DriveMoveSummary({ input }: { input: unknown }) {
     destination: CrumbResponse[] | null;
   }>({ loading: true, target: null, destination: null });
 
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     let active = true;
     void (async () => {
@@ -46,8 +49,11 @@ export function DriveMoveSummary({ input }: { input: unknown }) {
     return () => {
       active = false;
     };
-  }, [nodeId, dest]);
+  }, [nodeId, dest, attempt]);
 
+  const targetUnread = !state.target?.length;
+  const destUnread = !!dest && dest !== "root" && !state.destination?.length;
+  useApprovalTargetShown(!state.loading && !targetUnread && !destUnread);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[13px] text-muted-foreground">
@@ -77,6 +83,15 @@ export function DriveMoveSummary({ input }: { input: unknown }) {
           <ArrowRight className="size-3.5 shrink-0" aria-hidden />
           <span className="font-medium text-foreground [overflow-wrap:anywhere]">{to}</span>
         </p>
+      ) : null}
+      {targetUnread || destUnread ? (
+        <ApprovalTargetUnread
+          what={targetUnread ? "移動する対象" : "移動先"}
+          onRetry={() => {
+            setState((s) => ({ ...s, loading: true }));
+            setAttempt((n) => n + 1);
+          }}
+        />
       ) : null}
       {newName ? (
         <p className="text-[12px] text-muted-foreground [overflow-wrap:anywhere]">

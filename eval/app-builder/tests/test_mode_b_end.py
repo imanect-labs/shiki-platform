@@ -20,6 +20,7 @@ FAILED = [
 ]
 APPROVAL = {
     "type": "approval_requested",
+    "approval_id": "ap1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請"},

@@ -29,6 +29,35 @@ pub(super) fn to_child_stream_kind(event: &AgentEvent) -> StreamEventKind {
     }
 }
 
+/// 承認要求・承認結果のイベントに、発行した承認要求の ID を入れる（他のイベントは変えない）。
+pub(super) fn with_approval_id(kind: StreamEventKind, id: Option<uuid::Uuid>) -> StreamEventKind {
+    match kind {
+        StreamEventKind::ApprovalRequested {
+            tool_call_id,
+            name,
+            input,
+            reason,
+            ..
+        } => StreamEventKind::ApprovalRequested {
+            approval_id: id,
+            tool_call_id,
+            name,
+            input,
+            reason,
+        },
+        StreamEventKind::ApprovalResolved {
+            tool_call_id,
+            approved,
+            ..
+        } => StreamEventKind::ApprovalResolved {
+            approval_id: id,
+            tool_call_id,
+            approved,
+        },
+        other => other,
+    }
+}
+
 /// AgentEvent → SSE イベント種別。全 AgentEvent が SSE 種別へ写る（`generation_event` に append され
 /// replay 可能）。message.content への projection 有無は [`WorkerSink::accumulate`] が別に決める。
 pub(super) fn to_stream_kind(event: &AgentEvent) -> StreamEventKind {
@@ -138,6 +167,8 @@ pub(super) fn to_stream_kind(event: &AgentEvent) -> StreamEventKind {
             input,
             reason,
         } => StreamEventKind::ApprovalRequested {
+            // ID は発行した側（WorkerSink）が [`with_approval_id`] で入れる。
+            approval_id: None,
             tool_call_id: tool_call_id.clone(),
             name: name.clone(),
             input: input.clone(),
@@ -147,6 +178,7 @@ pub(super) fn to_stream_kind(event: &AgentEvent) -> StreamEventKind {
             tool_call_id,
             approved,
         } => StreamEventKind::ApprovalResolved {
+            approval_id: None,
             tool_call_id: tool_call_id.clone(),
             approved: *approved,
         },

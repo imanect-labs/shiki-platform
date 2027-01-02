@@ -368,9 +368,11 @@ impl ChatWorker {
         // 承認待ちの間は生成の枠を返して保留する（他の run を止めない・検証 C-P1-3）。
         let mut approver = crate::approver::DbApprover::new(
             self.store.clone(),
+            ctx.tenant(),
             run.run_id,
             run.fencing_token,
             cancel.clone(),
+            sink.current_approval(),
         )
         .with_slot(Arc::clone(slot), ctx.tenant_id(), &ctx.principal().id);
         // 実行前フェーズ（#400）。非自律は常に Execute（門は自律の調査フローだけの概念）。

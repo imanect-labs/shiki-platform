@@ -305,10 +305,10 @@ async fn post(store: &ChatStore, who: &AuthContext, thread: Uuid, text: &str) ->
     (res.run_id, res.assistant_message_id)
 }
 
-/// 生成の run の (状態, fencing, 承認待ちのツール呼び出し id)。
+/// 生成の run の (状態, fencing, 承認待ちの承認要求の ID)。
 async fn run_row(pool: &PgPool, tenant: &str, run_id: Uuid) -> (String, i64, Option<String>) {
     sqlx::query_as(
-        "SELECT status, fencing_token, pending_approval->>'tool_call_id' FROM generation_run \
+        "SELECT status, fencing_token, pending_approval->>'approval_id' FROM generation_run \
          WHERE tenant_id = $1 AND run_id = $2",
     )
     .bind(tenant)
@@ -772,17 +772,17 @@ async fn a_trial_is_not_run_twice_when_the_next_generation_is_rate_limited() {
 
         // 承認カード → 承認 → 試運転が 1 本起動し、そのステップの終わりで保存し、次の生成で断られる。
         let deadline = Instant::now() + Duration::from_secs(60);
-        let call_id = loop {
+        let approval_id: Uuid = loop {
             if let (status, _, Some(id)) = run_row(&pool, &tenant, run_id).await {
                 if status == "waiting_approval" {
-                    break id;
+                    break id.parse().unwrap();
                 }
             }
             assert!(Instant::now() < deadline, "承認待ちに入らない");
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
         assert!(store
-            .submit_approval(&alice, thread, run_id, &call_id, "try_workflow", true, None)
+            .submit_approval(&alice, thread, run_id, approval_id, "try_workflow", true, None)
             .await
             .unwrap());
         wait_rate_limited(&pool, &tenant, run_id).await;
@@ -823,13 +823,16 @@ async fn a_trial_is_not_run_twice_when_the_next_generation_is_rate_limited() {
         .await
         .unwrap();
         assert_eq!(allows, 1);
-        assert_eq!(
-            events(&pool, &tenant, run_id, "approval_requested")
-                .await
-                .len(),
-            1,
-            "承認カードは 1 回だけ"
-        );
+        let requested = events(&pool, &tenant, run_id, "approval_requested").await;
+        assert_eq!(requested.len(), 1, "承認カードは 1 回だけ");
+        let resolved = events(&pool, &tenant, run_id, "approval_resolved").await;
+        for e in [&requested[0], &resolved[0]] {
+            assert_eq!(
+                e["approval_id"],
+                json!(approval_id),
+                "画面に届く ID は承認待ちの記録と同じ: {e}"
+            );
+        }
         assert_eq!(
             events(&pool, &tenant, run_id, "tool_call").await.len(),
             1,

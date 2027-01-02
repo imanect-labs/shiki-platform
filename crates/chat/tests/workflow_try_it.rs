@@ -812,25 +812,25 @@ async fn the_worker_asks_for_approval_before_starting() {
 
         // 却下: 最後まで run はできない。
         let r1 = post(text.clone()).await;
-        let call1 = wait_approval(&env.pool, r1).await;
+        let ask1 = wait_approval(&env.pool, r1).await;
         assert_eq!(env.runs_of(wf).await, 0, "承認するまで run はできない");
         assert!(env
             .chat
-            .submit_approval(&env.alice, thread.id, r1, &call1, "try_workflow", false, None)
+            .submit_approval(&env.alice, thread.id, r1, ask1, "try_workflow", false, None)
             .await
             .unwrap());
         wait_done(&env.pool, r1).await;
         assert_eq!(env.runs_of(wf).await, 0, "却下したら run はできない");
         assert_eq!(env.ledger_of(wf).await, 0);
 
-        // 承認: 次の呼び出しは id が違うので、前の決定は当たらない（もう一度承認を待つ）。
+        // 承認: 承認要求の ID は毎回違う（もう一度承認を待つ）。
         let r2 = post(text).await;
-        let call2 = wait_approval(&env.pool, r2).await;
-        assert_ne!(call1, call2);
+        let ask2 = wait_approval(&env.pool, r2).await;
+        assert_ne!(ask1, ask2);
         assert_eq!(env.runs_of(wf).await, 0);
         assert!(env
             .chat
-            .submit_approval(&env.alice, thread.id, r2, &call2, "try_workflow", true, None)
+            .submit_approval(&env.alice, thread.id, r2, ask2, "try_workflow", true, None)
             .await
             .unwrap());
         wait_done(&env.pool, r2).await;
