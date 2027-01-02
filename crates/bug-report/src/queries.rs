@@ -48,18 +48,19 @@ impl BugReportService {
             self.member(ctx).await?;
         }
         let mut tx = begin_tenant_tx(&self.store.pool, ctx.tenant()).await?;
-        let rows: Vec<(Uuid,serde_json::Value,i64,String)> = sqlx::query_as("SELECT r.id,r.snapshot->'status',r.rev,CASE WHEN $3 THEN s.payload->>'title' ELSE r.snapshot->'content'->>'title' END FROM bug_report r LEFT JOIN bug_report_submission s ON s.tenant_id=r.tenant_id AND s.org=r.org AND s.report_id=r.id AND s.submission_rev=(r.snapshot->>'submission_rev')::bigint WHERE r.tenant_id=$1 AND r.org=$2 AND r.body_purged_at IS NULL AND (($3 AND r.status<>'draft' AND (r.snapshot->>'submission_rev')::bigint>0) OR (NOT $3 AND r.reporter_id=$4)) AND ($5::uuid IS NULL OR (r.created_at,r.id)<(SELECT c.created_at,c.id FROM bug_report c WHERE c.tenant_id=$1 AND c.org=$2 AND c.id=$5)) ORDER BY r.created_at DESC,r.id DESC LIMIT 51")
+        let rows: Vec<(Uuid,serde_json::Value,i64,String,serde_json::Value)> = sqlx::query_as("SELECT r.id,r.snapshot->'status',r.rev,CASE WHEN $3 THEN s.payload->>'title' ELSE r.snapshot->'content'->>'title' END,CASE WHEN $3 THEN s.payload->'category' ELSE r.snapshot->'content'->'category' END FROM bug_report r LEFT JOIN bug_report_submission s ON s.tenant_id=r.tenant_id AND s.org=r.org AND s.report_id=r.id AND s.submission_rev=(r.snapshot->>'submission_rev')::bigint WHERE r.tenant_id=$1 AND r.org=$2 AND r.body_purged_at IS NULL AND (($3 AND r.status<>'draft' AND (r.snapshot->>'submission_rev')::bigint>0) OR (NOT $3 AND r.reporter_id=$4)) AND ($5::uuid IS NULL OR (r.created_at,r.id)<(SELECT c.created_at,c.id FROM bug_report c WHERE c.tenant_id=$1 AND c.org=$2 AND c.id=$5)) ORDER BY r.created_at DESC,r.id DESC LIMIT 51")
             .bind(ctx.tenant_id()).bind(ctx.org()).bind(admin).bind(&ctx.principal().id).bind(cursor).fetch_all(&mut *tx).await?;
         let more = rows.len() > 50;
         let items: Vec<ReportSummary> = rows
             .into_iter()
             .take(50)
-            .map(|(id, status, rev, title)| {
+            .map(|(id, status, rev, title, category)| {
                 Ok(ReportSummary {
                     id,
                     status: serde_json::from_value(status).map_err(|_| Error::Invalid)?,
                     rev,
                     title,
+                    category: serde_json::from_value(category).map_err(|_| Error::Invalid)?,
                 })
             })
             .collect::<Result<_, Error>>()?;

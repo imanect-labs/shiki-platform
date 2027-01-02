@@ -3,7 +3,7 @@ use crate::{
     github::{Dispatch, GitHubIssueSink},
     service::{audit, save},
     sink::{ConfirmedBugReport, DeliveryIdentity},
-    store, BugReportPolicy, BugReportStatus as Status, Error,
+    store, BugReport, BugReportPolicy, BugReportStatus as Status, Error, ReportContent,
 };
 use authz::{AuthContext, AuthzClient, Consistency, Principal, PrincipalKind, Relation, TenantId};
 use sqlx::{PgConnection, PgPool, Row};
@@ -106,15 +106,24 @@ impl DeliveryWorker {
         let row = sqlx::query("SELECT d.id,d.report_id,d.submission_rev,d.fence,d.outcome,d.attempt_count,(d.created_at>now()-interval '24 hours') AS within_deadline,s.principal,s.payload,s.payload_hash,s.sink_profile_id,s.sink_config_version,s.content_consent,s.approved_by FROM bug_report_delivery d JOIN bug_report_submission s USING (tenant_id,org,report_id,submission_rev) WHERE d.tenant_id=$1 AND d.org=$2 AND s.body_purged_at IS NULL AND s.principal IS NOT NULL AND s.principal <> 'null'::jsonb AND d.outcome IN ('queued','sending','delivery_unknown') AND d.next_attempt_at<=now() AND (d.lease_until IS NULL OR d.lease_until<now()) ORDER BY d.next_attempt_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
             .bind(tenant.as_str()).bind(org).fetch_optional(&mut *tx).await?;
         let Some(row) = row else { return Ok(None) };
-        let principal: Principal =
-            serde_json::from_value(row.try_get("principal")?).map_err(|_| Error::Invalid)?;
-        let ctx = AuthContext::new(principal, org.to_owned(), tenant.clone());
         let identity = DeliveryIdentity {
             id: row.try_get("id")?,
             report_id: row.try_get("report_id")?,
             submission_rev: row.try_get("submission_rev")?,
         };
-        let mut report = store::report(&mut tx, &ctx, identity.report_id).await?;
+        let (ctx, mut report, payload) = match read_claim(&mut tx, tenant, org, &row).await {
+            Ok(read) => read,
+            Err(Error::Invalid) => {
+                // 新しい版が書いた種別など、この版で読めない 1 件で後続の配送を止めない。
+                // 状態は変えずに後回しにし、読める版に戻ったときに続きから配送する。
+                sqlx::query("UPDATE bug_report_delivery SET error_code='unreadable',next_attempt_at=now()+interval '1 hour' WHERE tenant_id=$1 AND org=$2 AND id=$3")
+                    .bind(tenant.as_str()).bind(org).bind(identity.id).execute(&mut *tx).await?;
+                tx.commit().await?;
+                tracing::error!(error_code = "unreadable", "bug-report delivery deferred");
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
         let reconcile = row.try_get::<String, _>("outcome")? != "queued";
         let policy = store::policy(&mut tx, &ctx).await?;
         let member = ctx.principal().kind == PrincipalKind::User
@@ -184,8 +193,6 @@ impl DeliveryWorker {
             Chain::Yes,
         )
         .await?;
-        let payload =
-            serde_json::from_value(row.try_get("payload")?).map_err(|_| Error::Invalid)?;
         let payload_hash = row.try_get("payload_hash")?;
         tx.commit().await?;
         Ok(Some(Claim {
@@ -282,6 +289,20 @@ impl DeliveryWorker {
         tracing::info!(outcome, error_code = code, "bug-report delivery completed");
         Ok(())
     }
+}
+/// 配送に要る保存済みの JSON をまとめて読む。読めないときは `Error::Invalid`。
+async fn read_claim(
+    conn: &mut PgConnection,
+    tenant: &TenantId,
+    org: &str,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(AuthContext, BugReport, ReportContent), Error> {
+    let principal: Principal =
+        serde_json::from_value(row.try_get("principal")?).map_err(|_| Error::Invalid)?;
+    let payload = serde_json::from_value(row.try_get("payload")?).map_err(|_| Error::Invalid)?;
+    let ctx = AuthContext::new(principal, org.to_owned(), tenant.clone());
+    let report = store::report(conn, &ctx, row.try_get("report_id")?).await?;
+    Ok((ctx, report, payload))
 }
 /// ポリシー変更と未着手配送停止を同じ transaction で実行する。
 pub(crate) async fn stop_unstarted(
