@@ -1109,6 +1109,10 @@ flowchart TB
   配信は `GET /map/config`・`/map/style.json`・`/map/basemap.pmtiles`（範囲指定）で、置き場所は `SHIKI__MAP__DATA_DIR`
   （compose では `SHIKI_MAP_DATA_HOST_DIR` にホスト側のディレクトリを書くとマウントして有効になる。既定は無し）、
   作り方は `scripts/basemap/build-basemap.sh`。データの古さと範囲外の扱いは PIT-93。
+  会話の地図では、中心と半径で範囲を選んで聞ける。「この範囲で聞く」は入力欄に決まった形の文
+  （`【地図の範囲】中心 緯度, 経度・半径 n m`・`web/src/lib/map-area.ts`）を入れるだけで、送るのは利用者。AI は集計の SQL の関数
+  `distance_m`（隔離ランナーが足す・2 点の距離・メートル）で絞って数える。答えの地図の円は、画面が直前の発話の文から読んで
+  重ね、モデルには書かせない（円は利用者が選んだ範囲そのもの）。
 - ワークフロー・ミニアプリの編集面（dnd / AI 編集 / shiki script）は [miniapp-platform.md](./miniapp-platform.md) が正本。
 
 ### 4.8 資料作成・Office 統合（Collabora＝docx/xlsx 系・スライドは §4.8.3 の自前実装）

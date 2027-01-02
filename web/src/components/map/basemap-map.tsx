@@ -6,19 +6,23 @@
 // - 地点の一覧は、会話・ノートの中では地図の下端に重ねたカードの列（map-list.tsx）、全画面では地図に浮かべたパネル（map-panel.tsx）。
 // - 画面に近づいてから地図を作り、画面から十分離れたら破棄する（WebGL の文脈を溜めない）。
 // - ページのスクロールを奪わない（Ctrl/⌘＋スクロール・2 本指で操作。全画面では通常操作）。
+// - 会話の中では、中心と半径で範囲を選んで聞ける（map-area-bar.tsx）。答えの地図には、直前の質問で選んだ円を重ねる。
 // - 地図データが無い・読み込めない・WebGL が使えないときは Yui の背景なしの図に戻す。
 "use client";
 
 import * as React from "react";
 import { useTheme } from "next-themes";
-import { Loader2, Maximize2, Minimize2, Minus, PanelLeftOpen, Plus, Scan } from "lucide-react";
+import { CircleDotDashed, Loader2, Maximize2, Minimize2, Minus, PanelLeftOpen, Plus, Scan } from "lucide-react";
 import type { MapFigure } from "@imanect/yui";
 import { YuiFigure } from "@imanect/yui/react";
-import type { Map as MlMap } from "maplibre-gl";
+import type { GeoJSONSource, Map as MlMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import { loadBasemapConfig, loadBasemapStyle, peekBasemapConfig, type BasemapConfig } from "@/lib/basemap";
+import { areaBounds, areaFeatures, DEFAULT_RADIUS_M, mapArea, radiusLabel, type MapArea } from "@/lib/map-area";
 import { cn } from "@/lib/utils";
+import { MapAreaBar } from "./map-area-bar";
+import { AskedAreaContext, MapAskContext } from "./map-area-context";
 import { MapCardCarousel } from "./map-list";
 import { MapPanel } from "./map-panel";
 import { createFigureMarkers, type FigureMarkers, type Insets } from "./map-markers";
@@ -27,8 +31,8 @@ import { initialView, routeFeature } from "./yui-map-data";
 /// ピン・名前・道順の色。背景地図（青い水域・緑の森・淡い道路）のどれとも紛れない朱色にし、
 /// 名前は濃い文字に太い縁取りを付けて道路の上でも読めるようにする。
 const COLORS = {
-  light: { pin: "#d4442e", route: "#d4442e", ink: "#1c1917", halo: "#ffffff" },
-  dark: { pin: "#f06a52", route: "#f06a52", ink: "#f5f5f4", halo: "#141414" },
+  light: { pin: "#d4442e", route: "#d4442e", area: "#2563eb", ink: "#1c1917", halo: "#ffffff" },
+  dark: { pin: "#f06a52", route: "#f06a52", area: "#7aa7ff", ink: "#f5f5f4", halo: "#141414" },
 } as const;
 
 /// 文字は端末のフォントで描く（Yui の図と同じ並び）。
@@ -52,6 +56,12 @@ const DISPOSE_DELAY_MS = 2000;
 const LOAD_TIMEOUT_MS = 20_000;
 /// 地図データの最初の取得（ヘッダ）を待つ長さ。ページの中の地図が結果を分け合うので、応答しない要求を残さない。
 const HEADER_TIMEOUT_MS = 10_000;
+
+/// 選んだ円の半径が画面でこれより小さければ、見える大きさまで寄る。
+const MIN_AREA_PX = 28;
+
+/// 画面に出ている側の経度（日付変更線をまたぐ表示では、元の経度と 360 度ずれる）。
+const nearLng = (m: MlMap, lng: number) => lng + 360 * Math.round((m.getCenter().lng - lng) / 360);
 
 type Phase = "checking" | "fallback" | "idle" | "loading" | "ready";
 
@@ -154,7 +164,16 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const panelRef = React.useRef<HTMLElement>(null);
   const [panelOpen, setPanelOpen] = React.useState(true);
   const [panelInsets, setPanelInsets] = React.useState<Insets>({ left: 0, bottom: 0 });
-  const insets: Insets = fullscreen
+  // 範囲の選択（聞く先のある置き場所＝会話の中だけ）。描く円は、選んだ範囲、無ければ直前の質問の範囲。
+  const ask = React.useContext(MapAskContext);
+  const asked = React.useContext(AskedAreaContext);
+  const [picking, setPicking] = React.useState(false);
+  const [picked, setPicked] = React.useState<MapArea | null>(null);
+  const [radius, setRadius] = React.useState(asked?.radius ?? DEFAULT_RADIUS_M);
+  const shownArea = picked ?? asked;
+  const shownAreaRef = React.useRef(shownArea);
+  shownAreaRef.current = shownArea;
+  const insets: Insets = fullscreen && !picking
     ? panelOpen
       ? panelInsets
       : { left: 0, bottom: 0 }
@@ -170,7 +189,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const fitPadding = () => fitPaddingRef.current();
   /// 全地点を、カードの列・パネルを除いた範囲に収める（地点が 1 つなら、その範囲の真ん中に置く）。
   const fitViewRef = React.useRef((m: MlMap, fig: MapFigure, animate: boolean) => {
-    const v = initialView(fig);
+    const v = initialView(fig, shownAreaRef.current);
     const { left, bottom } = insetsRef.current;
     if (v.kind === "center") m.easeTo({ center: v.center, zoom: v.zoom, offset: [left / 2, -bottom / 2], animate });
     else m.fitBounds(v.bounds, { padding: fitPaddingRef.current(), maxZoom: v.maxZoom, animate });
@@ -178,6 +197,45 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   /// 全画面の出入りの後、利用者が自分で地図を動かすまでは、パネル・カードの列の大きさが変わるたびに
   /// 全地点に合わせ直す（大きさが決まる前に合わせると、地点がパネルの下に入る）。
   const refitPendingRef = React.useRef(false);
+  /// 範囲の中心を決める（地図の操作の受け手は地図と一緒に 1 度だけ作るので、ref 越しに呼ぶ）。
+  const pickCenterRef = React.useRef<((lat: number, lng: number) => void) | null>(null);
+  /// 円の全体を見せる（はみ出している・小さすぎて見えないときだけ動かす）。
+  const revealArea = (a: MapArea) => {
+    const m = mapRef.current;
+    if (!m) return;
+    const [sw, ne] = areaBounds({ ...a, lng: nearLng(m, a.lng) });
+    const [p, q] = [m.project(sw), m.project(ne)];
+    const canvas = m.getCanvas();
+    // 動いている途中の位置では、行き先で隠れないかを判断できない。
+    const inside = !m.isMoving() && p.x >= 0 && q.x <= canvas.clientWidth && q.y >= 0 && p.y <= canvas.clientHeight - insetsRef.current.bottom;
+    if (inside && (q.x - p.x) / 2 >= MIN_AREA_PX) return;
+    refitPendingRef.current = false;
+    m.fitBounds([sw, ne], { padding: fitPaddingRef.current(), maxZoom: 17, animate: !prefersReducedMotion() });
+  };
+  /// 範囲を選び始めたときに見えていた地点。帯はカードの列より高く、下のほうの地点が隠れて中心に選べなくなるので、
+  /// 帯の上に収め直す（利用者が地図を動かした後は動かさない）。
+  const seenRef = React.useRef<[number, number][]>([]);
+  const inVisibleArea = (m: MlMap, c: [number, number]) => {
+    const [pt, canvas] = [m.project(c), m.getCanvas()];
+    const { left, bottom } = insetsRef.current;
+    return pt.x >= left && pt.x <= canvas.clientWidth && pt.y >= 0 && pt.y <= canvas.clientHeight - bottom;
+  };
+  const revealSeen = () => {
+    const m = mapRef.current;
+    const seen = seenRef.current;
+    if (!m || seen.length === 0 || (!m.isMoving() && seen.every((c) => inVisibleArea(m, c)))) return;
+    const [lngs, lats] = [seen.map((c) => c[0]), seen.map((c) => c[1])];
+    m.fitBounds(
+      [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
+      { padding: fitPaddingRef.current(), maxZoom: m.getZoom(), animate: !prefersReducedMotion() },
+    );
+  };
+  const pickArea = (lat: number, lng: number, r: number) => {
+    const next = mapArea(lat, lng, r);
+    setPicked(next);
+    revealArea(next);
+  };
+  pickCenterRef.current = picking ? (lat, lng) => pickArea(lat, lng, radius) : null;
   const titleId = React.useId();
 
   // 地図データがあるか（無ければ背景なしの図）。
@@ -266,7 +324,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       const protocol = await pmtilesProtocol(maplibre);
       loaded.archives.forEach((u) => protocol.add(u));
       if (disposed || failed) return;
-      const view = initialView(figure);
+      const view = initialView(figure, shownAreaRef.current);
       const colors = COLORS[theme];
       map = new maplibre.Map({
         container,
@@ -309,19 +367,29 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
         // 枠の大きさが決まってから全地点に合わせ直す（作った時点では一覧の幅が反映されていないことがある）。
         m.resize();
         fitViewRef.current(m, figure, false);
+        addAreaLayers(m, colors.area);
         addRouteLayer(m, figure, colors);
         markersRef.current = createFigureMarkers(maplibre, m, figure, {
           onHover: setHover,
           onLeave: leave,
-          onSelect: (i) => setSelected((cur) => (cur === i ? null : i)),
+          onSelect: (i) => {
+            // 範囲を選んでいる間は、押した地点を中心にする。
+            const mk = figure.markers[i];
+            if (pickCenterRef.current && mk) pickCenterRef.current(mk.lat, mk.lng);
+            else setSelected((cur) => (cur === i ? null : i));
+          },
         });
         // 地図の何も無い所を押したら選んだ地点を外す（札の上の押下は札が受ける）。
         m.on("click", (e) => {
-          if (e.originalEvent.target === m.getCanvas()) setSelected(null);
+          if (e.originalEvent.target !== m.getCanvas()) return;
+          if (pickCenterRef.current) pickCenterRef.current(e.lngLat.lat, e.lngLat.lng);
+          else setSelected(null);
         });
         // 利用者が自分で動かしたら（ドラッグ・ホイール・ボタン・地点へ寄る）、以後は勝手に合わせ直さない。
         m.on("movestart", (e) => {
-          if ((e as { originalEvent?: Event }).originalEvent) refitPendingRef.current = false;
+          if (!(e as { originalEvent?: Event }).originalEvent) return;
+          refitPendingRef.current = false;
+          seenRef.current = [];
         });
         m.once("idle", () => {
           stopTimeout();
@@ -348,6 +416,14 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     markersRef.current?.setActive(active);
   }, [active, phase]);
 
+  // 範囲の円を描く。選んでいる間は、押すと中心が決まることをカーソルでも示す。
+  React.useEffect(() => {
+    const m = mapRef.current;
+    if (phase !== "ready" || !m) return;
+    m.getSource<GeoJSONSource>("shiki-area")?.setData(areaFeatures(shownArea));
+    m.getCanvas().style.cursor = picking ? "crosshair" : "";
+  }, [shownArea, picking, phase]);
+
   // カードの列の高さを測る（文字の大きさ・説明の行数で変わる）。
   React.useEffect(() => {
     const el = overlayRef.current;
@@ -355,7 +431,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     const ro = new ResizeObserver(() => setOverlayHeight(Math.round(el.offsetHeight)));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fullscreen, phase]);
+  }, [fullscreen, phase, picking]);
   // 全画面のパネルの大きさを測る（広い画面は左に浮かべ、狭い画面は下から出す）。
   React.useEffect(() => {
     const el = panelRef.current;
@@ -373,12 +449,17 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     ro.observe(el);
     if (el.parentElement) ro.observe(el.parentElement);
     return () => ro.disconnect();
-  }, [fullscreen, panelOpen, phase]);
+  }, [fullscreen, panelOpen, phase, picking]);
   React.useEffect(() => {
     markersRef.current?.setInsets(insets);
     // 全画面の出入りの後で、まだ利用者が地図を動かしていなければ、全地点に合わせ直す。
     const m = mapRef.current;
-    if (!refitPendingRef.current || !m) return;
+    if (!m) return;
+    if (!refitPendingRef.current) {
+      if (picking && picked) revealArea(picked);
+      else if (picking) revealSeen();
+      return;
+    }
     m.resize();
     fitViewRef.current(m, figure, false);
   }, [insets.left, insets.bottom, phase, figure]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -394,7 +475,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       return [el.parentElement.clientWidth - el.offsetLeft + 4, el.offsetTop + el.offsetHeight + 4];
     };
     markersRef.current?.setCorners({ topLeft: size(countRef.current), topRight: box(controlsRef.current) });
-  }, [phase, fullscreen, canFullscreen, panelOpen]);
+  }, [phase, fullscreen, canFullscreen, panelOpen, picking]);
 
   // 全画面の出入り。全画面の間はスクロールで拡大縮小できるようにする。
   React.useEffect(() => {
@@ -435,6 +516,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   const animate = !prefersReducedMotion();
   const zoomBy = (d: number) => {
     refitPendingRef.current = false;
+    seenRef.current = [];
     mapRef.current?.zoomTo(mapRef.current.getZoom() + d, { animate });
   };
   const fitAll = () => {
@@ -455,7 +537,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     setSelected(i);
     // 見えていないとき（画面の外・カードの列やパネルの下）だけ寄せる（見えているなら、ほかの地点との位置関係を崩さない）。
     // 日付変更線をまたぐ図では、いま見えている側の経度で測る。
-    const wrapped = mk.lng + 360 * Math.round((m.getCenter().lng - mk.lng) / 360);
+    const wrapped = nearLng(m, mk.lng);
     const pt = m.project([wrapped, mk.lat]);
     const canvas = m.getCanvas();
     const hidden =
@@ -479,6 +561,36 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     });
   };
 
+  const startPicking = () => {
+    // 選んでいる地点があれば、そこを中心にして始める。
+    const mk = selected === null ? undefined : figure.markers[selected];
+    setSelected(null);
+    setHoverState(null);
+    setPicking(true);
+    const m = mapRef.current;
+    seenRef.current = m ? figure.markers.map((k): [number, number] => [nearLng(m, k.lng), k.lat]).filter((c) => inVisibleArea(m, c)) : [];
+    if (mk) pickArea(mk.lat, mk.lng, radius);
+  };
+  const cancelPicking = () => {
+    setPicking(false);
+    setPicked(null);
+  };
+  const changeRadius = (r: number) => {
+    setRadius(r);
+    if (picked) pickArea(picked.lat, picked.lng, r);
+  };
+  const askArea = () => {
+    if (!picked || !ask) return;
+    setPicking(false);
+    const target = picked;
+    // 全画面のままだと入力欄が見えないので、戻ってから入れる。
+    const left = document.fullscreenElement ? document.exitFullscreen().catch(() => {}) : Promise.resolve();
+    void left.then(() => ask(target));
+  };
+
+  // 全画面の一覧のパネルは、範囲を選んでいる間は出さない（円と帯の場所を空ける）。
+  const floating = fullscreen && !picking;
+
   const listProps = {
     markers: figure.markers,
     active,
@@ -494,10 +606,10 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       className={cn(
         "max-w-full truncate text-[10px] leading-4 text-muted-foreground",
         // 全画面では地図の右下に重ねる。会話の中ではカードの列の下に置く（列に隠れない）。
-        fullscreen ? "absolute right-0 z-20 rounded-tl-lg bg-background/75 px-2 py-0.5 backdrop-blur" : "px-3 text-right",
+        floating ? "absolute right-0 z-20 rounded-tl-lg bg-background/75 px-2 py-0.5 backdrop-blur" : "px-3 text-right",
       )}
       // 全画面で下からパネルを出しているときは、その上に出す（隠さない）。
-      style={fullscreen ? { bottom: Math.max(0, insets.bottom - ATTRIBUTION_H) } : undefined}
+      style={floating ? { bottom: Math.max(0, insets.bottom - ATTRIBUTION_H) } : undefined}
       data-testid="basemap-attribution"
     >
       {config?.attribution.map((a, i) => (
@@ -523,6 +635,8 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       data-testid="basemap-figure"
       data-state={phase}
       data-list={fullscreen ? "panel" : "overlay"}
+      // 描いている円（中心と半径）。
+      data-area={shownArea ? `${shownArea.lat},${shownArea.lng},${shownArea.radius}` : undefined}
       // 地図・一覧の素早い 2 回押しを、ノートの「ダブルクリックで記述を開く」に渡さない。
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -568,7 +682,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
               地図を読み込んでいます…
             </div>
           ) : null}
-          {!fullscreen ? (
+          {!floating ? (
             <div
               ref={countRef}
               className="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-background/90 px-3 py-1 text-[12px] font-semibold tabular-nums text-foreground shadow-[0_2px_10px_rgba(0,0,0,0.12)] ring-1 ring-black/5 backdrop-blur-md dark:ring-white/10"
@@ -616,6 +730,18 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
             <MapButton label="全地点を表示" onClick={fitAll} disabled={!ready} className="border-t border-border/50">
               <Scan className="size-4" />
             </MapButton>
+            {ask ? (
+              <MapButton
+                label={picking ? "範囲の選択をやめる" : "範囲を選ぶ"}
+                aria-pressed={picking}
+                onClick={picking ? cancelPicking : startPicking}
+                disabled={!ready}
+                className={cn("border-t border-border/50", picking && "bg-primary/15 text-primary hover:text-primary")}
+                data-testid="basemap-pick-area"
+              >
+                <CircleDotDashed className="size-4" />
+              </MapButton>
+            ) : null}
             {canFullscreen ? (
               <MapButton
                 label={fullscreen ? "全画面を終了" : "全画面で表示"}
@@ -628,7 +754,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
             ) : null}
           </div>
           {/* 出典（地図データの利用条件）は閉じたり隠したりできない形で常に出す。 */}
-          {fullscreen ? (
+          {floating ? (
             attribution
           ) : (
             // 地図の下端に重ねるカードの列。下を背景色で薄くぼかして地図と分け、列の下に出典を置く。
@@ -636,12 +762,31 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
               ref={overlayRef}
               className="absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 bg-gradient-to-t from-background from-[22px] via-background/60 via-55% to-transparent pb-1.5 pt-8"
             >
-              <MapCardCarousel {...listProps} />
+              {picking ? (
+                <MapAreaBar
+                  area={picked}
+                  radius={radius}
+                  onRadius={changeRadius}
+                  onUseCenter={() => {
+                    const c = mapRef.current?.getCenter();
+                    if (c) pickArea(c.lat, c.lng, radius);
+                  }}
+                  onAsk={askArea}
+                  onCancel={cancelPicking}
+                />
+              ) : (
+                <MapCardCarousel {...listProps} />
+              )}
               {attribution}
             </div>
           )}
         </div>
       </div>
+      {asked && !picked ? (
+        <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground" data-testid="basemap-area-note">
+          青い円は、質問で選んだ範囲（中心 {asked.lat.toFixed(6)}, {asked.lng.toFixed(6)}・半径 {radiusLabel(asked.radius)}）です
+        </p>
+      ) : null}
       {/* 図の注記（背景なしの図と同じ書き方）。全画面では一覧のパネルに出す。 */}
       {figure.note ? (
         <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]" data-testid="basemap-note">
@@ -674,6 +819,33 @@ function MapButton({
       {children}
     </button>
   );
+}
+
+/// 範囲の円（面・縁・中心の点）のレイヤを足す（中身は後から入れる）。
+function addAreaLayers(m: MlMap, color: string) {
+  // 既定では引いた縮尺で輪の点が間引かれ、円が角ばって集計の範囲とずれて見える。間引かない。
+  m.addSource("shiki-area", { type: "geojson", data: areaFeatures(null), tolerance: 0 });
+  m.addLayer({
+    id: "shiki-area-fill",
+    type: "fill",
+    source: "shiki-area",
+    filter: ["==", ["geometry-type"], "Polygon"],
+    paint: { "fill-color": color, "fill-opacity": 0.14 },
+  });
+  m.addLayer({
+    id: "shiki-area-line",
+    type: "line",
+    source: "shiki-area",
+    filter: ["==", ["geometry-type"], "Polygon"],
+    paint: { "line-color": color, "line-width": 2.5 },
+  });
+  m.addLayer({
+    id: "shiki-area-center",
+    type: "circle",
+    source: "shiki-area",
+    filter: ["==", ["geometry-type"], "Point"],
+    paint: { "circle-radius": 5, "circle-color": color, "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 },
+  });
 }
 
 /// 道順の線のレイヤを足す（地点の札は DOM で描く・map-markers.ts）。

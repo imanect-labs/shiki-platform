@@ -85,6 +85,7 @@ e2e = [
     "chat-thread-export.spec.ts",
     "chat-shared-list.spec.ts",
     "chat-translation-export.spec.ts",
+    "chat-map-area.spec.ts",
     "chat-modes.spec.ts",
     "chat-scroll-follow.spec.ts",
     "chat-stop-reason.spec.ts",

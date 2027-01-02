@@ -819,3 +819,91 @@ async fn place_ranking_example_groups_rows_of_one_place() {
         ]
     );
 }
+
+/// csv.query の説明に載せた「一定の幅で区切る」例は、区切りの終わり側の値（9・19）も自分の区切りに数える。
+/// / の答えを整数に CAST すると四捨五入になり、その値が隣の区切りに移る（説明でそう断っている理由）。
+#[tokio::test]
+async fn binning_example_keeps_values_in_their_own_bin() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let csv = write_csv("数量\n0\n4\n5\n9\n10\n19\n");
+    let query = |sql: &str| RunnerOp::Query { sql: sql.into() };
+    let row = |v: [&str; 2]| v.map(|c| Some(c.to_string())).to_vec();
+    let r = run(
+        &csv,
+        query("SELECT \"数量\" // 10 * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows, vec![row(["0", "4"]), row(["10", "2"])]);
+
+    let r = run(
+        &csv,
+        query("SELECT CAST(\"数量\" / 10 AS INTEGER) * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_ne!(r.rows, vec![row(["0", "4"]), row(["10", "2"])]);
+
+    // 小数や負の値がある列は floor で区切る（// は小数を切り捨てず、負の値を 0 の側へ寄せる）。
+    let csv = write_csv("数量\n-5\n0\n9.9\n12.5\n19.9\n");
+    let r = run(
+        &csv,
+        query("SELECT floor(\"数量\" / 10) * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(
+        r.rows,
+        vec![row(["-10", "1"]), row(["0", "2"]), row(["10", "2"])]
+    );
+}
+
+/// `distance_m`（緯度・経度 2 点の距離）: 緯度 1 度は約 111,195 m。範囲の境目の内と外を分け、日付変更線をまたいでも
+/// 近い側で測る。緯度・経度として読めない値は NULL になり、範囲に数えない。
+#[tokio::test]
+async fn distance_m_measures_meters_and_skips_unreadable_coordinates() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let query = |sql: &str| RunnerOp::Query { sql: sql.into() };
+    let csv = write_csv("a\n1\n");
+    let r = run(
+        &csv,
+        query(
+            "SELECT round(distance_m(35, 139, 36, 139)), round(distance_m(0, 179.5, 0, -179.5)), \
+             distance_m(35, 139, 35, 139), round(distance_m(0, 0, 0, 180)), \
+             distance_m(135, 35, 35, 139), distance_m(true, 139, 35, 139) FROM data",
+        ),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    let some = |v: &str| Some(v.to_string());
+    assert_eq!(
+        r.rows[0],
+        vec![
+            some("111195"),
+            some("111195"),
+            some("0"),
+            some("20015114"),
+            None,
+            None
+        ]
+    );
+
+    // 列に読めない値が混ざる（列の型は文字になる）・列の名前が関数の引数と同じでも、そのまま渡せる。
+    // 0.001 度の緯度差は約 111.2 m。
+    let csv = write_csv(
+        "名,lat1,lng1\n中心,35.0,139.0\n内,35.001,139.0\n外,35.0011,139.0\n不明,不明,不明\n空,,\n逆,139.0,35.0\n",
+    );
+    let r = run(
+        &csv,
+        query("SELECT 名 FROM data WHERE distance_m(lat1, lng1, 35.0, 139.0) <= 111.2 ORDER BY 名"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows, vec![vec![some("中心")], vec![some("内")]]);
+}

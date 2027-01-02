@@ -128,6 +128,9 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
          合計・平均で型エラーなら CAST(\"数量\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
          CAST(\"区分\" AS VARCHAR) のように変換する。\
+         数値を一定の幅で区切って数えるときは、整数の割り算 // を使う: SELECT \"数量\" // 10 * 10 AS 区切りの始め, count(*) AS 件数 FROM data GROUP BY 1 ORDER BY 1。/ の答えは小数で、CAST(… AS INTEGER) は四捨五入なので、隣の区切りに入る。\
+         // は小数の列では区切らず、負の値は隣の区切りに入れる。小数や負の値がある列は floor(\"数量\" / 10) * 10 と書く。\
+         結果に出ない 0 件の区切りも 0 と書く。合計も SQL で数える。\
          一度に見える行は 50 行まで（超えた分は見えない）。\
          地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
          経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず除く。\
@@ -141,7 +144,11 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          FROM (SELECT \"場所名\", TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data) \
          WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0 GROUP BY \"場所名\" ORDER BY 件数 DESC LIMIT 20。\
          緯度・経度を GROUP BY に入れない（わずかな違いで 1 件ずつに割れる）。MAX・MIN で出さない（点がずれる）。\
-         番号の列があれば名前より番号でまとめる（同じ名前の別の場所が混ざらない）。地点数は count(DISTINCT \"場所名\") で、件数（行の数）とは別に数える。";
+         番号の列があれば名前より番号でまとめる（同じ名前の別の場所が混ざらない）。地点数は count(DISTINCT \"場所名\") で、件数（行の数）とは別に数える。\
+         ある地点から半径 n m 以内の行は、関数 distance_m(緯度1, 経度1, 緯度2, 経度2)（2 点の距離・メートル）で絞る: \
+         SELECT count(*) FROM data WHERE distance_m(\"緯度\", \"経度\", 35.681236, 139.767125) <= 500。\
+         距離の式を自分で書かない。緯度・経度として読めない行は範囲に入らない。\
+         内訳も合計も、同じ WHERE の条件のまま SQL で数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -575,6 +582,28 @@ mod tests {
         );
         assert_eq!(schema["required"], serde_json::json!(["node_id", "sql"]));
         assert!(QUERY_DESCRIPTION.contains("tables"));
+    }
+
+    /// 説明に書いた範囲の例も、api の検証を通る SELECT である（実際の計算は隔離ランナーのテストで確かめる）。
+    #[test]
+    fn description_area_example_is_a_valid_select() {
+        let start = QUERY_DESCRIPTION
+            .find("SELECT count(*) FROM data WHERE distance_m(")
+            .unwrap();
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(example.ends_with("<= 500"), "{example}");
+        tabular::validate_read_only(example).unwrap();
+    }
+
+    /// 説明に書いた、一定の幅で区切る例も、api の検証を通る SELECT である（// を構文として読める）。
+    #[test]
+    fn description_binning_example_is_a_valid_select() {
+        let start = QUERY_DESCRIPTION
+            .find("SELECT \"数量\" // 10 * 10")
+            .unwrap();
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(example.ends_with("GROUP BY 1 ORDER BY 1"), "{example}");
+        tabular::validate_read_only(example).unwrap();
     }
 
     #[test]
