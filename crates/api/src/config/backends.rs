@@ -547,6 +547,10 @@ pub struct LangfuseConfig {
     pub base_url: String,
     pub public_key: String,
     pub secret_key: String,
+    /// Langfuse（v2）が使っている Postgres の接続先。テナントの撤去で記録を消すのに使う（公開 API では消せない）。
+    /// 未設定でも計装は動くが、**テナントの撤去は失敗で返る**（消していないのに「消した」としないため）。
+    #[serde(default, skip_serializing)]
+    pub database_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

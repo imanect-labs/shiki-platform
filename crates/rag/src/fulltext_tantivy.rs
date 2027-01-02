@@ -618,6 +618,22 @@ impl TantivyFulltext {
 }
 
 /// tenant_id → ディレクトリ名の単射エンコーディング。
+/// テナントの全文索引が `base_dir` に残っているか（撤去後の確認。索引は開かない）。
+///
+/// # Errors
+///
+/// `base_dir` が無い・読めないとき。別のホストや設定違いで見えていないだけかもしれないので、
+/// 「残っていない」とは答えない。
+pub fn tenant_index_exists(base_dir: &std::path::Path, tenant_id: &str) -> Result<bool, RagError> {
+    let unreadable =
+        |e: std::io::Error| RagError::Fulltext(format!("{} を読めません: {e}", base_dir.display()));
+    std::fs::read_dir(base_dir).map_err(unreadable)?;
+    base_dir
+        .join(encode_tenant_dir(tenant_id))
+        .try_exists()
+        .map_err(unreadable)
+}
+
 fn encode_tenant_dir(tenant_id: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(tenant_id.len());

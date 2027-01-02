@@ -46,6 +46,7 @@ mod limits_gate;
 /// ノード（ワークフロー・ミニアプリ）のモデル解決（同上）。
 mod node_choice;
 mod trace_gate;
+pub use trace_gate::TraceGate;
 /// 利用者ごとのプロバイダの許可（同上・#1014）。
 mod user_provider_gate;
 /// ワークフローを編集する人から見たモデルの設定（同上・D-169）。
@@ -138,6 +139,8 @@ struct Inner {
     usage: UsageReporter,
     limits: UsageLimiter,
     langfuse: Option<LangfuseClient>,
+    /// Langfuse へ送る前に通す門（テナント撤去との排他）。未設定なら常に送る（テスト・評価用）。
+    trace_gate: std::sync::OnceLock<Arc<dyn TraceGate>>,
     /// ChatGPT プランのアダプタ（生成は呼び出し主体に結び付けて行う・#854）。
     chatgpt_plan: Option<Arc<ChatGptPlanProvider>>,
     /// 判定用のモデルの ID → 決定器（構築時にカタログから組む・FEAT-1）。
@@ -226,6 +229,7 @@ impl LlmGateway {
                 decision_cache: crate::decision::cache::DecisionCacheStore::new(db.clone()),
                 limits: UsageLimiter::new(db),
                 langfuse,
+                trace_gate: std::sync::OnceLock::new(),
                 chatgpt_plan,
                 deciders,
                 config,
@@ -570,6 +574,9 @@ impl LlmGateway {
         }
 
         if let (Some(lf), Some(trace_id)) = (&self.inner.langfuse, rec.trace_id.as_deref()) {
+            let Some(_pass) = self.enter_trace_gate(ctx).await else {
+                return;
+            };
             let user_id = ctx.principal().id.clone();
             lf.record_generation(GenerationTrace {
                 trace_id,

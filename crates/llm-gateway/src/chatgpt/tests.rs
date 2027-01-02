@@ -605,3 +605,55 @@ async fn a_cancelled_generation_still_saves_the_rotated_refresh_token() {
     assert_eq!(saved.as_deref(), Some("rt-2"));
     assert_eq!(f.account.access_token(&me).await.unwrap(), "at-2");
 }
+
+/// 認証サーバの応答を待っている間にテナントが撤去されたら、届いたトークンを保存しない。
+#[tokio::test]
+async fn a_login_in_flight_does_not_survive_tenant_erasure() {
+    let f = fixture().await;
+    let me = ctx("me");
+    let q = query(&f.account.start_login(&me).await.unwrap());
+    {
+        let mut m = f.mock.lock().unwrap();
+        m.token_delay = std::time::Duration::from_millis(800);
+        m.token_replies.push_back((
+            StatusCode::OK,
+            token_reply(
+                "at-1",
+                "rt-1",
+                3600,
+                Some(id_token("oaiapp_1", &q["nonce"], "acct-1")),
+            ),
+        ));
+    }
+    let pasted = format!(
+        "http://127.0.0.1:1455/auth/callback?code=code-1&state={}&client_id=oaiapp_1",
+        q["state"]
+    );
+    let login = tokio::spawn({
+        let (account, me) = (f.account.clone(), me.clone());
+        async move { account.complete_login(&me, &pasted).await }
+    });
+    // ログインが途中状態を取り出し、認証サーバを待ち始めるまで待つ。
+    while !lock(&f.account.pending).is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(!f.account.forget_tenant(me.tenant()).await.unwrap());
+    assert!(matches!(
+        login.await.unwrap(),
+        Err(ChatGptError::Invalid(_))
+    ));
+    let path = &f.account.settings.credential_path;
+    assert!(!credential_belongs_to(path, me.tenant()).unwrap());
+    assert_eq!(
+        f.account.status(&me).connection,
+        ChatGptConnection::NotConnected
+    );
+    // 受け取ったトークンは認証サーバ側でも失効させる。
+    for _ in 0..100 {
+        if !f.mock.lock().unwrap().revoked.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(f.mock.lock().unwrap().revoked[0]["token"], "rt-1");
+}

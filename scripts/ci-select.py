@@ -106,6 +106,7 @@ ALWAYS_RUN = (
     ("shiki-rag", "search_scope_it"),
     ("shiki-chat", "workspace_containment_it"),
     ("shiki-storage", "tenant_it"),
+    ("shiki-storage", "tenant_fence_it"),
     ("shiki-sandbox-orchestrator", "tenant_isolation"),
     ("shiki-llm-gateway", "tenant_usage_it"),
 )

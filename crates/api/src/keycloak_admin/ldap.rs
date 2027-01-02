@@ -445,11 +445,11 @@ impl KeycloakAdmin<'_> {
         }
         Ok(())
     }
-    /// テナント撤去時、所有印が一致する接続を止めて削除する。別テナントは触らない。
-    pub async fn delete_directory_integrations(
+    /// 所有印が `tenant` の LDAP 接続の id を並べる。
+    async fn tenant_ldap_components(
         &self,
         tenant: &str,
-    ) -> Result<(), KeycloakAdminError> {
+    ) -> Result<Vec<String>, KeycloakAdminError> {
         let response = self
             .http
             .get(format!("{}/components", self.base))
@@ -464,29 +464,45 @@ impl KeycloakAdmin<'_> {
             .json()
             .await
             .map_err(|e| KeycloakAdminError::Transport(e.to_string()))?;
-        for component in components {
-            if component.provider_id == "ldap"
-                && first(&component, "shiki.tenant").as_deref() == Some(tenant)
+        Ok(components
+            .into_iter()
+            .filter(|c| {
+                c.provider_id == "ldap" && first(c, "shiki.tenant").as_deref() == Some(tenant)
+            })
+            .map(|c| c.id)
+            .collect())
+    }
+
+    /// テナントに属する AD 連携の残り（接続と、ロールの置き場所の group）を数える（撤去後の確認）。
+    pub async fn count_directory_integrations(
+        &self,
+        tenant: &str,
+    ) -> Result<u64, KeycloakAdminError> {
+        let connections = self.tenant_ldap_components(tenant).await?.len() as u64;
+        let roles = self.find_group_path(&["__shiki_roles", tenant]).await?;
+        Ok(connections + u64::from(roles.is_some()))
+    }
+
+    /// テナント撤去時、所有印が一致する接続を止めて削除する。別テナントは触らない。
+    pub async fn delete_directory_integrations(
+        &self,
+        tenant: &str,
+    ) -> Result<(), KeycloakAdminError> {
+        for id in self.tenant_ldap_components(tenant).await? {
+            let response = self
+                .http
+                .delete(format!("{}/components/{}", self.base, id_segment(&id)))
+                .bearer_auth(self.admin_token().await?)
+                .timeout(std::time::Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(|e| KeycloakAdminError::Transport(e.to_string()))?;
+            if !response.status().is_success()
+                && response.status() != reqwest::StatusCode::NOT_FOUND
             {
-                let response = self
-                    .http
-                    .delete(format!(
-                        "{}/components/{}",
-                        self.base,
-                        id_segment(&component.id)
-                    ))
-                    .bearer_auth(self.admin_token().await?)
-                    .timeout(std::time::Duration::from_secs(30))
-                    .send()
-                    .await
-                    .map_err(|e| KeycloakAdminError::Transport(e.to_string()))?;
-                if !response.status().is_success()
-                    && response.status() != reqwest::StatusCode::NOT_FOUND
-                {
-                    return Err(KeycloakAdminError::NotConfigured(
-                        "AD接続の撤去に失敗しました".into(),
-                    ));
-                }
+                return Err(KeycloakAdminError::NotConfigured(
+                    "AD接続の撤去に失敗しました".into(),
+                ));
             }
         }
         if let Some(root) = self.find_group_path(&["__shiki_roles", tenant]).await? {

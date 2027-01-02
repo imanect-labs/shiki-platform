@@ -358,6 +358,30 @@ impl FgaHttp {
         Ok(out)
     }
 
+    /// store の全タプルを 1 ページ読む（`token` が空なら先頭から）。続きの token を一緒に返す（空なら終わり）。
+    ///
+    /// Read API は object の接頭辞で絞れない（type だけの指定にも user が要る）ので、条件なしで読む。
+    pub async fn read_all_page(
+        &self,
+        store_id: &str,
+        token: &str,
+    ) -> Result<(Vec<ReadTupleKey>, String), AuthzError> {
+        let url = format!("{}/stores/{}/read", self.base_url, store_id);
+        let mut body = serde_json::json!({
+            "page_size": READ_PAGE_SIZE,
+            "consistency": "HIGHER_CONSISTENCY",
+        });
+        if !token.is_empty() {
+            body["continuation_token"] = Value::from(token);
+        }
+        let resp = self.http.post(&url).json(&body).send_traced().await?;
+        let parsed: ReadResponse = ensure_ok(resp).await?.json().await?;
+        Ok((
+            parsed.tuples.into_iter().map(|t| t.key).collect(),
+            parsed.continuation_token,
+        ))
+    }
+
     /// `user` が `relation` を持つ `type` のオブジェクト id 一覧（共有された一覧）。
     ///
     /// ReBAC の継承（部署メンバー・親フォルダ）も解決した実効集合を返す。

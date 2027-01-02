@@ -9,6 +9,8 @@
 //! テナント作成/削除はテナント横断の操作のため `AuthContext` を取らず、対象 tenant_id を
 //! 明示引数で受ける（アンビエントではなく明示スコープ）。
 
+use std::sync::Arc;
+
 use axum::{
     extract::{Extension, Path, Request, State},
     http::{header::AUTHORIZATION, StatusCode},
@@ -27,6 +29,7 @@ use crate::{
     keycloak_admin::KeycloakAdmin,
     middleware::auth::verify_access_token,
     state::AppState,
+    tenant_erasure::{purge, Place, Stores},
 };
 
 /// 認証済み provisioner の識別子（監査 actor 用・#91 M-7）。`azp`（トークン発行 client）を
@@ -196,8 +199,10 @@ pub async fn create_tenant(
 
 /// テナントを削除する（冪等・SAAS.2）。
 ///
-/// 撤去順は fail-safe: まずアクセス面（セッション・IdP ユーザー）を落としてから
-/// データ面（FGA タプル・オブジェクト・DB 行）を purge する。途中失敗は再実行で収束。
+/// 置き場所ごとに、アクセス面（セッション・IdP）からデータ面の順で消す（順番と対象の正本は
+/// `tenant_erasure::Place`）。最後に全置き場所の残りを数え、**0 件のときだけ**完了の印を付ける。
+/// 途中で失敗したら `deleting` のまま残り、同じ要求のやり直しで続きから進む。撤去済みのテナントに
+/// もう一度呼ぶと、残りがあれば片付ける。
 /// audit_log は削除証跡として**保持**する（改竄検知チェーン）。tenant 行は tombstone。
 #[utoipa::path(
     delete,
@@ -207,7 +212,8 @@ pub async fn create_tenant(
         (status = 204, description = "テナントを撤去した（不在/撤去済みでも成功）"),
         (status = 400, description = "不正なtenant_id、またはバックアップ保護中"),
         (status = 401, description = "provisioner トークンが無効"),
-        (status = 409, description = "auth.tenancy=single のためテナントを削除できない"),
+        (status = 409, description = "auth.tenancy=single のためテナントを削除できない、または同期の操作と競合した"),
+        (status = 503, description = "消し残しがある・確かめられない・つながらない置き場所がある（やり直せる）"),
     ),
     security(("provisioner_token" = [])),
 )]
@@ -226,65 +232,64 @@ pub async fn delete_tenant(
     let typed_tenant = authz::TenantId::parse(tenant_id.as_str())
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let purge_guard = state.storage.begin_tenant_purge(&typed_tenant).await?;
-    // 1. deleting へ（不在なら冪等成功）。org は登録簿から得る（無ければ tenant_id と同値とみなす）。
-    // 1. 同じ排他セッションでdeletingを確定する。不在でもtombstone用の登録簿を残す。
-    let tenant_scope = authz::TenantId::parse(&tenant_id)
-        .map_err(|_| ApiError::BadRequest("tenant_idが不正です".into()))?;
+    // 後ろの段（Langfuse・権限）に届かないまま始めると、入れなくなっただけでデータが残る。先に確かめて断る。
+    let stores = Stores::from_config(Arc::clone(&state.config))
+        .map_err(|e| ApiError::Internal(format!("テナント撤去の準備: {e:#}")))?;
+    if let Err(e) = stores.preflight().await {
+        tracing::error!(%tenant_id, error = format!("{e:#}"), "テナント撤去を始められません（何も消していません）");
+        return Err(erasure_incomplete(
+            "tenant_erasure_unavailable",
+            &format!("撤去を始められません。何も消していません: {e:#}"),
+            &[],
+        ));
+    }
+    // 同じ排他セッションで deleting を確定する。不在でも tombstone 用の登録簿を残す。
     let directory_guard = state
         .directory
         .admin()
-        .tenant_deletion_lease(&tenant_scope)
+        .tenant_deletion_lease(&typed_tenant)
         .await?
         .ok_or(ApiError::Conflict)?;
     directory_guard
         .while_live(async {
-            let org = directory_guard.mark_tenant_deleting(&tenant_scope).await?;
-
-            // 2. セッション即時失効（新規ログインは次段の IdP ユーザー削除で塞ぐ）。
-            let sessions = state.sessions.delete_tenant(&tenant_id).await?;
-            tracing::info!(%tenant_id, sessions, "tenant purge: セッションを失効");
-
-            // 3. Keycloak: tenant 属性一致ユーザーとテナントの group subtree を撤去（冪等）。
-            let kc = KeycloakAdmin::from_config(&state.http, &state.config.auth)
-                .map_err(|e| ApiError::Internal(format!("keycloak admin: {e}")))?;
-            directory_guard.verify().await?;
-            kc.delete_directory_integrations(&tenant_id)
-                .await
-                .map_err(crate::directory_admin::connection::keycloak_error)?;
-            let users = kc
-                .find_users_by_tenant(&tenant_id)
-                .await
-                .map_err(|e| ApiError::Internal(format!("keycloak users 検索: {e}")))?;
-            for u in &users {
-                directory_guard.verify().await?;
-                kc.delete_user(&u.id)
-                    .await
-                    .map_err(|e| ApiError::Internal(format!("keycloak user 削除: {e}")))?;
+            let org = directory_guard.mark_tenant_deleting(&typed_tenant).await?;
+            let mut places = Place::ALL.to_vec();
+            // 消している間に、先に受け付けていた処理の書き込みが DB などへ届くことがある。残りを数え、
+            // あればその置き場所だけをもう一度消す。2 回で収まらなければ完了にせず、やり直しを求める。
+            for attempt in 1..=2 {
+                for place in &places {
+                    directory_guard.verify().await?;
+                    let removed =
+                        purge(*place, &state, &stores, &purge_guard, &org, &actor.0).await?;
+                    tracing::info!(%tenant_id, place = place.label(), removed, attempt, "テナント撤去: 1 か所を消した");
+                }
+                let report = stores.inspect(&typed_tenant).await;
+                if report.is_clean() {
+                    directory_guard.verify().await?;
+                    state.tenants.mark_deleted(&tenant_id).await?;
+                    tracing::info!(%tenant_id, attempt, "テナント撤去: 完了");
+                    return Ok(StatusCode::NO_CONTENT);
+                }
+                places = report.unfinished();
+                tracing::warn!(%tenant_id, attempt, residue = report.total(), ?places, "テナント撤去: 残りがあります\n{}", report.render());
             }
-            // group はテナントで修飾されている（`/tenants/<tenant>/...`）ので、同じ org slug を使う
-            // 他テナントの group を巻き込まずに subtree ごと消せる（#811）。
-            directory_guard.verify().await?;
-            kc.delete_tenant_groups(&tenant_id)
-                .await
-                .map_err(|e| ApiError::Internal(format!("keycloak group 削除: {e}")))?;
-            // ステップ 2 と IdP ユーザー削除の間に完了したログインが新セッションを作る競合に備え、
-            // IdP 側を塞いだ後にもう一度セッションを失効させる（belt-and-braces）。
-            let late_sessions = state.sessions.delete_tenant(&tenant_id).await?;
-            if late_sessions > 0 {
-                tracing::info!(%tenant_id, late_sessions, "tenant purge: 競合セッションを追加失効");
-            }
-
-            // 4. データ面の purge（storage / RAG / 構造化データ。audit は保持）。
-            directory_guard.verify().await?;
-            purge_tenant_data(&state, &purge_guard, &org, &actor.0).await?;
-
-            // 5. tombstone 化。
-            directory_guard.verify().await?;
-            state.tenants.mark_deleted(&tenant_id).await?;
-            tracing::info!(%tenant_id, kc_users = users.len(), "tenant purge: 完了");
-            Ok(StatusCode::NO_CONTENT)
+            Err(erasure_incomplete(
+                "tenant_erasure_incomplete",
+                "消し残しがあるか、確かめられない置き場所があります。同じ要求をやり直すと続きから進みます。\
+                 内訳は shiki-admin tenant-residue で見られます",
+                &places,
+            ))
         })
         .await?
+}
+
+/// 撤去が完了していないことを、運用者が直せる形で返す（503・やり直せる）。
+fn erasure_incomplete(code: &str, message: &str, places: &[Place]) -> ApiError {
+    let places: Vec<&str> = places.iter().map(|p| p.label()).collect();
+    ApiError::RetryLaterJson {
+        body: serde_json::json!({ "code": code, "message": message, "places": places }),
+        retry_after_secs: crate::error::RETRY_AFTER_SECS,
+    }
 }
 
 /// テナントの自律エージェントポリシ設定リクエスト（#350）。
@@ -539,52 +544,6 @@ pub async fn set_tenant_trash_retention(
         "ゴミ箱の保持期間を更新しました"
     );
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// データ面の purge（FGA タプル → オブジェクト → DB 行）。
-///
-/// 構造化データ（pivot 索引・FGA タプル・Task 9.2）→ storage（FGA タプル・オブジェクト・
-/// **tenant_id を持つ全 DB 行**）→ RAG（Qdrant/Tantivy）の順に撤去する（#420）。
-/// 前後の理由は本体のコメント参照（列挙が必要なものは前、索引の再生成入力を断つものは後）。
-async fn purge_tenant_data(
-    state: &AppState,
-    guard: &storage::blob_storage::TenantPurgeGuard,
-    org: &str,
-    actor: &str,
-) -> Result<(), ApiError> {
-    let tenant_id = guard.tenant().as_str();
-    // ⚠️ 順序が重要（Codex P1・#420）: **サブシステムの purge を先に**回す。
-    // `storage.purge_tenant` は tenant_id を持つ全テーブルを一掃するようになったため、これを先に
-    // 走らせると `data.purge_tenant` が `data_table` を列挙できず、**data_table の FGA タプルと
-    // 物理インデックスが撤去されないまま残る**（行だけ消えて副産物が孤児化する）。
-    // 各サブシステムが自分の副産物（FGA タプル・物理索引・ベクタ/全文索引）を回収してから、
-    // storage の汎用掃き出しを最後に走らせて「DB 行が 1 行も残らない」ことを保証する。
-    // ① 構造化データを**先に**（Codex P1・#420）: storage の汎用掃き出しが data_table を消すと、
-    //    DataStore が列挙できず FGA タプルと物理インデックスが孤児化する。
-    let data_tables = state
-        .data
-        .purge_tenant(tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(format!("data purge: {e}")))?;
-    if data_tables > 0 {
-        tracing::info!(%tenant_id, data_tables, "tenant purge: 構造化データを撤去");
-    }
-    // ② storage: FGA タプル・オブジェクト・tenant_id を持つ全 DB 行（outbox / ジョブ含む）。
-    state
-        .storage
-        .purge_tenant_with_guard(guard, org, actor)
-        .await?;
-    // ③ RAG を**最後に**（Codex P1・#420）: RAG を先に消すと、まだ残っている
-    //    `storage_event_outbox` のイベントや claim 済みジョブがその後に処理され、Qdrant/Tantivy の
-    //    索引が**再作成**される。storage が outbox とジョブ行を消した後に走らせれば、索引を
-    //    再生成する入力が残らない。rag_chunk 行は既に消えているが purge は冪等で、
-    //    ベクタ/全文索引は tenant_id 指定で消すため行の有無に依存しない。
-    state
-        .rag_admin
-        .purge_tenant(tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(format!("rag purge: {e}")))?;
-    Ok(())
 }
 
 /// テナント作成は `auth.tenancy=multi` でのみ許す（#808）。

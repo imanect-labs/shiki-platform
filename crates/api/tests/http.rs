@@ -1951,6 +1951,9 @@ mod bug_reports;
 #[path = "http/version_backup.rs"]
 mod version_backup;
 
+#[path = "http/tenant_erasure.rs"]
+mod tenant_erasure;
+
 #[path = "http/search_diagnose.rs"]
 mod search_diagnose;
 

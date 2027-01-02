@@ -185,6 +185,8 @@ pub struct ChatGptAccount {
     pending: std::sync::Mutex<HashMap<Owner, PendingLogin>>,
     /// 直近のリフレッシュが一時障害で失敗した時刻。
     refresh_failed_at: std::sync::Mutex<Option<Instant>>,
+    /// 撤去したテナント。撤去の前に始まったログインが、後から接続を保存しないようにする（id は再利用されない）。
+    forgotten: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl std::fmt::Debug for ChatGptAccount {
@@ -199,6 +201,20 @@ impl std::fmt::Debug for ChatGptAccount {
 /// 毒化しても中身はそのまま使える（値を差し替えるだけの状態）。
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 資格情報ファイルに残る接続が `tenant` の利用者のものか（撤去後の確認）。ファイルが無ければ `false`。
+///
+/// # Errors
+///
+/// ファイルはあるが読めないとき（残っていないとは言えない）。
+pub fn credential_belongs_to(
+    path: &std::path::Path,
+    tenant: &authz::TenantId,
+) -> std::io::Result<bool> {
+    Ok(store::load(path)?
+        .and_then(|c| c.owner)
+        .is_some_and(|o| tenant == o.tenant_id.as_str()))
 }
 
 impl ChatGptAccount {
@@ -222,6 +238,7 @@ impl ChatGptAccount {
             creds: tokio::sync::Mutex::new(creds),
             pending: std::sync::Mutex::new(HashMap::new()),
             refresh_failed_at: std::sync::Mutex::new(None),
+            forgotten: std::sync::Mutex::default(),
         }
     }
 
@@ -397,6 +414,15 @@ impl ChatGptAccount {
             });
 
         let mut creds = self.creds.lock().await;
+        // 認証サーバを待つ間にテナントが撤去されたら、保存せずに、受け取ったトークンも失効させる。
+        // forget_tenant は印を付けてから同じロックを取るので、ここで印が無ければ、保存した分は後で必ず消される。
+        if lock(&self.forgotten).contains(&owner.tenant_id) {
+            drop(creds);
+            self.revoke_later(client_id, refresh_token);
+            return Err(ChatGptError::Invalid(
+                "このテナントは削除されたため、接続できません。".into(),
+            ));
+        }
         // 途中で別の利用者が連携した・別の ChatGPT アカウントで再ログインした場合は上書きしない。
         if creds.owner.as_ref().is_some_and(|o| o != &owner) {
             return Err(ChatGptError::OtherUser);
@@ -432,10 +458,38 @@ impl ChatGptAccount {
     /// 接続を外す。本人以外は外せない。先に外して保存し、リフレッシュトークンの失効は
     /// 裏で best-effort に送る（認証サーバが遅くても切断そのものは待たせない・打ち切られない）。
     pub async fn disconnect(&self, ctx: &AuthContext) -> Result<(), ChatGptError> {
-        let mut creds = self.creds.lock().await;
+        let creds = self.creds.lock().await;
         if creds.owner.as_ref().is_some_and(|o| !o.matches(ctx)) {
             return Err(ChatGptError::OtherUser);
         }
+        self.clear(creds)?;
+        if let Some(owner) = Owner::of(ctx) {
+            lock(&self.pending).remove(&owner);
+        }
+        Ok(())
+    }
+
+    /// 連携した本人が `tenant` の利用者なら接続を外す（テナント撤去）。外したら `true`。
+    pub async fn forget_tenant(&self, tenant: &authz::TenantId) -> Result<bool, ChatGptError> {
+        lock(&self.forgotten).insert(tenant.to_string());
+        lock(&self.pending).retain(|owner, _| tenant != owner.tenant_id.as_str());
+        let creds = self.creds.lock().await;
+        if creds
+            .owner
+            .as_ref()
+            .is_none_or(|o| tenant != o.tenant_id.as_str())
+        {
+            return Ok(false);
+        }
+        self.clear(creds)?;
+        Ok(true)
+    }
+
+    /// 資格情報を消して保存し、リフレッシュトークンの失効を裏で送る。
+    fn clear(
+        &self,
+        mut creds: tokio::sync::MutexGuard<'_, Credentials>,
+    ) -> Result<(), ChatGptError> {
         let revoke = creds
             .client_id
             .clone()
@@ -444,18 +498,20 @@ impl ChatGptAccount {
         next.clear_connection();
         self.commit(&mut creds, next)?;
         drop(creds);
-        if let Some(owner) = Owner::of(ctx) {
-            lock(&self.pending).remove(&owner);
-        }
         if let Some((client_id, refresh_token)) = revoke {
-            let (http, auth_base) = (self.http.clone(), self.settings.auth_base.clone());
-            tokio::spawn(async move {
-                if let Err(e) = oauth::revoke(&http, &auth_base, &client_id, &refresh_token).await {
-                    tracing::warn!(error = %e, "ChatGPT のリフレッシュトークンを失効できません（接続は外しました）");
-                }
-            });
+            self.revoke_later(client_id, refresh_token);
         }
         Ok(())
+    }
+
+    /// リフレッシュトークンの失効を裏で送る（best-effort）。
+    fn revoke_later(&self, client_id: String, refresh_token: String) {
+        let (http, auth_base) = (self.http.clone(), self.settings.auth_base.clone());
+        tokio::spawn(async move {
+            if let Err(e) = oauth::revoke(&http, &auth_base, &client_id, &refresh_token).await {
+                tracing::warn!(error = %e, "ChatGPT のリフレッシュトークンを失効できません（接続は外しました）");
+            }
+        });
     }
 
     /// 呼び出し主体のアクセストークンを返す（失効が近ければ直列にリフレッシュする）。

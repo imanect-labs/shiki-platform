@@ -38,6 +38,7 @@ pub mod scope;
 pub mod subject;
 pub mod tenancy;
 pub mod tenant_id;
+pub mod tenant_tuples;
 pub mod visible;
 pub mod vocab;
 

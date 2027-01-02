@@ -143,12 +143,61 @@ curl -s -X DELETE "$SHIKI/admin/tenants/acme" -H "Authorization: Bearer $TOKEN"
 # → 204
 ```
 
-撤去順（全段冪等・途中失敗は同一リクエスト再実行で収束）:
-1. tenant 行を `deleting` へ
+**始める前の確認**: OpenFGA と（使っていれば）Langfuse に届くかを先に確かめる。届かなければ何も消さずに
+503（`tenant_erasure_unavailable`）を返す。テナントは使えるまま残る。
+
+撤去順（全段冪等・対象と順番の正本は `crates/api/src/tenant_erasure/mod.rs` の `Place`）:
+1. tenant 行を `deleting` へ。ここから先、このテナントへの権限の付与と Langfuse への送信は断る
+   （先に始まっていた分は、終わるのを待ってから消し始める）
 2. セッション全失効（Redis）
-3. Keycloak: `tenant` 属性一致ユーザーと `/tenants/<tenant>` subtree（org・部署 group）を削除
-4. データ purge: FGA タプル（node/role/org。org は登録簿の 1 つに限らずテナント配下の全 org・#816）→ オブジェクト `{tenant}/` prefix → DB 行（1 txn・FK 順）
-5. tenant 行を `deleted`（tombstone）へ
+3. Keycloak: AD 連携・`tenant` 属性一致ユーザー・`/tenants/<tenant>` subtree（org・部署 group）を削除
+4. DB: 台帳にある権限 → オブジェクト → DB 行（1 txn・FK 順）
+5. オブジェクト `{tenant}/`・`miniapp-bundle/{tenant}/`（4 の後に届いた分）
+6. 検索の索引（Qdrant の全 collection・Tantivy）
+7. ChatGPT プランの接続（連携した本人がこのテナントの利用者のとき）
+8. Langfuse の記録（質問と回答の一部が入っている）
+9. 権限: OpenFGA の store 全体を読み、テナントの名前空間のタプルを種類によらずすべて外す
+10. 全置き場所の残りを数える。残りがあれば、その置き場所だけをもう 1 回消して数え直す
+11. 0 件なら tenant 行を `deleted`（tombstone）へ
+
+9 と 10 は、OpenFGA の store **全体**のタプル数に比例して時間がかかる（10 万件で数秒〜30 秒ほど）。
+呼び出し側のタイムアウトは長めに取る。
+
+### 途中で失敗したとき
+
+残りがあるか、調べられない置き場所があれば、503（`tenant_erasure_incomplete`・`places` に置き場所の名前）を返し、
+tenant 行は `deleting` のまま残る。原因を直して**同じ DELETE をもう一度送る**と続きから進む。`deleted` になった
+テナントへもう一度送っても同じ処理を通るので、古い版で消して残りのあるテナントも片付けられる。
+
+### Langfuse の設定
+
+Langfuse v2 の公開 API では記録を消せないので、Langfuse が使っている Postgres から消す。
+**Langfuse を使う構成では、次を設定しないとテナントを削除できない**（503 の文に理由が出る）。
+
+```bash
+SHIKI__LLM__LANGFUSE__DATABASE_URL=postgres://<ユーザー>:<パスワード>@<ホスト>:5432/langfuse
+```
+
+`traces`・`observations`・`scores` などの SELECT と DELETE、一時表の作成ができるユーザーを使う。対応するのは v2 だけで、
+v3（保存先が ClickHouse）では消さずに断る。Langfuse を使わない構成（`llm.langfuse` が未設定）では、この段は無い。
+
+### 撤去後の点検（shiki-admin tenant-residue）
+
+```bash
+shiki-admin tenant-residue --tenant acme   # 読み取り専用
+```
+
+置き場所ごとに残りの種類と件数を出す。**残りが 1 件でもあるか、調べられない置き場所があれば 0 以外で終わる。**
+全文索引はサーバのディスクにあるので、サーバと同じコンテナの中で実行する。
+
+保持する設計のものは、分けて出る:
+
+| 残るもの | 消える時期 |
+| --- | --- |
+| 監査ログと、その索引・検証の起点 | 撤去の記録（`tenant.purge`）は消さない。ほかは保持期間（既定 365 日）で消える |
+| テナントの台帳（tombstone）と内部番号 | 消さない（同じ名前・番号を使い回さないため） |
+| バックアップ内の写し | バックアップの保持期限（コマンドは調べない） |
+| Redis の流量制限の数、ログとトレース | それぞれの期限（コマンドは調べない） |
 
 DB 行の対象は `information_schema` から `tenant_id` 列を持つ実テーブルを**実行時に導出**し、FK 依存の
 子→親順で削除する（`storage::tenant_scope`・#420）。保持するのは `audit_log`（削除証跡）と `tenant`

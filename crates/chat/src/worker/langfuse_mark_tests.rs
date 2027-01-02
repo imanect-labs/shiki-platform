@@ -14,6 +14,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
+fn ctx() -> authz::AuthContext {
+    authz::AuthContext::new(
+        authz::Principal {
+            kind: authz::PrincipalKind::User,
+            id: "alice".into(),
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: Some("acme".into()),
+        },
+        "acme".into(),
+        authz::TenantId::parse("acme").unwrap(),
+    )
+}
+
 /// 受け取った ingestion の body（JSON）。
 type Captured = Arc<Mutex<Vec<Value>>>;
 
@@ -128,7 +143,7 @@ async fn only_zero_answers_are_found_by_the_zero_tag() {
         (LOW_TRACE, &low[..]),
         (HIT_TRACE, &hit[..]),
     ] {
-        annotate_answer_trace(&gw, Some(trace), Uuid::new_v4(), searches)
+        annotate_answer_trace(&gw, &ctx(), Some(trace), Uuid::new_v4(), searches)
             .expect("印を送る")
             .await
             .unwrap();
@@ -174,13 +189,7 @@ async fn only_zero_answers_are_found_by_the_zero_tag() {
     // 送った値に本文を運ぶフィールドが無い（タグ・数値・ID だけ）。チャンク ID も送らない。
     for b in &all {
         let text = b.to_string();
-        for f in [
-            "\"input\"",
-            "\"output\"",
-            "\"metadata\"",
-            "\"name\":\"chat",
-            "chunk-",
-        ] {
+        for f in ["\"input\"", "\"output\"", "\"name\":\"chat", "chunk-"] {
             assert!(!text.contains(f), "{f} を送らないこと: {text}");
         }
     }
@@ -191,14 +200,19 @@ async fn nothing_is_sent_without_trace_or_classified_search() {
     let (gw, captured) = gateway_with_langfuse().await;
     let zero = [rec(0, Outcome::Zero, Some(ZeroReason::NoCandidates))];
     // trace_id が無い（Langfuse の trace が無い）。
-    assert!(annotate_answer_trace(&gw, None, Uuid::new_v4(), &zero).is_none());
+    assert!(annotate_answer_trace(&gw, &ctx(), None, Uuid::new_v4(), &zero).is_none());
     // 検索していない回答・分類の無い読み直しだけの回答。
-    assert!(annotate_answer_trace(&gw, Some(ZERO_TRACE), Uuid::new_v4(), &[]).is_none());
+    assert!(annotate_answer_trace(&gw, &ctx(), Some(ZERO_TRACE), Uuid::new_v4(), &[]).is_none());
     let mut unclassified = rec(2, Outcome::Hit, None);
     unclassified.outcome = None;
-    assert!(
-        annotate_answer_trace(&gw, Some(ZERO_TRACE), Uuid::new_v4(), &[unclassified]).is_none()
-    );
+    assert!(annotate_answer_trace(
+        &gw,
+        &ctx(),
+        Some(ZERO_TRACE),
+        Uuid::new_v4(),
+        &[unclassified]
+    )
+    .is_none());
     assert!(captured.lock().unwrap().is_empty());
 }
 
@@ -214,5 +228,5 @@ async fn nothing_is_sent_when_langfuse_is_not_configured() {
     let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
     let gw = llm_gateway::LlmGateway::build(pool, reqwest::Client::new(), config).unwrap();
     let zero = [rec(0, Outcome::Zero, Some(ZeroReason::NoCandidates))];
-    assert!(annotate_answer_trace(&gw, Some(ZERO_TRACE), Uuid::new_v4(), &zero).is_none());
+    assert!(annotate_answer_trace(&gw, &ctx(), Some(ZERO_TRACE), Uuid::new_v4(), &zero).is_none());
 }

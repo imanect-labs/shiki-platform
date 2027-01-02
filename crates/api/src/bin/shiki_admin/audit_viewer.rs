@@ -96,6 +96,8 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .context("HTTP クライアントの初期化に失敗")?;
+    let fence =
+        storage::tenant_fence::TenantFence::connect_lazy(db.connect_options().as_ref().clone(), 1);
     let fga = OpenFgaClient::connect(
         http,
         &OpenFgaConfig {
@@ -106,6 +108,8 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
     )
     .await
     .context("OpenFGA へ接続できません")?;
+    // 撤去中・撤去済みのテナントには付けない（サーバと同じ柵を通す）。
+    let fga = storage::tenant_fence::FencedAuthz::new(std::sync::Arc::new(fga), fence);
 
     // 監査の subject は CLI 固定値（申告値は認証されていないので metadata に出所つきで残す）。
     let ctx = AuthContext::new(

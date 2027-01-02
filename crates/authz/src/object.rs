@@ -93,6 +93,12 @@ impl FgaObject {
         &self.0
     }
 
+    /// 識別子のテナント部（`<type>:<tenant>|<local>` の `<tenant>`）。名前空間化されていなければ `None`。
+    pub fn tenant(&self) -> Option<&str> {
+        let (_, id) = self.0.split_once(':')?;
+        id.split_once(TENANT_SEP).map(|(tenant, _)| tenant)
+    }
+
     /// DB 等に保存済みの**完全修飾識別子**（`<type>:<tenant>|<local>`）から再構築する。
     ///
     /// 委譲台帳（`workflow_delegation.object_ref`）のように、一度 [`Namespace`] を通して

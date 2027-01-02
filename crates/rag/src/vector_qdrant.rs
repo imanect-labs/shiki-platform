@@ -26,6 +26,9 @@ use crate::vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, Vect
 /// 検索・書込に使う alias（正本設計 §4.3 の `rag_chunks_active`）。
 pub const ACTIVE_ALIAS: &str = "rag_chunks_active";
 
+/// collection 名の接頭辞（後ろに埋め込みモデルの版が付く）。
+const COLLECTION_PREFIX: &str = "rag_chunks__";
+
 /// 1 回の upsert に載せる点数の上限。
 ///
 /// 1 点は「ベクタ（次元数ぶんの f32）＋ payload」なので、次元 1024 でも 1 バッチが
@@ -96,6 +99,43 @@ impl QdrantVectorStore {
         }
     }
 
+    /// RAG の全 collection（埋め込みモデルの版ごとに 1 つ）。
+    async fn rag_collections(&self) -> Result<Vec<String>, RagError> {
+        let resp = self.get(self.url("/collections")).send_traced().await?;
+        let body: serde_json::Value = Self::ensure_ok(resp).await?;
+        let listed = body["result"]["collections"]
+            .as_array()
+            .ok_or_else(|| RagError::Vector("collection の一覧を読めません".into()))?;
+        Ok(listed
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .filter(|name| name.starts_with(COLLECTION_PREFIX))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// テナントのベクタの残りを、全 collection で数える（撤去後の確認）。
+    pub async fn count_tenant(&self, tenant_id: &str) -> Result<u64, RagError> {
+        let mut total = 0;
+        for collection in self.rag_collections().await? {
+            let resp = self
+                .post(self.url(&format!("/collections/{collection}/points/count")))
+                .json(&json!({"exact": true, "filter": {"must": [
+                    {"key": "tenant_id", "match": {"value": tenant_id}}
+                ]}}))
+                .send_traced()
+                .await?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            let body: serde_json::Value = Self::ensure_ok(resp).await?;
+            total += body["result"]["count"]
+                .as_u64()
+                .ok_or_else(|| RagError::Vector("件数の応答を読めません".into()))?;
+        }
+        Ok(total)
+    }
+
     fn get(&self, url: String) -> reqwest::RequestBuilder {
         self.request(reqwest::Method::GET, url)
     }
@@ -149,7 +189,7 @@ fn collection_name(embedding_model_version: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    format!("rag_chunks__{sanitized}")
+    format!("{COLLECTION_PREFIX}{sanitized}")
 }
 
 #[async_trait]
@@ -374,20 +414,22 @@ impl VectorStore for QdrantVectorStore {
     }
 
     async fn purge_tenant(&self, tenant_id: &str) -> Result<(), RagError> {
-        let resp = self
-            .post(self.url(&format!(
-                "/collections/{ACTIVE_ALIAS}/points/delete?wait=true"
-            )))
-            .json(&json!({"filter": {"must": [
-                {"key": "tenant_id", "match": {"value": tenant_id}}
-            ]}}))
-            .send_traced()
-            .await?;
-        // インデックス自体が未作成なら消すものが無い。
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(());
+        // 今の別名が指す 1 つだけでなく、埋め込みモデルを替える前の古い collection からも消す。
+        for collection in self.rag_collections().await? {
+            let resp = self
+                .post(self.url(&format!(
+                    "/collections/{collection}/points/delete?wait=true"
+                )))
+                .json(&json!({"filter": {"must": [
+                    {"key": "tenant_id", "match": {"value": tenant_id}}
+                ]}}))
+                .send_traced()
+                .await?;
+            // 一覧を取った後に collection ごと消えたなら、消すものは無い。
+            if resp.status() != reqwest::StatusCode::NOT_FOUND {
+                Self::ensure_ok(resp).await?;
+            }
         }
-        Self::ensure_ok(resp).await?;
         Ok(())
     }
 }

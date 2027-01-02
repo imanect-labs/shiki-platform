@@ -44,6 +44,7 @@ pub mod pool_router;
 pub mod service;
 mod span_err;
 pub mod tenant;
+pub mod tenant_fence;
 pub mod tenant_scope;
 pub mod trash_retention;
 pub mod tuple_commit;

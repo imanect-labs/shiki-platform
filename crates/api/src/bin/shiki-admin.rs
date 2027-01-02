@@ -8,6 +8,7 @@
 //! shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]
 //! shiki-admin workflow-conditions [--tenant <t>] [--all-versions] [--batch <n>]
 //! shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]
+//! shiki-admin tenant-residue --tenant <t>
 //! shiki-admin resync-direct-shares
 //! shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]
 //! ```
@@ -76,6 +77,8 @@ mod keys;
 mod org_groups;
 #[path = "shiki_admin/secrets_reencrypt.rs"]
 mod secrets_reencrypt;
+#[path = "shiki_admin/tenant_residue.rs"]
+mod tenant_residue;
 #[path = "shiki_admin/trash_retention.rs"]
 mod trash_retention;
 #[path = "shiki_admin/workflow_conditions.rs"]
@@ -98,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
         Some("trash-retention") => trash_retention::run(&args[1..]).await,
         Some("workflow-conditions") => workflow_conditions::run(&args[1..]).await,
         Some("data-table-shape") => data_shape::run(&args[1..]).await,
+        Some("tenant-residue") => tenant_residue::run(&args[1..]).await,
         Some("resync-direct-shares") => direct_shares::run(&args[1..]).await,
         Some("migrate-org-groups") => org_groups::run(&args[1..]).await,
         _ => {
@@ -109,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
                  shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]\n       \
                  shiki-admin workflow-conditions [--tenant <t>] [--all-versions] [--batch <n>]\n       \
                  shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]\n       \
+                 shiki-admin tenant-residue --tenant <t>\n       \
                  shiki-admin resync-direct-shares\n       \
                  shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]"
             );

@@ -166,6 +166,7 @@ pub fn record_answer_signal(
 #[must_use = "送信の完了を待たないならハンドルは捨ててよい（let _ = …）"]
 pub(super) fn annotate_answer_trace(
     gateway: &llm_gateway::LlmGateway,
+    ctx: &authz::AuthContext,
     trace_id: Option<&str>,
     message_id: Uuid,
     searches: &[SearchRecord],
@@ -176,10 +177,11 @@ pub(super) fn annotate_answer_trace(
     }
     let outcome = agent_core::retrieval_outcome::answer_outcome(searches)?;
     let (tags, score) = (outcome.tags(), outcome.score());
-    let gateway = gateway.clone();
+    let (gateway, ctx) = (gateway.clone(), ctx.clone());
     Some(tokio::spawn(async move {
         gateway
             .annotate_trace(
+                &ctx,
                 &trace_id,
                 &message_id.to_string(),
                 &tags,
@@ -209,6 +211,7 @@ impl super::ChatWorker {
         let searches = sink.retrieval().searches();
         let _ = annotate_answer_trace(
             &self.gateway,
+            ctx,
             run.trace_id.as_deref(),
             run.message_id,
             &searches,
