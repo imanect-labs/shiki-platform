@@ -290,9 +290,10 @@ async fn resumed_runs_keep_the_extended_budget() {
             "recalls",
             "repeats",
             "spent",
-            "step"
+            "step",
+            "typed_work_logs"
         ],
-        "チェックポイントの形は変えない"
+        "予算を広げたことの欄を足さない"
     );
     // 古い形（後から足した欄が無い）でも、履歴の呼び出しから広げる。
     let mut old = json.clone();
@@ -301,6 +302,7 @@ async fn resumed_runs_keep_the_extended_budget() {
         "citations",
         "help_citations",
         "context_overhead_tokens",
+        "typed_work_logs",
     ] {
         old.as_object_mut().unwrap().remove(key);
     }

@@ -1,9 +1,9 @@
-//! 作業記録（[`llm_gateway::WORK_LOG_MARK`] のブロック）を、発話とは別の種類として圧縮する。
+//! 作業記録（[`Block::WorkLog`]）を、発話とは別の種類として圧縮する。
 
 use super::*;
 
 fn log(lines: &str) -> Block {
-    Block::Text {
+    Block::WorkLog {
         text: format!(
             "{} ツールと結果の記録です。\n<work_log>\n{lines}\n</work_log>",
             llm_gateway::WORK_LOG_MARK
@@ -141,6 +141,24 @@ fn structure_marks_inside_a_work_log_are_quoted() {
         assert_eq!(prompt.matches("</依頼>").count(), 1, "{prompt}");
         assert_eq!(prompt.matches("</記録>").count(), 1, "{prompt}");
     }
+}
+
+/// 印で始まっていても、利用者が書いた本文は発話のまま（種別で見分ける）。
+#[test]
+fn user_text_starting_with_the_mark_stays_a_user_message() {
+    let own = format!("{} とは何ですか", llm_gateway::WORK_LOG_MARK);
+    let m = [
+        logged_user("- a {} → 成功: 1", &own),
+        answer("了解"),
+        logged_user("- b {} → 成功: 2", &own),
+        answer("直近"),
+    ];
+    let prompt = summarizer_prompt(&m, split(1, 3), 100_000);
+    assert_eq!(task_of(&prompt), own);
+    assert!(prompt.contains(&format!("[利用者]\n{own}\n")), "{prompt}");
+    assert_eq!(prompt.matches(WORK_LOG_HEADING).count(), 2, "{prompt}");
+    let out = rebuild(&m, split(1, 3), "要約", &Plan::default(), 1_000);
+    assert_eq!(previous_verbatim(summary_of(&out)), [own]);
 }
 
 #[test]

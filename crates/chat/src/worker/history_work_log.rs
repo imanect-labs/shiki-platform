@@ -11,7 +11,7 @@
 
 use crate::model::ContentBlock;
 
-/// 作業記録ブロックの先頭（stub プロバイダはこれで始まるブロックを利用者の発話とみなさない）。
+/// 作業記録の先頭の印（履歴へは [`llm_gateway::Block::WorkLog`] として足す）。
 pub(super) use llm_gateway::WORK_LOG_MARK;
 
 /// 作業記録を添える直近の assistant ターン数（古いターンは本文だけ・履歴の膨張を抑える）。
@@ -261,7 +261,7 @@ mod tests {
         let message = llm_gateway::Message {
             role: llm_gateway::Role::User,
             content: vec![
-                llm_gateway::Block::Text { text: log },
+                llm_gateway::Block::WorkLog { text: log },
                 llm_gateway::Block::Text {
                     text: "天候別に集計して".into(),
                 },

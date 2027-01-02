@@ -178,7 +178,7 @@ fn shrink_large_blocks(messages: &mut [Message], budget: usize) {
             .iter_mut()
             .flat_map(|m| m.content.iter_mut())
             .filter_map(|b| match b {
-                Block::Text { text } => Some(text),
+                Block::Text { text } | Block::WorkLog { text } => Some(text),
                 _ => None,
             })
             .max_by_key(|t| t.len());

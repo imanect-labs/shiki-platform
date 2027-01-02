@@ -23,6 +23,11 @@ pub enum Role {
 pub enum Block {
     /// 本文テキスト。
     Text { text: String },
+    /// 前のターンの作業記録（ツールの呼び出しと結果の抜粋・chat の履歴が足す）。発話ではない。
+    ///
+    /// 発話の本文と取り違えないための種別で、書式は chat が持つ。プロバイダへは本文として送る
+    /// （送る直前に [`GenerateRequest::lower_work_logs`] で [`Block::Text`] にする）。
+    WorkLog { text: String },
     /// 認可済みの添付画像。URLではなく、上限を確認した画像のbase64実体を渡す。
     Image {
         media_type: String,
@@ -120,6 +125,20 @@ pub struct ToolDef {
     /// 写し方はアダプタが決める（[`crate::tool_loading`]）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_loading: bool,
+}
+
+impl GenerateRequest {
+    /// 作業記録を本文のブロックに変える。アダプタは作業記録を知らなくてよい
+    /// （ゲートウェイがプロバイダへ渡す前に 1 度だけ呼ぶ）。
+    pub(crate) fn lower_work_logs(&mut self) {
+        for b in self.messages.iter_mut().flat_map(|m| &mut m.content) {
+            if let Block::WorkLog { text } = b {
+                *b = Block::Text {
+                    text: std::mem::take(text),
+                };
+            }
+        }
+    }
 }
 
 impl ToolDef {
@@ -324,4 +343,36 @@ pub enum StreamDelta {
         stop_reason: StopReason,
         usage: Usage,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_logs_are_sent_as_text_in_place() {
+        let mut req = GenerateRequest::new(vec![Message {
+            role: Role::User,
+            content: vec![
+                Block::WorkLog {
+                    text: "記録".into(),
+                },
+                Block::Text {
+                    text: "続けて".into(),
+                },
+            ],
+        }]);
+        req.lower_work_logs();
+        assert_eq!(
+            req.messages[0].content,
+            [
+                Block::Text {
+                    text: "記録".into()
+                },
+                Block::Text {
+                    text: "続けて".into()
+                },
+            ]
+        );
+    }
 }
