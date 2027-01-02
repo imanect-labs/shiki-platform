@@ -613,6 +613,13 @@ mod tests {
         assert!(parse.contains("Expected end of statement"), "{parse}");
         assert!(parse.contains("二重引用符"), "{parse}");
         assert!(!parse.contains("SELECT を 1 文だけ"), "{parse}");
+        // 入口の上限を超えた SQL は、上限の値と直し方を返す。
+        let long = format!("SELECT '{}'", "x".repeat(tabular::sql_guard::MAX_SQL_BYTES));
+        let long = denied(&tabular::validate_read_only(&long).unwrap_err()).content;
+        assert!(
+            long.contains("64KB まで") && long.contains("問い合わせを分けてください"),
+            "{long}"
+        );
         let multi = denied(&TE::SqlRejected("複数文は実行できません".into())).content;
         assert!(
             multi.contains("複数文") && multi.contains("SELECT を 1 文だけ"),
