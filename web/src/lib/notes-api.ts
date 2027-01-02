@@ -1,6 +1,7 @@
 /// ノート API クライアント（Task 11P.2/11P.3）。型は OpenAPI 生成（@/generated/api）。
 
 import { apiFetch } from "@/lib/api";
+import { postToDestination } from "@/lib/save-destination";
 import type { components } from "@/generated/api";
 
 export type NodeResponse = components["schemas"]["NodeResponse"];
@@ -12,14 +13,10 @@ export async function createNote(input: {
   name: string;
   markdown?: string | null;
 }): Promise<NodeResponse> {
-  const res = await apiFetch("/notes", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      parent_id: input.parentId ?? null,
-      name: input.name,
-      markdown: input.markdown ?? null,
-    }),
+  const res = await postToDestination("/notes", {
+    parent_id: input.parentId ?? null,
+    name: input.name,
+    markdown: input.markdown ?? null,
   });
   if (!res.ok) {
     throw new Error(`ノートの作成に失敗しました (${res.status})`);

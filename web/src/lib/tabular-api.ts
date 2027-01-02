@@ -1,6 +1,7 @@
 /// CSV クエリ/パッチ API クライアント（Task 11P.7/11P.8）。型は OpenAPI 生成。
 
 import { apiFetch } from "@/lib/api";
+import { postToDestination } from "@/lib/save-destination";
 import type { components } from "@/generated/api";
 
 export type SchemaResponse = components["schemas"]["SchemaResponse"];
@@ -191,15 +192,11 @@ export async function saveNewCsv(input: {
   /// 省略は失敗にする（同じ名前があれば 409 の `name_taken` → [`CsvNameTaken`]）。
   onNameTaken?: OnNameTaken;
 }): Promise<SaveResponse> {
-  const res = await apiFetch(`/tabular/save`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      parent_id: input.parentId ?? null,
-      name: input.name,
-      csv: input.csv,
-      on_name_taken: input.onNameTaken,
-    }),
+  const res = await postToDestination("/tabular/save", {
+    parent_id: input.parentId ?? null,
+    name: input.name,
+    csv: input.csv,
+    on_name_taken: input.onNameTaken,
   });
   if (res.ok) return (await res.json()) as SaveResponse;
   if (res.status === 409) {

@@ -23,7 +23,6 @@ import {
   createFolder,
   deleteFile,
   deleteFolder,
-  DRIVE_TOP,
   isConflict,
   listChildrenUpTo,
   reindexFile,
@@ -35,6 +34,7 @@ import {
   type ReindexResponse,
   type SortField,
 } from "@/lib/storage";
+import { DRIVE_TOP } from "@/lib/save-destination";
 import { cn } from "@/lib/utils";
 
 import { ConfirmDialog, MoveDialog, TextPromptDialog } from "./dialogs";

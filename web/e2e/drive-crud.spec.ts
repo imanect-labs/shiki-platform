@@ -226,14 +226,17 @@ test("ドライブのトップでの新規作成とアップロードは、保�
           (r) => r.request().method() === "POST" && new RegExp(done).test(new URL(r.url()).pathname),
         );
         await act();
-        expect((await declared).postDataJSON().parent_id, path).toBe(sent);
         const res = await finished;
         expect(res.ok(), `${path}: ${res.status()}`).toBeTruthy();
         const body = (await res.json()) as { id?: string; node_id?: string };
         const id = body.id ?? body.node_id ?? "";
+        expect(id, path).toMatch(/^[0-9a-f-]{36}$/);
+        // 送った値を確かめる前に、後片付けへ登録する。
         made.push(id);
-        const node = await page.request.get(`/api/files/${id}`);
-        expect((await node.json()).parent_id ?? null, path).toBe(placed);
+        expect((await declared).postDataJSON().parent_id, path).toBe(sent);
+        const got = await page.request.get(`/api/files/${id}`);
+        expect(got.status(), `GET /files/${id}`).toBe(200);
+        expect(await got.json(), path).toMatchObject({ id, parent_id: placed });
       };
 
       await page.goto(url);
@@ -261,5 +264,42 @@ test("ドライブのトップでの新規作成とアップロードは、保�
     }
   } finally {
     await cleanupAll(...made.map((id) => () => trashFileApi(page, id)), () => trashFolderApi(page, work));
+  }
+});
+
+/// 更新や切り戻しの途中で、`"root"` を知らない前の版のサーバーに当たっても、トップに作れる。前の版は `"root"` を
+/// UUID の誤りとして 400 で断り、何も作らない（その応答をここで返す）。ほかの 400 では送り直さない。
+test("前の版のサーバーが「トップ」を受け付けないときは、指定なしで送り直して作る", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const made: string[] = [];
+  const sent: unknown[] = [];
+  let message = "本文（JSON）を読めません: 識別子（UUID）の形が正しくありません（1 行 19 列目）";
+  await page.route("**/api/notes", async (route) => {
+    const parent = route.request().postDataJSON().parent_id;
+    sent.push(parent);
+    if (parent !== "root") return route.continue();
+    return route.fulfill({
+      status: 400,
+      json: { status: 400, title: "Bad Request", code: "invalid_input", message },
+    });
+  });
+  const create = async () => {
+    await page.goto("/drive");
+    await page.getByRole("button", { name: "新規作成" }).click();
+    await page.getByTestId("new-note").click();
+  };
+  try {
+    await create();
+    await page.waitForURL(/\/notes\/[0-9a-f-]{36}/, { timeout: 25_000 });
+    made.push(page.url().match(/\/notes\/([0-9a-f-]{36})/)?.[1] ?? "");
+    expect(sent).toEqual(["root", null]);
+
+    sent.length = 0;
+    message = "ノート名を指定してください";
+    await create();
+    await expect(page.getByText("ノートの作成に失敗しました", { exact: true })).toBeVisible();
+    expect(sent).toEqual(["root"]);
+  } finally {
+    await cleanupAll(...made.map((id) => () => trashFileApi(page, id)));
   }
 });

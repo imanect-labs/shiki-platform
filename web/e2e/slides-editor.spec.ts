@@ -850,7 +850,10 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await page.getByTestId("slide-insert-image").click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByTestId("slide-insert-image-upload").click();
+  const declared = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/files");
   await (await chooser).setFiles({ name: "現場の写真.png", mimeType: "image/png", buffer: RED_PNG });
+  // スライドがドライブのトップにあるので、画像もトップを明示して上げる（「指定なし」にしない）。
+  expect((await declared).postDataJSON().parent_id).toBe("root");
 
   const img = canvas.locator("img[data-shiki-node]");
   await expect(img).toHaveCount(1, { timeout: 20_000 });

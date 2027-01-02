@@ -15,6 +15,7 @@ import type { ImagePlace } from "@/components/slides/editor-bridge";
 import { toast } from "@/components/ui/use-toast";
 import { sniffImageType } from "@/lib/slides/drive-image-load";
 import { isDriveImageId, useDriveImage } from "@/lib/slides/drive-images";
+import { DRIVE_TOP } from "@/lib/save-destination";
 import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage";
 import { storageScopeGeneration } from "@/lib/user-storage";
 
@@ -87,7 +88,7 @@ export function useSlideImageInsert({
   insert: (node: string, alt: string, place?: ImagePlace) => void;
   /// 選び始めたときの画像（参照 `target`・合札 `token`）を別のファイル（`node`）に差し替える。
   replace?: (node: string, target: string, token: string) => void;
-  /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
+  /// アップロード先のフォルダ（スライドと同じ場所。トップなら `DRIVE_TOP`。分からなければ undefined＝指定なし）。
   folder?: () => Promise<string | undefined>;
   /// いま開いているスライドの id（アップロード中に別のスライドへ移ったら、そこへは入れない）。
   currentSlide?: () => string | null;
@@ -146,8 +147,8 @@ export function useSlideImageInsert({
           // フォルダへ置けない（閲覧だけの共有・消えたフォルダ）ときだけ最上位へ置き直す。ログインし直しでの
           // 中断などは置き直さない（置き直すと、別の人のドライブへ上げてしまう）。
           const denied = e instanceof StorageApiError && (e.status === 403 || e.status === 404);
-          if (parentId === undefined || !denied) throw e;
-          node = await uploadNewFile({ file, expectedScopeGeneration: scope });
+          if (parentId === undefined || parentId === DRIVE_TOP || !denied) throw e;
+          node = await uploadNewFile({ file, parentId: DRIVE_TOP, expectedScopeGeneration: scope });
         }
         if ((currentSlide?.() ?? null) !== slide) {
           toast({

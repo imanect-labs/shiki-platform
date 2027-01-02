@@ -344,7 +344,7 @@ impl Tool for CsvWriteTool {
             "properties": {
                 "name": { "type": "string", "description": "ファイル名（.csv は自動付与）" },
                 "csv": { "type": "string", "description": "CSV 本文" },
-                "parent_id": { "type": "string", "format": "uuid", "description": "保存先フォルダ（省略で直下）" }
+                "parent_id": { "type": "string", "description": "保存先フォルダの id（省略または \"root\" でドライブのルート）" }
             },
             "required": ["name", "csv"]
         })
