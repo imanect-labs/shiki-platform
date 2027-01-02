@@ -421,6 +421,8 @@ class CommitTest(Base):
                                    ("remote.origin.fetch", "^refs/heads/secret", None),
                                    ("remote.origin.pushurl", str(second), None),
                                    (f"url.{second}.pushInsteadOf", str(self.tmp / "origin.git"), None),
+                                   ("remote.origin.push", "refs/heads/work:refs/heads/other", None),  # 送り先の枝の名前を変える
+                                   ("push.default", "upstream", None),
                                    ("remote.origin.receivepack", "x", None)):
             with self.subTest(key=key):
                 self.git("config", *([] if before else ["--add"]), key, value)
@@ -532,7 +534,7 @@ class CommitTest(Base):
                 with self.subTest(first=first, push=push):
                     self.assertSplit(self.bash(f"{first} && {push}"))
         for first in ("git remote set-url --push origin x", "git remote add up x", "git fetch --tags", "git fetch origin",
-                      "git config url.x.pushInsteadOf y", "git config branch.work.pushRemote x", "git push origin main"):
+                      "git config url.x.pushInsteadOf y", "git config branch.work.pushRemote x"):
             with self.subTest(first=first):
                 self.assertSplit(self.bash(f"{first} && git push --follow-tags origin work"))
                 self.assertSplit(self.bash(f"{first} && git push --tags origin"))
@@ -550,6 +552,28 @@ class CommitTest(Base):
         self.assertSplit(self.bash(f"git -C {other} config --global push.followTags true && git push origin work"))
         self.assertPasses(self.bash(f"git -C {other} {setting} && git push origin work"))
         self.assertSplit(self.bash(f"git -C {tree} {setting} && git push origin work"))
+        # 手元のブランチやタグ、設定のまとまりを書き換える形。
+        self.git("tag", "light")
+        for command in ("git fetch up main:work && git push origin work", "git fetch up '+refs/heads/*:refs/heads/*' && git push --all origin",
+                        "git fetch --stdin up < list && git push origin work", 'git fetch up "$SPEC" && git push origin work',
+                        "git fetch up main:work && gh pr create -t x -b y", "git fetch up --tags --force && git push origin v1",
+                        "git fetch up --tags --force && git push origin light", "git fetch up 'refs/tags/*:refs/tags/*' && git push origin v1",
+                        "git remote add --mirror=fetch -f up x && git push origin work",
+                        "git config --rename-section temporary push && git push origin work",
+                        "git config rename-section temporary remote.origin && git push origin work",
+                        "git config --rename-section push temporary && git push origin work"):
+            with self.subTest(command=command):
+                self.assertSplit(self.bash(command))
+        for command in ("git fetch git@example.invalid:x/y.git main && git push origin work", "git fetch --depth 5 origin && git push origin work",
+                        "git fetch origin main:refs/remotes/origin/main && git push origin work", "git fetch --tags && git push --all origin",
+                        "git config --rename-section a b && git push origin work", "git fetch origin && git push origin v1",
+                        "git push origin work && git push origin v1", "git push && git push --tags", "git push origin v1 && git push origin light",
+                        "git push origin main && git push --follow-tags origin work", "git push -u origin work && gh pr create -t x -b y",
+                        'BASE=main; git fetch origin "$BASE" && git push origin work'):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
+        self.git("config", "remote.up.fetch", "+refs/*:refs/*")  # 設定で手元の枝へ書く
+        self.assertSplit(self.bash("git fetch up && git push origin work"))
         for first in ("git config user.name x", "git config push.autoSetupRemote true", "git config remote.origin.prune true",
                       "git config --get push.followTags", "git config get push.followTags", "git config push.followTags",
                       "git config --list", "git remote -v", "git remote get-url origin", "git remote"):
@@ -573,9 +597,8 @@ class CommitTest(Base):
         self.commit("遠い")
         self.git("tag", "-a", "v2", "-m", COMPANY)
         self.git("switch", "-q", "next")
-        self.assertPasses(self.bash(create))
-        self.git("remote", "add", "fork", str(self.tmp / "fork.git"))  # どちらに送るか分からない
-        self.assertStops(self.bash(create), "push するタグの文")
+        self.assertPasses(self.bash("git push origin next"))
+        self.assertStops(self.bash(create), "push するタグの文")  # gh が未登録のフォークへ送るかもしれない
 
     def test_names_and_commits_of_followed_tags_are_checked(self):
         # fork にだけ公開したコミットに、タグが付いている。送り先の枝から届くので、タグと一緒に調べる。
@@ -622,6 +645,79 @@ class CommitTest(Base):
         for command in ("git push origin work", "gh pr create -t 題 -b 本文"):
             self.assertPasses(self.bash(command))
         self.assertFalse((self.tmp / "ran").exists())
+
+    def test_an_earlier_push_makes_every_annotated_tag_suspect(self):
+        self.commit("足す")
+        self.git("switch", "-q", "-c", "far")
+        self.commit("遠い")
+        self.git("tag", "-a", "v1", "-m", COMPANY)
+        self.git("switch", "-q", "work")
+        self.git("config", "push.followTags", "true")
+        self.assertPasses(self.bash("git push origin work"))
+        self.assertStops(self.bash("git push --no-follow-tags origin far && git push origin work"), "push するタグの文")
+        self.git("push", "-q", "--no-follow-tags", "origin", "work")
+        self.assertPasses(self.bash("gh pr create -t 題 -b 本文"))
+        self.assertStops(self.bash("git push --no-follow-tags origin :work && gh pr create -t 題 -b 本文"), "push するタグの文")
+
+    def test_configured_programs_are_not_run(self):
+        program = self.tmp / "program.sh"
+        program.write_text(f"#!/bin/sh\ntouch {self.tmp}/ran\ncat\n")
+        program.chmod(0o755)
+        # 署名の確認。
+        raw = self.git("cat-file", "commit", "HEAD").replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n", 1)
+        oid = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.repo, env=self.env, input=raw, check=True,
+                             capture_output=True, text=True).stdout.strip()
+        self.git("reset", "-q", "--hard", oid)
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "gpg.program", str(program))
+        for command in ("git commit --allow-empty -C HEAD", "git commit --amend --allow-empty -m x"):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
+                self.assertFalse((self.tmp / "ran").exists())
+        # サブモジュールの設定にあるフィルター。
+        sub = self.repo / "sub"
+        subprocess.run(["git", "init", "-q", str(sub)], check=True, env=self.env)
+        (sub / ".gitattributes").write_text("*.txt filter=f\n")
+        (sub / "a.txt").write_text("一\n")
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x"],
+                     ["config", "filter.f.clean", str(program)]):
+            subprocess.run(["git", "-C", str(sub), *args], check=True, env=self.env)
+        self.git("-c", "advice.addEmbeddedRepo=false", "add", "sub")
+        self.git("commit", "-q", "-m", "足す")
+        (self.tmp / "ran").unlink(missing_ok=True)
+        (sub / "a.txt").write_text("二\n")
+        for command in ("git add -A && git commit -m x", "git commit -a -m x", "git commit -m x sub"):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
+                self.assertFalse((self.tmp / "ran").exists())
+
+    def test_partial_clones_are_not_completed_while_checking(self):
+        origin = self.tmp / "origin.git"
+        for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            subprocess.run(["git", "-C", str(origin), "config", key, "true"], check=True, env=self.env)
+        data = self.repo / "data.csv"
+        data.write_bytes("一\n".encode("utf-16"))
+        self.commit("足す", {"a.txt": "一\n"})
+        self.git("push", "-q", "origin", "work:main")
+        for name in ("a.txt", "data.csv"):
+            with self.subTest(name=name):
+                self.repo = self.tmp / f"partial-{name}"
+                subprocess.run(["git", "clone", "-q", "-b", "main", "--no-checkout", "--filter=blob:none", f"file://{origin}", str(self.repo)],
+                               check=True, env=self.env)
+                self.git("reset", "-q")
+                self.git("config", "user.name", "t")
+                self.git("config", "user.email", "t@example.invalid")
+                (self.repo / name).write_bytes("一\n二\n".encode("utf-16" if name == "data.csv" else "utf-8"))
+                self.git("add", name)
+                self.git("commit", "-q", "-m", "直す")
+                missing = ["rev-list", "--objects", "--all", "--missing=print"]
+                before = self.git(*missing)
+                self.assertIn("\n?", before)
+                for command in ("git push origin main", "git commit --amend -m x"):
+                    self.assertNotInspected(self.bash(command), "部分クローン")
+                self.assertEqual(self.git(*missing), before)
+                self.git("log", "-p", "-M", "--cc", "HEAD", "--not", "--remotes=origin")  # 案内どおりに取り寄せると調べられる
+                self.assertPasses(self.bash("git push origin main"))
 
     def test_many_tags_do_not_start_git_for_each(self):
         oid = self.git("rev-parse", "HEAD").strip()
