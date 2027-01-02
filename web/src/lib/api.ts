@@ -71,7 +71,8 @@ export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Respo
     headers.set("Content-Type", "application/json");
   }
   if (!safeMethod) {
-    const token = csrfToken();
+    // 呼び出し側がトークンを固定しているときは、読み直さない（送り直しを最初のログインに縛る・save-destination.ts）。
+    const token = headers.has("X-CSRF-Token") ? undefined : csrfToken();
     if (token) headers.set("X-CSRF-Token", token);
   }
   const route = currentRoute();

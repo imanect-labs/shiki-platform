@@ -14,19 +14,21 @@ export const DRIVE_TOP = "root";
 /// しないので、送り直さない。
 ///
 /// 送り直すのは、最初に送ったときと同じログインの間だけ。応答を待つ間に別のタブでログインし直していると、次の人の
-/// ドライブに作ってしまうので、中止する（世代はログアウトで進み、CSRF トークンはログインごとに変わる）。
+/// ドライブに作ってしまうので、中止する（世代はログアウトで進み、CSRF トークンはログインごとに変わる）。確かめた直後に
+/// ログインが変わっても作らないよう、どちらの要求にも最初に読んだ CSRF トークンを付ける。Cookie が次の人のものに
+/// 替わっていれば、サーバーがトークンの不一致で断る。
 export async function postToDestination(
   path: string,
   body: { parent_id: string | null } & Record<string, unknown>,
 ): Promise<Response> {
+  const startedAt = storageScopeGeneration();
+  const token = csrfToken();
   const send = (b: Record<string, unknown>) =>
     apiFetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": token ?? "" },
       body: JSON.stringify(b),
     });
-  const startedAt = storageScopeGeneration();
-  const token = csrfToken();
   const res = await send(body);
   if (body.parent_id !== DRIVE_TOP || res.status !== 400) return res;
   const error = (await res
@@ -35,7 +37,6 @@ export async function postToDestination(
     .catch(() => null)) as { code?: string; message?: string } | null;
   const unknownTop = error?.code === "invalid_input" && error.message?.includes("UUID");
   if (!unknownTop) return res;
-  // 確かめてから送るまでに待ちを挟まない（間にログインが変わる隙を作らない）。
   if (storageScopeGeneration() !== startedAt || csrfToken() !== token) {
     throw new Error("ログイン状態が変わったため保存を中止しました");
   }

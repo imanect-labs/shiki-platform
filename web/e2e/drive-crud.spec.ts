@@ -311,7 +311,8 @@ test("前の版のサーバーが「トップ」を受け付けないときは�
 });
 
 /// 前の版の 400 を待つ間にログインが変わったら、送り直さない（次の人のドライブに作らない）。ログアウトの知らせ（世代）と、
-/// 知らせがまだ届いていないときの CSRF トークンの変化の、どちらでも止まる。何も変わらなければ 1 回だけ送り直す。
+/// 知らせがまだ届いていないときの CSRF トークンの変化の、どちらでも止まる。確かめた直後に変わったとき（late）は、最初の
+/// トークンのまま送るので、次の人の Cookie とは合わずサーバーが断る。何も変わらなければ 1 回だけ送り直す。
 test("前の版への送り直しは、最初に送ったときのログインの間だけにする", async () => {
   const parentId = "root";
   const calls: [string, () => Promise<unknown>][] = [
@@ -325,17 +326,21 @@ test("前の版への送り直しは、最初に送ったときのログイン�
   const g = globalThis as { document?: unknown };
   const original = { fetch: globalThis.fetch, document: g.document };
   try {
-    for (const change of ["logout", "login", "none"] as const) {
+    for (const change of ["logout", "login", "late", "none"] as const) {
       for (const [path, call] of calls) {
-        const doc = { cookie: "shiki_csrf=first" };
+        const doc = { cookie: "shiki_csrf=first" } as { cookie: string };
         g.document = doc;
-        const sent: { url: string; parent: unknown }[] = [];
+        const sent: { url: string; parent: unknown; csrf: string | null }[] = [];
         let release!: (response: Response) => void;
         const held = new Promise<Response>((resolve) => {
           release = resolve;
         });
         globalThis.fetch = async (input, init) => {
-          sent.push({ url: String(input), parent: JSON.parse(String(init?.body)).parent_id });
+          sent.push({
+            url: String(input),
+            parent: JSON.parse(String(init?.body)).parent_id,
+            csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+          });
           // 2 回目は、送られたことだけを見る（その先の処理へ進ませない）。
           return sent.length === 1 ? held : Response.json({}, { status: 500 });
         };
@@ -346,6 +351,13 @@ test("前の版への送り直しは、最初に送ったときのログイン�
         await expect.poll(() => sent.length).toBe(1);
         if (change === "logout") clearUserStorage();
         if (change === "login") doc.cookie = "shiki_csrf=second";
+        if (change === "late") {
+          // 送り直す前の照合で読むのは 1 回。その直後に、別のタブのログインで Cookie が替わる。
+          let reads = 0;
+          Object.defineProperty(doc, "cookie", {
+            get: () => (reads++ === 0 ? "shiki_csrf=first" : "shiki_csrf=second"),
+          });
+        }
         release(
           Response.json(
             {
@@ -356,9 +368,9 @@ test("前の版への送り直しは、最初に送ったときのログイン�
           ),
         );
         const result = await outcome;
-        const first = { url: path, parent: "root" };
-        if (change === "none") {
-          expect(sent, path).toEqual([first, { url: path, parent: null }]);
+        const first = { url: path, parent: "root", csrf: "first" };
+        if (change === "none" || change === "late") {
+          expect(sent, `${change} ${path}`).toEqual([first, { url: path, parent: null, csrf: "first" }]);
         } else {
           expect(result, `${change} ${path}`).toContain("ログイン状態が変わった");
           expect(sent, `${change} ${path}`).toEqual([first]);
@@ -370,4 +382,21 @@ test("前の版への送り直しは、最初に送ったときのログイン�
     if (original.document === undefined) delete g.document;
     else g.document = original.document;
   }
+});
+
+/// 上のテストの「late」の続き: 前のログインのトークンと、次のログインの Cookie が組になった要求は、サーバーが断る。
+test("前のログインの CSRF トークンでは、次のログインの Cookie があっても作れない", async ({ page }) => {
+  const csrf = async () => (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
+  await loginViaKeycloak(page);
+  const first = await csrf();
+  await page.context().clearCookies();
+  await loginViaKeycloak(page);
+  expect(first).not.toBe("");
+  expect(await csrf()).not.toBe(first);
+  const name = uniqueName("作られないノート");
+  const res = await page.request.post("/api/notes", {
+    headers: { "x-csrf-token": first },
+    data: { parent_id: null, name },
+  });
+  expect(res.status(), await res.text()).toBe(403);
 });
