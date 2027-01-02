@@ -34,6 +34,7 @@ mod ui_actions;
 mod ui_runs;
 mod yui_actions;
 
+pub(crate) use compaction::includes_results;
 pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
 pub(crate) use context_snapshot::SnapshotBuilder;
 pub use context_snapshot::{ContextSnapshot, SnapshotEntry};
@@ -41,6 +42,7 @@ pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
 pub use post::{BranchTarget, PostResult};
 pub use retrieval_signal::AnswerRetrievalSignal;
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};
+pub(crate) use sharing::AudienceOnce;
 pub use thread_manage::{MAX_PINNED, MAX_THREAD_TITLE_CHARS};
 pub use threads::ThreadOrigin;
 pub(crate) use trial_runs::{TrialKey, TrialRow, STALE_RESERVATION_SECS};

@@ -1161,21 +1161,7 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "8c6375daf24b4b63"
-    },
-    {
-      "path": "crates/chat/src/store/compaction.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "b69285911162a3a4"
-    },
-    {
-      "path": "crates/chat/src/store/compaction.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "message",
-      "fingerprint": "8c6375daf24b4b63"
     },
     {
       "path": "crates/chat/src/store/compaction.rs",
@@ -1197,13 +1183,6 @@
       "rule": "scope/missing-predicate",
       "table": "thread",
       "fingerprint": "6eca14cab6fb4fde"
-    },
-    {
-      "path": "crates/chat/src/store/compaction.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "thread_compaction",
-      "fingerprint": "ff4daf1ab0244008"
     },
     {
       "path": "crates/chat/src/store/context_snapshot.rs",

@@ -32,6 +32,28 @@ impl ThreadAudience {
     }
 }
 
+/// 1 回のモデル入力で使い回す、共有の相手の判定（最初に要るときに 1 回だけ読む）。
+///
+/// 要約の選択と作業記録を別々に判定すると、間に共有の状態が変わったとき、片方だけが絞られた入力になる。
+/// 1 つの入力を組む間は同じ値を渡し、両方に同じ判定を使う（PIT-84）。次の入力では作り直す。
+#[derive(Debug, Default)]
+pub(crate) struct AudienceOnce(tokio::sync::OnceCell<ThreadAudience>);
+
+impl AudienceOnce {
+    /// 相手がいる（か、いないと確かめられなかった）。
+    pub(crate) async fn is_shared(
+        &self,
+        store: &ChatStore,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+    ) -> bool {
+        self.0
+            .get_or_init(|| store.thread_audience(ctx, thread_id))
+            .await
+            .is_shared()
+    }
+}
+
 /// スレッドの直接のタプルから相手の有無を決める（`me` は話した人の subject・`user:<tenant>|<id>`）。
 ///
 /// [`ThreadAudience::SpeakerOnly`] は、タプルが 1 本以上あって、どれも主体が `me` で relation が thread の 4 つ

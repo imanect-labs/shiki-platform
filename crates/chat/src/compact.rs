@@ -55,11 +55,12 @@ async fn run(
     input: crate::store::CompactionInput,
 ) -> Result<CompactOutcome, ChatError> {
     // 共有の相手がいる会話では、作業記録に結果の本文を載せない（要約は後のターンの履歴になる・PIT-84・D-214）。
-    let with_results = !store.thread_audience(ctx, thread_id).await.is_shared();
+    // 前回の要約を選んだのと同じ判定を使う（[`ChatStore::compaction_input`]）。
+    let with_results = input.with_results;
     let messages = to_llm(&input.messages, with_results);
     let mut before: Vec<LlmMessage> = Vec::with_capacity(messages.len() + 1);
     if let Some(p) = &input.previous {
-        before.push(LlmMessage::text(LlmRole::User, p.clone()));
+        before.push(LlmMessage::text(LlmRole::User, p.summary.clone()));
     }
     before.extend(messages.iter().cloned());
     let before_tokens = agent_core::context::estimate_prompt_tokens(&before);
@@ -70,7 +71,7 @@ async fn run(
         agent_core::compaction_manual::ConversationSummaryRequest {
             model,
             session_id: Some(thread_id.to_string()),
-            previous: input.previous.as_deref(),
+            previous: input.previous.as_ref().map(|p| p.summary.as_str()),
             messages: &messages,
             max_summary_tokens: agent_core::compaction_manual::DEFAULT_MAX_SUMMARY_TOKENS,
         },
@@ -129,6 +130,10 @@ async fn run(
                 through_message_id: input.through_message_id,
                 summary: &summary.text,
                 model: &summary.model,
+                includes_results: crate::store::includes_results(
+                    with_results,
+                    input.previous.as_ref(),
+                ),
             },
             trace_id,
         )
