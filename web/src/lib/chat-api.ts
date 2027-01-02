@@ -170,16 +170,16 @@ const GROUP_ORDER = ["今日", "昨日", "過去 7 日間", "それ以前"] as c
 export type ThreadGroupLabel = (typeof GROUP_ORDER)[number];
 
 /// スレッドを更新日で「今日 / 昨日 / 過去 7 日間 / それ以前」に分ける（サイドバー共用）。
-export function groupThreadsByDate(
-  threads: Thread[],
+export function groupThreadsByDate<T extends { updatedAt: string }>(
+  threads: T[],
   now = Date.now(),
-): { label: ThreadGroupLabel; threads: Thread[] }[] {
+): { label: ThreadGroupLabel; threads: T[] }[] {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();
   const yesterday = today - DAY_MS;
   const week = today - 6 * DAY_MS;
-  const buckets: Record<ThreadGroupLabel, Thread[]> = {
+  const buckets: Record<ThreadGroupLabel, T[]> = {
     今日: [],
     昨日: [],
     "過去 7 日間": [],
@@ -282,6 +282,40 @@ export async function listThreads(
     await apiFetch(`/threads${qs}`),
   );
   return { threads: data.threads.map(toThread), nextCursor: data.next_cursor };
+}
+
+/// 自分に共有された会話 1 件（一覧に出す分だけ）。
+export type SharedThread = {
+  id: string;
+  title: string;
+  /// 持ち主の表示名（引けなければ null）。
+  ownerName: string | null;
+  /// 自分の実効の権限。
+  myRole: ThreadRole;
+  updatedAt: string;
+};
+
+/// 自分に共有された会話の 1 ページ（新しい順）。`nextCursor` があれば、0 件でも続きがある。
+export async function listSharedThreads(opts: {
+  cursor: string | null;
+  limit: number;
+  signal?: AbortSignal;
+}): Promise<{ threads: SharedThread[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ limit: String(opts.limit) });
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  const data = await ok<components["schemas"]["SharedThreadListResponse"]>(
+    await apiFetch(`/threads/shared-with-me?${params.toString()}`, { signal: opts.signal }),
+  );
+  return {
+    threads: data.items.map((t) => ({
+      id: t.id,
+      title: t.title,
+      ownerName: t.owner_name ?? null,
+      myRole: t.my_role,
+      updatedAt: t.updated_at,
+    })),
+    nextCursor: data.next_cursor ?? null,
+  };
 }
 
 export async function createThread(

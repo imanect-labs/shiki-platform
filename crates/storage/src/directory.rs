@@ -218,6 +218,7 @@ impl DirectoryStore {
         if ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
+        let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT user_id, display_name FROM directory_user \
              WHERE tenant_id = $1 AND org = $2 AND user_id = ANY($3)",
@@ -225,9 +226,10 @@ impl DirectoryStore {
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(ids)
-        .fetch_all(&self.db)
+        .fetch_all(&mut *tx)
         .await
         .map_err(StorageError::Db)?;
+        tx.commit().await?;
         Ok(rows.into_iter().collect())
     }
 
