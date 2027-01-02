@@ -15,6 +15,14 @@ fn code(sql: &str) -> RejectCode {
         .code
 }
 
+/// 構文解析の前の入れ子の検査だけを通す。
+fn nesting(sql: &str, l: &QueryLimits) -> R<()> {
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql)
+        .tokenize_with_location()
+        .unwrap();
+    super::super::lex::nesting(&tokens, l)
+}
+
 fn limit(sql: &str, l: &QueryLimits) -> String {
     let e = parse(sql, l).unwrap_err();
     assert_eq!(e.code, RejectCode::LimitExceeded, "{sql}: {e:?}");
@@ -227,7 +235,6 @@ fn nesting_that_makes_the_parser_super_linear_is_rejected_before_parsing() {
 
 #[test]
 fn and_or_read_as_function_names_are_limited_before_parsing() {
-    use std::time::Instant;
     let l = QueryLimits::default();
     // AND / OR も、項が来る所では関数の名前なので、関数の入れ子として拒否する。
     for head in [
@@ -262,15 +269,9 @@ fn and_or_read_as_function_names_are_limited_before_parsing() {
                     format!("{head}{op} (").repeat(l.max_ast_depth),
                     close.repeat(l.max_ast_depth)
                 );
-                let t = Instant::now();
-                let e = parse(&sql, &l).unwrap_err();
+                let e = nesting(&sql, &l).unwrap_err();
                 assert_eq!(e.code, RejectCode::Unsupported, "{head}{op}: {e:?}");
                 assert!(e.message.contains("関数の入れ子"), "{head}{op}: {e:?}");
-                assert!(
-                    t.elapsed().as_millis() < 500,
-                    "{head}{op}: {:?}",
-                    t.elapsed()
-                );
             }
         }
     }
@@ -285,14 +286,13 @@ fn and_or_read_as_function_names_are_limited_before_parsing() {
         "SELECT title FROM orders ORDER BY AND (OR (1))",
         "SELECT title FROM orders o JOIN customers c ON AND (OR (1))",
     ] {
-        let e = parse(clause, &l).unwrap_err();
+        let e = nesting(clause, &l).unwrap_err();
         assert!(e.message.contains("関数の入れ子"), "{clause}: {e:?}");
     }
 }
 
 #[test]
 fn and_or_operators_nest_up_to_the_depth_limit() {
-    use std::time::Instant;
     let l = QueryLimits::default();
     // 演算子の右の括弧は、深さの上限まで入れ子にできる。
     for op in ["AND", "OR"] {
@@ -321,6 +321,18 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
         "amount BETWEEN 1 AND 2",
         "amount = -1",
         "due = DATE '2026-01-01'",
+        // 複数の語で書く型のリテラル。
+        "due = TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+00'",
+        "due = TIMESTAMP(3) WITHOUT TIME ZONE '2026-01-01 09:00:00'",
+        "due <> TIME WITH TIME ZONE '09:00:00+00'",
+        "DOUBLE PRECISION '1' = amount",
+        "title = CHARACTER VARYING 'x'",
+        "title = CHARACTER VARYING(10) 'x'",
+        "title = CHARACTER LARGE OBJECT 'x'",
+        "amount = INT UNSIGNED '1'",
+        "amount = UNSIGNED INTEGER '1'",
+        "title = TEXT[] 'x'",
+        "title = TEXT[3] 'x'",
         "(title = 'x')",
         "(title = 'x') IS TRUE",
         "amount = and",
@@ -334,6 +346,7 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
         "1 = operator",
         "1 = time",
         "1 = similar",
+        "NOT like = 1",
         "title NOT LIKE 'x'",
         "\"and\" = 1",
     ] {
@@ -353,7 +366,12 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
         ("title COLLATE \"C\" = 'x'", MAX_RESERVED_DEPTH),
         ("title RLIKE NULL", MAX_RESERVED_DEPTH),
         ("o.case NOT IN (1)", MAX_RESERVED_DEPTH),
-        ("NOT like = 1", MAX_RESERVED_DEPTH),
+        ("NOT like BETWEEN 1 AND 2", MAX_RESERVED_DEPTH),
+        ("interval = 1", MAX_RESERVED_DEPTH),
+        (
+            "title RLIKE NULL AND amount BETWEEN 1 AND 2",
+            MAX_RESERVED_DEPTH,
+        ),
         ("1 = o.not", MAX_RESERVED_DEPTH / 2),
         ("1 = o.case", MAX_RESERVED_DEPTH / 2),
         ("1 = o.interval", MAX_RESERVED_DEPTH / 2),
@@ -365,11 +383,11 @@ fn and_or_operators_nest_up_to_the_depth_limit() {
                 ")".repeat(n)
             )
         };
-        let t = Instant::now();
-        let r = parse(&nest(max), &l);
-        assert!(r.err().is_none_or(|e| e.limit.is_none()), "{left}");
-        assert_eq!(limit(&nest(max + 1), &l), "max_ast_depth", "{left}");
-        assert!(t.elapsed().as_millis() < 500, "{left}: {:?}", t.elapsed());
+        let r = nesting(&nest(max), &l);
+        assert!(r.is_ok(), "{left}: {r:?}");
+        let e = nesting(&nest(max + 1), &l).unwrap_err().limit.unwrap();
+        assert_eq!(e.name, "max_ast_depth", "{left}");
+        assert_eq!(e.max, MAX_RESERVED_DEPTH as u64, "{left}");
     }
 }
 

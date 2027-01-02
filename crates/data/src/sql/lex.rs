@@ -238,6 +238,21 @@ fn operand_follows(
     }
 }
 
+/// 型の名前の 2 語目以降に来る語（`TIMESTAMP WITH TIME ZONE '…'`・`CHARACTER VARYING 'x'` など）。
+const TYPE_WORDS: &[&str] = &[
+    "WITH",
+    "WITHOUT",
+    "TIME",
+    "ZONE",
+    "PRECISION",
+    "VARYING",
+    "LARGE",
+    "OBJECT",
+    "SIGNED",
+    "UNSIGNED",
+    "INTEGER",
+];
+
 /// 構造化データの SQL で使う形だけで式を読めているか。読めない構文（`COLLATE`・`OPERATOR(…)`・階乗など）が混じると、
 /// 次に項が来るかを読み違えることがあるので、続く `AND (`・`OR (` の入れ子を予約語と同じ段数までにする。
 fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> bool {
@@ -250,20 +265,45 @@ fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> b
             !(is_word(Some(t), &["CASE"]) && is_word(words.get(i + 1).copied(), &["NOT", "IN"]))
         }
         Token::Word(_) if want => {
-            !(is_word(Some(t), &["CASE", "INTERVAL", "EXISTS"])
-                || is_word(Some(t), &["OPERATOR"]) && words.get(i + 1) == Some(&&Token::LParen)
-                // `NOT like = 1` は、パーサが `名前 NOT LIKE …` とも読む。
-                || prev_wanted
-                    && is_word(prev, &["NOT"])
-                    && is_word(
-                        Some(t),
-                        &["LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR"],
-                    ))
+            let next = words.get(i + 1).copied();
+            let compared = matches!(
+                next,
+                Some(
+                    Token::Eq
+                        | Token::DoubleEq
+                        | Token::Neq
+                        | Token::Lt
+                        | Token::LtEq
+                        | Token::Gt
+                        | Token::GtEq
+                )
+            );
+            // `NOT like BETWEEN …` は、パーサが `名前 NOT LIKE …` とも読む（`NOT like = 1` は違う）。
+            let negated = prev_wanted
+                && !compared
+                && is_word(prev, &["NOT"])
+                && is_word(
+                    Some(t),
+                    &[
+                        "LIKE", "ILIKE", "RLIKE", "REGEXP", "IN", "BETWEEN", "SIMILAR",
+                    ],
+                );
+            !(negated
+                // INTERVAL の値は、パーサの再帰がスタックを守らずに深くなる。
+                || is_word(Some(t), &["CASE", "INTERVAL"])
+                || is_word(Some(t), &["OPERATOR"]) && next == Some(&Token::LParen))
         }
-        Token::Word(_) => is_word(
-            Some(t),
-            &["AND", "OR", "NOT", "IS", "IN", "LIKE", "ILIKE", "BETWEEN"],
-        ),
+        Token::Word(_) => {
+            is_word(
+                Some(t),
+                &["AND", "OR", "NOT", "IS", "IN", "LIKE", "ILIKE", "BETWEEN"],
+            ) || is_word(Some(t), TYPE_WORDS)
+        }
+        // `INT[] '{1}'`・`INT[3] '{1,2,3}'` の括弧。
+        Token::RBracket => {
+            prev == Some(&Token::LBracket)
+                || matches!(prev, Some(Token::Number(..))) && back(2) == Some(&Token::LBracket)
+        }
         Token::Number(..)
         | Token::SingleQuotedString(_)
         | Token::LParen
@@ -286,9 +326,9 @@ fn is_plain_expr(want: bool, prev_wanted: bool, words: &[&Token], i: usize) -> b
     }
 }
 
-/// `words[i]` の括弧の種類。`prev_wanted` は 1 つ前の語が項の来る所にあるか、`left_plain` はその前の式を読めたか
+/// `words[i]` の括弧の種類。`prev_wanted` は 1 つ前の語が項の来る所にあるか、`plain` はここまでの式を読めたか
 /// （[`is_plain_expr`]）。
-fn open_kind(words: &[&Token], i: usize, prev_wanted: bool, left_plain: bool) -> Open {
+fn open_kind(words: &[&Token], i: usize, prev_wanted: bool, plain: bool) -> Open {
     let back = |n: usize| i.checked_sub(n).map(|j| words[j]);
     let prev = back(1);
     if !matches!(prev, Some(Token::Word(_))) {
@@ -309,7 +349,7 @@ fn open_kind(words: &[&Token], i: usize, prev_wanted: bool, left_plain: bool) ->
         Open::Function
     } else if is_word(back(2), &["CASE", "NOT", "INTERVAL"]) && back(3) == Some(&Token::Period) {
         Open::Reread
-    } else if left_plain {
+    } else if plain {
         Open::Plain
     } else {
         Open::Reserved
@@ -334,10 +374,8 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
     let mut intervals = 0usize;
     let mut dots = 0usize;
     let mut fn_depth = 0usize;
-    // いまの式（句・括弧・AND / OR の区切りごと）を、知っている形だけで読めているか。
+    // いまの式（句・括弧の区切りごと）を、知っている形だけで読めているか。
     let mut plain = true;
-    // 1 つ前の AND / OR までの `plain`。
-    let mut left_plain = true;
     // この語が、項の来る所にあるか。
     let mut want = true;
     // 1 つ前の語が、項の来る所にあったか。
@@ -380,7 +418,7 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
         let mut closed_operator = false;
         match &t.token {
             Token::LParen | Token::LBracket | Token::LBrace => {
-                let kind = open_kind(&words, i, prev_wanted, left_plain);
+                let kind = open_kind(&words, i, prev_wanted, plain);
                 let is_fn = kind == Open::Function;
                 reserved += kind.reserved();
                 stack.push((kind, dots, plain));
@@ -428,9 +466,7 @@ pub(crate) fn nesting(tokens: &[TokenWithSpan], l: &QueryLimits) -> R<()> {
             Token::Comma => intervals = 0,
             _ => {}
         }
-        if !want && word(Some(&t.token), &["AND", "OR"]) {
-            (left_plain, plain) = (plain, true);
-        } else if !want && stack.is_empty() && word(Some(&t.token), &["WHERE", "HAVING", "ON"]) {
+        if !want && stack.is_empty() && word(Some(&t.token), &["WHERE", "HAVING", "ON"]) {
             plain = true;
         } else {
             plain = plain && is_plain_expr(want, prev_wanted, &words, i);
