@@ -14,6 +14,7 @@
 //! path は、条件の中では値が無いものとして比べられ（黙って偽になる）、値の位置ではブロックの失敗になるので、
 //! どちらも保存の誤りにする（map の外の each を誤りにするのと同じ扱い）。
 
+use super::super::shorten;
 use std::collections::HashMap;
 
 use crate::ir::expr::FromRef;
@@ -51,7 +52,11 @@ impl<'a> OutputShapes<'a> {
     ///
     /// 照らせない参照（path が無い・/ で始まらない・指すブロックが無い・形の決まらない種類）は `None`。
     pub(super) fn check(&self, user: &Node, from: &FromRef, place: Place) -> Option<String> {
-        let segs = segments(from.path.as_deref()?)?;
+        // 誤りの文に入れるので縮める（縮めるほど長い項目は、どの出力にも無い）。
+        let segs: Vec<String> = segments(from.path.as_deref()?)?
+            .iter()
+            .map(|s| shorten(s).into_owned())
+            .collect();
         let found = if from.from == "each" {
             self.each_problem(user, &segs)?
         } else {
@@ -144,7 +149,7 @@ fn output_problem(target: &Node, segs: &[String]) -> Option<String> {
 
 /// 文の中でブロックを名指しする（「名前」（id））。
 fn named(node: &Node) -> String {
-    format!("「{}」（{}）", block_name(node), node.id)
+    format!("「{}」（{}）", block_name(node), shorten(&node.id))
 }
 
 /// レコードの項目（説明文が教えるもの・data.record.create の出力の項目）。

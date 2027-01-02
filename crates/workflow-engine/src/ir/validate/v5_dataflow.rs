@@ -12,7 +12,8 @@ use serde_json::Value;
 mod output_refs;
 use output_refs::{OutputShapes, Place, UNKNOWN_OUTPUT_PATH};
 
-use super::template::{child, missing_placeholders, template_var_ref};
+use super::lengths::{listed, listed_as, shorten, Pointer};
+use super::template::{missing_placeholders, template_var_ref};
 use super::ValidationError;
 use crate::ir::expr::{
     CmpOp, Comparison, Condition, FromRef, TemplateExpr, ValueExpr, MAX_REGEX_LEN,
@@ -38,22 +39,32 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
                     event_refs: true,
                     ..ctx
                 };
-                check_value(filter, "/params/filter", Some(&in_filter), errors);
+                check_value(
+                    filter,
+                    &Pointer::new("/params/filter"),
+                    Some(&in_filter),
+                    errors,
+                );
             }
             if let Some(params) = node.params.as_object() {
                 for (k, v) in params.iter().filter(|(k, _)| k.as_str() != "filter") {
-                    check_value(v, &child("/params", k), Some(&ctx), errors);
+                    check_value(v, &Pointer::new("/params").child(k), Some(&ctx), errors);
                 }
                 continue;
             }
         }
-        check_value(&node.params, "/params", Some(&ctx), errors);
+        check_value(&node.params, &Pointer::new("/params"), Some(&ctx), errors);
     }
     // トリガ filter の regex/型整合・参照（trigger しか解決できない）。
     for (i, t) in ir.triggers.iter().enumerate() {
         if let crate::ir::Trigger::Event(ev) = t {
             if let Some(cond) = &ev.filter {
-                check_condition(cond, &format!("/triggers/{i}/filter"), None, errors);
+                check_condition(
+                    cond,
+                    &Pointer::new(format!("/triggers/{i}/filter")),
+                    None,
+                    errors,
+                );
             }
         }
     }
@@ -74,10 +85,10 @@ struct NodeCtx<'a> {
 fn err(
     code: &str,
     msg: impl Into<String>,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
 ) -> ValidationError {
-    let e = ValidationError::new(code, msg).at_path(path);
+    let e = ValidationError::new(code, msg).at_path(path.as_str());
     match ctx {
         Some(c) => e.at_node(&c.node.id),
         None => e,
@@ -89,7 +100,7 @@ fn err(
 /// `ctx` が `None` はイベント filter（解決できるのはイベントのペイロードだけ）。
 fn check_value(
     value: &Value,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -127,7 +138,7 @@ fn check_value(
             if ctx.is_some() {
                 if let Some(cond) = map.get("condition") {
                     if let Ok(c) = serde_json::from_value::<Condition>(cond.clone()) {
-                        check_condition(&c, &child(path, "condition"), ctx, errors);
+                        check_condition(&c, &path.child("condition"), ctx, errors);
                     }
                 }
             }
@@ -135,12 +146,12 @@ fn check_value(
                 if ctx.is_some() && k == "condition" {
                     continue; // 上で検証済み（$from の重複エラーを避ける）。
                 }
-                check_value(v, &child(path, k), ctx, errors);
+                check_value(v, &path.child(k), ctx, errors);
             }
         }
         Value::Array(arr) => {
             for (i, v) in arr.iter().enumerate() {
-                check_value(v, &child(path, &i.to_string()), ctx, errors);
+                check_value(v, &path.child(&i.to_string()), ctx, errors);
             }
         }
         _ => {}
@@ -153,23 +164,14 @@ fn check_value(
 fn check_template(
     t: &TemplateExpr,
     raw: &serde_json::Map<String, Value>,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
     errors: &mut Vec<ValidationError>,
 ) {
     let missing = missing_placeholders(t);
     if !missing.is_empty() {
-        let names = missing
-            .iter()
-            .map(|n| format!("{{{n}}}"))
-            .collect::<Vec<_>>()
-            .join("・");
-        let known = t
-            .vars
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = listed_as(missing.iter().copied(), "・", |n| format!("{{{n}}}"));
+        let known = listed(t.vars.keys().map(String::as_str), ", ");
         errors.push(err(
             "ir.bad_template",
             format!(
@@ -184,9 +186,9 @@ fn check_template(
     // `$from`（リテラルに読まれたもの）も弾ける。差し込みの `"default": null` は既定値にならない（解決できずに
     // 失敗する）ので、既定値なしとして照らし、誤りの文で言い添える。
     if let Some(vars) = raw.get("vars").and_then(Value::as_object) {
-        let vars_path = child(path, "vars");
+        let vars_path = path.child("vars");
         for (k, v) in vars {
-            let at = child(&vars_path, k);
+            let at = vars_path.child(k);
             let Some((from, null_default)) = template_var_ref(v) else {
                 check_value(v, &at, ctx, errors);
                 continue;
@@ -211,7 +213,7 @@ const TEMPLATE_NULL_DEFAULT: &str = "（$template の差し込みでは、defaul
 /// 実行の振る舞いを言い分けるのに使う。
 fn check_from(
     from: &FromRef,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
     place: Place,
     errors: &mut Vec<ValidationError>,
@@ -221,7 +223,10 @@ fn check_from(
         if !p.is_empty() && !p.starts_with('/') {
             errors.push(err(
                 "ir.bad_ref",
-                format!("$from の path は / で始めます（'{p}' なら '/{p}'）"),
+                format!(
+                    "$from の path は / で始めます（'{0}' なら '/{0}'）",
+                    shorten(p)
+                ),
                 path,
                 ctx,
             ));
@@ -235,7 +240,7 @@ fn check_from(
                 "ir.bad_ref",
                 format!(
                     "イベント filter は {} を参照できません（trigger のみ解決可能）",
-                    from.from
+                    shorten(&from.from)
                 ),
                 path,
                 None,
@@ -274,7 +279,7 @@ fn check_from(
             if !is_ancestor && from.default.is_none() {
                 errors.push(err(
                     "ir.bad_ref",
-                    format!("$from nodes.{referenced} は祖先でなく default もありません"),
+                    format!("$from nodes.{} は祖先でなく default もありません", shorten(referenced)),
                     path,
                     Some(ctx),
                 ));
@@ -285,7 +290,8 @@ fn check_from(
         _ => errors.push(err(
             "ir.bad_ref",
             format!(
-                "未知の $from source: {source}（input / trigger / run / each / nodes.<id>.output のみ。中身の指定は path を使う）"
+                "未知の $from source: {}（input / trigger / run / each / nodes.<id>.output のみ。中身の指定は path を使う）",
+                shorten(source)
             ),
             path,
             Some(ctx),
@@ -298,7 +304,7 @@ fn check_from(
 /// 参照そのものの誤り（祖先でない・map の外の each）を言ったときは呼ばない（1 つの参照に誤りを重ねない）。
 fn check_output_path(
     from: &FromRef,
-    path: &str,
+    path: &Pointer,
     ctx: &NodeCtx<'_>,
     place: Place,
     errors: &mut Vec<ValidationError>,
@@ -313,35 +319,35 @@ fn check_output_path(
 /// 値は実行時と同じく入れ子まで見る（`in` の候補の配列に置いた `$from` も検証する）。
 fn check_condition(
     cond: &Condition,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
     errors: &mut Vec<ValidationError>,
 ) {
     match cond {
         Condition::All(cs) => {
             for (i, c) in cs.iter().enumerate() {
-                check_condition(c, &format!("{path}/all/{i}"), ctx, errors);
+                check_condition(c, &path.child("all").child(&i.to_string()), ctx, errors);
             }
         }
         Condition::Any(cs) => {
             for (i, c) in cs.iter().enumerate() {
-                check_condition(c, &format!("{path}/any/{i}"), ctx, errors);
+                check_condition(c, &path.child("any").child(&i.to_string()), ctx, errors);
             }
         }
-        Condition::Not(c) => check_condition(c, &format!("{path}/not"), ctx, errors),
-        Condition::Cmp(cmp) => check_cmp(cmp, &format!("{path}/cmp"), ctx, errors),
+        Condition::Not(c) => check_condition(c, &path.child("not"), ctx, errors),
+        Condition::Cmp(cmp) => check_cmp(cmp, &path.child("cmp"), ctx, errors),
     }
 }
 
 fn check_cmp(
     cmp: &Comparison,
-    path: &str,
+    path: &Pointer,
     ctx: Option<&NodeCtx<'_>>,
     errors: &mut Vec<ValidationError>,
 ) {
     // 比較の値そのものの参照は、解決しなければ値が無いものとして比べる（`control::eval` の `resolve_operand`）。
     // ほかの値式は直列化して生 JSON と同じ走査に掛ける（形の崩れた値式はリテラルのまま元の JSON に戻る）。
-    let operand = |e: &ValueExpr, at: &str, errors: &mut Vec<ValidationError>| match e {
+    let operand = |e: &ValueExpr, at: &Pointer, errors: &mut Vec<ValidationError>| match e {
         ValueExpr::From(f) => check_from(f, at, ctx, Place::Condition, errors),
         other => check_value(
             &serde_json::to_value(other).unwrap_or(Value::Null),
@@ -350,9 +356,9 @@ fn check_cmp(
             errors,
         ),
     };
-    operand(&cmp.left, &format!("{path}/left"), errors);
+    operand(&cmp.left, &path.child("left"), errors);
     if let Some(right) = &cmp.right {
-        operand(right, &format!("{path}/right"), errors);
+        operand(right, &path.child("right"), errors);
     }
     // exists/is_null は right 不要、それ以外は right 必須。
     let needs_right = !matches!(cmp.op, CmpOp::Exists | CmpOp::IsNull);

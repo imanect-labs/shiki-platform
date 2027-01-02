@@ -45,8 +45,10 @@
 mod apply;
 pub(crate) mod csv;
 mod job;
+mod json;
 mod report;
 mod resolver;
+mod rows;
 mod upsert;
 mod validate;
 
@@ -59,12 +61,14 @@ use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use self::rows::{exceeds_row_limit, row_too_large, too_many_rows, ImportRows};
 use crate::model::TableKeys;
 use crate::store::DataStore;
 use crate::{map_db, DataError};
 
 pub use csv::{MAX_BULK_CSV_BYTES, ROW_KEY_COLUMN};
 pub use job::BulkImportWorker;
+pub use json::BulkJsonRows;
 pub use report::BulkFailedRow;
 
 /// 一括取込ジョブのキュー名。
@@ -393,10 +397,8 @@ impl CopyRows {
             ));
         }
         let payload = row.data.to_string();
-        if payload.len() > MAX_BULK_ROW_BYTES {
-            return Err(DataError::Invalid(format!(
-                "{row_no} 行目が大きすぎます（最大 {MAX_BULK_ROW_BYTES} バイト）"
-            )));
+        if exceeds_row_limit(payload.len()) {
+            return Err(row_too_large(row_no));
         }
         let buf = &mut self.buf;
         let _ = write!(buf, "{tenant_int}\t{import_id}\t{row_no}\t");
@@ -446,6 +448,9 @@ impl CopyRows {
     }
 }
 
+/// 行を確かめるとき、ほかの処理に譲る間隔（行数と、読んだバイト数）。
+const YIELD_ROWS: usize = 1_000;
+const YIELD_BYTES: usize = 256 * 1024;
 /// 1 回の COPY 送信のバッファ上限（バイト）。
 const COPY_FLUSH_BYTES: usize = 1 << 20;
 
@@ -490,13 +495,27 @@ impl DataStore {
     /// ワークフローの `data.bulk_upsert` はステップの冪等キーから取込 ID を決め、effect_journal の
     /// 回収窓（予約したワーカーが落ちた後の再実行）でも二重に取り込まない（続きはジョブが進める）。
     /// 別のテーブルの取込 ID と衝突したら 409。
-    #[allow(clippy::too_many_lines)] // 冪等な再開 → 列の検査 → ステージング → 監査を 1 Tx で順に行う。
     pub async fn start_bulk_upsert_with_id(
         &self,
         ctx: &AuthContext,
         table_id: Uuid,
         import_id: Uuid,
         rows: Vec<BulkUpsertRow>,
+        opts: BulkImportOptions,
+        trace_id: Option<&str>,
+    ) -> Result<Uuid, DataError> {
+        let rows = ImportRows::Values(rows);
+        self.start_import(ctx, table_id, import_id, rows, opts, trace_id)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)] // 冪等な再開 → 列の検査 → ステージング → 監査を 1 Tx で順に行う。
+    async fn start_import(
+        &self,
+        ctx: &AuthContext,
+        table_id: Uuid,
+        import_id: Uuid,
+        rows: ImportRows,
         opts: BulkImportOptions,
         trace_id: Option<&str>,
     ) -> Result<Uuid, DataError> {
@@ -509,7 +528,8 @@ impl DataStore {
         )
         .await?;
         let table = self.fetch_live(ctx, table_id).await?;
-        if rows.is_empty() {
+        rows.check_limits()?;
+        if rows.len() == 0 {
             return Err(DataError::Invalid("取り込む行がありません".into()));
         }
         // 取込 ID の冪等な再開（同じテーブルなら続きはジョブが進める・別のテーブルなら 409）は列の検査より
@@ -535,7 +555,17 @@ impl DataStore {
         let masked = self
             .ensure_fields_writable(ctx, &az, &table, None, audit)
             .await?;
-        for r in rows.iter().filter(|r| r.record_id.is_none()) {
+        let mut read = 0usize;
+        for i in 0..rows.len() {
+            read += rows.bytes_to_read(i);
+            if i % YIELD_ROWS == YIELD_ROWS - 1 || read >= YIELD_BYTES {
+                read = 0;
+                tokio::task::yield_now().await;
+            }
+            let r = rows.row(i)?;
+            if r.record_id.is_some() {
+                continue;
+            }
             if let Some(obj) = r.data.as_object() {
                 if let Err(e) = Self::ensure_writable_fields(&masked, &table.schema, obj) {
                     self.audit_field_deny(ctx, table.id, audit).await;
@@ -544,9 +574,7 @@ impl DataStore {
             }
         }
         if rows.len() > MAX_BULK_ROWS {
-            return Err(DataError::Invalid(format!(
-                "1 回に取り込める行は {MAX_BULK_ROWS} 行までです"
-            )));
+            return Err(too_many_rows());
         }
         let mut staged = CopyRows::default();
         let mut tx = self
@@ -614,8 +642,8 @@ impl DataStore {
                 )
                 .await
                 .map_err(map_db)?;
-            for (i, row) in rows.iter().enumerate() {
-                staged.push_row(keys.tenant_int, import_id, i + 1, row)?;
+            for i in 0..rows.len() {
+                staged.push_row(keys.tenant_int, import_id, i + 1, &*rows.row(i)?)?;
                 if staged.buf.len() >= COPY_FLUSH_BYTES {
                     copy.send(std::mem::take(&mut staged.buf).into_bytes())
                         .await

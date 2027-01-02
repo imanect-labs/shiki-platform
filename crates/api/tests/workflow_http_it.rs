@@ -1302,6 +1302,37 @@ async fn validate_returns_node_ports_from_the_shared_fixture() {
     assert_eq!(body["node_ports"], json!({}));
 }
 
+/// 検証 API は、ブロックの数が上限ちょうどなら出口と警告を返し、1 つ超えたら上限の誤りだけを返す。
+#[tokio::test]
+async fn validate_returns_only_the_limit_over_the_entry_limits() {
+    let Some(env) = setup().await else { return };
+    let max = 200;
+    for n in [max, max + 1] {
+        let nodes: Vec<Value> = (0..n)
+            .map(|i| json!({ "id": format!("n{i}"), "type": "control.join", "params": {} }))
+            .collect();
+        let ir =
+            json!({ "ir_version": 1, "name": "http-entry-limits", "nodes": nodes, "edges": [] });
+        let (st, body) = req(
+            &env,
+            "POST",
+            "/workflows/validate",
+            Some(json!({ "ir": ir })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let ports = body["node_ports"].as_object().unwrap().len();
+        let warnings = body["warnings"].as_array().unwrap().len();
+        let errors = body["errors"].as_array().unwrap();
+        if n == max {
+            assert_eq!((ports, warnings, errors.len()), (n, n, 0), "{errors:?}");
+        } else {
+            assert_eq!((ports, warnings, errors.len()), (0, 0, 1), "{errors:?}");
+            assert_eq!(errors[0]["code"], "ir.limit_exceeded");
+        }
+    }
+}
+
 /// BUG-107: 別のワークフローを実行の相手が無い名前なら、保存と検証で欄の下の誤り（`ir.unknown_workflow`・
 /// `/params/name`）にする。在る名前は通り、空の名前は保存だけ通して実行の前に止める（D-83）。
 #[tokio::test]

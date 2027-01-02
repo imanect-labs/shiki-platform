@@ -189,8 +189,9 @@ fn check_add(
         Some(ValueExpr::Literal(Value::Object(m))) => Some(m),
         _ => None,
     };
+    let add_at = crate::ir::validate::Pointer::new("/params/add");
     for (k, v) in add {
-        let at = format!("/params/add/{k}");
+        let at = add_at.child(k).as_str().to_string();
         if match_on == Some(k.as_str()) {
             return Err(ParamsIssue {
                 path: at,

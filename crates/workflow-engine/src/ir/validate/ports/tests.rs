@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use super::*;
+use crate::ir::validate::lengths::MAX_LISTED;
 use crate::ir::validate::ValidationError;
 
 /// 共有の fixture（api の検証 API の試験も同じデータを読む）。
@@ -142,4 +143,32 @@ fn a_draft_question_does_not_hide_the_routed_ports() {
     );
     assert_eq!(unknown_ports(draft.clone(), "out").len(), 1);
     assert!(unknown_ports(draft, "billing").is_empty());
+}
+
+/// 誤りの文に並べる出口は上限の数までで、残りは数で言う。
+#[test]
+fn listed_ports_are_limited() {
+    let message = |n: usize| {
+        let cases: Vec<Value> = (0..n)
+            .map(|i| json!({ "port": format!("p{i}"), "equals": i }))
+            .collect();
+        let a = json!({ "id": "a", "type": "control.switch", "params": { "value": 1, "cases": cases } });
+        let errs = unknown_ports(a, "nope");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        errs[0].message.clone()
+    };
+    // default を足して上限ちょうど。
+    let at = message(MAX_LISTED - 1);
+    assert!(at.contains("default") && !at.contains("ほか"), "{at}");
+    let over = message(MAX_LISTED);
+    assert!(over.contains("ほか 1 個"), "{over}");
+}
+
+/// 同じ名前の出口は 1 つにまとめ、最初に書いた順に並べる。
+#[test]
+fn repeated_ports_are_listed_once_in_order() {
+    let a = json!({ "id": "a", "type": "control.switch", "params": { "value": 1, "cases": [
+        { "port": "b", "equals": 1 }, { "port": "a", "equals": 2 }, { "port": "b", "equals": 3 }
+    ] } });
+    assert_eq!(output_ports(&node(&a)).unwrap(), ["b", "a", "default"]);
 }

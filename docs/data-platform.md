@@ -2422,6 +2422,7 @@ covering read へ切り替える**。判定には平均行幅の統計が要る�
 > - **HTTP API**: `POST /data/tables/{id}/imports`（JSON の行）・`POST /data/tables/{id}/imports/csv`（`text/csv`・見出し行あり。文字コードは BOM〔UTF-8・UTF-16〕→ UTF-8 → 日本の文字コード〔Shift_JIS・EUC-JP〕の推定の順で決め、
 >   決められなければ `import_invalid`〔ワークフローの「ファイルを読む」と同じ判定・`crates/textenc`・GAP-45〕。
 >   列は参照名→表示名の順で照合・`_key` 列は行キー・multi_select / record_ref は `;` 区切りか JSON 配列）で開始（202）。
+>   この API は editor を本文を読む前に確かめ、次に本文の大きさ（32MiB まで・413 `import_too_large`）を見る。画面からの CSV だけは例外で、Web の中継（`web/src/app/api/data/tables/[id]/imports/csv`）が `Content-Length` で 32MiB 超えと分かった本文を API へ送らずに 413 で断るので、editor でない人にも 413 が先に返る（長さの分からない本文は API へ送る）。行は 100 万行・1 行は JSON にして 256KiB まで（`import_invalid`）で、JSON の行は 1 行ずつ値に広げる。
 >   進捗は `GET …/imports/{import_id}`、不合格・拒否の行は `GET …/imports/{import_id}/errors`（行番号の keyset）。
 >   **Phase 15 で追補**: 進捗・行エラー（行の値の断片を含みうる）を読めるのは、テーブルの editor のうち**取込の作成者・テーブル owner・
 >   組織管理者**だけ（他人の取込は「見つからない」）。読めない（マスクされた）列へ書く作成行を含む取込は開始時に 403、開始後に

@@ -149,13 +149,13 @@ pub struct ValidateWorkflowRequest {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ValidateWorkflowResponse {
     pub errors: Vec<ValidationError>,
-    /// 保存したときの宣言スコープ（ノードが要するスコープを補完した後・検証 C-P1-2）。IR が読めなければ空。
+    /// 保存したときの宣言スコープ（ノードが要するスコープを補完した後・検証 C-P1-2）。IR が読めないか、入口の上限（ブロック・線の数・大きさ・id の長さ）を超えれば空。
     pub declared_scopes: Vec<String>,
     /// 保存は止めない警告（`ir.condition_semantics_changed` など・Task 15.7）。
     pub warnings: Vec<ValidationError>,
     /// ノードの出口（ノード id → 出口の名前・表示の順）。保存時検証 V2 と同じ関数
     /// （`workflow_engine::node_ports`）で導く。エディタはこれでハンドルを描く（出口の導出を web に書き写さない・
-    /// H15）。IR が読めなければ空、params が契約に合わず出口を導けないノードは載せない。
+    /// H15）。IR が読めないか、入口の上限を超えれば空、params が契約に合わず出口を導けないノードは載せない。
     pub node_ports: std::collections::BTreeMap<String, Vec<String>>,
 }
 
@@ -178,9 +178,19 @@ pub async fn validate_workflow(
     AuthContextExt(ctx): AuthContextExt,
     Json(req): Json<ValidateWorkflowRequest>,
 ) -> Result<Json<ValidateWorkflowResponse>, ApiError> {
-    let catalog = build_catalog_for(&state, &ctx, &req.ir).await?;
     // 保存と同じく、ノードが要するスコープを補完してから検証する（検証 C-P1-2・結果を保存と揃える）。
     let (ir, _) = workflow_engine::complete_declared_scopes(&req.ir);
+    // 入口の上限を超えていれば、その誤りだけを返す（警告・出口は組み立てない）。
+    let limits = workflow_engine::entry_limit_errors(&ir);
+    if !limits.is_empty() {
+        return Ok(Json(ValidateWorkflowResponse {
+            errors: limits,
+            declared_scopes: Vec::new(),
+            warnings: Vec::new(),
+            node_ports: std::collections::BTreeMap::new(),
+        }));
+    }
+    let catalog = build_catalog_for(&state, &ctx, &req.ir).await?;
     let (errors, warnings, node_ports) = match workflow_engine::validate(&ir, &catalog) {
         Ok(ir) => (
             Vec::new(),

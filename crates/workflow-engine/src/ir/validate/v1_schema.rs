@@ -8,8 +8,7 @@
 //! 線の誤りは `edge`（`from -> to`）と `/edges/<i>/...`、きっかけは `/triggers/<i>/...`、全体は `/<項目>`。
 //! 項目が無い誤りは、その項目を入れる入れ物の位置で、項目の名前は文言が言う（ブロックの設定と同じ）。
 //!
-//! 読めない IR は V7 の上限（ブロック・線の数・大きさ）を通らないので、ここで先に生の値で確かめ、超えたら上限の
-//! 誤りだけを返す（何十万個の空のブロックを 1 つずつ読み直さない）。集めるのも、誤りが上限の数に達するか、serde を
+//! ブロック・線の数と大きさの上限は、`validate` がここへ来る前に確かめる。集めるのも、誤りが上限の数に達するか、serde を
 //! 通す回数の合計（[`MAX_PARSES`]）が尽きたら止める。
 
 use serde_json::Value;
@@ -32,21 +31,6 @@ const MAX_PARSES: usize = 2_000;
 
 /// 型どおりに読めない IR の誤り（空にはならない）。
 pub(super) fn errors(value: &Value) -> Vec<ValidationError> {
-    // 上限（V7 と同じ数）を超える IR は、部分ごとに読まずに上限の誤りだけを返す。
-    let limits = super::size_limit_errors(
-        value
-            .get("nodes")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len),
-        value
-            .get("edges")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len),
-        value,
-    );
-    if !limits.is_empty() {
-        return limits;
-    }
     let mut out = collect(value);
     if out.is_empty() {
         // 部分ごとに読めて全体で読めないことは無いはずだが、黙って通さない。
@@ -98,7 +82,7 @@ fn collect(value: &Value) -> Vec<ValidationError> {
             e.get("from").and_then(Value::as_str),
             e.get("to").and_then(Value::as_str),
         ) {
-            (Some(from), Some(to)) => Some(format!("{from} -> {to}")),
+            (Some(from), Some(to)) => Some(super::lengths::edge_label(from, to)),
             _ => None,
         };
         for f in faults_within::<Edge>(e, MAX_PER_PART, &mut budget) {

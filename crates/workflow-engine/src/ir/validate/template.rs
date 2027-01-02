@@ -7,6 +7,7 @@
 
 use serde_json::{Map, Value};
 
+use super::lengths::{shorten, Pointer};
 use super::ValidationError;
 use crate::ir::expr::{template_pieces, FromRef, TemplateExpr, TemplatePiece, MAX_TEMPLATE_VARS};
 use crate::ir::{Trigger, WorkflowIr};
@@ -15,11 +16,6 @@ use crate::ir::{Trigger, WorkflowIr};
 pub const TEMPLATE_ESCAPED_VAR: &str = "ir.template_escaped_var";
 /// 警告のコード: 閉じの無い `{` がある（差し込みにならず文字のまま出る・D-37）。
 pub const TEMPLATE_UNCLOSED_BRACE: &str = "ir.template_unclosed_brace";
-
-/// JSON Pointer の子の位置（`~` と `/` をエスケープする）。
-pub(super) fn child(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
 
 /// `$template` の差し込み（vars の値）の `$from`（形の崩れたものと `$from` でない値は `None`）と、書いた
 /// `"default": null` を外したか。
@@ -43,9 +39,10 @@ pub(super) fn template_var_ref(v: &Value) -> Option<(FromRef, bool)> {
 /// vars に無いプレースホルダの一覧（重複は 1 つにまとめる・空なら問題なし）。
 pub(super) fn missing_placeholders(t: &TemplateExpr) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for piece in template_pieces(&t.template) {
         if let TemplatePiece::Var(name) = piece {
-            if !t.vars.contains_key(name) && !out.contains(&name) {
+            if !t.vars.contains_key(name) && seen.insert(name) {
                 out.push(name);
             }
         }
@@ -65,7 +62,7 @@ type VisitInValue<'f> = &'f mut dyn FnMut(&str, &TemplateObject);
 /// vars の中に入れ子にした `$template` も訪ねる。
 fn for_each_template(ir: &WorkflowIr, f: VisitTemplate<'_>) {
     for node in &ir.nodes {
-        walk(&node.params, "/params", &mut |path, t| {
+        walk(&node.params, &Pointer::new("/params"), &mut |path, t| {
             f(Some(&node.id), path, t);
         });
     }
@@ -76,22 +73,26 @@ fn for_each_template(ir: &WorkflowIr, f: VisitTemplate<'_>) {
                 .as_ref()
                 .and_then(|c| serde_json::to_value(c).ok())
             {
-                walk(&filter, &format!("/triggers/{i}/filter"), &mut |path, t| {
-                    f(None, path, t);
-                });
+                walk(
+                    &filter,
+                    &Pointer::new(format!("/triggers/{i}/filter")),
+                    &mut |path, t| {
+                        f(None, path, t);
+                    },
+                );
             }
         }
     }
 }
 
-fn walk(v: &Value, path: &str, f: VisitInValue<'_>) {
+fn walk(v: &Value, path: &Pointer, f: VisitInValue<'_>) {
     match v {
         Value::Object(map) if map.contains_key("$template") => {
-            f(path, map);
+            f(path.as_str(), map);
             if let Some(vars) = map.get("vars").and_then(Value::as_object) {
-                let vars_path = child(path, "vars");
+                let vars_path = path.child("vars");
                 for (k, x) in vars {
-                    walk(x, &child(&vars_path, k), f);
+                    walk(x, &vars_path.child(k), f);
                 }
             }
         }
@@ -99,12 +100,12 @@ fn walk(v: &Value, path: &str, f: VisitInValue<'_>) {
         Value::Object(map) if map.contains_key("$from") => {}
         Value::Object(map) => {
             for (k, x) in map {
-                walk(x, &child(path, k), f);
+                walk(x, &path.child(k), f);
             }
         }
         Value::Array(items) => {
             for (i, x) in items.iter().enumerate() {
-                walk(x, &child(path, &i.to_string()), f);
+                walk(x, &path.child(&i.to_string()), f);
             }
         }
         _ => {}
@@ -168,6 +169,7 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
             if !t.vars.contains_key(key) {
                 continue;
             }
+            let key = shorten(key);
             let mut e = ValidationError::new(
                 TEMPLATE_ESCAPED_VAR,
                 format!(

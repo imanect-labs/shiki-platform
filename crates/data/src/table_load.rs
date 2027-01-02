@@ -154,6 +154,24 @@ impl DataStore {
         ))
     }
 
+    /// 一括取込を始めてよいか（editor・生存テーブル）だけを、書き込まずに確かめる（本文を読む前の入口）。
+    ///
+    /// 識別子の移行・索引台帳の初期化はしない（取込の開始が、認可を確かめ直してから行う）。
+    pub async fn authorize_bulk_import(
+        &self,
+        ctx: &AuthContext,
+        table_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), DataError> {
+        let action = AuditAction::DataRecordBulkImport;
+        self.require(ctx, table_id, Relation::Editor, action, trace_id)
+            .await?;
+        match self.load_live(ctx, table_id).await? {
+            Loaded::Missing => Err(DataError::NotFound),
+            Loaded::Ready(_) | Loaded::Legacy | Loaded::NoLedger => Ok(()),
+        }
+    }
+
     /// 移行を伴わずにそのまま使える生存行なら返す（読取の入口の先読み用・書込はしない）。
     pub(crate) async fn peek_live(
         &self,

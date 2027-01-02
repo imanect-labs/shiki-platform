@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use super::lengths::edge_label;
 use super::ports::{output_ports, unknown_port_message};
-use super::{block_name, ValidationError};
+use super::{block_name, shorten, ValidationError};
 use crate::ir::{Node, WorkflowIr};
 use crate::vocab::NodeType;
 
@@ -37,29 +38,58 @@ pub(super) fn warnings(ir: &WorkflowIr) -> Vec<ValidationError> {
         .collect()
 }
 
-/// V2 検証を実行しエラーを収集する。
-pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
-    // id 一意・id 形式。
+/// 1 つのノードの出口（文言に並べる順の一覧と、有無を引く集合）。
+struct NodePorts {
+    list: Vec<String>,
+    set: HashSet<String>,
+}
+
+impl NodePorts {
+    fn new(list: Vec<String>) -> Self {
+        let set = list.iter().cloned().collect();
+        NodePorts { list, set }
+    }
+
+    /// ノード id で引く出口（導けないノードは載せない）。
+    fn by_id(ir: &WorkflowIr) -> HashMap<&str, NodePorts> {
+        ir.nodes
+            .iter()
+            .filter_map(|n| Some((n.id.as_str(), NodePorts::new(output_ports(n)?))))
+            .collect()
+    }
+}
+
+/// ノード id の一意と形式を確かめ、id の集合を返す。
+fn check_ids<'a>(ir: &'a WorkflowIr, errors: &mut Vec<ValidationError>) -> BTreeSet<&'a str> {
     let mut ids: BTreeSet<&str> = BTreeSet::new();
     // 静的パターンなので必ず成功する。失敗時は id 形式チェックを飛ばす（fail-open せず後段で捕捉）。
     let id_re = regex::Regex::new(crate::ir::node::NODE_ID_RE).ok();
     for node in &ir.nodes {
         if id_re.as_ref().is_some_and(|re| !re.is_match(&node.id)) {
             errors.push(
-                ValidationError::new("ir.bad_node_id", format!("不正なノード id: {}", node.id))
-                    .at_node(&node.id),
+                ValidationError::new(
+                    "ir.bad_node_id",
+                    format!("不正なノード id: {}", shorten(&node.id)),
+                )
+                .at_node(&node.id),
             );
         }
         if !ids.insert(node.id.as_str()) {
             errors.push(
                 ValidationError::new(
                     "ir.duplicate_node_id",
-                    format!("ノード id が重複: {}", node.id),
+                    format!("ノード id が重複: {}", shorten(&node.id)),
                 )
                 .at_node(&node.id),
             );
         }
     }
+    ids
+}
+
+/// V2 検証を実行しエラーを収集する。
+pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
+    let ids = check_ids(ir, errors);
 
     // parent 参照が map ノードを指すか（領域閉包の前提）。
     let node_types: HashMap<&str, Option<NodeType>> = ir
@@ -74,14 +104,14 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
                 Some(_) => errors.push(
                     ValidationError::new(
                         "ir.bad_region",
-                        format!("parent {parent} は control.map ではありません"),
+                        format!("parent {} は control.map ではありません", shorten(parent)),
                     )
                     .at_node(&node.id),
                 ),
                 None => errors.push(
                     ValidationError::new(
                         "ir.bad_region",
-                        format!("parent {parent} が存在しません"),
+                        format!("parent {} が存在しません", shorten(parent)),
                     )
                     .at_node(&node.id),
                 ),
@@ -96,9 +126,10 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
         .map(|n| (n.id.as_str(), n.parent.as_deref()))
         .collect();
     let nodes_by_id: HashMap<&str, &Node> = ir.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let ports_of = NodePorts::by_id(ir);
     let mut in_edges: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, e) in ir.edges.iter().enumerate() {
-        let edge_label = format!("{} -> {}", e.from, e.to);
+        let edge_label = edge_label(&e.from, &e.to);
         let from_ok = ids.contains(e.from.as_str());
         let to_ok = ids.contains(e.to.as_str());
         if !from_ok || !to_ok {
@@ -107,18 +138,19 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
                     "ir.bad_edge_ref",
                     format!("エッジが存在しないノードを参照: {edge_label}"),
                 )
-                .at_edge(&edge_label),
+                .at_edge(&edge_label)
+                .at_path(format!("/edges/{i}")),
             );
             continue;
         }
         // ポート存在（ir.md §5.2）: 無い出口のエッジは実行時に dead になり、下流が黙って skip される。
         if let Some(from) = nodes_by_id.get(e.from.as_str()) {
-            if let Some(ports) = output_ports(from) {
-                if !ports.contains(&e.from_port) {
+            if let Some(ports) = ports_of.get(e.from.as_str()) {
+                if !ports.set.contains(&e.from_port) {
                     errors.push(
                         ValidationError::new(
                             "ir.unknown_port",
-                            unknown_port_message(from, &e.from_port, &ports),
+                            unknown_port_message(from, &e.from_port, &ports.list),
                         )
                         .at_node(&e.from)
                         .at_edge(&edge_label)
@@ -134,7 +166,7 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
             let name = |id: &str| {
                 nodes_by_id
                     .get(id)
-                    .map_or_else(|| id.to_string(), |n| block_name(n))
+                    .map_or_else(|| shorten(id).into_owned(), |n| block_name(n))
             };
             // 中と外をまたぐ繰り返し（線の元が中にあればその繰り返し・無ければ線の先の繰り返し）。
             let region = from_region.or(to_region).unwrap_or_default();
@@ -148,7 +180,8 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
                         name(region)
                     ),
                 )
-                .at_edge(&edge_label),
+                .at_edge(&edge_label)
+                .at_path(format!("/edges/{i}")),
             );
         }
         *in_edges.entry(e.to.as_str()).or_insert(0) += 1;
@@ -165,7 +198,10 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
             errors.push(
                 ValidationError::new(
                     "ir.multiple_in_edges",
-                    format!("join 以外のノードに入エッジが複数あります: {}", node.id),
+                    format!(
+                        "join 以外のノードに入エッジが複数あります: {}",
+                        shorten(&node.id)
+                    ),
                 )
                 .at_node(&node.id),
             );
@@ -179,7 +215,10 @@ pub(super) fn check(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
     if let Some(cycle_node) = detect_cycle(ir) {
         errors.push(ValidationError::new(
             "ir.graph_cycle",
-            format!("グラフに循環があります（例: {cycle_node} を含む）"),
+            format!(
+                "グラフに循環があります（例: {} を含む）",
+                shorten(&cycle_node)
+            ),
         ));
     }
 }
@@ -529,6 +568,27 @@ mod tests {
             "「ファイルを読む」から「ファイルを読む」への線が、「繰り返し」の中と外をまたいでいます。中のブロックは、中のブロックとだけつなげます。"
         );
         assert_eq!(leak.edge.as_deref(), Some("a -> dst"));
+    }
+
+    /// 線の誤りの文に入れる名前は、ブロックが見つからないときの id も上限の長さまで。
+    #[test]
+    fn region_errors_limit_the_length_of_names() {
+        let parent = "p".repeat(super::super::lengths::MAX_SHOWN_CHARS + 1);
+        let mut errs = Vec::new();
+        check(
+            &ir(json!({
+                "ir_version": 1, "name": "wf",
+                "nodes": [
+                    { "id": "a", "type": "control.join", "parent": parent, "params": {} },
+                    { "id": "b", "type": "control.join", "params": {} }
+                ],
+                "edges": [{ "from": "a", "to": "b" }]
+            })),
+            &mut errs,
+        );
+        let leak = errs.iter().find(|e| e.code == "ir.region_leak").unwrap();
+        assert!(!leak.message.contains(&parent), "{}", leak.message);
+        assert!(leak.message.contains('…'), "{}", leak.message);
     }
 
     #[test]
