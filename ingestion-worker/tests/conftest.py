@@ -32,9 +32,26 @@ class FakeReranker:
         return [float(len(set(q) & set(p))) for q, p in pairs]
 
 
+class FakeImageEmbedding:
+    """渡された画像・文を覚えるだけのフェイク。"""
+
+    def __init__(self) -> None:
+        self.images: list = []
+        self.texts: list[str] = []
+
+    def encode_image(self, image) -> list[float]:
+        self.images.append(image)
+        return [1.0, 0.0]
+
+    def encode_text(self, text: str) -> list[float]:
+        self.texts.append(text)
+        return [0.0, 1.0]
+
+
 class FakeRegistry(ModelRegistry):
     def __init__(self) -> None:
         super().__init__()
+        self._image_embedding = FakeImageEmbedding()
         self._embedding = FakeEmbedding()
         self._reranker = FakeReranker()
 

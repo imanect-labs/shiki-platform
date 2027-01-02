@@ -20,33 +20,28 @@ import { toast } from "@/components/ui/use-toast";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ThreadShareDialog } from "@/components/chat/share-dialog";
 import { ConfirmDialog } from "@/components/drive/dialogs";
+import { GroupLabel, HistorySkeleton } from "./sidebar-history-parts";
+import { SharedThreads } from "./sidebar-shared-threads";
 import { ThreadRow, type ThreadRowActions } from "./sidebar-thread-row";
 import { useThreadActivity } from "./use-thread-activity";
 import { useViewingThreadIds } from "@/lib/thread-viewing";
 
-/// 履歴の種類フィルタ（通常のチャット / 文書の横で始めた会話）。
-type HistoryFilter = "all" | "chat" | "doc";
+/// 履歴の種類フィルタ（通常のチャット / 文書の横で始めた会話 / 自分に共有された会話）。
+/// 「共有」だけは自分の会話の絞り込みではなく、別の一覧に切り替える（自分の履歴とは混ぜない・#649）。
+type HistoryFilter = "all" | "chat" | "doc" | "shared";
 
 const FILTER_KEY = "shiki:sidebar:history-filter";
 const FILTER_OPTIONS = [
   { value: "all", label: "すべて" },
   { value: "chat", label: "チャット" },
   { value: "doc", label: "文書" },
+  { value: "shared", label: "共有", ariaLabel: "共有された会話" },
 ];
 
 function matchesFilter(thread: Thread, filter: HistoryFilter): boolean {
   if (filter === "all") return true;
   const doc = threadOriginKind(thread) !== null;
   return filter === "doc" ? doc : !doc;
-}
-
-/// 日付グループ・ピン留めの見出し。
-function GroupLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="px-2.5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-sidebar-foreground/40 max-md:px-3 max-md:text-xs">
-      {children}
-    </div>
-  );
 }
 
 /// 今の画面がこの会話か（文書由来は文書の画面かつ `?thread=` が一致したときだけ）。
@@ -191,11 +186,15 @@ function SidebarChatHistoryInner({
   const { threads, loading, loadingMore, hasMore, loadMore, patchLocal, upsertLocal } =
     useThreadList();
   const { threads: pinned, patchLocal: patchPinned } = usePinnedThreads();
+  const [storedFilter, setFilter] = useLocalStorage<HistoryFilter>(FILTER_KEY, "all");
+  const filter: HistoryFilter = FILTER_OPTIONS.some((o) => o.value === storedFilter)
+    ? storedFilter
+    : "all";
   // 種類フィルタで読み足した行が全部隠れると sentinel が見えたままになり、IntersectionObserver が
   // 再発火しない。取得完了ごとに件数を渡し、見えていれば続きを読む（!hasMore で止まる）。
   const sentinelRef = useInfiniteSentinel(
     loadMore,
-    hasMore && !loading,
+    filter !== "shared" && hasMore && !loading,
     loadingMore ? undefined : threads.length,
   );
   const router = useRouter();
@@ -204,10 +203,7 @@ function SidebarChatHistoryInner({
   // クエリまで見る（同一文書に複数会話がある 1:N で、全行が同時 active になるのを防ぐ）。
   const searchParams = useSearchParams();
   const activeThreadId = searchParams.get("thread");
-  const [storedFilter, setFilter] = useLocalStorage<HistoryFilter>(FILTER_KEY, "all");
-  const filter: HistoryFilter = FILTER_OPTIONS.some((o) => o.value === storedFilter)
-    ? storedFilter
-    : "all";
+  const currentId = activeThreadIdOf(pathname, activeThreadId);
   const [shareTarget, setShareTarget] = React.useState<Thread | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<Thread | null>(null);
 
@@ -233,7 +229,8 @@ function SidebarChatHistoryInner({
   const activityOf = useThreadActivity(viewing, allRows);
   useRevealActiveThread({
     containerRef: scrollRef,
-    activeId: activeThreadIdOf(pathname, activeThreadId),
+    // 共有された会話を見ている間は、自分の履歴の中を探さない（読み足しも起こさない）。
+    activeId: filter === "shared" ? null : currentId,
     threads,
     loading,
     loadingMore,
@@ -300,17 +297,11 @@ function SidebarChatHistoryInner({
   );
 
   let body: React.ReactNode;
-  if (loading) {
+  if (filter === "shared") {
+    body = <SharedThreads activeId={currentId} onNavigate={onNavigate} />;
+  } else if (loading) {
     // 取得前はスケルトン（空状態のちらつきを防ぐ）。
-    body = (
-      <div className="flex flex-col gap-1.5 pt-1.5">
-        {[68, 52, 60, 44, 56].map((w, i) => (
-          <div key={i} className="flex h-8 items-center px-2.5 max-md:h-12 max-md:px-3">
-            <div className="h-3.5 rounded bg-sidebar-foreground/10" style={{ width: `${w}%` }} />
-          </div>
-        ))}
-      </div>
-    );
+    body = <HistorySkeleton />;
   } else if (groups.length === 0 && pinnedShown.length === 0 && !hasMore) {
     body = (
       <div className="flex flex-col items-center gap-2 px-3 py-7 text-center">
@@ -358,7 +349,7 @@ function SidebarChatHistoryInner({
         !outerScrollRef && "scrollbar-subtle min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
       )}
     >
-      <div className="flex items-center justify-between gap-2 px-2.5 pt-2 max-md:px-3 max-md:pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 pt-2 max-md:px-3 max-md:pt-3">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-sidebar-foreground/45 max-md:text-xs">
           履歴
         </h2>
@@ -368,11 +359,12 @@ function SidebarChatHistoryInner({
           options={FILTER_OPTIONS}
           value={filter}
           onValueChange={(v) => setFilter(v as HistoryFilter)}
-          className="border-sidebar-border bg-sidebar-accent/40"
+          // 4 つ並ぶので、いちばん狭い幅（240px）でも収まるように左右の余白を詰める。
+          className="border-sidebar-border bg-sidebar-accent/40 pointer-fine:[&_button]:px-1.5"
         />
       </div>
       {body}
-      {!loading && hasMore ? (
+      {filter !== "shared" && !loading && hasMore ? (
         <div ref={sentinelRef} className="flex h-8 items-center justify-center" aria-hidden>
           {loadingMore ? (
             <Loader2 className="size-3.5 animate-spin text-sidebar-foreground/40" />

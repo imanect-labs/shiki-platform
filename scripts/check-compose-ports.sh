@@ -28,7 +28,7 @@ command -v docker >/dev/null 2>&1 || {
 
 # .env はリポジトリに含めない（.gitignore: *.env）ため、CI では未配置。
 # compose 定義側の既定値だけで解決させ、開発者ごとの .env に判定を左右させない。
-CONFIG_JSON=$(docker compose --env-file /dev/null -f deploy/compose/docker-compose.yml --profile observability config --format json) || {
+CONFIG_JSON=$(docker compose --env-file /dev/null -f deploy/compose/docker-compose.yml --profile observability --profile image-search config --format json) || {
   echo "check-compose-ports: docker compose config に失敗しました。" >&2
   exit 2
 }

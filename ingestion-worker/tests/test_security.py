@@ -87,7 +87,7 @@ def _fail_download(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """拒否されるべき URL で _download が呼ばれたら記録する（呼ばれないことを確かめる）。"""
     called: list[str] = []
 
-    async def fake_download(url: str) -> bytes:
+    async def fake_download(url: str, *, limit: int) -> bytes:
         called.append(url)
         return b"leaked"
 

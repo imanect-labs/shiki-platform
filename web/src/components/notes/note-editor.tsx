@@ -28,6 +28,7 @@ import { AiDeletionMark, AiSuggestionMark, countSuggestions } from "./ai-suggest
 import { ShikiEmbed } from "./embed/shiki-embed-node";
 import { LivePreview } from "./live-preview";
 import { MarkdownClipboard } from "./markdown-clipboard";
+import { NoteHeading } from "./note-heading";
 import { createSlashCommand, type SlashItem } from "./slash-command";
 import {
   NOTE_BODY_A11Y_ATTRIBUTES,
@@ -85,8 +86,10 @@ export function NoteEditor({
         link: false,
         // コードブロックは ```ui（Yui）を図として描く版に差し替える（保存形式は同じ codeBlock）。
         codeBlock: false,
+        heading: false,
       }),
       YuiCodeBlock,
+      NoteHeading,
       Link.configure({
         openOnClick: false,
         autolink: true,
