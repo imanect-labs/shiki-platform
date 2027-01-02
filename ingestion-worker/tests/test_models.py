@@ -93,7 +93,7 @@ def test_online_docling_models_are_requested_at_the_locked_commit(monkeypatch, t
     # 取得先を、そのまま Docling に渡す。
     from docling.datamodel.base_models import InputFormat
 
-    options = parse._build_converter().format_to_options[InputFormat.PDF].pipeline_options
+    options = parse._build_pdf_converter().format_to_options[InputFormat.PDF].pipeline_options
     assert str(options.artifacts_path) == str(root)
 
 
@@ -113,15 +113,15 @@ def test_missing_models_are_all_named(lock, tmp_path):
     models.require_local_models(tmp_path, EMBED, RERANK)
 
 
-def _fake_hub(monkeypatch, root, *, interrupt: bool = False):
+def _fake_hub(monkeypatch, files: dict[str, bytes], *, interrupt: bool = False):
     class Api:
         def model_info(self, repo_id, revision):
-            assert revision == "v1"
-            return type("Info", (), {"sha": "b" * 40})
+            return type("Info", (), {"sha": revision[-1] * 40})
 
     def download(*, repo_id, revision, local_dir, allow_patterns=None):
-        assert revision == "b" * 40
-        _place(root, repo_id)
+        for name, body in files.items():
+            (local_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (local_dir / name).write_bytes(body)
         if interrupt:
             raise ConnectionError("途中で切れた")
 
@@ -142,13 +142,15 @@ def test_replaced_model_must_be_complete(lock, tmp_path, monkeypatch):
     (tmp_path / "other--embed").mkdir()
     with pytest.raises(ModelsMissingError, match="other/embed"):
         check()
-    _fake_hub(monkeypatch, tmp_path, interrupt=True)
+    _fake_hub(monkeypatch, {"sub/model.bin": b"w"}, interrupt=True)
     with pytest.raises(ConnectionError):
         models.fetch_replacement(tmp_path, "other/embed", "v1")
     with pytest.raises(ModelsMissingError, match="other/embed"):
         check()
+    # 運んだ先の verify でも、途中で止まったものと分かる。
+    assert models.main(["verify", "--dir", str(tmp_path)]) == 1
 
-    _fake_hub(monkeypatch, tmp_path)
+    _fake_hub(monkeypatch, {"sub/model.bin": b"w"})
     command = ["fetch", "--dir", str(tmp_path), "--model", "other/embed@v1"]
     assert models.main(command) == 0
     check()
@@ -160,8 +162,18 @@ def test_replaced_model_must_be_complete(lock, tmp_path, monkeypatch):
     assert models.main(["verify", "--dir", str(tmp_path)]) == 1
 
 
-@pytest.mark.parametrize("value", ["other/embed", "embed@v1", "other/embed@"])
-def test_replacement_needs_a_name_and_a_revision(lock, tmp_path, value):
+def test_refetching_another_revision_leaves_no_old_files(lock, tmp_path, monkeypatch):
+    _fake_hub(monkeypatch, {"model-1-of-2.bin": b"a", "model-2-of-2.bin": b"b"})
+    models.fetch_replacement(tmp_path, "other/embed", "v1")
+    _fake_hub(monkeypatch, {"model.bin": b"c"})
+    models.fetch_replacement(tmp_path, "other/embed", "v2")
+    names = sorted(p.name for p in (tmp_path / "other--embed").iterdir())
+    assert names == ["model.bin", models.MANIFEST]
+    assert [p.name for p in tmp_path.iterdir()] == ["other--embed"]
+
+
+@pytest.mark.parametrize("value", ["other/embed", "embed@v1", "other/embed@", f"{EMBED}@v1"])
+def test_replacement_needs_an_unlocked_name_and_a_revision(lock, tmp_path, value):
     _place(tmp_path, EMBED)
     _place(tmp_path, RERANK)
     with pytest.raises(SystemExit):
@@ -238,5 +250,5 @@ def test_model_source_is_local_or_pinned(lock, local_settings, monkeypatch):
 def test_converter_reads_docling_models_from_the_same_place(local_settings):
     from docling.datamodel.base_models import InputFormat
 
-    options = parse._build_converter().format_to_options[InputFormat.PDF].pipeline_options
+    options = parse._build_pdf_converter().format_to_options[InputFormat.PDF].pipeline_options
     assert str(options.artifacts_path) == str(local_settings)

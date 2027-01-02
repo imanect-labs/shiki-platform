@@ -12,8 +12,8 @@
     python -m ingestion_worker.models list                   # 一覧を JSON で出す
 
 `EMBED_MODEL` / `RERANK_MODEL` を一覧に無いモデルへ差し替えるときは、
-`fetch --model <組織>/<名前>@<版>` で同じ置き場に足す。ファイルの一覧（`shiki-model.json`）を
-**最後に**書くので、途中で止まった配布は起動時に見つかる。
+`fetch --model <組織>/<名前>@<版>` で同じ置き場に足す。揃ってからファイルの一覧
+（`shiki-model.json`）と一緒に置くので、途中で止まった配布は起動時に見つかる。
 
 置き場の中の名前は `<組織>--<名前>`。Docling の `artifacts_path` が
 期待する形と同じにして、全モデルを 1 か所に置く。
@@ -145,25 +145,28 @@ def fetch(models_dir: str | Path) -> None:
 
 
 def fetch_replacement(models_dir: str | Path, repo_id: str, revision: str) -> None:
-    """一覧に無いモデルを取得し、ファイルの一覧を最後に書く。"""
+    """一覧に無いモデルを取得し、ファイルの一覧を付けて置き場に入れる。
+
+    別の場所に取ってから入れ替える。前の版に上書きすると、新しい版で無くなったファイルが混ざる。
+    """
     from huggingface_hub import HfApi, snapshot_download
 
     target = local_path(models_dir, repo_id)
-    # 前の一覧が残ったまま中身だけ入れ替わると、途中の状態を揃っていると見なす。
-    (target / MANIFEST).unlink(missing_ok=True)
+    work = target.with_name(f".fetching-{target.name}")
+    shutil.rmtree(work, ignore_errors=True)
     commit = HfApi().model_info(repo_id, revision=revision).sha
     print(f"取得: {repo_id}@{commit}", file=sys.stderr)
-    snapshot_download(repo_id=repo_id, revision=commit, local_dir=target)
-    shutil.rmtree(target / ".cache", ignore_errors=True)
+    snapshot_download(repo_id=repo_id, revision=commit, local_dir=work)
+    shutil.rmtree(work / ".cache", ignore_errors=True)
     files = tuple(
-        ModelFile(path=str(p.relative_to(target)), size=p.stat().st_size, sha256=_sha256(p))
-        for p in sorted(target.rglob("*"))
+        ModelFile(path=str(p.relative_to(work)), size=p.stat().st_size, sha256=_sha256(p))
+        for p in sorted(work.rglob("*"))
         if p.is_file()
     )
     model = LockedModel("replacement", repo_id, commit, "", files)
-    partial = target / f"{MANIFEST}.partial"
-    partial.write_text(json.dumps(asdict(model), indent=2), encoding="utf-8")
-    partial.replace(target / MANIFEST)
+    (work / MANIFEST).write_text(json.dumps(asdict(model), indent=2), encoding="utf-8")
+    shutil.rmtree(target, ignore_errors=True)
+    work.replace(target)
 
 
 def docling_artifacts() -> Path:
@@ -197,14 +200,17 @@ def _download(models_dir: str | Path, model: LockedModel) -> None:
 
 
 def verify(models_dir: str | Path) -> None:
-    """置き場の全モデル（差し替えたものも）をハッシュまで確かめる。"""
-    replaced = [
-        m
-        for p in sorted(Path(models_dir).glob(f"*/{MANIFEST}"))
-        if (m := _manifest(models_dir, p.parent.name.replace("--", "/", 1)))
-    ]
-    checked = [*locked_models(), *replaced]
-    found = [p for m in checked for p in problems(models_dir, m, full=True)]
+    """置き場の全モデル（差し替えたものも）をハッシュまで確かめる。取得の途中のものも挙げる。"""
+    found = [p for m in locked_models() for p in problems(models_dir, m, full=True)]
+    locked = {local_path(models_dir, m.repo_id).name for m in locked_models()}
+    for path in sorted(Path(models_dir).glob("*--*")):
+        if not path.is_dir() or path.name in locked:
+            continue
+        model = _manifest(models_dir, path.name.replace("--", "/", 1))
+        if model is None:
+            found.append(f"{path.name}: {MANIFEST} がありません（取得が途中で止まっています）")
+        else:
+            found += problems(models_dir, model, full=True)
     if found:
         raise ModelsMissingError("モデルの検証に失敗しました:\n  " + "\n  ".join(found))
 
@@ -230,12 +236,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         if args.command == "fetch":
-            fetch(args.dir)
+            repo_id, _, revision = (args.model or "").partition("@")
+            if args.model and not (revision and repo_id.count("/") == 1):
+                parser.error("--model は <組織>/<名前>@<版> の形で指定してください")
+            if locked_revision(repo_id):
+                parser.error(f"{repo_id} は一覧で版を固定しています（--model では変えられません）")
+            # 前の取得が途中で止まっていても、やり直せるように先に取る。
             if args.model:
-                repo_id, sep, revision = args.model.partition("@")
-                if not (sep and revision and repo_id.count("/") == 1):
-                    parser.error("--model は <組織>/<名前>@<版> の形で指定してください")
                 fetch_replacement(args.dir, repo_id, revision)
+            fetch(args.dir)
         else:
             verify(args.dir)
     except ModelsMissingError as e:
