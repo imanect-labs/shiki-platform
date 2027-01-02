@@ -1531,7 +1531,7 @@ bash .claude/skills/pr/scripts/dev-up.sh
   - Playwright は pw.sh から流す。pw.sh は stack.lock と cargo.lock を取り、流す前にメモリを確かめる。
   - pnpm の lint・tsc・gen:api も、cargo のロック（`~/.local/state/shiki-campaign/cargo.lock`）を取って流す。cargo のビルドの横で tsc を流したことが、メモリを使い切った原因だった。
   - 長く動く子にロックの fd を渡さない（`flock -o` を使うか、fd を閉じて起動する）。ロックの fd を受け継いだまま起動し直した next dev が、全員の cargo と Playwright を 2 回止めた（§10 の R1〜R4 の記録と同じ件）。
-- PR の CI の品質ゲート（quality ジョブ）は、手元でも同じ台本 10 本を流してから push する: `check-file-size.sh`・`check-migration-versions.sh`・`check-shard-safety.sh`・`check-chokepoints.sh`・`check-tenant-sql.py`・`check-it-env.sh`・`check-compose-ports.sh`・`python3 -m unittest discover -s scripts -p test_*.py`・`ci-select.py check`・`cargo machete crates`。R5 の後は check-tenant-sql.py を流しておらず、PR の CI で初めて落ちた（BUG-310）。
+- PR の CI の品質ゲート（quality ジョブ）は、手元でも同じ台本 11 本を流してから push する: `check-file-size.sh`・`check-migration-versions.sh`・`check-shard-safety.sh`・`check-chokepoints.sh`・`check-tenant-sql.py`・`check-it-env.sh`・`check-fga-model.sh`・`check-compose-ports.sh`・`python3 -m unittest discover -s scripts -p test_*.py`・`ci-select.py check`・`cargo machete crates`。R5 の後は check-tenant-sql.py を流しておらず、PR の CI で初めて落ちた（BUG-310）。
 - 先に別の作業ツリーで main の取り込みを解くときは、マージの途中で `git checkout -b` しない（マージの状態が落ちて、main を親に持たないコミットになる・2026-11-14 に 1 回起きた。push の前に気づき、`git commit-tree <解いた木> -p <ブランチ> -p <main>` で親を付け直した）。枝は `git worktree add -b` で先に切ってからマージする。
 - `scripts/verify-main.sh` に `--rag` を足した（d3df9f29）。社内文書の検索（qdrant と取り込みの worker）も立て、`*-rag.spec.ts` などが飛ばされずに走る。worker のイメージは初回にビルドし（30 分以上かかることがある）、常駐で 2GB 前後を使う。
 - `--rag` の構成（native のサーバーと compose の取り込みの worker）の罠（R5・2026-11-14）:
