@@ -121,11 +121,9 @@ impl StorageService {
                 if tried >= MAX_ROWS_PER_CYCLE {
                     break;
                 }
-                let Some(deferred) = self.sweep_row(&row, &mut report).await? else {
-                    continue;
-                };
+                // 選んだ後にほかが押さえて空振りした行も数える（押さえられた行が続いても 1 回の作業量を超えない）。
                 tried += 1;
-                if deferred {
+                if self.sweep_row(&row, &mut report).await? {
                     skip.defer(row);
                 }
             }
@@ -133,7 +131,8 @@ impl StorageService {
         Ok(report)
     }
 
-    /// 片付ける候補を古い順に選ぶ（ロックは取らない）。
+    /// 片付ける候補を古い順に選ぶ。行のロックはこの中だけで持ち、返す前に外す（撤去中のテナントやほかのレプリカが
+    /// 押さえている行を飛ばすために取る）。
     ///
     /// 消せない組織の `object` は外す。選ぶと 1 回の上限を使い切り、ほかの組織の片付けが止まる。hold のある組織は
     /// 表から、GC などで組織のロックを取れなかった組織は `skip` から分かる。ここを通った後に取られた hold は、
@@ -150,7 +149,7 @@ impl StorageService {
                    WHERE h.tenant_id = p.tenant_id AND h.org = p.org AND h.expires_at > now()) \
                  OR EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS d(tenant_id, org) \
                    WHERE d.tenant_id = p.tenant_id AND d.org = p.org))) \
-             ORDER BY p.created_at LIMIT $4",
+             ORDER BY p.created_at LIMIT $4 FOR UPDATE OF p SKIP LOCKED",
         )
         .bind(&skip.ids)
         .bind(&skip.tenants)
@@ -162,12 +161,13 @@ impl StorageService {
         Ok(rows)
     }
 
-    /// 候補の 1 行を押さえて片付ける。ほかのレプリカが処理中か、もう片付いていれば `None`、消せずに残したかを `Some` で返す。
+    /// 候補の 1 行を押さえて片付ける。ほかのレプリカが処理中か、もう片付いていれば何もしない。
+    /// 組織のロックか hold のために消せず、行を残したときだけ `true` を返す。
     async fn sweep_row(
         &self,
         candidate: &Candidate,
         report: &mut PurgeSweep,
-    ) -> Result<Option<bool>, StorageError> {
+    ) -> Result<bool, StorageError> {
         let mut tx = begin_cross_tenant_tx(&self.db, PURPOSE).await?;
         let row: Option<PurgeRow> = sqlx::query_as(
             "SELECT tenant_id, id, org, kind, node_id, node_kind, sha256, object_key \
@@ -181,7 +181,7 @@ impl StorageService {
         .await?;
         let Some(row) = row else {
             tx.rollback().await?;
-            return Ok(None);
+            return Ok(false);
         };
 
         // 片付けは savepoint の中で行う。DB の誤りで Tx が壊れても、失敗を同じ Tx に書ける。
@@ -233,7 +233,7 @@ impl StorageService {
             }
         }
         tx.commit().await?;
-        Ok(Some(deferred))
+        Ok(deferred)
     }
 
     /// 1 行を片付ける（`conn` は掃除の Tx の savepoint）。

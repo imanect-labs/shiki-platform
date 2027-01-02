@@ -534,6 +534,7 @@ async fn bodies_seen_under_a_hold_never_disappear() {
 #[tokio::test]
 async fn held_rows_do_not_starve_other_orgs() {
     let Some(env) = setup().await else { return };
+    fill_held_org(&env).await;
     env.archive
         .hold_backup(env.ctx.tenant(), "held-org", Uuid::new_v4(), TTL)
         .await
@@ -546,6 +547,7 @@ async fn held_rows_do_not_starve_other_orgs() {
 #[tokio::test]
 async fn locked_org_rows_do_not_starve_other_orgs() {
     let Some(env) = setup().await else { return };
+    fill_held_org(&env).await;
     let mut tx = env.pool.begin().await.unwrap();
     lock_org(&mut tx, env.ctx.tenant_id(), "held-org").await;
     assert_eq!(
@@ -566,8 +568,24 @@ async fn lock_org(conn: &mut sqlx::PgConnection, tenant: &str, org: &str) {
         .unwrap();
 }
 
-/// `held-org` の行を先に並べ、自分の組織の本体が 1 回の掃除で消えることを見る。
-async fn other_org_progresses(env: &Env) -> usize {
+/// ほかのトランザクション（テナントの撤去など）が押さえている行が並んでいても、同じ。
+#[tokio::test]
+async fn rows_locked_by_others_do_not_starve_other_orgs() {
+    let Some(env) = setup().await else { return };
+    fill_held_org(&env).await;
+    let mut tx = env.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM storage_purge_pending WHERE tenant_id = $1 AND org = 'held-org'")
+        .bind(env.ctx.tenant_id())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(other_org_progresses(&env).await, 0);
+    tx.rollback().await.unwrap();
+    env.finish().await;
+}
+
+/// `held-org` の行を、掃除の 1 回の上限より多く、いちばん古い時刻で並べる。
+async fn fill_held_org(env: &Env) {
     sqlx::query(
         "INSERT INTO storage_purge_pending (tenant_id, org, kind, sha256, object_key, created_at) \
          SELECT $1, 'held-org', 'object', s, $1 || '/held-org/' || s, '2000-01-01' \
@@ -578,6 +596,10 @@ async fn other_org_progresses(env: &Env) -> usize {
     .execute(&env.pool)
     .await
     .unwrap();
+}
+
+/// `held-org` の行の後ろに並んだ、自分の組織の本体が 1 回の掃除で消えることを見る。
+async fn other_org_progresses(env: &Env) -> usize {
     let key = env.orphan(env.ctx.org(), "2000-01-02").await;
 
     let report = env.service.sweep_purge_pending().await.unwrap();
