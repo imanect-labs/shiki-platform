@@ -1,0 +1,42 @@
+[
+  {
+    "name": "自由なデザインの印がある",
+    "html": "<section class=\"layout-free\"><p>x</p></section>",
+    "free": true
+  },
+  {
+    "name": "公式テンプレートの形（印は無いが絶対配置）",
+    "html": "<div style=\"position:absolute;left:0;top:0;width:10px;height:10px\"></div><p style=\"color:#111111; position: absolute; left:1px\">x</p>",
+    "free": true
+  },
+  {
+    "name": "テーマのスライド",
+    "html": "<section class=\"layout-content\"><h2>見出し</h2></section>",
+    "free": false
+  },
+  {
+    "name": "テーマのスライドの中で 1 つだけ動かした要素",
+    "html": "<section class=\"layout-content\"><h2>見出し</h2><p style=\"position:absolute;left:10px;top:10px\">x</p></section>",
+    "free": false
+  },
+  {
+    "name": "印も配置も無い今までのスライド",
+    "html": "<h1>題</h1><p>本文</p>",
+    "free": false
+  },
+  {
+    "name": "色だけを style に書いたスライド",
+    "html": "<p style=\"color:#ff0000\">本文</p>",
+    "free": false
+  },
+  {
+    "name": "本文に書いた position:absolute は読まない",
+    "html": "<p>style=\"position:absolute\" と書く</p>",
+    "free": false
+  },
+  {
+    "name": "空",
+    "html": "",
+    "free": false
+  }
+]

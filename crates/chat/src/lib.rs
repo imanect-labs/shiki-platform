@@ -59,7 +59,9 @@ pub mod skill_draft_tool;
 pub(crate) mod skill_search_tool;
 pub(crate) mod skill_tool;
 pub mod slide_code;
+pub mod slide_draft_tool;
 pub mod slide_gantt;
+pub mod slide_layout;
 pub mod slide_pre;
 pub mod slide_table_num;
 pub mod slide_templates;
@@ -100,7 +102,8 @@ pub use skill_catalog::{
     SkillCatalogSource,
 };
 pub use skill_draft_tool::SaveSkillTool;
-pub use slide_tool::{SaveSlideTool, SlideEditTool, SlideReadTool};
+pub use slide_draft_tool::SaveSlideTool;
+pub use slide_tool::{SlideEditTool, SlideReadTool};
 pub use store::{
     BranchTarget, ChatStore, ClaimedRun, CurrentRun, MessageFeedback, PostResult, RunContext,
     ThreadOrigin, YuiActionRequest, YuiAppDraft, CHAT_GENERATION_QUEUE, FEEDBACK_CATEGORIES,

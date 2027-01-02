@@ -38,7 +38,7 @@ import {
   setDeckThemeStep,
   setSlideBackgroundStep,
 } from "@/lib/slides/deck-steps";
-import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
+import { isFreeDesign, safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { layoutOf } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
@@ -180,6 +180,8 @@ export function SlideWorkspace({
     : selected
       ? ((chosen?.slide === selected.id ? chosen.layout : null) ?? layoutOf(selected.html))
       : null;
+
+  const freeCount = React.useMemo(() => slides.filter((s) => isFreeDesign(s.html)).length, [slides]);
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
@@ -382,6 +384,8 @@ export function SlideWorkspace({
               dismiss={canvasDismiss}
               controller={controllerRef}
               theme={theme}
+              freeCount={freeCount}
+              slideCount={slides.length}
               onThemeChange={(id) => deckHistory.record(setDeckThemeStep(doc, id))}
               chrome={chrome}
               onChromeChange={(patch) => {

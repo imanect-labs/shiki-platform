@@ -242,11 +242,15 @@ pub(crate) async fn emit_tool_events(
         .await?;
     }
     for draft in &outcome.slide_drafts {
+        let mut payload = serde_json::json!({ "name": draft.name, "content": draft.content });
+        if let Some(changed) = &draft.changed {
+            payload["changed"] = serde_json::json!(changed);
+        }
+        if !draft.issues.is_empty() {
+            payload["issues"] = serde_json::json!(draft.issues);
+        }
         sink.emit(AgentEvent::SlideDraft {
-            draft: with_parent(
-                serde_json::json!({ "name": draft.name, "content": draft.content }),
-                draft.parent_id.as_deref(),
-            ),
+            draft: with_parent(payload, draft.parent_id.as_deref()),
         })
         .await?;
     }

@@ -5503,6 +5503,7 @@ dependencies = [
  "shiki-rag",
  "shiki-sandbox-client",
  "shiki-storage",
+ "shiki-store-catalog",
  "shiki-tabular",
  "shiki-testenv",
  "shiki-websearch",

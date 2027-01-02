@@ -5,10 +5,9 @@
 //! ドキュメントへ適用されて人間の並行編集と収束する（排他なし）。HTML 入力は
 //! collab 側適用時に必ずサニタイズされる（PIT-40 第1層）。
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
-use agent_core::{SlideDraft, Tool, ToolError, ToolName, ToolOutcome};
+use agent_core::{Tool, ToolError, ToolName, ToolOutcome};
 use authz::AuthContext;
 use collab::CollabHub;
 use serde::Deserialize;
@@ -16,17 +15,21 @@ use storage::StorageService;
 use uuid::Uuid;
 
 use crate::slide_code::{code_problems, new_code_problems, reject_code_lines};
+use crate::slide_draft_tool::DraftShelf;
 use crate::slide_gantt::{
     gantt_marks, gantt_problems, new_gantt_mark_problems, new_gantt_problems,
 };
+use crate::slide_layout::{self, design_of, Design, Problem};
 use crate::slide_pre::{new_pre_problems, pre_problems_of, reject_pre_problems};
 use crate::slide_table_num::{new_table_num_problems, reject_table_num, table_num_problems_of};
-use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
+use crate::slide_templates::{edit_guidance, theme_background, theme_guidance, unknown_classes};
 use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
 /// AI の HTML に語彙に無いクラスがあれば差し戻す。語彙に無いクラスには描画の CSS が当たらず、
 /// 作った部品（例 `div.funnel`）が素の文字の縦並びに崩れて、下端からもはみ出す（モデルに組み直させる）。
-fn reject_unknown_classes<'a>(htmls: impl IntoIterator<Item = &'a str>) -> Result<(), ToolError> {
+pub(crate) fn reject_unknown_classes<'a>(
+    htmls: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ToolError> {
     let mut unknown: Vec<String> = Vec::new();
     for class in htmls.into_iter().flat_map(unknown_classes) {
         if !unknown.contains(&class) {
@@ -73,7 +76,7 @@ fn op_html(op: &collab::slide::SlideEditOp) -> Option<&str> {
 
 /// 工程表の目盛りの時期の列の長さが混ざっていれば差し戻す。列の幅は同じなので、表す期間の違う列が混ざると
 /// 棒の長さで期間を比べられない。
-fn reject_gantt_scales(problems: &[String]) -> Result<(), ToolError> {
+pub(crate) fn reject_gantt_scales(problems: &[String]) -> Result<(), ToolError> {
     const MAX_SHOWN: usize = 3;
     const MAX_CHARS: usize = 80;
     if problems.is_empty() {
@@ -99,7 +102,7 @@ fn reject_gantt_scales(problems: &[String]) -> Result<(), ToolError> {
 
 /// 工程表の期限の印が、字の月と違う時期の列に乗っていれば差し戻す。菱形は置いた列の終わりに描くので、
 /// 期限の月の後ろの列に置くと、図が字より 1 列あとの時期を指す。直す列が分かれば from-N を添える。
-fn reject_gantt_marks(problems: &[String]) -> Result<(), ToolError> {
+pub(crate) fn reject_gantt_marks(problems: &[String]) -> Result<(), ToolError> {
     const MAX_SHOWN: usize = 3;
     const MAX_CHARS: usize = 80;
     if problems.is_empty() {
@@ -140,22 +143,87 @@ fn denied_outcome(err: &collab::CollabError) -> ToolOutcome {
     ToolOutcome::error(msg)
 }
 
-/// スライドの現在内容（正規化 JSON）を読むツール（編集前の把握に使う）。
+/// スライドの現在内容を読むツール（編集前の把握に使う）。ドライブのスライドと、この会話の未保存の下書きを読む。
 pub struct SlideReadTool {
-    collab: Arc<CollabHub>,
-    storage: Arc<StorageService>,
+    /// ドライブのスライドを読む口（配線の無い構成では下書きだけを読む）。
+    files: Option<(Arc<CollabHub>, Arc<StorageService>)>,
+    drafts: Arc<DraftShelf>,
 }
 
 impl SlideReadTool {
-    pub fn new(collab: Arc<CollabHub>, storage: Arc<StorageService>) -> Self {
-        SlideReadTool { collab, storage }
+    pub fn new(
+        files: Option<(Arc<CollabHub>, Arc<StorageService>)>,
+        drafts: Arc<DraftShelf>,
+    ) -> Self {
+        SlideReadTool { files, drafts }
     }
 }
 
 #[derive(Debug, Deserialize)]
 struct ReadInput {
     /// 対象スライド（.slide ファイル）の ID。
-    node_id: Uuid,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    /// この会話の下書きの名前。
+    #[serde(default)]
+    draft_name: Option<String>,
+    /// 読む枚の番号（1 始まり・省略で全部）。
+    #[serde(default)]
+    slides: Vec<usize>,
+    /// テーマの書き方を添える（自由なデザインのスライドをテーマで作り直すとき）。
+    #[serde(default)]
+    theme_guide: bool,
+}
+
+/// 読んだスライドをモデルに渡す文にする。テーマのスライドが入っていれば、直すのに要る語彙を添える。
+fn render_deck(name: &str, json: &str, only: &[usize], theme_guide: bool) -> ToolOutcome {
+    let mut deck: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let count = deck["slides"].as_array().map_or(0, Vec::len);
+    if let Some(bad) = only.iter().find(|n| **n == 0 || **n > count) {
+        return ToolOutcome::error(format!("{bad} 枚目はありません（全 {count} 枚）。"));
+    }
+    let mut themed = false;
+    let mut picked = Vec::new();
+    for (i, slide) in deck["slides"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if !only.is_empty() && !only.contains(&(i + 1)) {
+            continue;
+        }
+        themed |= design_of(slide["html"].as_str().unwrap_or_default()) == Design::Theme;
+        if let Some(slide) = slide.as_object_mut() {
+            slide.insert("number".into(), (i + 1).into());
+        }
+        picked.push(slide.take());
+    }
+    let partial = picked.len() < count;
+    deck["slides"] = picked.into();
+    let json = serde_json::to_string_pretty(&deck).unwrap_or_default();
+    let part = if partial {
+        format!("（全 {count} 枚のうち {} 枚）", only.len())
+    } else {
+        String::new()
+    };
+    let how = match (themed, theme_guide) {
+        (true, _) => {
+            "\n\nテーマで作られたスライドがある。そのスライドは style を書かず、次の語彙で直す。\n"
+        }
+        (false, true) => "\n\n",
+        (false, false) => {
+            "\n\nどのスライドも自由なデザイン（位置と見た目を style に書く）。同じ書き方のまま直す。"
+        }
+    };
+    let guide = if themed || theme_guide {
+        theme_guidance()
+    } else {
+        ""
+    };
+    ToolOutcome::ok(format!(
+        "# スライド「{name}」の現在の内容{part}（正規化 JSON）\n\n```json\n{json}\n```{how}{guide}"
+    ))
 }
 
 #[async_trait::async_trait]
@@ -164,17 +232,20 @@ impl Tool for SlideReadTool {
         ToolName::SlideRead.as_str()
     }
     fn description(&self) -> &'static str {
-        "スライド（.slide ファイル）の現在の内容を正規化 JSON で読み取る（各スライドの\
-         id・本文 HTML・スピーカーノート・メタデータ）。slide.edit で編集する前に、\
-         スライド構成と id を把握するために使う。"
+        "スライドの現在の内容を正規化 JSON で読み取る（各スライドの番号・id・本文 HTML・\
+         スピーカーノート・地の色・メタデータ）。ドライブの .slide ファイルは node_id で、この会話の\
+         未保存の下書きは draft_name で読む。枚数が多いときは slides に番号を渡して要る枚だけを読む。\
+         slide.edit や save_slide で直す前に使う。テーマで作られたスライドには、直すのに要る語彙も返る。"
     }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "node_id": { "type": "string", "format": "uuid", "description": "スライドのノード ID" }
-            },
-            "required": ["node_id"]
+                "node_id": { "type": "string", "format": "uuid", "description": "スライドのノード ID（ドライブのファイル）" },
+                "draft_name": { "type": "string", "description": "この会話の下書きスライドの名前（node_id の代わり）" },
+                "slides": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "読むスライドの番号（1 始まり・省略で全部）" },
+                "theme_guide": { "type": "boolean", "description": "true なら、テーマの書き方を添える（自由なデザインのスライドをテーマで作り直すとき）" }
+            }
         })
     }
 
@@ -186,34 +257,210 @@ impl Tool for SlideReadTool {
     ) -> Result<ToolOutcome, ToolError> {
         let input: ReadInput = serde_json::from_value(input)
             .map_err(|e| ToolError::Invalid(format!("入力が不正です: {e}")))?;
-        let node = match self
-            .storage
-            .get_metadata(ctx, input.node_id, trace_id)
-            .await
-        {
+        if let Some(name) = input.draft_name.as_deref() {
+            return Ok(match self.drafts.get(name) {
+                Some(doc) => render_deck(name, &doc.to_json(), &input.slides, input.theme_guide),
+                None => ToolOutcome::error(format!("この会話に下書き「{name}」はありません。")),
+            });
+        }
+        let Some(node_id) = input.node_id else {
+            return Err(ToolError::Invalid(
+                "node_id か draft_name を指定してください".into(),
+            ));
+        };
+        let not_found =
+            || denied_outcome(&collab::CollabError::NotFound(format!("slide {node_id}")));
+        let Some((collab, storage)) = &self.files else {
+            return Ok(not_found());
+        };
+        let node = match storage.get_metadata(ctx, node_id, trace_id).await {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
-        match self.collab.read_slide_json(ctx, &node).await {
-            Ok(json) => Ok(ToolOutcome::ok(format!(
-                "# スライド「{}」の現在の内容（正規化 JSON）\n\n```json\n{json}```",
-                node.name
-            ))),
+        match collab.read_slide_json(ctx, &node).await {
+            Ok(json) => Ok(render_deck(
+                &node.name,
+                &json,
+                &input.slides,
+                input.theme_guide,
+            )),
             Err(e) => Ok(denied_outcome(&e)),
         }
     }
+}
+
+/// 崩れを理由にした差し戻しの上限（同じ対象につき）。超えたら受け取り、残りを利用者に伝えさせる。
+pub(crate) const MAX_LAYOUT_RETURNS: u8 = 2;
+
+/// 崩れの差し戻しの文。
+pub(crate) fn layout_rejection(problems: &[(String, Problem)]) -> ToolError {
+    ToolError::Invalid(format!(
+        "スライドの崩れが {} 件見つかりました。**すべてまとめて直し**、同じ呼び出しをもう一度送ってください。\n{}\n直し方: {}。",
+        problems.len(),
+        slide_layout::describe(problems),
+        slide_layout::advices(problems)
+    ))
+}
+
+/// 直しきれずに残った崩れを、利用者への返事で伝えさせる文。
+pub(crate) fn layout_leftover(problems: &[(String, Problem)]) -> String {
+    format!(
+        "\n次の崩れが残っています。利用者への返事で、何枚目の何が崩れているかを必ず伝えてください。\n{}",
+        slide_layout::describe(problems)
+    )
+}
+
+/// 編集の前のデッキ。
+struct Before {
+    meta: serde_json::Value,
+    slides: Vec<serde_json::Value>,
+}
+
+impl Before {
+    fn parse(json: &str) -> Self {
+        let mut deck: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        Before {
+            meta: deck["meta"].take(),
+            slides: deck["slides"].as_array().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn html(slide: &serde_json::Value) -> &str {
+        slide["html"].as_str().unwrap_or_default()
+    }
+
+    /// 足す・差し替えるスライドの作り方が、デッキに無い作り方なら差し戻す（1 つのデッキで勝手に混ぜない）。
+    fn reject_mixed(&self, ops: &[collab::slide::SlideEditOp]) -> Result<(), ToolError> {
+        // 全部を作り直す編集では、前の作り方に合わせなくてよい。
+        let touched = ops
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    collab::slide::SlideEditOp::ReplaceSlide { .. }
+                        | collab::slide::SlideEditOp::RemoveSlide { .. }
+                )
+            })
+            .count();
+        if self.slides.is_empty() || touched >= self.slides.len() {
+            return Ok(());
+        }
+        let used: Vec<Design> = self
+            .slides
+            .iter()
+            .map(|s| design_of(Self::html(s)))
+            .collect();
+        for design in ops.iter().filter_map(op_html).map(design_of) {
+            if !used.contains(&design) {
+                return Err(ToolError::Invalid(mixed_design(design)));
+            }
+        }
+        Ok(())
+    }
+
+    /// 編集で新しくできる崩れ（自由なデザインのスライドだけ・編集の前からあった崩れは除く）。
+    fn new_layout_problems(&self, ops: &[collab::slide::SlideEditOp]) -> Vec<(String, Problem)> {
+        use collab::slide::SlideEditOp as Op;
+        let theme_bg = theme_background(self.meta["theme_id"].as_str());
+        let mut out = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            let Some(html) = op_html(op) else { continue };
+            let clean = collab::slide::sanitize_html(html);
+            if design_of(&clean) != Design::Free {
+                continue;
+            }
+            let (old, bg) = match op {
+                Op::ReplaceSlide { slide_id, .. } => {
+                    let old = self
+                        .slides
+                        .iter()
+                        .find(|s| s["id"].as_str() == Some(slide_id));
+                    let set = ops.iter().rev().find_map(|op| match op {
+                        Op::SetBackground { slide_id: id, bg } if id == slide_id => {
+                            bg["color"].as_str()
+                        }
+                        _ => None,
+                    });
+                    (old, set.or(old.and_then(|s| s["bg"]["color"].as_str())))
+                }
+                Op::AppendSlide { bg, .. } | Op::InsertSlideAfter { bg, .. } => {
+                    (None, bg.as_ref().and_then(|bg| bg["color"].as_str()))
+                }
+                _ => (None, None),
+            };
+            let mut found = slide_layout::check(&clean, bg, theme_bg).problems;
+            if let Some(old) = old.filter(|s| design_of(Self::html(s)) == Design::Free) {
+                let before =
+                    slide_layout::check(Self::html(old), old["bg"]["color"].as_str(), theme_bg);
+                found = slide_layout::new_only(found, &before.problems);
+            }
+            let label = format!("ops の {} 番目", i + 1);
+            out.extend(found.into_iter().map(|p| (label.clone(), p)));
+        }
+        out
+    }
+}
+
+/// デッキに無い作り方のスライドを混ぜようとしたときの文。
+pub(crate) fn mixed_design(new: Design) -> String {
+    let (deck, fix) = match new {
+        Design::Free => (
+            "テーマ",
+            "style を書かず、テーマのクラスで書いてください（書き方は slide.read で読むと返る）",
+        ),
+        Design::Theme => (
+            "自由なデザイン",
+            "最上位を <section class=\"layout-free\"> にし、ほかのスライドと同じ書き方で位置と見た目を style に書いてください",
+        ),
+    };
+    format!(
+        "このデッキは{deck}で作られています。作り方を混ぜずに、{fix}。作り方ごと変えるなら、全部のスライドを作り直してください。"
+    )
 }
 
 /// スライドを共同編集参加者として編集するツール。
 pub struct SlideEditTool {
     collab: Arc<CollabHub>,
     storage: Arc<StorageService>,
+    /// 崩れを理由に差し戻した回数（ファイルごと・この実行の中）。
+    returns: std::sync::Mutex<std::collections::HashMap<Uuid, u8>>,
 }
 
 impl SlideEditTool {
     pub fn new(collab: Arc<CollabHub>, storage: Arc<StorageService>) -> Self {
-        SlideEditTool { collab, storage }
+        SlideEditTool {
+            collab,
+            storage,
+            returns: std::sync::Mutex::default(),
+        }
     }
+}
+
+impl SlideEditTool {
+    /// 崩れを理由にまだ差し戻してよいか（よければ 1 回と数える）。
+    fn may_return(&self, node_id: Uuid) -> bool {
+        let Ok(mut returns) = self.returns.lock() else {
+            return false;
+        };
+        count_return(&mut returns, node_id)
+    }
+
+    /// 受け取ったら数え直す（次の編集の崩れは別に数える）。
+    fn settle(&self, node_id: Uuid) {
+        if let Ok(mut returns) = self.returns.lock() {
+            returns.remove(&node_id);
+        }
+    }
+}
+
+/// 崩れの差し戻しを 1 回数え、まだ差し戻してよければ true。
+pub(crate) fn count_return<K: Eq + std::hash::Hash>(
+    returns: &mut std::collections::HashMap<K, u8>,
+    key: K,
+) -> bool {
+    let n = returns.entry(key).or_default();
+    *n = n.saturating_add(1);
+    *n <= MAX_LAYOUT_RETURNS
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,8 +485,13 @@ impl Tool for SlideEditTool {
                  （指定 id の直後に挿入）/ replace_slide（本文 HTML 置換）/ remove_slide / set_notes\
                  （スピーカーノート）/ set_background（{{\"color\":\"#rrggbb\"}}）/ set_meta（title・\
                  theme_id・footer（全スライド共通のフッター文言）・page_numbers（\"off\" で\
-                 ページ番号を消す）等）。編集前に slide.read で構成と id を確認すること。{}",
-                design_guidance()
+                 ページ番号を消す）等）。編集前に slide.read で構成と id を確認すること。\
+                 **今のスライドの作り方に合わせて直す**: テーマのスライド（最上位が layout-content など）は\
+                 slide.read が返す語彙のクラスで書き、style を書かない。位置と見た目を style に書いた\
+                 スライド（layout-free・テンプレートから作ったもの）は、元の HTML を写して要る所だけを\
+                 変える。1 つのデッキに 2 つの作り方を混ぜない。足すスライドの地の色は bg に渡す。\
+                 \n\n以下の「スライドの作り方」は自由なデザインのスライドに、「内容の書き方」は両方に使う。\n{}",
+                edit_guidance()
             )
         });
         DESC.as_str()
@@ -261,9 +513,9 @@ impl Tool for SlideEditTool {
                                           "remove_slide", "set_notes", "set_background", "set_meta"]
                             },
                             "slide_id": { "type": "string", "description": "対象スライド id（append_slide/set_meta 以外で必須）" },
-                            "html": { "type": "string", "description": "スライド本文 HTML（append_slide/insert_slide_after/replace_slide・最上位は <section class=\"layout-…\">）" },
+                            "html": { "type": "string", "description": "スライド本文 HTML（append_slide/insert_slide_after/replace_slide・最上位は <section> 1 つ）" },
                             "notes": { "type": "string", "description": "スピーカーノート（set_notes・追加系では任意）" },
-                            "bg": { "type": "object", "description": "背景指定（set_background・例 {\"color\":\"#ffffff\"}）" },
+                            "bg": { "type": "object", "description": "地の色（set_background・append_slide・insert_slide_after。例 {\"color\":\"#ffffff\"}）" },
                             "key": { "type": "string", "description": "プロパティ名（set_meta・title/theme_id/tags/任意）" },
                             "value": { "type": "string", "description": "プロパティ値（set_meta）" }
                         },
@@ -302,7 +554,8 @@ impl Tool for SlideEditTool {
         let units = value_problems(labeled());
         let pres = pre_problems_of(labeled());
         let code = code_problems(labeled());
-        let nums = table_num_problems_of(labeled());
+        let themed = labeled().filter(|(_, html)| design_of(html) == Design::Theme);
+        let nums = table_num_problems_of(themed);
         let node = match self
             .storage
             .get_metadata(ctx, input.node_id, trace_id)
@@ -311,14 +564,9 @@ impl Tool for SlideEditTool {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
-        if !units.is_empty()
-            || !gantt.is_empty()
-            || !marks.is_empty()
-            || !pres.is_empty()
-            || !code.is_empty()
-            || !nums.is_empty()
-        {
-            // 誤りがあるときだけ編集前のデッキを読み、元から無かった誤りだけを差し戻す。
+        let mut leftover = Vec::new();
+        if input.ops.iter().any(|op| op_html(op).is_some()) {
+            // 編集前のデッキを読み、元から無かった誤りだけを差し戻す。
             let deck = match self.collab.read_slide_json(ctx, &node).await {
                 Ok(json) => json,
                 Err(e) => return Ok(denied_outcome(&e)),
@@ -341,6 +589,12 @@ impl Tool for SlideEditTool {
                 })
                 .collect();
             reject_pre_problems(&new_pre_problems(pres, &replaced, &deck))?;
+            let before = Before::parse(&deck);
+            before.reject_mixed(&input.ops)?;
+            leftover = before.new_layout_problems(&input.ops);
+            if !leftover.is_empty() && self.may_return(input.node_id) {
+                return Err(layout_rejection(&leftover));
+            }
         }
         let report = match self
             .collab
@@ -363,240 +617,15 @@ impl Tool for SlideEditTool {
                 report.skipped.join(", ")
             );
         }
+        self.settle(input.node_id);
+        if !leftover.is_empty() {
+            content.push_str(&layout_leftover(&leftover));
+        }
         let outcome = if report.applied == 0 {
             ToolOutcome::error(content)
         } else {
             ToolOutcome::ok(content)
         };
-        Ok(outcome)
-    }
-}
-
-/// AI 生成スライドを**下書き**として用意するツール（slide_draft カード化・Task 11.3）。
-///
-/// 「パワポ/スライドを作って」等の依頼に対し、スライド一式を**下書き**として返す（この時点では
-/// StorageService へは作らない）。フロントは下書きスライド画面を開き、ユーザーがそこで AI と
-/// 内容を詰めてから「ドライブに保存」を押して初めてスライドを実体化する（save_note と同型の
-/// 下書き確定型・issue #282 の状態機械をスライドへ展開）。
-///
-/// 下書きは**会話内で name をキーに識別**する: 同じ name で呼び直すと同じ下書きが更新され、
-/// 別 name なら別の下書きになる。ストレージ書込を伴わないため確認ゲートは不要（確定は UI の
-/// 保存ボタンが担う・fail-closed はそちら）。HTML はこの時点でサニタイズし、「サニタイズ済みが
-/// 正規形」を下書きにも保証する（PIT-40 第1層）。
-///
-/// ツール一式は run ごとに作るので、この run で作った下書きを名前ごとに覚えておける。
-/// `append` はそれに数枚ずつ足す（1 回の呼び出しで全枚数を書くと出力上限を超え、20 枚 ×
-/// 長いノートは作り切れずに利用者へ続きを聞き返していた・プレビュー検証 S5）。
-pub struct SaveSlideTool {
-    drafts: Mutex<HashMap<String, collab::slide::SlideDoc>>,
-}
-
-impl SaveSlideTool {
-    pub fn new() -> Self {
-        SaveSlideTool {
-            drafts: Mutex::new(HashMap::new()),
-        }
-    }
-}
-
-impl Default for SaveSlideTool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SaveSlideInput {
-    /// スライド名（`.slide` は自動付与）。下書きの識別キーも兼ねる。
-    name: String,
-    /// スライド列（先頭が表紙）。
-    slides: Vec<SaveSlideItem>,
-    /// テーマ（カタログの閉集合・省略可）。
-    #[serde(default)]
-    theme_id: Option<String>,
-    /// 保存先フォルダ（保存ダイアログの初期値にするだけ・確定は人・#942）。
-    /// `"root"` はルートへ戻す指定、省略は前回の指定を保つ。
-    #[serde(default, deserialize_with = "crate::drive_tool::de_draft_parent")]
-    parent_id: Option<String>,
-    /// true なら、この run で同じ name に作った下書きの末尾へ slides を足す。
-    #[serde(default)]
-    append: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct SaveSlideItem {
-    /// スライド本文 HTML（基本要素サブセット・サーバ側でサニタイズされる）。
-    html: String,
-    /// スピーカーノート（任意）。
-    #[serde(default)]
-    notes: Option<String>,
-}
-
-#[async_trait::async_trait]
-impl Tool for SaveSlideTool {
-    fn name(&self) -> &str {
-        ToolName::SaveSlide.as_str()
-    }
-    fn description(&self) -> &'static str {
-        static DESC: LazyLock<String> = LazyLock::new(|| {
-            format!(
-                "会話で生成したスライド一式を新しいスライドの下書きとして用意する。ユーザーが\
-                 「パワポを作って」「スライドにして」等と依頼したときに使う。呼ぶと下書きスライド\
-                 画面が開き、ユーザーはそこで内容を確認・編集してから自分で「ドライブに保存」して\
-                 確定する（このツールは保存しない）。内容を直す場合は**同じ name で呼び直す**と\
-                 同じ下書きが更新される。別のスライドを同時に作る場合は別の name で呼ぶ。\
-                 保存先を指定されたら drive.find でフォルダ id を調べて parent_id に渡す\
-                 （保存画面の保存先の初期値になる）。**枚数が多い・ノートが長いときは**、最初の\
-                 呼び出しで数枚作り、続きは同じ name・append=true で数枚ずつ足す（1 回は 5 枚程度\
-                 まで。ノート（発表原稿）が長いときは 2〜3 枚ずつ。全枚数を 1 回で書くと出力上限で\
-                 切れる。原稿は思考の中で下書きせず、呼び出しの引数に直接書く）。利用者に続きを確認せず、依頼の\
-                 枚数まで足し切る。{}",
-                design_guidance()
-            )
-        });
-        DESC.as_str()
-    }
-    fn input_schema(&self) -> serde_json::Value {
-        let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "スライド名（.slide は自動付与）。同じ name で呼び直すと同じ下書きを更新する" },
-                "slides": {
-                    "type": "array",
-                    "description": "スライド列（先頭が表紙）",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "html": { "type": "string", "description": "スライド本文 HTML（1280×720 前提・最上位は <section class=\"layout-…\">・指針のクラス語彙だけで組み style で色を書かない）" },
-                            "notes": { "type": "string", "description": "スピーカーノート（任意）" }
-                        },
-                        "required": ["html"]
-                    }
-                },
-                "theme_id": { "type": "string", "enum": theme_ids, "description": "テーマ（省略可・カタログの閉集合）" },
-                "parent_id": { "type": "string", "description": "保存先フォルダの id（保存画面の初期値になる）。ルートに戻すときは \"root\"。省略すると前回の指定のまま" },
-                "append": { "type": "boolean", "description": "true なら、この会話の実行中に同じ name で作った下書きの末尾へ slides を追加する（数枚ずつ作るとき）" }
-            },
-            "required": ["name", "slides"]
-        })
-    }
-    /// 下書きは StorageService へ書かない（確定は UI の保存ボタン）。承認ゲートは不要。
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
-
-    async fn call(
-        &self,
-        _ctx: &AuthContext,
-        input: serde_json::Value,
-        _trace_id: Option<&str>,
-    ) -> Result<ToolOutcome, ToolError> {
-        let input: SaveSlideInput = serde_json::from_value(input)
-            .map_err(|e| ToolError::Invalid(format!("入力が不正です: {e}")))?;
-        let name = input.name.trim();
-        if name.is_empty() {
-            return Err(ToolError::Invalid("スライド名を指定してください".into()));
-        }
-        if input.slides.is_empty() {
-            return Err(ToolError::Invalid(
-                "slides が空です（1 枚以上指定してください）".into(),
-            ));
-        }
-        // テーマは閉集合で照合する（未知はモデルへ差し戻して自己修正させる・fail-closed）。
-        if let Some(theme) = input.theme_id.as_deref() {
-            if !is_known_theme(theme) {
-                let ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
-                return Err(ToolError::Invalid(format!(
-                    "未知の theme_id です: {theme}（利用可能: {}）",
-                    ids.join(", ")
-                )));
-            }
-        }
-        reject_unknown_classes(input.slides.iter().map(|s| s.html.as_str()))?;
-        reject_gantt_scales(&gantt_problems(
-            input.slides.iter().map(|s| s.html.as_str()),
-        ))?;
-        reject_gantt_marks(&gantt_marks(input.slides.iter().map(|s| s.html.as_str())))?;
-        let labeled = || {
-            input
-                .slides
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (format!("slides の {} 枚目", i + 1), s.html.as_str()))
-        };
-        reject_value_units(value_problems(labeled()))?;
-        reject_code_lines(&code_problems(labeled()))?;
-        reject_pre_problems(&pre_problems_of(labeled()))?;
-        reject_table_num(&table_num_problems_of(labeled()))?;
-        // 表示名は .slide を落として持つ（下書きカード/画面のタイトル用）。保存時に付与する。
-        let display_name = name.strip_suffix(".slide").unwrap_or(name);
-        // 下書き本文もサニタイズする（「サニタイズ済みが正規形」を下書きにも保証・PIT-40）。
-        let new_slides: Vec<collab::slide::Slide> = input
-            .slides
-            .into_iter()
-            .map(|s| collab::slide::Slide {
-                id: Uuid::new_v4().to_string(),
-                html: collab::slide::sanitize_html(&s.html),
-                notes: s.notes.unwrap_or_default(),
-                bg: None,
-                hidden: false,
-            })
-            .collect();
-        let added = new_slides.len();
-        let mut drafts = self
-            .drafts
-            .lock()
-            .map_err(|_| ToolError::Internal("下書きの状態が壊れています".into()))?;
-        let doc = if input.append {
-            // 先に作った下書きが無いのに追記だけ出すと、前半の無い下書きで上書きしてしまう
-            // （run の再開などで状態が消えた場合）。黙って作らず、全枚数での作り直しを促す。
-            let Some(prev) = drafts.get_mut(display_name) else {
-                return Err(ToolError::Invalid(format!(
-                    "この実行で先に作った下書き「{display_name}」が見つからないため追加できません。\
-                     append を付けずに、全スライドを指定して呼び直してください。"
-                )));
-            };
-            prev.slides.extend(new_slides);
-            if let Some(theme) = input.theme_id {
-                prev.meta.extra.insert("theme_id".into(), theme);
-            }
-            prev.clone()
-        } else {
-            let mut meta = collab::note::NoteMeta {
-                title: Some(display_name.to_string()),
-                ..Default::default()
-            };
-            if let Some(theme) = input.theme_id {
-                meta.extra.insert("theme_id".into(), theme);
-            }
-            let doc = collab::slide::SlideDoc {
-                meta,
-                slides: new_slides,
-            };
-            drafts.insert(display_name.to_string(), doc.clone());
-            doc
-        };
-        drop(drafts);
-        let count = doc.slides.len();
-        let content = doc.to_json();
-        let message = if input.append {
-            format!(
-                "下書きスライド「{display_name}」に {added} 枚追加しました（計 {count} 枚）。\
-                 依頼の枚数に届いていなければ、同じ name・append=true で続きを追加してください。"
-            )
-        } else {
-            format!(
-                "下書きスライド「{display_name}」を用意しました（{count} 枚）。画面で内容を確認・\
-                 編集し、「ドライブに保存」で確定してください。"
-            )
-        };
-        let mut outcome = ToolOutcome::ok(message);
-        outcome.slide_drafts.push(SlideDraft {
-            name: display_name.to_string(),
-            content,
-            parent_id: input.parent_id,
-        });
         Ok(outcome)
     }
 }
@@ -654,70 +683,6 @@ mod tests {
         assert_eq!(new_gantt_problems(found, "not json").len(), 1);
     }
 
-    fn slides_in(outcome: &ToolOutcome) -> Vec<(String, String)> {
-        let doc =
-            collab::slide::SlideDoc::from_json(&outcome.slide_drafts[0].content).expect("json");
-        doc.slides.into_iter().map(|s| (s.html, s.notes)).collect()
-    }
-
-    /// 数枚ずつ作れる: append は同じ run の下書きの末尾へ足し、全枚数の下書きを出す（S5）。
-    #[tokio::test]
-    async fn appendは同じ実行の下書きに足して全枚数を出す() {
-        let tool = SaveSlideTool::new();
-        let first = tool
-            .call(
-                &ctx(),
-                serde_json::json!({"name": "研修", "slides": [{"html": "<h1>1</h1>", "notes": "n1"}]}),
-                None,
-            )
-            .await
-            .expect("first");
-        assert_eq!(slides_in(&first).len(), 1);
-        let more = tool
-            .call(
-                &ctx(),
-                serde_json::json!({"name": "研修", "append": true,
-                    "slides": [{"html": "<h1>2</h1>"}, {"html": "<h1>3</h1>", "notes": "n3"}]}),
-                None,
-            )
-            .await
-            .expect("append");
-        let got = slides_in(&more);
-        assert_eq!(got.len(), 3);
-        assert!(got[0].0.contains('1') && got[0].1 == "n1");
-        assert!(got[2].0.contains('3') && got[2].1 == "n3");
-        assert!(
-            more.content.contains("2 枚追加") && more.content.contains("計 3 枚"),
-            "{}",
-            more.content
-        );
-        // append なしで呼び直すと置き換え（従来どおり）。
-        let replaced = tool
-            .call(
-                &ctx(),
-                serde_json::json!({"name": "研修", "slides": [{"html": "<h1>x</h1>"}]}),
-                None,
-            )
-            .await
-            .expect("replace");
-        assert_eq!(slides_in(&replaced).len(), 1);
-    }
-
-    /// 先に作った下書きが無い append は作らない（前半の無い下書きで上書きしない）。
-    #[tokio::test]
-    async fn 先の下書きが無いappendは拒否する() {
-        let tool = SaveSlideTool::new();
-        let err = tool
-            .call(
-                &ctx(),
-                serde_json::json!({"name": "研修", "append": true, "slides": [{"html": "<h1>2</h1>"}]}),
-                None,
-            )
-            .await
-            .expect_err("no base draft");
-        assert!(matches!(err, ToolError::Invalid(m) if m.contains("全スライドを指定して")));
-    }
-
     #[test]
     fn denied_outcomeは権限と存在を秘匿して畳む() {
         use collab::CollabError as CE;
@@ -757,119 +722,6 @@ mod tests {
             input.ops[1],
             collab::slide::SlideEditOp::ReplaceSlide { .. }
         ));
-    }
-
-    fn ctx() -> authz::AuthContext {
-        authz::AuthContext::new(
-            authz::Principal {
-                kind: authz::PrincipalKind::User,
-                id: "alice".into(),
-                email: None,
-                groups: vec![],
-                roles: vec![],
-                tenant_id: None,
-            },
-            "acme".into(),
-            authz::TenantId::parse("default").unwrap(),
-        )
-    }
-
-    /// save_slide は保存せず下書き（slide_draft）を出す・確認ゲートは不要（Task 11.3）。
-    /// content は正規化スライド JSON で、HTML はサニタイズ済み・theme_id がメタに載る。
-    #[tokio::test]
-    async fn save_slideは書き込まず下書きを出しhtmlをサニタイズする() {
-        let tool = SaveSlideTool::new();
-        assert!(!tool.requires_confirmation(), "下書きは確認ゲート不要");
-        let out = tool
-            .call(
-                &ctx(),
-                serde_json::json!({
-                    "name": "提案書.slide",
-                    "theme_id": "warm",
-                    "slides": [
-                        { "html": "<h1>表紙</h1><script>alert(1)</script>", "notes": "挨拶" },
-                        { "html": "<h2>本題</h2>" }
-                    ]
-                }),
-                None,
-            )
-            .await
-            .expect("call");
-        assert!(!out.is_error);
-        assert!(out.artifacts.is_empty(), "保存はしない（成果物を出さない）");
-        assert_eq!(out.slide_drafts.len(), 1, "下書きを 1 件出す");
-        let draft = &out.slide_drafts[0];
-        assert_eq!(draft.name, "提案書", ".slide を落として持つ");
-        let doc = collab::slide::SlideDoc::from_json(&draft.content).expect("正規化 JSON");
-        assert_eq!(doc.slides.len(), 2);
-        assert!(!doc.slides[0].html.contains("script"), "サニタイズ済み");
-        assert!(doc.slides[0].html.contains("表紙"));
-        assert_eq!(doc.slides[0].notes, "挨拶");
-        assert_eq!(doc.meta.title.as_deref(), Some("提案書"));
-        assert_eq!(
-            doc.meta.extra.get("theme_id").map(String::as_str),
-            Some("warm")
-        );
-    }
-
-    /// 空名・空 slides・未知 theme_id は Invalid（モデルに自己修正を促す・fail-closed）。
-    #[tokio::test]
-    async fn save_slideは不正入力を拒否する() {
-        let tool = SaveSlideTool::new();
-        for input in [
-            serde_json::json!({ "name": " ", "slides": [{ "html": "<h1>x</h1>" }] }),
-            serde_json::json!({ "name": "a", "slides": [] }),
-            serde_json::json!({ "name": "a", "theme_id": "bogus", "slides": [{ "html": "<h1>x</h1>" }] }),
-        ] {
-            let err = tool.call(&ctx(), input, None).await;
-            assert!(matches!(err, Err(ToolError::Invalid(_))));
-        }
-    }
-
-    /// 指針に無いクラス（作った部品）を使った下書きは、クラスの名前を挙げて差し戻す（素の文字に崩れるため）。
-    #[tokio::test]
-    async fn save_slideは指針に無いクラスを差し戻す() {
-        let tool = SaveSlideTool::new();
-        let funnel = r#"<section class="layout-content"><h2>歩留まり</h2><div class="funnel"><div class="funnel-stage"><p class="funnel-label">応募</p></div><div class="funnel-stage"></div></div></section>"#;
-        let err = tool
-            .call(
-                &ctx(),
-                serde_json::json!({ "name": "採用", "slides": [
-                    { "html": "<section class=\"layout-title\"><h1>表紙</h1></section>" },
-                    { "html": funnel }
-                ] }),
-                None,
-            )
-            .await;
-        assert!(
-            matches!(&err, Err(ToolError::Invalid(m)) if m.contains("funnel, funnel-stage, funnel-label") && m.contains("組み直して")),
-            "{err:?}"
-        );
-        // 単位の無い数値のカードも、保存の前に差し戻す。
-        let err = tool
-            .call(
-                &ctx(),
-                serde_json::json!({ "name": "採用", "slides": [
-                    { "html": "<section class=\"layout-content\"><div class=\"cols\"><div class=\"card\"><p class=\"stat-value\">2時間</p></div></div></section>" }
-                ] }),
-                None,
-            )
-            .await;
-        assert!(
-            matches!(&err, Err(ToolError::Invalid(m)) if m.contains("「2時間」")),
-            "{err:?}"
-        );
-        // 語彙の内側だけなら通る。
-        let ok = tool
-            .call(
-                &ctx(),
-                serde_json::json!({ "name": "採用", "slides": [
-                    { "html": "<section class=\"layout-content\"><div class=\"hbars\"><div class=\"hbar dim\"><div class=\"hbar-fill w-42\"></div></div></div></section>" }
-                ] }),
-                None,
-            )
-            .await;
-        assert!(ok.is_ok(), "{ok:?}");
     }
 
     /// 編集の操作でも、本文を書く操作（追加・挿入・置換）の HTML を同じ規則で差し戻す。
@@ -950,14 +802,140 @@ mod tests {
         );
     }
 
-    /// description にテーマカタログ（閉集合）とデザイン指針が焼き込まれる（design §4.8.3）。
+    fn deck(slides: &serde_json::Value) -> Before {
+        Before::parse(&serde_json::json!({"version": 1, "meta": {}, "slides": slides}).to_string())
+    }
+
+    fn ops(json: serde_json::Value) -> Vec<collab::slide::SlideEditOp> {
+        serde_json::from_value(json).expect("ops")
+    }
+
+    /// 公式テンプレートから作ったスライドは、文字の差し替えだけで差し戻さず、新しくできた崩れは差し戻す。
     #[test]
-    fn ツールdescriptionにテーマ語彙が載る() {
-        let save = SaveSlideTool::new();
-        for t in THEMES.iter() {
-            assert!(Tool::description(&save).contains(&t.id));
+    fn 公式テンプレートのスライドを直せる() {
+        use store_catalog::{Catalog, TemplateBody, TemplateFormat};
+        let catalog = Catalog::bundled();
+        let mut edited = 0;
+        for t in catalog.templates(Some(TemplateFormat::Slide), "") {
+            let detail = catalog.template(&t.id, None).expect("template");
+            let TemplateBody::Slide { content, .. } = detail.body else {
+                continue;
+            };
+            let before = deck(&content["slides"]);
+            for slide in &before.slides {
+                let html = Before::html(slide);
+                // 1 つ目の見出しの文字を、同じ長さの別の文字（かなはかな・漢字は漢字）に差し替える。
+                let Some(at) = html
+                    .find("<h")
+                    .and_then(|h| Some(h + html[h..].find('>')? + 1))
+                else {
+                    continue;
+                };
+                let end = at + html[at..].find('<').expect("閉じタグ");
+                let text: String = html[at..end]
+                    .chars()
+                    .map(|c| match c {
+                        '\u{3041}'..='\u{3096}' => 'あ',
+                        '\u{4e00}'..='\u{9fff}' => '新',
+                        c => c,
+                    })
+                    .collect();
+                let html = format!("{}{text}{}", &html[..at], &html[end..]);
+                let edit = ops(
+                    serde_json::json!([{"op": "replace_slide", "slide_id": slide["id"], "html": html}]),
+                );
+                assert!(before.reject_mixed(&edit).is_ok());
+                let found = before.new_layout_problems(&edit);
+                assert!(found.is_empty(), "{}: {found:?}", t.id);
+                edited += 1;
+            }
         }
-        assert!(Tool::description(&save).contains("1280×720"));
-        assert!(Tool::description(&save).contains("保存しない"));
+        assert!(edited > 20, "{edited}");
+    }
+
+    #[test]
+    fn 編集の前からあった崩れでは差し戻さない() {
+        let html = |size: i32, top: i32, text: &str| {
+            format!(
+                r#"<section class="layout-free"><p style="position:absolute;left:80px;top:{top}px;width:400px;font-size:{size}px;color:#ffffff">{text}</p></section>"#
+            )
+        };
+        let before = deck(&serde_json::json!([
+            {"id": "a", "html": html(12, 80, "注記"), "bg": {"color": "#102030"}},
+            {"id": "b", "html": "<section class=\"layout-content\"><h2>見出し</h2></section>"}
+        ]));
+        let found =
+            |op: serde_json::Value| before.new_layout_problems(&ops(serde_json::json!([op])));
+        assert!(found(serde_json::json!({"op": "replace_slide", "slide_id": "a", "html": html(12, 80, "注記を変えた")})).is_empty());
+        let out = found(
+            serde_json::json!({"op": "replace_slide", "slide_id": "a", "html": html(24, 710, "注記")}),
+        );
+        assert!(out.len() == 1 && out[0].0 == "ops の 1 番目", "{out:?}");
+        // 足すスライドは、渡した地の色で対比を見る（白い字は、地の指定が無ければ読めない）。
+        let add = |bg: serde_json::Value| {
+            found(serde_json::json!({"op": "append_slide", "html": html(24, 80, "追加"), "bg": bg}))
+        };
+        assert!(add(serde_json::json!({"color": "#102030"})).is_empty());
+        assert_eq!(add(serde_json::Value::Null).len(), 1);
+        // 地を変える操作が同じ編集にあれば、変えた後の地で見る。
+        let out = before.new_layout_problems(&ops(serde_json::json!([
+            {"op": "replace_slide", "slide_id": "a", "html": html(24, 80, "注記")},
+            {"op": "set_background", "slide_id": "a", "bg": {"color": "#fafafa"}}
+        ])));
+        assert_eq!(out.len(), 1);
+        assert!(found(serde_json::json!({"op": "remove_slide", "slide_id": "a"})).is_empty());
+    }
+
+    /// デッキに無い作り方は混ぜず、全部を作り直すときだけ変えられる。
+    #[test]
+    fn 作り方の違うスライドを混ぜない() {
+        let themed = "<section class=\"layout-content\"><h2>見出し</h2></section>";
+        let free = "<section class=\"layout-free\"></section>";
+        let before =
+            deck(&serde_json::json!([{"id": "a", "html": themed}, {"id": "b", "html": themed}]));
+        let mix = |json| before.reject_mixed(&ops(json));
+        let Err(ToolError::Invalid(m)) =
+            mix(serde_json::json!([{"op": "append_slide", "html": free}]))
+        else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("テーマで作られて"), "{m}");
+        assert!(mix(serde_json::json!([{"op": "append_slide", "html": themed}])).is_ok());
+        assert!(mix(serde_json::json!([
+            {"op": "replace_slide", "slide_id": "a", "html": free},
+            {"op": "replace_slide", "slide_id": "b", "html": free}
+        ]))
+        .is_ok());
+    }
+
+    /// 読み取りは要る枚だけを返し、テーマのスライドには語彙を、自由なデザインには書き方の案内を添える。
+    #[test]
+    fn 読み取りは要る枚だけと作り方を返す() {
+        let json = serde_json::json!({"version": 1, "slides": [
+            {"id": "a", "html": "<section class=\"layout-free\"><h2>一枚目</h2></section>"},
+            {"id": "b", "html": "<section class=\"layout-free\"><h2>二枚目</h2></section>"},
+            {"id": "c", "html": "<section class=\"layout-content\"><h2>三枚目</h2></section>"}
+        ]})
+        .to_string();
+        let out = render_deck("研修", &json, &[2], false).content;
+        assert!(
+            out.contains("二枚目") && !out.contains("一枚目") && out.contains("\"number\": 2"),
+            "{out}"
+        );
+        assert!(out.contains("全 3 枚のうち 1 枚") && !out.contains("stat-value"));
+        assert!(render_deck("研修", &json, &[2], true)
+            .content
+            .contains("stat-value"));
+        assert!(render_deck("研修", &json, &[], false)
+            .content
+            .contains("stat-value"));
+        assert!(render_deck("研修", &json, &[4], false).is_error);
+    }
+
+    #[test]
+    fn 差し戻しは二回まで数える() {
+        let mut returns = std::collections::HashMap::new();
+        let n: Vec<bool> = (0..4).map(|_| count_return(&mut returns, 1)).collect();
+        assert_eq!(n, [true, true, false, false]);
     }
 }

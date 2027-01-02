@@ -13,11 +13,18 @@ use agent_core::{AgentOptions, BudgetExtension, Tool, ToolName};
 
 use super::AppBuilderConfig;
 
-/// 初めて呼んだら予算を 1 回だけ広げる道具。`miniapp_create` は T08 が足す。
-pub(super) const EXTEND_ON: &[ToolName] = &[ToolName::EmitWorkflow, ToolName::DataTableCreate];
+/// 初めて呼んだら予算を 1 回だけ広げる道具。`miniapp_create` は T08 が足す。`save_slide` は数枚ずつ何度も呼び、
+/// 崩れの差し戻しで送り直すので、既定の手数では枚数を足し切れない。
+pub(super) const EXTEND_ON: &[ToolName] = &[
+    ToolName::EmitWorkflow,
+    ToolName::DataTableCreate,
+    ToolName::SaveSlide,
+];
 
-/// 呼んだステップの終わりからチェックポイントを保存し始める道具。[`EXTEND_ON`] に試運転（`try_workflow`）を
-/// 足したもの（作成をしない試運転も、二重に走らせない）と、テーブルの改訂（`data_table_update`）。`data_view_save`・
+/// 呼んだステップの終わりからチェックポイントを保存し始める道具。[`EXTEND_ON`] のうち外に残るものを作る道具に、
+/// 試運転（`try_workflow`）を足したもの（作成をしない試運転も、二重に走らせない）と、テーブルの改訂
+/// （`data_table_update`）。`save_slide` は入れない（下書きは run の中だけで持つので、途中から再開すると続きを
+/// 足せない。頭からやり直しても、二重に残るものは無い）。`data_view_save`・
 /// `miniapp_update` は後の担当が足す。
 pub(super) const CHECKPOINT_ON: &[ToolName] = &[
     ToolName::EmitWorkflow,
@@ -94,10 +101,10 @@ mod tests {
         }
     }
 
-    /// 保存を始める道具は、広げる道具をすべて含み、試運転を足したもの。
+    /// 保存を始める道具は、広げる道具（下書きだけの `save_slide` を除く）をすべて含み、試運転を足したもの。
     #[test]
     fn checkpoints_start_on_every_extending_tool_and_on_trials() {
-        for t in EXTEND_ON {
+        for t in EXTEND_ON.iter().filter(|t| **t != ToolName::SaveSlide) {
             assert!(CHECKPOINT_ON.contains(t), "{t:?}");
             assert!(starts_checkpoints(t.as_str()));
         }
@@ -111,6 +118,7 @@ mod tests {
             "read_workflow",
             "list_workflows",
             "tool_search",
+            "save_slide",
             "",
         ] {
             assert!(!starts_checkpoints(plain), "{plain}");

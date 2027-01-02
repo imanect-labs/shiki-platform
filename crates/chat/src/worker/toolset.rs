@@ -17,6 +17,7 @@ use crate::store::ClaimedRun;
 
 impl ChatWorker {
     /// 全プロファイルで提示するツール一式（自律専用のものは含まない）。積む順が提示の順になる。
+    #[allow(clippy::too_many_arguments)] // run ごとに変わる材料を 1 か所で受け取り、各ツールへ配る。
     pub(super) async fn base_tools(
         &self,
         ctx: &AuthContext,
@@ -25,6 +26,7 @@ impl ChatWorker {
         attachments: &[AttachmentRef],
         user_urls: Vec<url::Url>,
         retrieval: &Arc<agent_core::RetrievalRecorder>,
+        slide_drafts: crate::slide_draft_tool::DraftShelf,
     ) -> Result<Vec<Arc<dyn Tool>>, crate::ChatError> {
         let mut tools = self
             .core_tools(skills, attachments, run, user_urls, retrieval)
@@ -34,7 +36,7 @@ impl ChatWorker {
         // skill ツール（カタログ引き・#344 Task 10.11）。
         self.push_skill_tool(&mut tools, ctx, run, skills).await;
         // AI ドキュメント共同編集（ノート/スライド・Task 11P.4/11.3）＋下書き系＋Office 編集/CSV。
-        self.push_collab_tools(&mut tools);
+        self.push_collab_tools(&mut tools, slide_drafts);
         self.push_office_and_csv_tools(&mut tools);
         // 構造化データ（発話ユーザーに見えるテーブルがあるときだけ・Task 15.7）。
         self.push_data_tools(&mut tools, ctx).await;
@@ -298,11 +300,23 @@ impl ChatWorker {
     ///
     /// collab ハブと storage が両方配線されている時のみ提示する。編集は共有 Yjs へ
     /// 適用され、権限は実行主体の editor@file（human と同一経路・昇格しない・排他なし）。
-    pub(super) fn push_collab_tools(&self, tools: &mut Vec<Arc<dyn Tool>>) {
+    pub(super) fn push_collab_tools(
+        &self,
+        tools: &mut Vec<Arc<dyn Tool>>,
+        slide_drafts: crate::slide_draft_tool::DraftShelf,
+    ) {
         // 下書きツールは保存も共同編集もしない（確定は UI 保存）ため、collab/storage の
         // 配線に依存させない（下書き生成フローを任意配線構成でも使えるようにする）。
         tools.push(Arc::new(crate::document_tool::SaveNoteTool::new()));
-        tools.push(Arc::new(crate::slide_tool::SaveSlideTool::new()));
+        let slide_drafts = Arc::new(slide_drafts);
+        tools.push(Arc::new(crate::slide_draft_tool::SaveSlideTool::new(
+            slide_drafts.clone(),
+        )));
+        // slide.read は下書きも読むので、collab/storage の配線が無くても提示する。
+        tools.push(Arc::new(crate::slide_tool::SlideReadTool::new(
+            self.collab.clone().zip(self.storage.clone()),
+            slide_drafts,
+        )));
         // 下書き CSV（csv_draft・下書き確定型・Task 11.11・storage 非依存・確定は UI 保存）。
         tools.push(Arc::new(crate::csv_tool::SaveCsvTool::new()));
         // 下書きスキル（skill_draft・下書き確定型・#919・保存はスキルエディタで人が行う）。
@@ -322,12 +336,8 @@ impl ChatWorker {
             collab.clone(), // 本文への ```ui の図の追記（非破壊 append・確認不要・#282・#604）。
             storage.clone(),
         )));
-        // AI スライド共同編集（slide.read / slide.edit・Task 11.3）: ノートと同じ
+        // AI スライド共同編集（slide.edit・Task 11.3。slide.read は上で足した）: ノートと同じ
         // 共同編集参加者モデル（排他なし・editor@file・HTML はサーバ側サニタイズ）。
-        tools.push(Arc::new(crate::slide_tool::SlideReadTool::new(
-            collab.clone(),
-            storage.clone(),
-        )));
         tools.push(Arc::new(crate::slide_tool::SlideEditTool::new(
             collab.clone(),
             storage.clone(),

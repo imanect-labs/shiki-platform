@@ -103,7 +103,8 @@ pub enum AgentEvent {
         translation: serde_json::Value,
     },
     /// 未保存の下書きスライド（save_slide の下書き確定型・Task 11.3）。
-    /// `{name, content}`（content=正規化スライド JSON 文字列）。**まだ作成していない**下書き
+    /// `{name, content, changed?, issues?}`（content=正規化スライド JSON 文字列・changed=一部だけ直したスライドの
+    /// id・issues=残った崩れ）。**まだ作成していない**下書き
     /// （chat 側で slide_draft へ写り、フロントが下書きスライド画面で詰めてから確定する）。
     SlideDraft {
         draft: serde_json::Value,

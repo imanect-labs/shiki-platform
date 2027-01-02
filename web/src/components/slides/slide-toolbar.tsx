@@ -613,10 +613,15 @@ export function ThemePicker({
   chrome,
   onChromeChange,
   dismiss,
+  freeCount = 0,
+  slideCount = 0,
 }: {
   theme: SlideTheme;
   onChange: (id: string) => void;
   trigger: React.ReactNode;
+  /// 色を個別に決めたスライド（テーマを替えても色が変わらない）の枚数と、全部の枚数。
+  freeCount?: number;
+  slideCount?: number;
   chrome?: DeckChrome;
   onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
   /// 増えたら閉じる（キャンバスを押した・Escape を押した合図）。
@@ -633,6 +638,13 @@ export function ThemePicker({
         onCloseAutoFocus={keepCanvasFocus}
         data-testid="slide-theme-picker"
       >
+        {freeCount > 0 ? (
+          <p className="mb-3 text-xs leading-relaxed text-muted-foreground" data-testid="slide-theme-free-note">
+            {freeCount >= slideCount
+              ? "このスライドは、1 枚ごとに色と書体を決めて作られています。テーマを選んでも見た目は変わりません。"
+              : `${slideCount} 枚のうち ${freeCount} 枚は、1 枚ごとに色と書体を決めて作られています。その ${freeCount} 枚は、テーマを選んでも見た目が変わりません。`}
+          </p>
+        ) : null}
         <div className="grid grid-cols-3 gap-2">
           {SLIDE_THEMES.map((t) => (
             <button
@@ -699,8 +711,13 @@ export function SlideToolbar({
   onRelayout,
   image,
   undoRedo,
+  freeCount,
+  slideCount,
 }: {
   state: EditorState | null;
+  /// 色を個別に決めたスライドの枚数と、全部の枚数（テーマの一覧で断る）。
+  freeCount?: number;
+  slideCount?: number;
   /// キャンバスを押した・Escape を押した合図（増えたら開いているポップオーバーを閉じる）。
   dismiss?: number;
   controller: React.MutableRefObject<EditorController | null>;
@@ -1160,6 +1177,8 @@ export function SlideToolbar({
             theme={theme}
             onChange={onThemeChange}
             dismiss={dismiss}
+            freeCount={freeCount}
+            slideCount={slideCount}
             chrome={chrome}
             onChromeChange={onChromeChange}
             trigger={

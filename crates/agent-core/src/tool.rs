@@ -126,6 +126,13 @@ pub struct SlideDraft {
     /// 確定は人・#942）。`None` は指定なし（前回の指定を保つ）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// 一部だけを直したときの、書き換え・追加・削除したスライドの id。画面は、ここに無いスライドの
+    /// 手の編集を残す。`None` は全体の差し替え。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Vec<String>>,
+    /// 直しきれずに残った崩れ（「3 枚目: …」の形・下書きのカードに出す）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
 }
 
 /// 未保存の下書き CSV（save_csv の下書き確定型・Task 11.11）。

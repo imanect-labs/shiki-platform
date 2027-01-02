@@ -28,6 +28,9 @@ pub enum SlideEditOp {
         html: String,
         #[serde(default)]
         notes: Option<String>,
+        /// 地の色（`{"color": "#rrggbb"}`・省略時はテーマの地）。
+        #[serde(default)]
+        bg: Option<serde_json::Value>,
     },
     /// `slide_id` の直後にスライドを挿入する。
     InsertSlideAfter {
@@ -35,6 +38,9 @@ pub enum SlideEditOp {
         html: String,
         #[serde(default)]
         notes: Option<String>,
+        /// 地の色（`{"color": "#rrggbb"}`・省略時はテーマの地）。
+        #[serde(default)]
+        bg: Option<serde_json::Value>,
     },
     /// `slide_id` の本文 HTML を置換する。
     ReplaceSlide { slide_id: String, html: String },
@@ -76,8 +82,8 @@ fn apply_one(
     op: &SlideEditOp,
 ) -> bool {
     match op {
-        SlideEditOp::AppendSlide { html, notes } => {
-            let slide = new_slide(html, notes.as_deref());
+        SlideEditOp::AppendSlide { html, notes, bg } => {
+            let slide = new_slide(html, notes.as_deref(), bg.as_ref());
             slides.push_back(txn, slide);
             true
         }
@@ -85,11 +91,16 @@ fn apply_one(
             slide_id,
             html,
             notes,
+            bg,
         } => {
             let Some(index) = find_index(txn, slides, slide_id) else {
                 return false;
             };
-            slides.insert(txn, index + 1, new_slide(html, notes.as_deref()));
+            slides.insert(
+                txn,
+                index + 1,
+                new_slide(html, notes.as_deref(), bg.as_ref()),
+            );
             true
         }
         SlideEditOp::ReplaceSlide { slide_id, html } => {
@@ -125,12 +136,12 @@ fn apply_one(
 }
 
 /// 新しいスライドの Yjs 挿入表現（HTML はサニタイズ・id は採番）。
-fn new_slide(html: &str, notes: Option<&str>) -> yrs::MapPrelim {
+fn new_slide(html: &str, notes: Option<&str>, bg: Option<&serde_json::Value>) -> yrs::MapPrelim {
     super::yjs_doc::slide_prelim(&super::model::Slide {
         id: Uuid::new_v4().to_string(),
         html: sanitize_html(html),
         notes: notes.unwrap_or_default().to_string(),
-        bg: None,
+        bg: bg.filter(|bg| bg.is_object()).cloned(),
         hidden: false,
     })
 }
@@ -240,11 +251,13 @@ mod tests {
                 SlideEditOp::AppendSlide {
                     html: "<h2>まとめ</h2>".into(),
                     notes: Some("締め".into()),
+                    bg: None,
                 },
                 SlideEditOp::InsertSlideAfter {
                     slide_id: "s1".into(),
                     html: "<h2>アジェンダ</h2>".into(),
                     notes: None,
+                    bg: None,
                 },
             ],
         );
@@ -275,6 +288,7 @@ mod tests {
                 SlideEditOp::AppendSlide {
                     html: r#"<iframe src="https://evil"></iframe><h2>追加</h2>"#.into(),
                     notes: None,
+                    bg: None,
                 },
             ],
         );

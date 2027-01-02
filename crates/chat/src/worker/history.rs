@@ -95,7 +95,7 @@ pub(super) fn message_text_with(
     views: &SkillViews,
 ) -> String {
     let mut parts = Vec::new();
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         if let Some(name) = skill_snapshot_name(b).filter(|n| !is_latest(n)) {
             parts.push(format!(
                 "[スキル「{name}」の以前の内容（省略。最新の内容は後のメッセージにある）]"
@@ -190,17 +190,15 @@ pub(super) fn message_text_with(
                     inert_frame_tags(&context.excerpt)
                 ));
             }
-            // 下書きスライドも同型（同名 save_slide で同じ下書きを更新・Task 11.3）。
+            // 下書きスライドは目次（番号・見出し・字数）を載せ、中身は slide.read で要る枚だけ読ませる
+            // （1 枚が数千字になり、毎回の入力に全枚を積むと窓の小さいモデルで収まらない）。短い下書きは
+            // そのまま載せる。同じ発話で何度も更新した下書きは、最後のものだけを載せる。
             ContentBlock::SlideDraft { draft } => {
-                let name = draft.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let slides = draft
-                    .get("slides")
-                    .map(|v| serde_json::to_string(v).unwrap_or_default())
-                    .unwrap_or_default();
-                parts.push(format!(
-                    "[作成中の下書きスライド: {name}（未保存。直すには同じ name「{name}」で save_slide。\
-                     現在のスライド JSON:\n{}\n）]",
-                    clamp_chars(&slides, DRAFT_HISTORY_MAX_CHARS)
+                let later = &blocks[i + 1..];
+                parts.extend(crate::slide_draft_tool::history_text(
+                    draft,
+                    later,
+                    DRAFT_HISTORY_MAX_CHARS,
                 ));
             }
             // 下書き CSV も同型（同名 save_csv で同じ下書きを更新・Task 11.11）。
@@ -295,7 +293,10 @@ pub(super) fn tools_in_use(blocks: &[ContentBlock], out: &mut Vec<String>) {
             ContentBlock::NoteDraft { .. } => push(T::SaveNote.as_str()),
             // 「別の言語でも」「次のページも」の続きで、検索の 1 手なしに使えるようにする。
             ContentBlock::Translation { .. } => push(T::WebTranslate.as_str()),
-            ContentBlock::SlideDraft { .. } => push(T::SaveSlide.as_str()),
+            ContentBlock::SlideDraft { .. } => {
+                push(T::SaveSlide.as_str());
+                push(T::SlideRead.as_str());
+            }
             ContentBlock::CsvDraft { .. } => push(T::SaveCsv.as_str()),
             // 添付の読み取りツール（system の添付の節が案内する・#962）を検索の 1 手なしで使わせる。
             ContentBlock::FileRef { name, .. } => {
@@ -537,7 +538,7 @@ mod tests {
             ContentBlock::SlideDraft {
                 draft: serde_json::json!({
                     "name": "提案書",
-                    "slides": [{ "html": "<h1>表紙</h1>" }]
+                    "content": r#"{"version":1,"slides":[{"html":"<h1>表紙</h1>"}]}"#
                 }),
             },
             ContentBlock::CsvDraft {
@@ -870,7 +871,13 @@ mod tests {
         tools_in_use(&blocks, &mut out);
         assert_eq!(
             out,
-            ["csv.query", "save_slide", "document.read", "document.edit"]
+            [
+                "csv.query",
+                "save_slide",
+                "slide.read",
+                "document.read",
+                "document.edit"
+            ]
         );
     }
 
