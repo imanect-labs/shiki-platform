@@ -8,7 +8,7 @@ on:
   pull_request:
   # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストを回して速くし（Coverage を shard に
   # 分けたときは workspace 全体のユニットテストも回す）、選択の取りこぼしはマージ前の全量で止める
-  # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
+  # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さず、fuzz だけの変更は fuzz ジョブと常に回る軽いジョブだけを回す。
   merge_group:
     types: [checks_requested]
   push:
@@ -74,6 +74,8 @@ jobs:
       deps: ${{ steps.select.outputs.deps }}
       # desktop/ かそのワークフローを変えたか。desktop（Windows・macOS のランナー）を回すか。
       desktop: ${{ steps.select.outputs.desktop }}
+      # fuzz の対象のビルドと見本を確かめるクレート（JSON の配列・無ければ []）。
+      fuzz: ${{ steps.select.outputs.fuzz }}
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
       cargo_packages: ${{ steps.select.outputs.cargo_packages }}
       always_run_tests: ${{ steps.select.outputs.always_run_tests }}
@@ -97,7 +99,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             python3 scripts/ci-select.py select --base HEAD^1 --head HEAD
           elif [ "$EVENT" = "merge_group" ]; then
-            # docs 以外の変更があれば全量。base を取れなければ迷わず全量に倒す。
+            # docs と fuzz（fuzz ジョブだけが見るもの）以外の変更があれば全量。base を取れなければ迷わず全量に倒す。
             if git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
               python3 scripts/ci-select.py select --base "$MERGE_GROUP_BASE" --head HEAD --full-if-changed
               # キューで落ちたテストが PR で選ばれていたかを selection-gap で突き合わせるため、PR としての選択を残す。
@@ -474,6 +476,15 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.desktop == 'true'
     uses: ./.github/workflows/desktop.yml
+
+  # fuzz の対象（ci/fuzz/README.md の一覧）のビルドと、見本の実行。探索はしない。中身を別のファイルに置く理由は desktop と同じ。
+  fuzz:
+    name: Fuzz
+    needs: [changes]
+    if: needs.changes.outputs.fuzz != '[]'
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      crates: ${{ needs.changes.outputs.fuzz }}
 
   # SQL を PostgreSQL の構文木で検査する querylint（#1418・OSS: imanect-labs/querylint）。tenant・org の条件
   # （字句の tenant-sql gate が通す `tenant_id = $1 OR …`・サブクエリだけにある条件・org の書き忘れ）に加え、
@@ -1632,7 +1643,7 @@ jobs:
   # 非ブロッキングの sandbox-gvisor と、main 専用の selection-gap は含めない。
   ci-ok:
     name: ci-ok
-    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, desktop, querylint, python,
+    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, desktop, fuzz, querylint, python,
             coverage, data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
     if: always()
     runs-on: ubuntu-latest

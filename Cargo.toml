@@ -6,7 +6,7 @@ members = ["crates/*", "crates/tabular/protocol"]
 # cargo deny だけが依存グラフ全体（V8 等）を検査する。docs/sandbox/fork-policy.md 参照。
 #
 # script-runtime/guest は wasm32-wasip1 専用のゲスト（wasi-sdk 要・別ターゲット）、
-# script-runtime/fuzz は cargo-fuzz 専用クレート。いずれもメイン workspace から除外し、
+# script-runtime/fuzz・jtd/fuzz は cargo-fuzz 専用クレート。いずれもメイン workspace から除外し、
 # 前者は再現ビルドした wasm を assets/ に vendor する（docs/script-runtime-guest.md）。
 # vendor/openjtd も同じ扱いの所有フォーク（独自 workspace）。shiki が依存するのは
 # rjtd-core だけで、同梱の rjtd-model・rjtd-cli（解読プローブ）・rjtd-export・rjtd-wasm には
@@ -16,6 +16,7 @@ exclude = [
     "vendor/openjtd/rjtd",
     "crates/script-runtime/guest",
     "crates/script-runtime/fuzz",
+    "crates/jtd/fuzz",
     # 隔離 DuckDB ランナー（Task 11P.7）。重い C++（bundled DuckDB）を含み、メイン
     # workspace の --all-features build/clippy から切り離す（別 target・別ビルド）。
     "crates/tabular/runner",

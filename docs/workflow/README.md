@@ -144,7 +144,7 @@ FSM は data サービスの宣言的ガード（record の status＋遷移認�
 |---|---|---|
 | [PIT-31](../design-caveats.md#-pit-31-at-least-once-の副作用は二重に起きる前提で設計する) | at-least-once 副作用の二重実行 | engine.md §7（冪等キー＋effect_journal で内部能力を高々 1 回・外部は best-effort 明示） |
 | [PIT-34](../design-caveats.md#-pit-34-委譲-fail-closed-は失権を検知できて初めて成立する) | 委譲失効の検知と fail-closed | engine.md §6（run 開始時の委譲再評価＋非同期棚卸しジョブの二段構え・SLA 宣言） |
-| [PIT-35](../design-caveats.md#-pit-35-script-runtime-のホスト関数ブリッジは-pit-23-と同型の脱出面) | ホスト関数ブリッジの脱出面 | script.md §5（敵対的入力前提の全フレーム検証・catch_unwind・CI fuzzing・深さ 1 固定） |
+| [PIT-35](../design-caveats.md#-pit-35-script-runtime-のホスト関数ブリッジは-pit-23-と同型の脱出面) | ホスト関数ブリッジの脱出面 | script.md §5（敵対的入力前提の全フレーム検証・catch_unwind・fuzzing・深さ 1 固定） |
 | [PIT-36](../design-caveats.md#-pit-36-シークレット宛先束縛はリダイレクトdns動的-url-で迂回される) | シークレット宛先束縛の迂回 | ir.md §7（http.request のホスト部リテラル必須・リダイレクト既定 deny）＋ script.md §6（参照名のみ・エンジン側解決） |
 
 ## 8. human 承認待ちの提案（解決済み）
