@@ -75,14 +75,14 @@ export const ADMIN_SECTIONS: AdminSection[] = [
   },
   {
     key: "bug-reports",
-    label: "不具合報告",
+    label: "不具合の報告と要望",
     icon: Bug,
     href: "/admin/bug-reports",
     prefix: "/admin/bug-reports",
     access: "admin",
     menu: [
       {
-        label: "不具合報告",
+        label: "不具合の報告と要望",
         items: [
           { label: "受信箱", href: "/admin/bug-reports", exact: true },
           { label: "受付設定", href: "/admin/bug-reports/settings" },

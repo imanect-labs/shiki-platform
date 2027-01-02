@@ -92,6 +92,17 @@ async fn serve(response: Vec<u8>) -> (SocketAddr, Arc<AtomicUsize>, Arc<std::syn
     (addr, hits, seen)
 }
 
+/// 接続を断る送り先。返したソケットを持っている間だけ有効（bind だけして listen しないので、接続は断られる）。
+///
+/// 開いて閉じたポートは使わない。閉じた番号は、並んで走るほかのテストの [`serve`] に割り当てられることがあり、
+/// そこへ頼みが届いて両方のテストが落ちる。
+fn refusing_addr() -> (tokio::net::TcpSocket, SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
+}
+
 fn response(head: &str, body: &[u8]) -> Vec<u8> {
     let mut out = format!(
         "{head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -317,9 +328,7 @@ async fn reads_the_body_only_up_to_the_byte_limit() {
 /// 接続できないときは、下位の誤りの原文を返さない（やり直せる失敗）。
 #[tokio::test]
 async fn connection_failures_do_not_leak_library_text() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let (_reserved, addr) = refusing_addr();
     let url = url::Url::parse(&format!(
         "http://down.example.invalid:{}/?key=secret",
         addr.port()

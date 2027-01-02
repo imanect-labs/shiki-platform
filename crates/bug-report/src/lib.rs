@@ -29,6 +29,15 @@ pub enum Error {
     RateLimited,
     #[error("disabled")]
     Disabled,
+    /// 本文が要る種別を、本文の共有を禁止した組織で扱おうとした。
+    #[error("content sharing is not allowed for this category")]
+    ContentSharingDisabled,
+    /// 本文が要る種別を、本人の同意なしで提出しようとした。
+    #[error("consent is required for this category")]
+    ConsentRequired,
+    /// 本文が要る種別なのに、利用者が何も書いていない。
+    #[error("written content is required for this category")]
+    ContentRequired,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
