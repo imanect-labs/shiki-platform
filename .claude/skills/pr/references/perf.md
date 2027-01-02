@@ -128,7 +128,7 @@ docker exec -i pg-test psql -U postgres -d shiki -c \
 
 ```bash
 set -e                      # build 失敗を後続の cleanup 成功で握り潰さない
-BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
+BASE=$(git rev-parse --abbrev-ref --verify --quiet origin/develop || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); BASE=${BASE:-origin/main}
 TMP=$(mktemp -d)
 LOGD=$(mktemp -d)          # ログも実行ごとに分ける（固定パスだと並行実行で上書きし合う）
 cleanup() {
