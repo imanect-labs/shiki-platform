@@ -36,6 +36,12 @@
 //! 逆順（オブジェクトを消してから行を消す）にはしない。行を claim してから消せば、以降その
 //! upload の finalize は必ず失敗する（claim が 0 行）ので、オブジェクトの所有権は sweep 側に
 //! 移る。オブジェクト削除に失敗しても孤児 sweep が後から回収する。
+//!
+//! ## バックアップの hold
+//!
+//! どちらの sweep も hold を見ない。消すのは `staging/` `incoming/` だけで、`node`・`node_version` が指す本体は
+//! `blobs/` 側にある。DB の写しに `pending_upload` の行だけが残っていても、復元後に見えるファイルは欠けない
+//! （その宣言は finalize できず、TTL で回収される）。
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -223,7 +229,12 @@ impl StorageService {
                 .push(row.upload_id);
         }
 
-        if let Err(e) = self.store.delete_batch(&keys).await {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "staging / incoming だけを消す（版は指さない）"
+        )]
+        let deleted = self.store.delete_batch(&keys).await;
+        if let Err(e) = deleted {
             // 行は既に回収済み。オブジェクトは孤児 sweep が拾うので、ここでは失敗を握らず記録に留める。
             tracing::warn!(
                 error = %e,
@@ -390,6 +401,10 @@ impl StorageService {
                     let allowed = budget.take_deletes(orphans.len());
                     orphans.truncate(allowed);
                     if !orphans.is_empty() {
+                        #[expect(
+                            clippy::disallowed_methods,
+                            reason = "staging / incoming だけを消す（版は指さない）"
+                        )]
                         self.store.delete_batch(&orphans).await?;
                         *deleted += orphans.len();
                     }

@@ -19,7 +19,10 @@
 //! 載り、共有ロック表を使わないので、異なる本体が何万ある根でも 1 つの Tx で消せる（advisory lock を本体ごとに
 //! 取ると、表の大きさ `max_locks_per_transaction × 接続の数` を超えた根は `out of shared memory` で二度と消せない）。
 //! 書き込みの `bump_blob` は advisory lock の後に行を upsert するので、その upsert がこの行ロックを待つ。片付け
-//! （`cleanup_one`・`purge_pending`）は 1 行ずつ advisory lock（[`lock_blob`]）を取り、`bump_blob` と直列になる。
+//! （`cleanup_one`・`purge_pending`）は 1 行ずつ advisory lock（[`super::upload::lock_blob`]）を取り、`bump_blob` と直列になる。
+//!
+//! バックアップの hold がある組織では、本体だけを消さずに片付け待ちに残す（`reclaim_unreferenced_raw`）。行の削除と
+//! タプルの片付けは hold に左右されない。
 //!
 //! 保持期間を過ぎたものの自動の完全削除（GAP-108c・D-202・`crate::trash_retention`）も、同じ本体
 //! （[`StorageService::purge_for_retention`]）で消す。主体はシステム（`system:trash-retention`）で、権限の check は
@@ -30,8 +33,8 @@ use super::*;
 
 use sqlx::{Postgres, Transaction};
 
-use super::upload::lock_blob;
 use crate::audit::AuditAction;
+use crate::blob_storage::RawReclaim;
 use crate::trash_retention::{due_on, RetentionPurge, SWEEP_ACTOR};
 
 /// 完全削除の監査の書き方（利用者の操作か、保持期間の掃除か）。
@@ -94,7 +97,7 @@ struct PendingCleanup {
 
 enum CleanupWork {
     Tuples { node_id: Uuid, kind: NodeKind },
-    Object { sha256: String, object_key: String },
+    Object { sha256: String },
 }
 
 impl StorageService {
@@ -510,19 +513,15 @@ impl StorageService {
                     .delete_object_tuples(&node_fga_object(&ctx.ns(), *kind, *node_id))
                     .await?;
             }
-            CleanupWork::Object { sha256, object_key } => {
-                // 同じ内容が保存し直されて行が作り直されていれば、本体はその参照のもの。消さない（PIT-14）。
-                lock_blob(&mut tx, ctx.tenant_id(), ctx.org(), sha256).await?;
-                let live: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM blob WHERE tenant_id = $1 AND org = $2 AND sha256 = $3)",
-                )
-                .bind(ctx.tenant_id())
-                .bind(ctx.org())
-                .bind(sha256)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !live {
-                    self.store.delete(object_key).await?;
+            CleanupWork::Object { sha256 } => {
+                let outcome = self
+                    .content
+                    .reclaim_unreferenced_raw(&mut tx, ctx.tenant(), ctx.org(), sha256)
+                    .await?;
+                if outcome == RawReclaim::Deferred {
+                    // 行を残し、掃除に任せる。
+                    tx.rollback().await?;
+                    return Ok(());
                 }
             }
         }
@@ -593,7 +592,7 @@ async fn lock_subtree(
 /// 片付け待ちの行と、空いたバイト数の合計を返す。
 ///
 /// 先に blob の行をすべて 1 文で、sha256 の昇順に `FOR UPDATE` で押さえる（node の後・監査のチェーンの前）。
-/// advisory lock（[`lock_blob`]）は使わない（本体の数だけ共有ロック表を使い、大きな根で表を使い切る）。
+/// advisory lock（[`super::upload::lock_blob`]）は使わない（本体の数だけ共有ロック表を使い、大きな根で表を使い切る）。
 /// 書き込みの `bump_blob` の upsert はこの行ロックを待ち、ここが行を消して commit すれば行を作り直して
 /// （`created`）本体を確かめ直す。押さえた後の減算・削除・片付け待ちへの追加も、それぞれ 1 文でまとめて行う
 /// （大きなフォルダで往復を増やさない）。
@@ -659,11 +658,11 @@ async fn release_blobs(
         .iter()
         .map(|sha| blob_object_key(ctx.tenant_id(), ctx.org(), sha))
         .collect();
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "INSERT INTO storage_purge_pending (tenant_id, org, kind, sha256, object_key) \
          SELECT $1, $2, 'object', t.sha, t.object_key \
          FROM unnest($3::text[], $4::text[]) AS t(sha, object_key) \
-         RETURNING id, sha256, object_key",
+         RETURNING id, sha256",
     )
     .bind(ctx.tenant_id())
     .bind(ctx.org())
@@ -673,9 +672,9 @@ async fn release_blobs(
     .await?;
     let pending = rows
         .into_iter()
-        .map(|(id, sha256, object_key)| PendingCleanup {
+        .map(|(id, sha256)| PendingCleanup {
             id,
-            work: CleanupWork::Object { sha256, object_key },
+            work: CleanupWork::Object { sha256 },
         })
         .collect();
     Ok((pending, gone.iter().map(|(_, size)| size).sum()))

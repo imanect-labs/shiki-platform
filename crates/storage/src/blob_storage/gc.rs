@@ -8,15 +8,7 @@ impl BlobStorage {
     pub async fn collect(&self, tenant: &TenantId, org: &str) -> Result<usize, StorageError> {
         let mut tx = self.maintenance_guard(tenant).await?;
         Self::lock_gc(&mut tx, tenant, org).await?;
-        let held: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM blob_storage_hold \
-            WHERE tenant_id = $1 AND org = $2 AND expires_at > now())",
-        )
-        .bind(tenant.as_str())
-        .bind(org)
-        .fetch_one(&mut *tx)
-        .await?;
-        if held {
+        if Self::backup_held(&mut tx, tenant, org).await? {
             return Ok(0);
         }
         let mut blobs: Vec<String> = sqlx::query_scalar(
@@ -45,6 +37,10 @@ impl BlobStorage {
             .filter(|sha| !current.contains(sha))
             .map(|sha| blob_object_key(tenant.as_str(), org, sha))
             .collect();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "組織のロックの中で hold が無いことを見た"
+        )]
         self.store.delete_batch(&keys).await?;
         let mut removed = keys.len();
         // falseも再点検。materialize後の親Tx rollbackによるrawを取り残さない。
@@ -66,6 +62,10 @@ impl BlobStorage {
             .iter()
             .map(|sha| Self::object_key(tenant, org, sha))
             .collect::<Result<Vec<_>, _>>()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "組織のロックの中で hold が無いことを見た"
+        )]
         self.store.delete_batch(&keys).await?;
         removed += keys.len();
         // tombstoneを残し、期限を超えた遅延PUTも次周で回収する。

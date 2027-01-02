@@ -352,6 +352,10 @@ impl storage::object_store::ObjectStore for CountingStore {
         self.inner.copy(s, d).await
     }
     async fn delete(&self, k: &str) -> Result<(), storage::ObjectStoreError> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "テスト用のストアの包みが、そのまま渡す"
+        )]
         self.inner.delete(k).await
     }
     async fn list_prefix(
@@ -362,6 +366,10 @@ impl storage::object_store::ObjectStore for CountingStore {
         self.inner.list_prefix(p, c).await
     }
     async fn delete_batch(&self, k: &[String]) -> Result<(), storage::ObjectStoreError> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "テスト用のストアの包みが、そのまま渡す"
+        )]
         self.inner.delete_batch(k).await
     }
 }

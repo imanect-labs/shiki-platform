@@ -742,3 +742,52 @@ async fn concurrent_sweeps_purge_each_root_once() {
     );
     finish(&c, &t).await;
 }
+
+/// 保持期間の掃除も、バックアップの hold がある組織では本体を片付け待ちに残し、hold が終わった後の回で片付ける。
+#[tokio::test]
+async fn sweep_leaves_bodies_pending_under_backup_hold() {
+    let Some(c) = setup().await else { return };
+    let t = new_tenant(&c).await;
+    let old = file(&c, &t, None, "held.txt").await;
+    trash_file(&c, &t, old.id, 40).await;
+    set_days(&c, &t, Some(30)).await;
+    backdate_since(&c, &t, 365).await;
+    sqlx::query(
+        "INSERT INTO blob_storage_hold (tenant_id, org, expires_at) \
+         VALUES ($1, $2, now() + interval '5 minutes')",
+    )
+    .bind(&t.id)
+    .bind(t.alice.org())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+
+    sweep_all(&c, Utc::now()).await;
+    c.service.sweep_purge_pending().await.unwrap();
+    assert!(!node_exists(&c, &t, old.id).await, "行は消える");
+    let pending = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM storage_purge_pending WHERE tenant_id = $1 AND kind = 'object'",
+        )
+        .bind(&t.id)
+        .fetch_one(&c.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(pending().await, 1, "本体は片付けない");
+
+    sqlx::query("DELETE FROM blob_storage_hold WHERE tenant_id = $1")
+        .bind(&t.id)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        c.service.sweep_purge_pending().await.unwrap();
+        if pending().await == 0 {
+            set_days(&c, &t, None).await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("本体の片付け待ちが残りました");
+}

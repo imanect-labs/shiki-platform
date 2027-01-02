@@ -140,10 +140,11 @@ async fn sweep_retention(service: &StorageService) -> bool {
 async fn sweep_pending(service: &StorageService) -> bool {
     match service.sweep_purge_pending().await {
         Ok(r) => {
-            if r.done > 0 || r.failed > 0 {
+            if r.done > 0 || r.failed > 0 || r.deferred > 0 {
                 tracing::info!(
                     done = r.done,
                     failed = r.failed,
+                    deferred = r.deferred,
                     "完全削除の片付け待ちを片付けました（GAP-108）"
                 );
             }

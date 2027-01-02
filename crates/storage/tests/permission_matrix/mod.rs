@@ -240,6 +240,7 @@ pub(crate) fn purge_objects(cleanup: &Cleanup, objects: &Arc<dyn ObjectStore>, t
     let (objects, prefix) = (Arc::clone(objects), format!("{tenant}/"));
     cleanup.add(format!("{prefix} の実体"), async move {
         let found = keys(objects.as_ref(), &prefix).await;
+        #[expect(clippy::disallowed_methods, reason = "テストが作ったテナントの後始末")]
         objects.delete_batch(&found).await.expect("実体の削除");
         let left = keys(objects.as_ref(), &prefix).await;
         assert!(left.is_empty(), "実体が残っている: {left:?}");

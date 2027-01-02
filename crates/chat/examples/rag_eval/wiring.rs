@@ -96,6 +96,10 @@ impl ObjectStore for SplitEndpointStore {
         self.local.copy(src_key, dst_key).await
     }
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "評価用のストアの包みが、そのまま渡す"
+        )]
         self.local.delete(key).await
     }
     async fn list_prefix(
@@ -106,6 +110,10 @@ impl ObjectStore for SplitEndpointStore {
         self.local.list_prefix(prefix, continuation).await
     }
     async fn delete_batch(&self, keys: &[String]) -> Result<(), ObjectStoreError> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "評価用のストアの包みが、そのまま渡す"
+        )]
         self.local.delete_batch(keys).await
     }
 }

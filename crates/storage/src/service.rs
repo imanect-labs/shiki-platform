@@ -245,6 +245,7 @@ pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use trash::FolderDeleteCondition;
+pub(crate) use upload::lock_blob;
 pub use workspace_io::WriteAtOutcome;
 
 fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {

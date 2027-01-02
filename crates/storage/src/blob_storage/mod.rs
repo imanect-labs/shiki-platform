@@ -15,6 +15,7 @@ mod namespace;
 mod optimize;
 mod purge;
 mod read;
+mod reclaim;
 mod worker;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod concurrency_tests;
 pub use namespace::NamespaceMove;
 pub use optimize::CompactionBatch;
 pub use purge::TenantPurgeGuard;
+pub(crate) use reclaim::RawReclaim;
 pub use worker::spawn_version_storage_worker;
 
 pub(crate) const QUEUE: &str = "storage_version_optimize";
@@ -357,5 +359,31 @@ impl BlobStorage {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(json_build_array($1::text, $2::text)::text, 488))")
             .bind(tenant.as_str()).bind(org).execute(conn).await?;
         Ok(())
+    }
+
+    /// [`Self::lock_gc`] と同じキーを、共有で、待たずに取る。排他の保持者か待ち手がいれば `false`。
+    async fn try_share_gc(
+        conn: &mut PgConnection,
+        tenant: &TenantId,
+        org: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(json_build_array($1::text, $2::text)::text, 488))")
+            .bind(tenant.as_str()).bind(org).fetch_one(conn).await?)
+    }
+
+    /// 組織に期限内のバックアップ hold があるか。[`Self::lock_gc`] のキーを取ってから呼ぶ。
+    async fn backup_held(
+        conn: &mut PgConnection,
+        tenant: &TenantId,
+        org: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM blob_storage_hold \
+            WHERE tenant_id = $1 AND org = $2 AND expires_at > now())",
+        )
+        .bind(tenant.as_str())
+        .bind(org)
+        .fetch_one(conn)
+        .await?)
     }
 }
